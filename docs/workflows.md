@@ -440,6 +440,16 @@ Before a script starts, its preview and the start result say what it is expected
 
 Keep a run you liked with `s` on its page, `mendcode workflow save-run <id> <name>` or `/workflows save <id> <name>`: it is written to `<data dir>/workflows/<name>.js` and runs as `/<name> key=value`. `mendcode workflow saved` (`/workflows saved`) lists the saved ones. `mendcode workflow restart <id> --task <taskId>` runs one agent again.
 
+### Approval in plain words
+
+A script that declares `userApproval: true` in `meta` starts without an approval card when your own latest message in that session approves it in plain words, for example `apruebo; al terminar sube el PR`. All of these must hold, otherwise the card is asked as always:
+
+- The script opted in (the key is a literal `true` at the top level of `meta`, shown with the rest of the meta on the card).
+- Your latest message is one you typed (same provenance as `userMessages()`): short (500 characters), has an approval word (`apruebo`, `aprobado`, `autorizo`, `luz verde`, `adelante`, `procede`, `approve`, `approved`, `go ahead`, `lgtm`) and no question mark or negation or wait (`no`, `espera`, `not yet`...). A newer, different message replaces the approval.
+- Whatever the script does that cannot be undone is named in that message: `push` or `publish`, `--force`, deleting (`rm`, `git clean`, `reset --hard`, `drop table`, `delete`), deploying or releasing, merging (`gh pr merge`, `git merge`, `merge(..., { strategy: "apply" })`). `apruebo; al terminar sube el PR` names the push; `apruebo` alone does not.
+
+The start result and the run show `Aprobado por tu mensaje: «…»` with your real text, and the tool call stays in the transcript. A model cannot forge it: the message comes from the daemon's record of what a person typed, never from model, tool or agent text. Deny rules and plan mode still apply, and a project script still needs a trusted project. Saved scripts (`name`) are read from their layers for this check.
+
 ## Script workflows
 
 A script is a second kind of plan on the same engine: a short JavaScript program that decides at run time which agents to start.
@@ -514,6 +524,8 @@ Calls, template substitutions and spreads in `meta` are refused with a line numb
 | `await ask(question, options?)` | the question dialog (`y`/`n` on the human task, or answer with an option) |
 | `await merge(results, { strategy, message })` | combines the results of `worktree: true, detail: true` agents on a reviewed integration branch, see below |
 | `await memo(key, fn)` | runs `fn` once per run; replays reuse the journaled value |
+| `await userMessages({ since?, limit? })` | what the person who started the run typed in its session, oldest first: `[{ id, text, at }]` (`limit` 1 to 50, default 20; `since` is a time in ms or a message id). Only messages typed in a terminal or a signed-in web or phone client with a token that can write: text a model, a tool, a sub-agent, another script, an extension's `sendUserMessage` or another agent's `mendcode session send` queued never appears, and neither do notices, `/compact` or `!commands`. The answer is journaled, so a replay sees what the first run saw; a run that did not start from a session answers an error |
+| `await userApproval(message)` | records "Aprobado por tu mensaje: «…»" in the run (its page, `mendcode workflow get`) for one message from `userMessages()`. Only the message id is read: the host finds the message and quotes its real text, so a script cannot invent or reword one, and anything that is not a message the user typed throws. It decides nothing; the script reads the text and decides. Ambiguous or destructive: use `ask()` |
 | `phase(title)`, `log(...)`, `await sleep(ms)` | progress, a log line (200 characters, last 10 shown), a journaled timer (at most 5 minutes) |
 | `Date`, `Math.random`, `setTimeout` | deterministic replacements, see below |
 

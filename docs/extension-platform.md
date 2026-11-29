@@ -22,6 +22,7 @@ One index for everything an extension or a profile can change in MendCode. Each 
 | Give a tool design its own glyphs, or start one | `glyphs` in `tool-designs/<name>.json`, `mendcode tool-design scaffold <name>` | [tool design](customize.md#tool-design) |
 | Restyle tool cards and assistant text | `api.renderTool`, `api.markdown`, `api.messageStyle` | [tool cards](extensions-tui.md#tool-cards-markdown) |
 | Add a tool, a hook or a model to the agent | the daemon half, `daemon(api)` | [extensions](extensions.md) |
+| Read what the person typed in a chat (an approval in plain words), never model or agent text | `api.session.userMessages(sessionId, { since, limit })` | [extensions](extensions.md#sessions-model-effort-tools-messages) |
 | Package a look, views and extensions to share | profiles | [packages](packages.md), [profiles](profiles.md) |
 | Replace the whole terminal with your own program | `--tui CMD`, `tuiCommand` | [build your own](build-your-own-tui.md) |
 | Build a separate client or app | HTTP and SSE | [client contract](client-contract.md) |

@@ -1182,6 +1182,7 @@ function infoRows(run: WorkflowSummary, input: { step: string | undefined; width
     ...indent(section({ title: "Limits", body: limits, width: inner })), [],
     ...indent(section({ title: "Identity", body: identity, width: inner })),
     ...(script?.result && !script.outcome ? [[], ...indent(section({ title: "Result", body: wrap(script.result, inner).slice(0, 4).map((text): Line => [{ text, fg: "body" }]), width: inner }))] : []),
+    ...(script?.approvals?.length ? [[], ...indent(section({ title: "Approved", body: script.approvals.map((text): Line => [{ text: truncateEnd(text, inner), fg: "body" }]), width: inner }))] : []),
     ...(script?.logs.length ? [[], ...indent(section({ title: "Log", body: script.logs.slice(-5).map((text): Line => [{ text: truncateEnd(text.replace(/\s+/g, " "), inner), fg: "body" }]), width: inner }))] : []),
   ]
 }

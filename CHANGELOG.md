@@ -11,6 +11,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- Workflows and extensions can read what you typed yourself in a chat: `api.session.userMessages(sessionId, { since, limit })` for extensions and `userMessages()` and `userApproval()` for script workflows. Text from a model, a tool, a sub-agent, another extension or another agent's `session send` never appears, and a script can record `Aprobado por tu mensaje: «…»` in its run with your real words.
+- A script workflow that declares `userApproval: true` in its meta starts without an approval card when your latest message approves it in plain words ("apruebo; al terminar sube el PR") and names anything that cannot be undone, such as a push or a delete. Anything ambiguous still asks.
 - A remote client with a full token or a `--sync --run` token can list and edit the queue of a chat, read the attachments a chat holds, and, where the host turned terminals on, open terminals; a full token can also commit in a project folder the daemon works in. Sync-only and read-only tokens stay refused. What stays local (memory, bots, push and pull requests, engines the host does not list) is refused with a stable `[REMOTE:<code>]` message, listed in the remote docs.
 - `remoteEngines` also accepts `opencode` and `cursor`. Claude Code and Codex turns from a remote client no longer need the thread bridge off; they run without it.
 

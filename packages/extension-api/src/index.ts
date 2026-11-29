@@ -152,6 +152,17 @@ export type DaemonExtensionAPI = {
    */
   sendUserMessage(sessionId: string, text: string, options?: { deliverAs?: "followUp" | "steer" }): Promise<SessionChange>
 
+  /** The session's own record, read-only. */
+  readonly session: {
+    /**
+     * What the person typed in the session, oldest first: `{ id, text, at }`. Only messages typed in a terminal or a signed-in web or
+     * phone client count; text a model, a tool, a sub-agent, a script, another extension (`sendUserMessage`) or another agent's
+     * `session send` queued never does, so a model cannot write what this returns. `since` is a time in ms (later messages) or a message
+     * id (the ones after it); `limit` is 1 to 200 (default 50, the newest). Absent session or one outside a project extension's project: `[]`.
+     */
+    userMessages(sessionId: string, options?: { since?: number | string; limit?: number }): UserMessage[]
+  }
+
   // ─── Session entries and events between extensions (pi: appendEntry, pi.events) ───
 
   /** Keeps a record about a session in this extension's data folder (never in the model's context or the transcript). `false` when refused (listed in /extensions). */
@@ -189,6 +200,9 @@ export type ExecResult = { stdout: string; stderr: string; code: number | null; 
 
 /** What a session change answered: refused changes say why and change nothing. */
 export type SessionChange = { ok: true } | { ok: false; error: string }
+
+/** A message the person typed in a session. */
+export type UserMessage = { id: string; text: string; at: number }
 
 export type SessionEntry = { type: string; at: number; data?: Json }
 

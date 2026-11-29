@@ -880,6 +880,7 @@ export async function startDaemon(options: DaemonOptions) {
         reasoning.port.manual(sessionId)
       },
       runLimits,
+      userMessages: (sessionId, query) => store.userMessages(sessionId, query),
       submit: async (sessionId, text, delivery) => {
         const actor = actorFor(sessionId)
         if (!actor) return { ok: false, error: "sendUserMessage: unknown session" }
@@ -3031,6 +3032,7 @@ export async function startDaemon(options: DaemonOptions) {
     dataDir: options.dir,
     journal: store.workflowJournal,
     merge: createWorkflowMerge({ dir: options.dir }),
+    userMessages: (sessionId, query) => store.userMessages(sessionId as SessionId, query),
     isTrusted: (directory) => {
       const canonical = canonicalDir(directory)
       return (store.settings.get().trustedToolDirs ?? []).some((trusted) => trusted === canonical || canonicalDir(trusted) === canonical)

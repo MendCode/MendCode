@@ -77,7 +77,8 @@ import { createReviewConfigTool, type ReviewSetupPort } from "./review-config-to
 import { createPrReviewTool } from "./pr-review-tool-definition"
 import type { ConfigControl } from "./pr-review/config-control"
 import type { ReviewSetup, SetupMemory } from "./pr-review/setup"
-import { noteFanout, workflowScriptTool, workflowStartTool, workflowStatusTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool } from "./workflow-tools"
+import { savedScriptSource } from "./user-approval"
+import { noteFanout, setUserApprovalSource, workflowScriptTool, workflowStartTool, workflowStatusTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool } from "./workflow-tools"
 import { sessionsTool, tellTool } from "./peer-tools"
 import { threadsTool } from "./thread-tool"
 import { BOT_TOOLS } from "./bot-tools"
@@ -568,6 +569,14 @@ export const daemon = await startDaemon({
     let used = false
     sessionsUsed = () => used ||= store.listSessions({ limit: 1, hideEmpty: true }).length > 0
     layersFor = extensionLayers
+    // A `workflow_script` that opts in (`meta.userApproval`) starts without a card when the person's own latest message approves it in plain words.
+    setUserApprovalSource({
+      latest: (sessionId) => store.userMessages(sessionId as Parameters<typeof store.userMessages>[0], { limit: 1 }).at(-1),
+      saved: (sessionId, name) => {
+        const directory = store.sessionDirectory(sessionId as Parameters<typeof store.sessionDirectory>[0])
+        return directory ? savedScriptSource(extensionLayers(directory), name) : undefined
+      },
+    })
     skills = skillLoader
     // Memories are ranked for the session's latest prompt (full-text matches, recency, links; pinned always in) instead of all being injected.
     const memorySelector = createMemorySelector(memory, { settings: (directory) => memorySettings(store.settings.get(), directory) })

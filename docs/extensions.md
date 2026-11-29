@@ -347,6 +347,10 @@ export default { name: "modes", daemon(api) {
     return { notice: `tools: ${api.getActiveTools(sessionId)?.join(", ") ?? "all"}` }
   } })
   api.on("turn.end", async (e) => { if (e.outcome === "failed") await api.sendUserMessage(e.sessionId, "The last turn failed: say what went wrong.") })
+  api.registerCommand({ name: "approved", description: "did the user approve in their own words?", run: (_args, { sessionId }) => {
+    const [latest] = api.session.userMessages(sessionId, { limit: 1 })
+    return { notice: latest && /\bapruebo\b/i.test(latest.text) ? `approved by «${latest.text}»` : "no approval yet" }
+  } })
 } }
 ```
 
@@ -363,6 +367,13 @@ export default { name: "modes", daemon(api) {
   free, and `deliverAs: "steer"` hands it to a running turn where the engine can take one. It goes straight to the queue, so `input`
   hooks and `/commands` do not run on it (a hook cannot loop through itself); pasted-secret masking applies as to a typed message. At
   most 5 per session per minute per extension, so a `turn.end` handler that answers every turn cannot run turns forever.
+- `api.session.userMessages(sessionId, { since?, limit? })` answers what the person typed in the session, oldest first, as `[{ id, text, at }]`
+  (`limit` 1 to 200, default 50, the newest; `since` is a time in ms for later messages or a message id for the ones after it). Only
+  messages typed in a terminal or a signed-in web or phone client with a token that can write count. Text a model, a tool, a sub-agent,
+  a script, another extension (`sendUserMessage`) or another agent's `mendcode session send` queued never appears, and neither do
+  notices, `/compact` or `!commands`, so a model cannot write what it returns: an extension can read a plain-words approval ("apruebo;
+  al terminar sube el PR") and act on it. A session that does not exist or, for a project extension, belongs to another project answers
+  `[]`. It reads the session's own record (no event stream is kept in memory) and costs nothing until called.
 - None of these touches the permission mode, an approval, a grant, a budget or the tier: approvals still ask, budgets still stop a
   call, and a model change counts against the same budgets. A project extension acts only on sessions of its own project; a user
   extension on any session.

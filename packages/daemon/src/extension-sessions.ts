@@ -21,6 +21,7 @@ export function createExtensionSessions(deps: {
   choose(sessionId: SessionId, choice: ModelChoice): void
   runLimits: RunLimitsStore
   submit(sessionId: SessionId, text: string, delivery: "queue" | "steer"): Promise<{ ok: true } | { ok: false; error: string }>
+  userMessages(sessionId: SessionId, query: { since?: number | string | undefined; limit?: number | undefined }): Array<{ id: string; text: string; at: number }>
 }): ExtensionSessionPort {
   const id = (sessionId: string) => sessionId as SessionId
   return {
@@ -43,6 +44,7 @@ export function createExtensionSessions(deps: {
       deps.choose(id(sessionId), choice)
       return { ok: true }
     },
+    userMessages: (sessionId, query) => deps.userMessages(id(sessionId), query),
     activeTools: (sessionId) => deps.runLimits.get(id(sessionId))?.activeTools,
     setActiveTools(sessionId, tools) {
       if (!deps.directory(id(sessionId))) return "unknown session"
