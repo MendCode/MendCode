@@ -123,6 +123,16 @@ return [a, b, c]`
     expect(h.seen).toEqual([])
   }, 60_000)
 
+  test("a model named in a comment, built by an expression or kept in data that is not an agent call does not refuse the script", async () => {
+    const h = await boot({ tier: "full" })
+    const commented = await h.start(`export const meta = { name: "commented" }\n// model: "retired-model"\nawait agent("x", { model: "native-a" })`)
+    expect(commented).toMatchObject({ ok: true })
+    const computed = await h.start(`export const meta = { name: "computed" }\nawait agent("y", { model: "native-" + "a" })`)
+    expect(computed).toMatchObject({ ok: true })
+    const data = await h.start(`export const meta = { name: "data" }\nconst note = { model: "not-in-the-catalog" }\nawait agent("z")\nreturn note`)
+    expect(data).toMatchObject({ ok: true })
+  }, 60_000)
+
   test("another engine needs the full tier", async () => {
     const h = await boot()
     const started = await h.start(`export const meta = { name: "tier" }\nawait agent("x", { engine: ["claude"][0], model: "claude-x" })`)

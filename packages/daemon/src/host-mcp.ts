@@ -154,6 +154,8 @@ export function createHostMcp(options: {
     const name = message.params?.name
     if (typeof name !== "string") return error(-32602, "Unknown tool")
     let turn = turns.get(sessionId)
+    // The call of a background sub-agent after its turn ended: that turn's approvals and events no longer reach anyone (its actor closes them), so a call that needs approval is refused saying so instead of being abandoned without a word.
+    const afterTurn = !turn
     if (!turn) {
       // No turn runs: a background sub-agent of the last one, which ended normally, may still be working.
       const last = lingering.get(sessionId)
@@ -171,7 +173,13 @@ export function createHostMcp(options: {
       clearTimeout(timer)
       if (asking > 0) timer = setTimeout(onPending, Math.max(0, (options.pendingMs ?? HOST_PENDING_MS) - (Date.now() - startedAt)))
     }
-    const counted: TurnInput = { ...turn, ask: async (request) => { asking++; watch(); try { return await turn.ask(request) } finally { asking--; watch() } } }
+    const owner = turn
+    const counted: TurnInput = {
+      ...turn,
+      ask: afterTurn
+        ? async () => ({ kind: "deny", reason: "No turn is running in this session, so nobody can approve this call. Ask in the chat, or call it again while a turn is open." })
+        : async (request) => { asking++; watch(); try { return await owner.ask(request) } finally { asking--; watch() } },
+    }
     const running = options.call({ turn: counted, name, args: message.params?.arguments ?? {} })
     void running.then(() => undefined, () => undefined).finally(() => { clearTimeout(timer); pending-- })
     try {

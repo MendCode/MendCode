@@ -219,53 +219,69 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return { ...command, attachments: sent }
   }
   /** Pictures copied for the hub, by the hash of the picture they were made from: the file this machine holds stays whole, only the copy sent is smaller. */
-  const hubRefs = new Map<string, Promise<{ sha256: string; bytes: number; mime: string }>>()
+  const hubRefs = new Map<string, Promise<{ sha256: string; bytes: number; mime: string } | undefined>>()
   /** The bytes of those smaller copies, until they have been sent (a few at most). */
   const shrunk = new Map<string, Buffer | Uint8Array>()
   /**
    * What the hub is sent for an attachment: a PNG over 2048 pixels on its longest side goes as a smaller PNG (the models shrink it
-   * to that or less themselves), when that is smaller in bytes; anything else goes as it is.
+   * to that or less themselves), when that is smaller in bytes; anything else goes as it is. Only the picture's hash, size and type
+   * are remembered per original: the name, label and place of each submission stay the caller's own.
    */
   function hubRef<R extends { sha256: string; bytes: number; mime: string }>(ref: R): Promise<R> {
     if (ref.mime !== "image/png" || ref.bytes < MIN_SHRINK_BYTES) return Promise.resolve(ref)
-    let known = hubRefs.get(ref.sha256) as Promise<R> | undefined
+    let known = hubRefs.get(ref.sha256)
     if (!known) {
       known = import("@mendcode/tools/image-downscale").then(async ({ shrinkForHub }) => {
         const smaller = await shrinkForHub(ports.store.readBlob(ref.sha256))
-        if (!smaller) return ref
+        if (!smaller) return undefined
         const sha256 = createHash("sha256").update(smaller.bytes).digest("hex")
         shrunk.set(sha256, smaller.bytes)
         if (shrunk.size > 32) shrunk.delete(shrunk.keys().next().value!)
-        const name = (ref as { name?: string }).name
-        return { ...ref, sha256, bytes: smaller.bytes.length, mime: smaller.mime, ...(name && smaller.mime === "image/jpeg" ? { name: name.replace(/\.png$/i, ".jpg") } : {}) }
-      }).catch(() => ref)
+        return { sha256, bytes: smaller.bytes.length, mime: smaller.mime }
+      }).catch(() => undefined)
       hubRefs.set(ref.sha256, known)
       if (hubRefs.size > 16) hubRefs.delete(hubRefs.keys().next().value!)
     }
-    return known
+    return known.then((smaller) => {
+      if (!smaller) return ref
+      const name = (ref as { name?: string }).name
+      return { ...ref, ...smaller, ...(name && smaller.mime === "image/jpeg" ? { name: name.replace(/\.png$/i, ".jpg") } : {}) }
+    })
   }
   async function downloadBlobs(events: readonly SessionEvent[], counted = true) {
     const refs = blobRefs(events)
     for (const ref of refs.copied) {
-      try { if (ports.store.readBlob(ref.sha256).length === ref.bytes) continue } catch {}
-      // A blob of the size limit takes more requests than a round has left: what arrived stays, and the next round goes on from it.
-      const chunks = partials.get(ref.sha256) ?? []
-      partials.delete(ref.sha256)
-      partials.set(ref.sha256, chunks)
-      if (partials.size > MAX_PARTIAL_BLOBS) partials.delete(partials.keys().next().value!)
-      for (let offset = chunks.reduce((sum, chunk) => sum + chunk.length, 0); ;) {
-        const part = await call({ op: "blob-read", input: { sha256: ref.sha256, offset } }, counted) as { data: string; done: boolean; mime: string }
-        const chunk = Buffer.from(part.data, "base64")
-        chunks.push(chunk)
-        offset += chunk.length
-        if (part.done || !chunk.length) break
+      for (;;) {
+        try { if (ports.store.readBlob(ref.sha256).length === ref.bytes) break } catch {}
+        // Pulls overlap (the round, the pushed tail, an opened chat): one blob is fetched by one of them; the others wait for it and look again.
+        const running = downloading.get(ref.sha256)
+        if (running) { await running; continue }
+        const fetching = downloadBlob(ref, counted)
+        downloading.set(ref.sha256, fetching.catch(() => {}))
+        try { await fetching } finally { downloading.delete(ref.sha256) }
+        break
       }
-      partials.delete(ref.sha256)
-      const bytes = Buffer.concat(chunks)
-      if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} arrived damaged`)
-      ports.store.putBlob(bytes, ref.mime)
     }
     return refs.skipped
+  }
+  const downloading = new Map<string, Promise<void>>()
+  async function downloadBlob(ref: { sha256: string; bytes: number; mime: string }, counted: boolean) {
+    // A blob of the size limit takes more requests than a round has left: what arrived stays, and the next round goes on from it.
+    const chunks = partials.get(ref.sha256) ?? []
+    partials.delete(ref.sha256)
+    partials.set(ref.sha256, chunks)
+    if (partials.size > MAX_PARTIAL_BLOBS) partials.delete(partials.keys().next().value!)
+    for (let offset = chunks.reduce((sum, chunk) => sum + chunk.length, 0); ;) {
+      const part = await call({ op: "blob-read", input: { sha256: ref.sha256, offset } }, counted) as { data: string; done: boolean; mime: string }
+      const chunk = Buffer.from(part.data, "base64")
+      chunks.push(chunk)
+      offset += chunk.length
+      if (part.done || !chunk.length) break
+    }
+    partials.delete(ref.sha256)
+    const bytes = Buffer.concat(chunks)
+    if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} arrived damaged`)
+    ports.store.putBlob(bytes, ref.mime)
   }
 
   /**
@@ -380,7 +396,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       if (!Object.keys(ours).length) continue
       try {
         await call({ op: "meta", sessionId: row.sessionId, ...ours })
-        save({ ...row, meta: JSON.stringify({ ...seen, ...ours }) })
+        // A pull may have stored more events while the request was out: only the metadata changes here.
+        save({ ...(rows.get(row.sessionId) ?? row), meta: JSON.stringify({ ...seen, ...ours }) })
       } catch (error) {
         if (roundError(error)) throw error
         ports.log(`[SYNC]: session ${row.sessionId} title, archive or pin not sent: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
@@ -868,8 +885,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
       try {
         await connect()
-        await putAttachments(next.command)
-        reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(next.command)
+        // The prompt goes with the references the hub was sent (a smaller copy of a large picture has another hash).
+        const toSend = await putAttachments(next.command)
+        reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
       } catch (error) {
         if (error instanceof SyncRefusal) { held.shift(); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
         throw new TransportError(error instanceof Error ? error.message : String(error)) }

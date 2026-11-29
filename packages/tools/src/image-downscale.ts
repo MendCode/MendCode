@@ -11,6 +11,8 @@ export const HUB_IMAGE_MAX_SIDE = 2048
 const PHOTO_BYTES_PER_PIXEL = 0.8
 const JPEG_QUALITY = 85
 const SIPS = "/usr/bin/sips"
+/** A screenshot or photograph is bigger than a pet sheet: 8192 pixels on a side and 40 million in all (160 MB of pixels while it is read). */
+const PICTURE_LIMITS = { maxSide: 8192, maxPixels: 40_000_000 }
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10]
 
@@ -24,7 +26,7 @@ export type HubPicture = { bytes: Uint8Array; mime: "image/png" | "image/jpeg" }
 export async function shrinkForHub(bytes: Uint8Array, maxSide = HUB_IMAGE_MAX_SIDE): Promise<HubPicture | undefined> {
   if (!PNG_SIGNATURE.every((byte, at) => bytes[at] === byte)) return undefined
   try {
-    const image = decodePng(bytes)
+    const image = decodePng(bytes, PICTURE_LIMITS)
     const longest = Math.max(image.width, image.height)
     if (longest <= maxSide) return undefined
     if (process.platform === "darwin" && bytes.length / (image.width * image.height) > PHOTO_BYTES_PER_PIXEL && isOpaque(image)) {
