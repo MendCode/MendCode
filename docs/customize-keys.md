@@ -228,6 +228,8 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `toastSeconds` | Notice seconds |
 | `toastPosition` | Notice position |
 
+An extension's actionable notice (a button on the notice) runs on Enter, a click, **F6** or Enter in its F4 detail. **F6** (open the last actionable notice) is a fixed key, not a setting; see [notices](commands.md#notices).
+
 #### Mascot
 
 | Key | Row label |

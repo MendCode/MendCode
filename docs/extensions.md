@@ -204,6 +204,8 @@ It also adds `rent` (each offered tool with its owner, schema tokens and calls s
 
 `api.toast(text, { level? })` puts one line (300 characters, 10 per 10 seconds per extension) on the user's toast line. It never starts a turn, never enters the model's context or the transcript, is never stored, and is not sent to remote terminals.
 
+`api.toast(text, { level?, action? })` with `action: { label, command }` makes the notice actionable: the toast shows `enter <label>`, and the user's Enter on it, a click, `F6` or Enter in its `F4` detail runs `command`. `label` is cut to 40 characters; `command` is a slash command with arguments (`"/autopilot review 12"`) or `page:<id>`, `modal:<id>`, `action:<id>` of a terminal extension; anything else drops the button and keeps the note. It never runs without that keypress or click.
+
 Use `api.notify` when the model should read the text.
 
 ```ts

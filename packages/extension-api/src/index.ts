@@ -119,8 +119,13 @@ export type DaemonExtensionAPI = {
    * A short note on the user's terminal toast line (progress, "indexed 40 files"): one line, 300 characters, at most 10
    * per 10 seconds. It never starts a turn, never enters the model's context or the transcript, and is never stored;
    * remote terminals do not get it. Use `notify` to put text in front of the model.
+   *
+   * With `action` the notice is actionable: it names a button (`label`, at most 40 characters) and the thing the user's Enter on the
+   * notice, a click on it, `F6` (the last actionable notice) or Enter in its F4 detail view runs: `command` is a slash command with its
+   * arguments (`"/autopilot review 12"`) or `page:<id>`, `modal:<id>`, `action:<id>` of a terminal extension. It never runs without
+   * that keypress or click, and nothing is added to the transcript or the model's context.
    */
-  toast(text: string, options?: { level?: "info" | "success" | "warning" | "error" }): void
+  toast(text: string, options?: { level?: "info" | "success" | "warning" | "error"; action?: ToastAction }): void
   registerAuth(auth: import("./plugin").PluginAuth): void
   /** With `baseUrl`, a whole model provider (`<id>:<model>` in /model); without it, a catalog hook for a provider configured elsewhere. */
   registerProvider(provider: import("./plugin").PluginProvider): void
@@ -377,6 +382,11 @@ export type SlotName =
   | "working.after"
   | `sidebar:${string}`
 
+/** What an actionable notice offers: a button label and a command to run when the user chooses it (see `toast`). */
+export type ToastAction = Readonly<{ label: string; command: string }>
+/** The terminal-side form: a function run with the terminal's actions. */
+export type ToastRunAction = Readonly<{ label: string; run: (actions: TuiActions) => void }>
+
 export type SlotRenderer = (ctx: SlotContext) => Line[] | undefined
 
 /** What a tool renderer is handed for one call. Everything in it is frozen: a renderer reads, it never changes the call. */
@@ -579,7 +589,12 @@ export type TuiActions = {
    * a missing file or a folder is refused with a one-line notice, nothing is read. Read-only.
    */
   openFile(path: string, lines?: { from: number; to?: number }): void
-  toast(text: string, tone?: "info" | "success" | "warning" | "error"): void
+  /**
+   * A notice on the terminal. `tone` is the level, or pass `{ level, action }` for an actionable notice: `action` is `{ label, command }`
+   * (a slash command, `page:<id>`, `modal:<id>` or `action:<id>`) or `{ label, run }` (a function that gets these actions, so it may
+   * `openModal`). It runs only when the user presses Enter on the notice, clicks it, presses `F6` or confirms it in the F4 detail view.
+   */
+  toast(text: string, tone?: "info" | "success" | "warning" | "error" | { level?: "info" | "success" | "warning" | "error"; action?: ToastAction | ToastRunAction }): void
   /** The pending comments on the answer: read them, or add one ("comment on this diff hunk"). `add` is false when comments are off, the words are empty or the limit is reached. */
   comments: { list(): readonly PendingComment[]; add(comment: { quote: string; text: string }): boolean }
 }

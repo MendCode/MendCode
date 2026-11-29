@@ -167,3 +167,57 @@ describe("the pet view slot", () => {
     expect(h.text()).not.toMatch(/\(o_o\)/)
   })
 })
+
+describe("actionable notices from a terminal extension", () => {
+  const ran = () => (globalThis as unknown as { __ran?: number }).__ran ?? 0
+  const source = `globalThis.__ran = 0; api.command("decide", "ask", (args, a) => a.toast("PR 12 needs a decision", { level: "warning", action: { label: "Open", run: () => { globalThis.__ran++ } } }))`
+
+  test("a run action waits for the user: Enter on the notice runs it once, the toast goes", async () => {
+    const h = await screen({ pilot: extension("pilot", source) }, {})
+    await h.type("/decide")
+    await h.key("\r")
+    h.app.render()
+    expect(h.text()).toContain("PR 12 needs a decision")
+    expect(h.text()).toContain("enter Open")
+    expect(ran()).toBe(0)
+    await h.key("\r")
+    expect(ran()).toBe(1)
+    h.app.render()
+    expect(h.text()).not.toContain("enter Open")
+  })
+
+  test("F4 shows the detail with the button and Enter there runs the action and returns to the chat", async () => {
+    const h = await screen({ pilot: extension("pilot", source) }, {})
+    await h.type("/decide")
+    await h.key("\r")
+    await h.key("\x1bOS")
+    h.app.render()
+    expect(h.text()).toContain("enter  Open")
+    expect(ran()).toBe(0)
+    await h.key("\r")
+    expect(ran()).toBe(1)
+    h.app.render()
+    expect(h.text()).not.toContain("enter  Open")
+  })
+
+  test("F6 runs the last actionable notice after its toast went away", async () => {
+    const h = await screen({ pilot: extension("pilot", source) }, {})
+    await h.type("/decide")
+    await h.key("\r")
+    await h.key("\x1b")
+    await h.key("\x1b[17~")
+    expect(ran()).toBe(1)
+  })
+
+  test("a notice without an action, or an action without a label, is a plain notice", async () => {
+    delete (globalThis as unknown as { __ran?: number }).__ran
+    const h = await screen({ pilot: extension("pilot", `api.command("plain", "x", (args, a) => a.toast("just a note", { action: { label: "", run: () => { globalThis.__ran = 99 } } }))`) }, {})
+    await h.type("/plain")
+    await h.key("\r")
+    h.app.render()
+    expect(h.text()).toContain("just a note")
+    expect(h.text()).not.toContain("enter ")
+    await h.key("\x1b[17~")
+    expect((globalThis as unknown as { __ran?: number }).__ran).toBeUndefined()
+  })
+})

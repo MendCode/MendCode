@@ -22,6 +22,7 @@ import { footerRowBudget } from "../../view/footer-rows"
 import { usageInForce } from "./usage-in-force"
 
 export function createExtensions(ctx: AppContext, actions: {
+  runNotice: (command: string) => void
   recordSlash?: (name: string) => void
   loadBranch: ReturnType<typeof createSession>["loadBranch"]
   sessionTitle: () => string
@@ -440,7 +441,14 @@ export function createExtensions(ctx: AppContext, actions: {
       const to = from && lines?.to !== undefined && Number.isInteger(lines.to) && lines.to >= from ? lines.to : undefined
       actions.openFile(String(file).slice(0, 4096), from ? { from, ...(to ? { to } : {}) } : undefined)
     },
-    toast: (text, tone = "info") => say(String(text), tone),
+    toast: (text, tone = "info") => {
+      const options = typeof tone === "string" ? { level: tone } : tone ?? {}
+      const label = typeof options.action?.label === "string" ? options.action.label.slice(0, 40) : ""
+      const action = options.action
+      if (!label || !action) return say(String(text), options.level ?? "info")
+      const run = "run" in action && typeof action.run === "function" ? () => (action.run as (actions: TuiActions) => void)(tuiActions) : "command" in action && typeof action.command === "string" ? () => actions.runNotice(action.command) : undefined
+      say(String(text), options.level ?? "info", run ? { action: { label, run } } : {})
+    },
     comments: {
       list: () => ctx.comments.pending(),
       add: ({ quote, text }) => ctx.comments.add({ quote: String(quote), text: String(text) }),

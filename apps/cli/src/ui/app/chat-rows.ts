@@ -500,6 +500,9 @@ export function createChatRows(ctx: AppContext, actions: {
     const requestTop = asking ? bodyEnd + above.length + popup.length + promptTop.length : bodyEnd + asciiMascot.length
     state.requestArea = request ? { top: requestTop, hits: request.hits, kind: request.kind } : undefined
     state.sendChipArea = queue.sendChip ? { row: bodyEnd + asciiMascot.length + requestAbove.length + queue.sendChip.row, from: queue.sendChip.from, to: queue.sendChip.to } : undefined
+    // A click on the actionable notice's row runs it; the corner placement sets its own area when it draws.
+    const noticeRow = !shownToast || !ctx.toasts.current?.action ? undefined : toastAbove ? bodyEnd + fixedAbove.length - 1 : toastSpans ? bodyEnd + above.length + popup.length : undefined
+    state.noticeArea = noticeRow === undefined ? undefined : { row: noticeRow }
     state.limitArea = limit.chips.length ? { top: bodyEnd + asciiMascot.length + requestAbove.length + queue.rows.length, chips: limit.chips } : undefined
     const popupTop = bodyEnd + above.length
     state.popupArea = menu ? { top: popupTop, first: 0, count: popup.length } : undefined

@@ -221,9 +221,18 @@ export function createKeys(ctx: AppContext, actions: {
       await preload("recap")
       if (state.page !== parent) return
       state.commandOutputReturn = { page: parent, ...(state.textPage ? { text: state.textPage } : {}), ...(state.textReturn ? { textReturn: state.textReturn } : {}) }
-      state.textPage = createTextPageState({ title: output.title, sections: [{ lines: [output.message, ...(output.hint ? [output.hint] : [])] }] })
+      const offered = output.action && state.noticeAction?.label === output.action ? output.action : undefined
+      state.textPage = createTextPageState({ title: output.title, sections: [{ lines: [output.message, ...(output.hint ? [output.hint] : []), ...(offered ? [`enter  ${offered}`] : [])] }] })
       state.page = "text"
       ctx.toasts.dismiss()
+      return requestFrame()
+    }
+    // The latest actionable notice (`api.toast` with an action) runs on the user's own keypress only: F6 from anywhere, Enter on it while it shows and the prompt is empty.
+    const noticeKey = key === "\x1b[17~" || key === "\r" && editor.isEmpty() && !!ctx.toasts.current?.action && plainPrompt()
+    if (noticeKey && state.noticeAction && !state.palette && state.page !== "text") {
+      const run = state.noticeAction.run
+      ctx.toasts.dismiss()
+      run()
       return requestFrame()
     }
     const before = plainPrompt() ? editor.text : ""
@@ -571,6 +580,11 @@ export function createKeys(ctx: AppContext, actions: {
       const chip = state.sendChipArea
       if (chip && click.row === chip.row && click.col >= chip.from && click.col < chip.to) return promoteQueued()
       if (await actions.limitClick(click.row, click.col)) return
+      if (state.noticeArea && click.row === state.noticeArea.row && state.noticeAction) {
+        const run = state.noticeAction.run
+        ctx.toasts.dismiss()
+        return run()
+      }
     }
     // The Changes page is the one page with clickable parts (a file opens in the viewer); every other page ignores the mouse.
     const pageClick = state.page === "changes" ? click : undefined

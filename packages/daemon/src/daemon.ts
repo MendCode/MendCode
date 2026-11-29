@@ -854,8 +854,8 @@ export async function startDaemon(options: DaemonOptions) {
     isDisabled: (name) => (store.settings.get().disabledExtensions ?? []).includes(name),
     tier: () => store.settings.get().tier,
     // `api.toast`: shown on this machine's terminals only, never stored and never part of the model's context.
-    feedback: ({ extension, text, level }) => {
-      const event: GlobalEvent = { type: "extension.feedback", gseq: 0, at: clock.now(), extension, text, level }
+    feedback: ({ extension, text, level, action }) => {
+      const event: GlobalEvent = { type: "extension.feedback", gseq: 0, at: clock.now(), extension, text, level, ...(action ? { action } : {}) }
       for (const connection of connections) if (connection.clientId && !connection.remoteAddress && !connection.peer) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
     },
     ...(options.extensionHookTimeoutMs ? { hookTimeoutMs: options.extensionHookTimeoutMs } : {}),

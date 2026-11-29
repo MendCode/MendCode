@@ -655,7 +655,7 @@ A page with sections is drawn in the room they leave, so none of its own rows is
 | `openPage(id)` | Opens a page |
 | `openModal(id)`, `closeModal()` | Opens or closes a modal |
 | `openFile(path, lines?)` | Opens a workspace file in the [file viewer](file-viewer.md), at `{ from, to? }` |
-| `toast(text, tone?)` | Shows a toast |
+| `toast(text, tone?)` | Shows a toast. `toast(text, { level?, action? })` with `action: { label, command }` or `{ label, run }` makes it actionable: Enter on it, a click, `F6` or Enter in its F4 detail runs it (see [notices](commands.md#notices)); it never runs on its own |
 | `comments` | Comment actions below |
 
 For `openFile`, a path outside the workspace, a missing file or a folder is refused with a toast and nothing is read.

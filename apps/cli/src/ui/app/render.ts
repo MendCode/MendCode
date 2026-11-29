@@ -203,8 +203,12 @@ export function createRender(ctx: AppContext, actions: {
     const accentIndex = [...(state.sessionId ?? "")].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % accentColors.length
     const withToast = (raw: Line[]) => {
       const rows = state.tuiProfile.sessionAccent && state.page === "chat" ? raw.map((row) => row.map((span) => span.fg === "primary" || span.fg === "accent" ? { ...span, fgHex: accentColors[accentIndex]! } : span)) : raw
-      if (!toast.length) return rows
+      if (!toast.length) {
+        if (state.page !== "chat") state.noticeArea = undefined
+        return rows
+      }
       const position = toastPosition(lineWidthOf(toast[0]!), chatCols)
+      state.noticeArea = current?.action ? { row: position.row } : undefined
       return overlayLines(rows, toast, { ...position, col: position.col + chatOffset }, width)
     }
     if (state.page === "chat") {
@@ -271,7 +275,7 @@ export function createRender(ctx: AppContext, actions: {
    */
   function noticeHint(toast: Toast, cols: number, margin: number): string {
     const more = !!state.commandOutput && !state.commandOutputReturn && (!!toast.detail || !(toast.oneLine && toast.hint) && toastCut(toast, cols, margin))
-    return [toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
+    return [toast.action ? `enter ${toast.action}` : "", toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
   }
 
   /** Inline mode: the blocks that became final go above the region once; the region is the live blocks, the prompt and the footer. */
