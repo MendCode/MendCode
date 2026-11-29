@@ -791,3 +791,48 @@ test("copying a file to the hub needs a run or full token, stays inside the chat
   expect(await full.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "huge.bin", size: 100 * 1024 * 1024 + 1, offset: 0, data: "eA==" } } as never)).toMatchObject({ ok: false })
   expect(await full.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "late.bin", size: 5, offset: 3, data: "eA==" } } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("out of order") } })
 })
+
+test("a device browses the hub's folders with no chat open, and starts a chat in one of them by naming it as the hub's own, with `~` and `..` read on the hub", async () => {
+  const { hub, device, seed, hubFolder } = await runPair({ run: true })
+  seedHubFolders(hubFolder)
+  expect(await device.client.send({ type: "session.dirs", path: hubFolder })).toMatchObject({ ok: true, result: { directory: hubFolder, names: [".hidden", "alpha", "beta"] } })
+  expect(await device.client.send({ type: "session.dirs", path: path.join(hubFolder, "alpha", "..") })).toMatchObject({ ok: true, result: { directory: hubFolder } })
+  const outside = tempDir("elsewhere")
+  expect(await device.client.send({ type: "session.dirs", path: outside })).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("not a project") } })
+  // A folder of the hub that no local rule maps: the chat is made there, runs there, and the mirror follows.
+  const created = await device.client.send({ type: "session.create", directory: path.join(hubFolder, "alpha"), hub: true })
+  expect(created).toMatchObject({ ok: true })
+  const id = (created as unknown as { result: { sessionId: SessionId } }).result.sessionId
+  expect(hub.daemon.store.sessionDirectory(id)).toBe(path.join(hubFolder, "alpha"))
+  expect(device.daemon.store.hasSession(id)).toBe(true)
+  // A folder the hub does not have is refused before any chat exists, naming the folder problem.
+  const before = hub.daemon.store.listSessions({ limit: 50, roots: true, archived: true }).length
+  expect(await device.client.send({ type: "session.create", directory: path.join(hubFolder, "missing"), hub: true })).toMatchObject({ ok: false, error: { message: expect.stringContaining("no such directory") } })
+  expect(hub.daemon.store.listSessions({ limit: 50, roots: true, archived: true }).length).toBe(before)
+})
+
+test("a chat started on the hub may name a model, which the hub checks against its own list, and a device changes the model of one hub chat but never the hub's defaults", async () => {
+  const { hub, device, seed, hubFolder } = await runPair({ run: true })
+  const folder = path.join(hubFolder, "alpha")
+  seedHubFolders(hubFolder)
+  const before = hub.daemon.store.listSessions({ limit: 50, roots: true, archived: true }).length
+  const refused = await device.client.send({ type: "session.create", directory: folder, hub: true, choice: { model: "no-such/model" } })
+  expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining("model") } })
+  expect(JSON.stringify(refused)).not.toMatch(/only syncs|no parent, agent/)
+  expect(hub.daemon.store.listSessions({ limit: 50, roots: true, archived: true }).length).toBe(before)
+  // The model of the hub's chat, from the device: the hub answers (here it has no such model); the defaults are never reachable.
+  const set = await device.client.send({ type: "session.model.set", sessionId: seed, choice: { model: "no-such/model" } })
+  expect(set).toMatchObject({ ok: false })
+  expect(JSON.stringify(set)).not.toContain("only syncs")
+  expect(await device.client.send({ type: "session.model.set", choice: { model: "no-such/model" } } as never)).toMatchObject({ ok: false })
+  expect(hub.daemon.store.sessionModel(seed)).toBeUndefined()
+})
+
+test("starting on the hub or browsing its folders with a plain sync token names the run token, and with sync off asks for sync first", async () => {
+  const { hub, device, hubFolder } = await runPair({ run: false })
+  expect(await device.client.send({ type: "session.dirs", path: hubFolder })).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
+  expect(await device.client.send({ type: "session.create", directory: hubFolder, hub: true })).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
+  expect(hub.daemon.store.listSessions({ limit: 50, roots: true, archived: true }).filter((session) => session.directory === hubFolder)).toHaveLength(1)
+  const alone = await boot(tempDir("alone"))
+  expect(await alone.client.send({ type: "session.dirs", path: "/tmp" })).toMatchObject({ ok: false, error: { message: expect.stringContaining("mendcode sync enable") } })
+})

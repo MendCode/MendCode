@@ -246,6 +246,16 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         await ports.applySettings(input.patch)
         return { ok: true }
       }
+      case "look": {
+        const { readLook, pickLook, lookKeys } = await import("./look")
+        const profile = readLook(ports.dir)
+        return { values: pickLook(profile.values, lookKeys(input.groups)), at: profile.at }
+      }
+      case "look-put": {
+        const { applyLook, lookKeys, LOOK_GROUPS } = await import("./look")
+        const { applied, skipped } = applyLook(ports.dir, input.patch, lookKeys(LOOK_GROUPS))
+        return { applied: applied.length, skipped }
+      }
     }
   }
   return { guard, handle, leases: () => [...leases.values()].filter(live) }

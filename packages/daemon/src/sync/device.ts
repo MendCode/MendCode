@@ -69,6 +69,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   let budget = 0
   let rounds = 0
   const status = { connected: false, lastOkAt: 0, lastError: "" }
+  let lookAt = 0
+  let lookNote = ""
   const following = { at: 0, ok: true, summary: "", running: undefined as Promise<void> | undefined }
   /** Chats this machine started or prompted on the hub: their running turn is copied as it happens (not only once settled) until it ends. */
   const live = new Map<string, { directory: string; since: number; run?: true; watch?: true }>()
@@ -115,8 +117,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
   /** Whether a command of a local client runs on the hub instead of here: a new chat in the hub's folder, or a prompt, cancel or approval for a chat the hub owns. */
   function routes(command: Command): boolean {
-    if (command.type === "session.create") return !command.parentId && remoteFolder(command.directory)
-    if (HUB_COMMANDS.has(command.type) || command.type === "session.cd" || command.type === "session.dirs") { const row = rows.get((command as { sessionId: SessionId }).sessionId); return row?.role === "mirror" && row.state === "ok" }
+    if (command.type === "session.create") return !command.parentId && (command.hub === true || remoteFolder(command.directory))
+    // Folders asked with no chat are the hub's: the terminal browsing them to start a chat there.
+    if (command.type === "session.dirs" && !command.sessionId) return true
+    if (HUB_COMMANDS.has(command.type) || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set") { const row = rows.get((command as { sessionId: SessionId }).sessionId); return row?.role === "mirror" && row.state === "ok" }
     return false
   }
   const folderRefusal = (name: string, what: string, error: { code: string; message: string }) => hubLacksFolders(error) ? `[SYNC]: ${name} refused ${what}: either this device's token was not made with \`remote token create --sync --run\`, or ${name} runs an older MendCode that does not know it yet (update ${name})` : error.message
@@ -731,6 +735,30 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     state.meta.set("settings-seen", JSON.stringify(Object.fromEntries(Object.entries(now).filter(([key]) => PORTABLE_SETTINGS.has(key)))))
   }
 
+  /**
+   * Look sync (docs/sync.md): the terminal profile keys of the groups turned on, per key and three ways like the settings; when both
+   * machines changed a key the profile written later wins. A hub that does not know the op is noted in the status and left alone.
+   */
+  async function syncLook() {
+    const { lookKeys, readLook, pickLook, applyLook, mergeLook } = await import("./look")
+    const keys = lookKeys(config.look)
+    let remote: { values?: Record<string, unknown>; at?: number }
+    try { remote = await call({ op: "look", groups: config.look as ("theme" | "pet" | "names" | "layout")[] }) } catch (error) {
+      if (!(error instanceof SyncRefusal)) throw error
+      lookNote = `${hub} does not sync the look yet (update ${hub})`
+      return
+    }
+    lookNote = ""
+    const local = readLook(ports.dir)
+    let seen: Record<string, unknown> | undefined
+    try { seen = JSON.parse(state.meta.get("look-seen") ?? "") } catch {}
+    const { push, take } = mergeLook({ keys, local: local.values, remote: remote.values ?? {}, seen, localAt: local.at, remoteAt: remote.at ?? 0 })
+    if (Object.keys(push).length) await call({ op: "look-put", patch: push })
+    if (Object.keys(take).length) applyLook(ports.dir, take, keys)
+    state.meta.set("look-seen", JSON.stringify(pickLook(readLook(ports.dir).values, keys)))
+    lookAt = ports.now()
+  }
+
   async function runRound() {
     budget = ROUND_REQUESTS
     rounds++
@@ -746,6 +774,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await pushLocalMeta()
       if (config.memories) await syncMemories()
       if (config.settings && rounds % 6 === 1) await syncSettings()
+      if (config.look.length && rounds % 6 === 1) await syncLook()
       delay = live.size ? liveTick() : ports.tickMs
     } catch (error) {
       if (!(error instanceof RoundDone)) throw error
@@ -807,11 +836,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    */
   async function forward(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
-    const what = command.type === "session.create" ? "a new chat" : command.type === "user.submit" ? "this prompt" : command.type === "turn.cancel" ? "a cancel" : command.type === "session.cd" ? "a directory change" : command.type === "session.dirs" ? "the folder list" : command.type === "request.resolve" ? "an answer" : "this change to the queue"
+    const what = command.type === "session.create" ? "a new chat" : command.type === "user.submit" ? "this prompt" : command.type === "turn.cancel" ? "a cancel" : command.type === "session.cd" ? "a directory change" : command.type === "session.dirs" ? "the folder list" : command.type === "session.model.set" ? "a model change" : command.type === "request.resolve" ? "an answer" : "this change to the queue"
     return inOrder(async () => {
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
       // The model of a hub chat is the hub's: the one this device picked is not sent, and the hub refuses a prompt that names one.
-      const outgoing = bare.type === "session.create" ? { ...bare, directory: projects.toRemote(bare.directory), reuseEmpty: undefined } : bare.type === "session.cd" || bare.type === "session.dirs" ? { ...bare, path: projects.toRemote(bare.path) } : bare.type === "user.submit" && bare.selection?.model ? { ...bare, selection: bare.selection.agent ? { agent: bare.selection.agent } : undefined } : bare
+      // A folder named as the hub's own (`hub`, or a folder list with no chat) is sent as typed: the hub reads `~` and `..` itself.
+      const hubFolder = bare.type === "session.create" && bare.hub === true
+      let outgoing = bare.type === "session.create" ? { ...bare, hub: undefined, directory: hubFolder ? bare.directory : projects.toRemote(bare.directory), reuseEmpty: undefined } : bare.type === "session.cd" || bare.type === "session.dirs" ? { ...bare, path: bare.type === "session.dirs" && !bare.sessionId ? bare.path : projects.toRemote(bare.path) } : bare.type === "user.submit" && bare.selection?.model ? { ...bare, selection: bare.selection.agent ? { agent: bare.selection.agent } : undefined } : bare
       // A connection the hub's restart ended is found out by this send: it reconnects once before the hub counts as away.
       for (let attempt = 0; ; attempt++) {
         // Commands held while the hub was away go first, so this one never overtakes them.
@@ -822,6 +853,12 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         }
         try {
           await connect()
+          // The hub's own spelling of the folder (`~`, a relative path) becomes its real path first, and a folder it does not have is refused before a chat exists.
+          if (hubFolder && bare.type === "session.create") {
+            const listed = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send({ type: "session.dirs", path: bare.directory })
+            if (!listed.ok) return { ok: false as const, code: listed.error.code, message: folderRefusal(hub, what, listed.error) }
+            if (typeof listed.result?.directory === "string") outgoing = { ...outgoing, directory: listed.result.directory } as typeof outgoing
+          }
           const toSend = await putAttachments(outgoing)
           reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
           // A connection the hub's restart or a dropped network ended answers with this error instead of throwing.
@@ -843,9 +880,11 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       if (!reply.ok) return { ok: false as const, code: reply.error.code, message: bare.type === "session.cd" || bare.type === "session.dirs" ? folderRefusal(hub, what, reply.error) : reply.error.message }
       // Listing folders changes nothing the mirror shows; a directory change comes back as the hub's workspace event.
       if (bare.type === "session.dirs") return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
+      // A model change runs nothing: the answer is the hub's model report, and the next turn's events carry the model.
+      if (bare.type === "session.model.set") return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
       const sessionId = (bare.type === "session.create" ? reply.result?.sessionId : (bare as { sessionId: string }).sessionId) as SessionId | undefined
       if (typeof sessionId === "string") {
-        const directory = bare.type === "session.create" ? projects.toRemote(bare.directory) : live.get(sessionId)?.directory ?? ports.store.sessionDirectory(sessionId) ?? ""
+        const directory = bare.type === "session.create" ? hubFolder ? (outgoing as { directory: string }).directory : projects.toRemote(bare.directory) : live.get(sessionId)?.directory ?? ports.store.sessionDirectory(sessionId) ?? ""
         live.set(sessionId, { directory, since: ports.now(), run: true, ...(live.get(sessionId)?.watch ? { watch: true as const } : {}) })
         // A new chat is copied before the answer, so the terminal opens it here at once. Otherwise the answer goes back now and the
         // turn's events follow by the live tail, which already waits on an open chat; without the tail (an older hub) they are copied
@@ -1019,6 +1058,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       return {
         remote: hub, connected: status.connected, ...(held.length ? { held: held.length } : {}), ...(tailHealthy ? { live: "pushed" } : {}), lastOkAt: status.lastOkAt, ...(status.lastError ? { lastError: status.lastError } : {}),
         ...(config.follow ? { follow: { at: following.at, ok: following.ok, summary: following.summary } } : {}),
+        ...(config.look.length ? { look: { groups: config.look, at: lookAt, ...(lookNote ? { note: lookNote } : {}) } } : {}),
         sessions: [...rows.values()].map((row) => ({ sessionId: row.sessionId, title: state.sessionHead(row.sessionId)?.title ?? "", owner: row.state !== "ok" ? "this machine only" : row.role === "owned" ? "this machine" : hub, role: row.role, state: row.state, ...(row.note ? { note: row.note } : {}), ...(row.role === "owned" ? { leaseUntil: row.leaseUntil } : {}) })),
       }
     },

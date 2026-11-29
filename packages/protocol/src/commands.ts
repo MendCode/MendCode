@@ -104,6 +104,11 @@ export const SessionCreate = lazySchema(() => z.strictObject({
    * session is made on purpose, always new, and never treated as an empty chat.
    */
   reuseEmpty: z.boolean().optional(),
+  /**
+   * `directory` is a folder of the sync hub (docs/sync.md, "Start on the hub"), not of this machine: the chat is made and runs there, on
+   * `choice` when given. `~` and `..` are read on the hub. Refused when sync is off or its token cannot run turns. Not sent to the hub.
+   */
+  hub: z.literal(true).optional(),
 }))
 
 /**
@@ -1799,9 +1804,10 @@ export const SessionCd = lazySchema(() => z.strictObject({ ...base, type: z.lite
 /**
  * `/cd` completion: the subfolders of a directory (read only, names only, no file contents), for a session that runs on a sync hub.
  * A relative `path` resolves against the session's directory and `~` against the home directory of the machine that answers.
- * Ack: `{ directory, names, truncated }`.
+ * Ack: `{ directory, names, truncated }`. Without `sessionId` the folder is the sync hub's (a relative path starts at its default folder):
+ * the terminal browses the hub's folders to start a chat there.
  */
-export const SessionDirs = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.dirs"), sessionId: SessionId, path: z.string().min(1).max(4096) }))
+export const SessionDirs = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.dirs"), sessionId: SessionId.optional(), path: z.string().min(1).max(4096) }))
 
 export const SessionRecallSearch =z.strictObject({ ...base, type: z.literal("session.recall.search"), sessionId: SessionId, input: SessionRecallSearchInput })
 export const SessionRecallRead = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.recall.read"), sessionId: SessionId, input: SessionRecallReadInput }))

@@ -4220,7 +4220,7 @@ export async function startDaemon(options: DaemonOptions) {
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
     // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
-    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type.startsWith("queue."))) {
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type.startsWith("queue."))) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
@@ -4629,7 +4629,9 @@ export async function startDaemon(options: DaemonOptions) {
         // Subfolder names of a folder, for `/cd` completion of a chat a device runs here (docs/sync.md): local clients and run tokens only, and a run token only inside the folders this machine already works in.
         const run = connection.peer?.scope === "sync-run"
         if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: listing folders is local only" })
-        const base = store.sessionDirectory(command.sessionId)
+        // Without a chat the folder is this machine's own as the hub: a device browsing it to start a chat here (a run token only).
+        if (!command.sessionId && !run) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: folders are listed for a chat, or on the sync hub (mendcode sync enable REMOTE)" })
+        const base = command.sessionId ? store.sessionDirectory(command.sessionId) : canonicalDir(options.defaultDirectory ?? process.cwd())
         if (!base) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         const listed = await (await import("./sync/run-folders")).listFolders({ base, requested: command.path, allowed: (directory) => !run || knownProjectDirectory(directory) })
         if ("refusal" in listed) return reply(connection, command.id, { ok: false, code: run ? "forbidden" : "invalid_command", message: listed.refusal })
