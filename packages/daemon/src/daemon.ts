@@ -718,7 +718,7 @@ export async function startDaemon(options: DaemonOptions) {
    */
   const resourceLayersFor = (directory: string) => {
     const layers = layersFor(directory)
-    const parents = ancestorLayers({ directory: path.resolve(directory), ...(options.foreignHome ? { home: options.foreignHome } : {}) })
+    const parents = ancestorLayers({ directory: path.resolve(directory), userDir: options.dir, ...(options.foreignHome ? { home: options.foreignHome } : {}) })
     const foreign = store.settings.get().foreignResources === false ? { user: [], project: [] } : foreignLayers({ directory: path.resolve(directory), home: options.foreignHome })
     return withForeignLayers(layers, { user: foreign.user, project: [...parents, ...foreign.project] }, options.dir)
   }
@@ -3887,6 +3887,7 @@ export async function startDaemon(options: DaemonOptions) {
         send(connection, { v: PROTOCOL_VERSION, kind: "event", body: event })
       }
     },
+    observe: (listener) => { sessionObservers.push(listener) },
     changed: (id) => publishActivity(id, "idle", true),
     release: (id) => {
       if (actors.get(id)?.snapshot().turnId) return
@@ -3958,7 +3959,7 @@ export async function startDaemon(options: DaemonOptions) {
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
-    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create")) {
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type.startsWith("queue."))) {
       const forward = syncRoute(command)
       if (forward) {
         const done = await forward(command)
@@ -4575,8 +4576,28 @@ export async function startDaemon(options: DaemonOptions) {
         try { return reply(connection, command.id, { ok: true, result: await staticShare.handle(command) as Record<string, unknown> }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[SHARE]: ${redactSecrets(error instanceof Error ? error.message : "Share operation failed").text.slice(0, 500)}` }) }
       }
+      case "session.dirs": {
+        // Subfolder names of a folder, for `/cd` completion of a chat a device runs here (docs/sync.md): local clients and run tokens only, and a run token only inside the folders this machine already works in.
+        const run = connection.peer?.scope === "sync-run"
+        if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: listing folders is local only" })
+        const base = store.sessionDirectory(command.sessionId)
+        if (!base) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        const listed = await (await import("./sync/run-folders")).listFolders({ base, requested: command.path, allowed: (directory) => !run || knownProjectDirectory(directory) })
+        if ("refusal" in listed) return reply(connection, command.id, { ok: false, code: run ? "forbidden" : "invalid_command", message: listed.refusal })
+        return reply(connection, command.id, { ok: true, result: listed })
+      }
       case "session.cd": {
-        if (connection.remoteAddress) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: changing a session directory is local only" })
+        const run = connection.peer?.scope === "sync-run"
+        if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: changing a session directory is local only" })
+        if (run) {
+          // A device moves a chat of this machine only inside the folders it already works in, and not while another machine writes it.
+          const folders = await import("./sync/run-folders")
+          const target = await folders.resolveFolder({ base: store.sessionDirectory(command.sessionId) ?? "/", requested: command.path })
+          if (!target) return reply(connection, command.id, { ok: false, code: "invalid_command", message: folders.FOLDER_MISSING })
+          if (!knownProjectDirectory(target)) return reply(connection, command.id, { ok: false, code: "forbidden", message: folders.FOLDER_OUTSIDE })
+          const held = syncGuard?.(command.sessionId, "session.workspace.changed")
+          if (held) return reply(connection, command.id, { ok: false, code: "forbidden", message: held })
+        }
         try { return reply(connection, command.id, { ok: true, result: (await projectRestService()).cd(command.sessionId, command.path) }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: error instanceof ProjectRestError ? error.code : "invalid_command", message: error instanceof ProjectRestError ? `[DAEMON]: ${error.message}` : "[DAEMON]: directory change failed" }) }
       }
@@ -4626,7 +4647,8 @@ export async function startDaemon(options: DaemonOptions) {
       case "session.compaction.set":
       case "session.compact": {
         const peer = Boolean(connection.remoteAddress || connection.peer)
-        if (peer && ["queue.list", "queue.edit", "queue.reorder", "queue.steer"].includes(command.type)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: queue inspection and editing are local only" })
+        // A device with a run token acts on the queue of the hub chats it runs (docs/sync.md); any other remote peer may not.
+        if (peer && connection.peer?.scope !== "sync-run" && ["queue.list", "queue.edit", "queue.reorder", "queue.steer"].includes(command.type)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: queue inspection and editing are local only" })
         if (peer && (command.type === "user.submit" || command.type === "session.compact")) {
           const model = command.type === "user.submit" ? command.selection?.model : command.model
           const selected = model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(command.sessionId)), catalog })
@@ -6584,7 +6606,7 @@ export async function startDaemon(options: DaemonOptions) {
           dir: options.dir,
           agents: () => agents.report({ directory: options.dir }),
           sessions: (name) => sessionAutomation.list({ agent: name, roots: true, limit: 100 }),
-          sessionsOfModel: (model) => sessionAutomation.list({ model, roots: true, limit: 100 }),
+          sessionsOfModel: (model) => sessionAutomation.list({ model, roots: true, limit: 100, hideEmpty: true }),
           connectors: () => options.botConnectors ?? [],
           // Schedules are loops the bot owns; read only when loops already exist (nothing is loaded for this).
           schedules: (name) => loops.list().filter((loop) => loop.agent === name && loop.state !== "stopped" && loop.state !== "completed").map((loop) => ({ loopId: loop.loopId, name: loop.name, trigger: describeTrigger(loop.trigger), directory: loop.directory, state: loop.state, runs: loop.runs, ...(loop.nextWakeAt !== undefined ? { nextWakeAt: loop.nextWakeAt } : {}) })),
@@ -6958,7 +6980,7 @@ export async function startDaemon(options: DaemonOptions) {
       case "sync.peer": {
         // Another daemon syncing with this one: only over the remote listener, with a sync or full token, never read-only.
         if (!connection.peer || connection.peer.readOnly || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: session sync needs a remote sync or full token" })
-        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input) }) }
+        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection)) }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
       }
       case "sync.control": {
