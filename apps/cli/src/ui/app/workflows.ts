@@ -188,6 +188,8 @@ export function createWorkflows(ctx: AppContext) {
 
   /** `/<name> args` of a saved workflow: the user typed it, so it starts at once (its estimate and caps show inline); a model never starts it. */
   async function runSavedWorkflow(command: { name: string; args: string; kind: "script" | "plan" }) {
+    // Typed in a fresh terminal, the command parser and the workflows page are not loaded yet.
+    await preload("workflows")
     // A saved plan is started by its name, never parsed as text: a plan called `run` or `saved` is not a /workflows subcommand.
     if (command.kind === "plan") return workflowCommand("", { ok: true, spec: { kind: "start", source: { ref: command.name }, confirmed: true } })
     await workflowCommand(`run ${command.name}${command.args ? ` ${command.args}` : ""} --yes`)

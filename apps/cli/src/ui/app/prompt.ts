@@ -590,9 +590,14 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     }
     const saved = customCommands.find((command) => command.name === match[1]!.toLowerCase())?.workflow
     if (saved) {
+      // The prompt is cleared only if it is still this invocation in this chat when the workflow has started: a draft written or opened meanwhile is not ours to erase.
+      const startedIn = state.sessionId
+      const typed = editor.text
       await actions.runWorkflow({ name: match[1]!.toLowerCase(), args: (match[2] ?? "").trim(), kind: saved })
-      editor.clear()
-      editor.resetHistory()
+      if (state.sessionId === startedIn && editor.text === typed) {
+        editor.clear()
+        editor.resetHistory()
+      }
       requestFrame()
       return null
     }
