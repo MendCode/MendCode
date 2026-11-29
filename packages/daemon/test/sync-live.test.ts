@@ -435,3 +435,45 @@ test("a title, pin or archive sent to the hub while the hub's output arrives doe
   await until(() => turnsDone(device, seed) === 3 && turnsDone(hub, seed) === 3, "the chat still follows the hub")
   expect(bare(events(device, seed))).toEqual(bare(events(hub, seed)))
 }, 45_000)
+
+/** A noisy picture over 2048 pixels, which goes to a hub as a smaller copy (a JPEG where macOS writes one). */
+async function bigPicture(seedValue: number) {
+  const { encodeImagePng } = await import("../../tools/src/pet-png")
+  const width = 3000
+  const height = 1900
+  const rgba = new Uint8Array(width * height * 4)
+  let state = seedValue
+  for (let at = 0; at < rgba.length; at += 4) {
+    state = (state * 1103515245 + 12345) & 0x7fffffff
+    rgba.set([(at / 4) % 251, ((at / 4) >> 8) & 255, (state >> 16) & 63, 255], at)
+  }
+  return encodeImagePng({ width, height, rgba })
+}
+
+test("a prompt with a large picture that waited for the hub goes out naming the smaller copy that was uploaded", async () => {
+  const { hub, device, link, seed } = await pair()
+  const ref = device.daemon.store.putBlob(await bigPicture(11), "image/png")
+  // A turn runs on the hub, so the device looks for it again quickly when the link is back.
+  expect(await submit(device, seed, "wait for it")).toMatchObject({ ok: true })
+  await until(() => hub.daemon.store.lastTurnStatus(seed) === "running", "the turn runs on the hub")
+  link.pause()
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "held with a picture", attachments: [ref] })).toMatchObject({ ok: true, result: { held: true } })
+  link.resume()
+  await until(() => events(hub, seed).some((event) => event.type === "queue.added" && event.text === "held with a picture"), "the held prompt reached the hub", 30_000)
+  const added = events(hub, seed).find((event) => event.type === "queue.added" && event.text === "held with a picture") as unknown as { attachments: Array<{ sha256: string; bytes: number }> }
+  const sent = added.attachments[0]!
+  expect(sent.sha256).not.toBe(ref.sha256)
+  expect(hub.daemon.store.readBlob(sent.sha256).length).toBe(sent.bytes)
+  await until(async () => (await deviceStatus(device)).held === undefined, "nothing is held any more")
+}, 45_000)
+
+test("the same picture attached twice keeps each prompt's own name and label", async () => {
+  const { hub, device, seed } = await pair()
+  const ref = device.daemon.store.putBlob(await bigPicture(13), "image/png")
+  for (const [text, label] of [["first look", "[Image 1]"], ["second look", "[Image 2]"]] as const) {
+    expect(await device.client.send({ type: "user.submit", sessionId: seed, text, attachments: [{ ...ref, name: `${label}.png`, label }] } as never)).toMatchObject({ ok: true })
+    await until(() => events(hub, seed).some((event) => event.type === "queue.added" && event.text === text), `${text} reached the hub`)
+  }
+  const labels = ["first look", "second look"].map((text) => (events(hub, seed).find((event) => event.type === "queue.added" && event.text === text) as unknown as { attachments: Array<{ label?: string }> }).attachments[0]!.label)
+  expect(labels).toEqual(["[Image 1]", "[Image 2]"])
+}, 60_000)

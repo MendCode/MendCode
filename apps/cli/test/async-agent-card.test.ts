@@ -105,6 +105,21 @@ test("resuming a finished task starts a new card: the earlier card keeps its own
   expect(h.text().find((line) => line.includes("Task Write it again"))).toMatch(/3 calls.*running/)
 })
 
+test("a resume the daemon refuses leaves the running child's card as it was", async () => {
+  const child: Task = { taskId: "ses_child", description: "Write a story", background: true, state: "running", calls: 3 }
+  const { h, talk } = session(() => [child])
+  launch(talk, "item_first", { description: "Write a story" }, { taskId: "ses_child" })
+  h.app.render()
+  await h.type("")
+  h.app.render()
+  expect(h.text().find((line) => line.includes("Task Write a story"))).toMatch(/3 calls.*running/)
+  launch(talk, "item_refused", { description: "Write it again", task_id: "ses_child" }, { status: "error", text: "task is already active" })
+  h.app.render()
+  await h.type("")
+  h.app.render()
+  expect(h.text().find((line) => line.includes("Task Write a story"))).toMatch(/3 calls.*running/)
+})
+
 test("the child's completion notice stays when its result is not on the card (the child is not in the list)", async () => {
   const { h, talk } = session(() => [])
   launch(talk, "item_task", { description: "Write a story" }, { taskId: "ses_gone" })
