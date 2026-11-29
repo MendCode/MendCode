@@ -109,6 +109,8 @@ export function createRender(ctx: AppContext, actions: {
   otherExtensionProblems: ReturnType<typeof createStatus>["otherExtensionProblems"]
   helpExtensions: () => HelpExtensions | undefined
   extensionPageRows: (width: number, height: number) => Line[]
+  /** The sections extensions added to a page (`api.pageSection`), as rows for `height` rows of room. */
+  pageSections: (page: string, width: number, height: number) => Line[]
   /** The open extension modal as a card over the screen; undefined when none is open (or it closed itself). */
   extensionModalOverlay: (width: number, height: number) => { rows: Line[]; top: number; left: number; title?: string } | undefined
   footer: (width: number) => Line
@@ -119,7 +121,7 @@ export function createRender(ctx: AppContext, actions: {
   planReviewFrame: (width: number, height: number, offset?: number) => { rows: Line[]; cursor?: { row: number; col: number } } | undefined
 }) {
   const { input, state, now, localDay, glyphs: g, homeTipText, toasts, stash } = ctx
-  const { dropRevealedSecret, syncPulse, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncTopbarTick, sessionTitle, paletteItems, sidebarShown, sidebarCells, chatRows, sidebarRows, memoryPageData, memoryDirectory, agentSubtasks, diagramLayout, setupValues, setupChecks, homeRoot, homeSessions, settingsValues, statusInput, terminalExtensions, otherExtensionProblems, helpExtensions, extensionPageRows, footer } = actions
+  const { dropRevealedSecret, syncPulse, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncTopbarTick, sessionTitle, paletteItems, sidebarShown, sidebarCells, chatRows, sidebarRows, memoryPageData, memoryDirectory, agentSubtasks, diagramLayout, setupValues, setupChecks, homeRoot, homeSessions, settingsValues, statusInput, terminalExtensions, otherExtensionProblems, helpExtensions, extensionPageRows, pageSections, footer } = actions
 
   function render() {
     state.frameScheduled = false
@@ -316,7 +318,12 @@ export function createRender(ctx: AppContext, actions: {
     const inSetup = state.page === "setup" || state.onboarding !== undefined && state.page === "text"
     // Footer rows (the user's, or the full view's default) are the chat's: a page keeps its whole height (the single-row footer still shows on a page).
     const foot = footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter }).rows.length === 0 && !["diagnostics", "worktrees", "warp", "setup", "intro", "ai-config", "tsm", "mflow", "console", "share"].includes(state.page) && !inSetup && state.tuiProfile.showStatus ? actions.statusRows(width).slice(0, Math.max(0, height - 1)) : []
-    const bodyHeight = Math.max(1, height - foot.length)
+    // Sections extensions added to this page (`api.pageSection`) take their rows from the bottom of the page's room: the page is drawn in
+    // what is left (never cut), then the sections follow, at most a third of the room.
+    const pageId = state.automationLedger ? "automation" : state.page
+    const room = Math.max(1, height - foot.length)
+    const added: Line[] = state.ext?.active && state.ext.lists.hasPageSections(pageId) ? pageSections(pageId, width, room).slice(0, Math.floor(room / 3)) : []
+    const bodyHeight = room - added.length
     const preview = { root: homeRoot(), sessions: homeSessions(), tip: homeTipText, now: now(), chatWidth: actions.transcriptWidth(),agent: state.agentReport?.current ?? "Build", loops: state.liveLoops.size, ...(input.version ? { version: input.version } : {}), ...(state.effectiveModel?.model ? { model: state.effectiveModel.model } : {}), ...(state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}), ...(state.modelReport?.engine ? { provider: state.modelReport.engine } : {}), ...(state.homeMcp ? { mcp: state.homeMcp } : {}), phase: mascotPhase({ state: state.transcript.foreground, connected: state.connection === "connected", retry: state.turnState.retry !== undefined, ...(state.turnState.current ? { current: state.turnState.current } : {}) }), mode: state.mode, session: { title: actions.sessionTitle(), ...(state.gitBranch ? { branch: state.gitBranch } : {}) },
       // The chat's own footer and status line, drawn with the previewed profile: the user's footer rows and extensions are what the pane shows.
       footer: (cols: number, profile: import("../../view/tui-profile").TuiProfile) => withProfile(profile, () => actions.statusRows(cols)),
@@ -453,7 +460,7 @@ export function createRender(ctx: AppContext, actions: {
         graphIndex: state.settingsNow.codegraph_index ?? "auto",
         replyLanguage: state.settingsNow.language ?? "auto",
         preview,
-        facts: { mode: state.mode, ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" ? { bots: true } : {}) },
+        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" ? { bots: true } : {}) },
         // The home's pet picture, placed over the preview's blank cells where the terminal draws pictures.
         mascotAt: (origin) => placements.push(...actions.homeMascot().placement(origin.row).map((placement) => ({ ...placement, col: placement.col + origin.col }))),
         width,
@@ -497,7 +504,7 @@ export function createRender(ctx: AppContext, actions: {
     if (ctx.views.hasCustom("page")) body = ctx.views.wrap("page", () => pageModel({ page: state.automationLedger ? "automation" : state.page, body, status: foot, ...(state.page === "help" ? { scroll: state.helpScroll ?? 0 } : {}) }), body, { width, height: bodyHeight })
     body = body.slice(0, bodyHeight)
     while (body.length < bodyHeight) body.push([])
-    return [...body, ...foot]
+    return [...body, ...added, ...foot]
   }
 
 

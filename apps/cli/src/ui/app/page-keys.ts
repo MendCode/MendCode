@@ -403,7 +403,7 @@ export function createPageKeys(ctx: AppContext, actions: {
       }
     } else if (state.page === "customize" || state.page === "settings" && state.settingsPageState.tui) {
       const modules = [...new Set([...(state.ext?.loaded ?? []).filter((entry) => entry.tui).map((entry) => entry.name), ...(state.ext?.problems ?? []).map((problem) => problem.extension)])].map((name) => ({ name, enabled: !state.tuiProfile.disabledUiExtensions.includes(name), errors: [] }))
-      const result = customizePageKey(state.customizeState, key, { ...state.tuiProfile, ...(input.directory && state.settingsNow.projectThemes?.[input.directory] ? { theme: activeTheme().name } : {}), pet: state.tuiProfile.pet || state.settingsNow.pet || "off" }, modules, actions.slashCommands?.() ?? slashCatalog(), viewRows(state), { mode: state.mode, ...(state.ext?.slotOwner("footer.replace") ? { footerExtension: state.ext.slotOwner("footer.replace")! } : {}), ...(state.settingsNow.experimental?.bots === true ? { bots: true } : {}) })
+      const result = customizePageKey(state.customizeState, key, { ...state.tuiProfile, ...(input.directory && state.settingsNow.projectThemes?.[input.directory] ? { theme: activeTheme().name } : {}), pet: state.tuiProfile.pet || state.settingsNow.pet || "off" }, modules, actions.slashCommands?.() ?? slashCatalog(), viewRows(state), { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(state.ext?.slotOwner("footer.replace") ? { footerExtension: state.ext.slotOwner("footer.replace")! } : {}), ...(state.settingsNow.experimental?.bots === true ? { bots: true } : {}) })
       state.customizeState = result.state
       const { action } = result
       if (action.type === "close") state.page = "chat"
@@ -413,7 +413,10 @@ export function createPageKeys(ctx: AppContext, actions: {
       else if (action.type === "open") await openFromPage(action.command)
       else if (action.type === "toggleExtension") changeProfile({ disabledUiExtensions: state.tuiProfile.disabledUiExtensions.includes(action.name) ? state.tuiProfile.disabledUiExtensions.filter((name) => name !== action.name) : [...state.tuiProfile.disabledUiExtensions, action.name] })
       else if (action.type === "toggleView") changeProfile({ disabledViews: state.tuiProfile.disabledViews.includes(action.slot) ? state.tuiProfile.disabledViews.filter((slot) => slot !== action.slot) : [...state.tuiProfile.disabledViews, action.slot] })
-      else if (action.type === "resetView") {
+      else if (action.type === "stepSetting") {
+        state.ext?.lists.stepSetting(action.id)
+        requestFrame()
+      } else if (action.type === "resetView") {
         state.ext?.views.reset(action.slot)
         changeProfile({ disabledViews: state.tuiProfile.disabledViews.filter((slot) => slot !== action.slot) })
         ctx.say(`${action.slot} reset`)

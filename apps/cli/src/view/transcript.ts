@@ -4,7 +4,9 @@ import { splitGraftTally } from "./graft-tally"
 import type { ToolView, TranscriptHooks } from "../extensions/hooks"
 import type { RunningItem } from "./turn-state"
 import { toolArgs, type ToolArgs } from "../extensions/tool-args"
-import { errorBox, statusLine, FULL_REASONING_ROWS, type Attachment, type TurnEnd } from "./chat-blocks"
+import { TRANSCRIPT_ITEMS, type TranscriptItem } from "@mendcode/extension-api/views"
+import { toolDataField } from "./tool-card-data"
+import { errorBox, statusLine, FULL_REASONING_ROWS, reasoningLabelOf, type Attachment, type TurnEnd } from "./chat-blocks"
 import { detailsDefaults, markdownStyleFor, renderMarkdown, wrapSpans } from "./markdown"
 import { setColorOverrides } from "../ui/theme"
 import { parseMarkdownColors, parseToolRail, toolRailShown, usageContext } from "@mendcode/protocol/wire"
@@ -98,6 +100,8 @@ export type Block = {
   limit?: LimitCard
   /** On the synthetic line a usage event leaves (cache miss, thinking left off, what a compaction cost); drawn only when the `cacheNotices` setting is on. */
   note?: UsageNote
+  /** On a separator a `transcript` view put above a block (docs/views.md): its rows, drawn as they are. */
+  rows?: Line[]
   /** The seq of the event that made the block: older history let go (`release`) is everything before a seq. */
   seq?: number
 }
@@ -477,6 +481,45 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       index.set(block.itemId, blocks.length)
       blocks.push(block)
     }
+    planBlocks()
+  }
+
+  const ITEM_KIND: Readonly<Record<string, TranscriptItem["kind"]>> = { user_message: "user", agent_message: "assistant", reasoning: "reasoning", tool_call: "tool", compaction: "compaction", status: "status", artifact: "artifact" }
+
+  /**
+   * A `transcript` view's plan over the newest blocks (docs/views.md): some left out, the rest in its order, rows of its own above some.
+   * Running blocks stay where they are and shown; nothing here changes what a block draws. Only with such a view installed.
+   */
+  function planBlocks() {
+    if (blocks.length === 0 || !views.hasCustom("transcript")) return
+    const start = Math.max(0, blocks.length - TRANSCRIPT_ITEMS)
+    const window = blocks.slice(start)
+    const plan = views.plan({ items: window.map((block) => ({ itemId: block.itemId, turnId: block.turnId, kind: ITEM_KIND[block.kind] ?? "status", ...(block.status !== undefined ? { status: block.status } : {}), ...(block.at !== undefined ? { at: block.at } : {}), ...(block.title ? { title: block.title.slice(0, 80) } : {}) })) })
+    if (!plan) return
+    const byId = new Map<string, Block>(window.map((block) => [block.itemId, block]))
+    const pinned = (block: Block) => block.status === "running"
+    const hidden = new Set(plan.hide.filter((id) => byId.has(id) && !pinned(byId.get(id)!)))
+    const kept = window.filter((block) => !hidden.has(block.itemId))
+    // The blocks that may move fill the places they leave in the order asked for; the rest follow in their own order.
+    const places = kept.flatMap((block, at) => (pinned(block) ? [] : [at]))
+    const first = [...new Set(plan.order)].flatMap((id) => (byId.has(id) && !hidden.has(id) && !pinned(byId.get(id)!) ? [byId.get(id)!] : []))
+    const taken = new Set(first.map((block) => block.itemId))
+    const sequence = [...first, ...kept.filter((block) => !pinned(block) && !taken.has(block.itemId))]
+    const placed = [...kept]
+    places.forEach((at, i) => { placed[at] = sequence[i]! })
+    blocks.length = start
+    for (const block of placed) {
+      const rows = plan.before[block.itemId]
+      if (rows?.length) {
+        const id = `plan:${block.itemId}` as ItemId
+        cache.delete(id)
+        index.set(id, blocks.length)
+        blocks.push({ itemId: id, turnId: block.turnId, kind: "status", text: "", status: "ok", rows })
+      }
+      index.set(block.itemId, blocks.length)
+      blocks.push(block)
+    }
+    invalidateCounts()
   }
 
   /** ctrl+o in balanced opens every fold (tool rows, long messages); full starts with tool details open and messages folded. */
@@ -693,6 +736,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         rows: reasoningVisibility === "expanded" || mode === "full" ? FULL_REASONING_ROWS : reasoningRows,
         oneLine: reasoningVisibility === "collapsed" || (reasoningVisibility !== "expanded" && mode === "minimal"),
         hidden: reasoningVisibility === "hidden",
+        label: reasoningLabelOf(appearance.reasoningLabel),
       }
       return { slot, model }
     }
@@ -732,6 +776,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         ...(toolOutput === "collapsed" ? { compact: true } : {}),
         ...(densityPlan().has(block.itemId) ? { density: densityPlan().get(block.itemId)! } : {}),
         ...(block.meta ? { meta: block.meta } : {}),
+        ...(block.meta ? toolDataField(name, block.meta, block.pattern) : {}),
         frame: frame(),
         tailLines: TOOL_TAIL_LINES,
         mode: mode === "full" ? "full" : "balanced",
@@ -832,6 +877,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   }
 
   function styledBody(block: Block, width: number): Line[] {
+    if (block.rows) return block.rows
     // Thinking whose text the provider keeps (Claude Code, a Codex item without a summary) has nothing to show: the working row says "Thinking...".
     if (block.kind === "reasoning" && !block.text.trim()) return []
     // A sub-agent's end that repeats its last text carries only its totals: no empty bullet for it.
@@ -2039,8 +2085,21 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     for (let i = first; i < blocks.length; i++) if (blocks[i]!.kind === "reasoning") lineCounts[i - first] = countOf(blocks[i]!, totalLinesWidth)
   }
 
+  /** A live event joined the log: with a `transcript` view installed the list is planned again (docs/views.md); otherwise nothing. */
+  let planned = ""
+  function replan() {
+    if (!views.hasCustom("transcript")) return
+    // Streaming text changes no block's place or state: the plan is made again when a block joins or one of the newest changes state.
+    const signature = `${all.length}|${all.slice(-6).map((block) => block.status).join()}`
+    if (signature === planned) return
+    planned = signature
+    listBlocks()
+    invalidateCounts()
+  }
+
   return {
     apply,
+    replan,
     get revision() {
       return revision
     },

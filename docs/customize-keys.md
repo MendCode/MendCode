@@ -37,6 +37,8 @@ These rows remove a part outright:
 | `homePanel` | the session list or actions under the home logo |
 | `showPlaceholder` | the empty prompt's example text; `placeholderText` replaces it |
 
+`reasoningLabel` is the word that heads a reasoning block: one word, or `running|done` (`Pondering|Pondered`); empty keeps `Thinking` and `Thought`.
+
 `assistantName` is the text of the assistant's label. When set, the label shows whatever `assistantLabel` says. Your own label is `username` with `showUsername`.
 
 ## Open a row with a command
@@ -183,6 +185,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | Key | Row label |
 |---|---|
 | `reasoning` | Reasoning |
+| `reasoningLabel` | Reasoning label |
 | `toolLayout` | Tool layout |
 | `toolOutput` | Tool output |
 | `toolDensity` | Tool density |
@@ -389,6 +392,12 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 |---|---|
 | `views` | Views |
 | `viewScaffold` | New view file |
+
+#### Extension settings
+
+| Key | Row label |
+|---|---|
+| `extRows` | Extension rows (listed only when an extension added rows with `api.settingsRow`) |
 
 #### Slash menu
 

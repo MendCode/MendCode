@@ -133,12 +133,12 @@ export async function appHarness(options: HarnessOptions = {}) {
       app.render()
     },
     /** A finished tool call whose card title is `title` ("shell: make"). */
-    tool(title: string, output: string, status: "ok" | "error" = "ok", toolInput?: string) {
+    tool(title: string, output: string, status: "ok" | "error" = "ok", toolInput?: string, meta?: Record<string, string | number | boolean>) {
       const turn = ids("turn")
       event({ type: "turn.started", turnId: turn, queueId: ids("queue") })
       const item = ids("item")
       event({ type: "item.started", turnId: turn, itemId: item, kind: "tool_call", meta: { tool: title } })
-      event({ type: "item.completed", itemId: item, status, text: output, ...(toolInput !== undefined ? { toolInput } : {}) })
+      event({ type: "item.completed", itemId: item, status, text: output, ...(toolInput !== undefined ? { toolInput } : {}), ...(meta ? { meta } : {}) })
       app.render()
     },
   }

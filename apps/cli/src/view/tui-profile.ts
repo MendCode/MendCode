@@ -196,6 +196,8 @@ export type TuiProfile = {
   toastSeconds: number
   /** Where a notice shows in the chat: the row above the prompt, or floating in the top right corner as on a page. */
   toastPosition: "prompt" | "corner"
+  /** The word that heads a reasoning block: one word for both states, or `running|done` (`Pondering|Pondered`). Empty is `Thinking|Thought`. */
+  reasoningLabel: string
   /** Where the working row (spinner, phase, elapsed) sits: its own row in the transcript, over the prompt's top rule, inside the prompt's first row, or not at all. */
   activityPlacement: "transcript" | "above" | "inside" | "off"
   /** The parts it shows, in order (`ACTIVITY_PARTS`); a part the old `show*` toggles switch off stays hidden. */
@@ -536,6 +538,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   jumpText: "",
   toastSeconds: 5,
   toastPosition: "prompt",
+  reasoningLabel: "",
   activityPlacement: "transcript",
   activityParts: ACTIVITY_PARTS_DEFAULT,
   activityStyle: "inline",
@@ -928,6 +931,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     jumpText: oneLine(source.jumpText, 40),
     toastSeconds: boundedInt(source.toastSeconds, 0, 60, 5),
     toastPosition: oneOf(["prompt", "corner"] as const, source.toastPosition) ?? "prompt",
+    reasoningLabel: oneLine(source.reasoningLabel, 40),
     activityPlacement: oneOf(["transcript", "above", "inside", "off"] as const, source.activityPlacement) ?? "transcript",
     activityParts: normalizeActivityParts(source.activityParts),
     activityStyle: oneOf(ACTIVITY_STYLES, source.activityStyle) ?? "inline",

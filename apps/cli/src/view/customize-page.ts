@@ -44,10 +44,11 @@ import { CUSTOMIZE_ROWS, GROUPS, LABELS, type CustomizeRow } from "./customize-r
 export { CUSTOMIZE_ROWS, GROUPS, LABELS, type CustomizeRow }
 type GroupTitle = (typeof GROUPS)[number]["title"]
 const GROUP_OF = new Map<CustomizeRow, { group: GroupTitle; part: string }>(GROUPS.flatMap((group) => group.parts.flatMap((part) => part.rows.map((row) => [row, { group: group.title, part: part.title }] as const))))
-export type CustomizePageState = { row: number; typing?: string; error?: string; module?: number; view?: number; /** The hidden project picked under "Hidden projects". */ hidden?: number; menu?: SlashEditorState; search?: PageSearch }
+export type CustomizePageState = { row: number; typing?: string; error?: string; module?: number; view?: number; /** The extension row picked under "Extension rows". */ ext?: number; /** The hidden project picked under "Hidden projects". */ hidden?: number; menu?: SlashEditorState; search?: PageSearch }
 
 /** What the page knows besides the profile: the view's mode (the full view draws default footer rows) and an extension that draws the footer. */
-export type CustomizeFacts = { mode?: PresentationMode; footerExtension?: string; /** A bot exists (or the sidebar sections are set): the sidebar's bot rows are listed. */ bots?: boolean }
+export type ExtRowFact = { id: string; label: string; section: string; kind: string; value: string }
+export type CustomizeFacts = { mode?: PresentationMode; /** The rows extensions added (`api.settingsRow`): the "Extension rows" row lists them and is hidden without any. */ extRows?: readonly ExtRowFact[]; footerExtension?: string; /** A bot exists (or the sidebar sections are set): the sidebar's bot rows are listed. */ bots?: boolean }
 
 /** The footer rows that draw the footer now (the user's, a preset's, or the full view's default), or none while one row does. */
 const footerRowsNow = (profile: TuiProfile, facts: CustomizeFacts) => footerRowsOf({ mode: facts.mode ?? "balanced", profile, list: undefined })
@@ -70,6 +71,7 @@ export function rowShown(row: CustomizeRow, profile: TuiProfile, facts: Customiz
   if (row === "homeAlign") return profile.homeLayout !== "split" && profile.homeInput === "bottom"
   if (row === "logoSize") return kind !== "none" && profile.homeLayout !== "split"
   if (row === "homeRightPanel") return profile.homePanel
+  if (row === "extRows") return (facts.extRows?.length ?? 0) > 0
   if (row === "homeTips") return HOME_TIPS.length > 0
   if (row === "placeholderText") return profile.showPlaceholder
   if ((part === "Footer" || part === "Segments" || part === "Quota") && row !== "showStatus" && !profile.showStatus) return false
@@ -124,11 +126,11 @@ function stepNumber(row: CustomizeRow, value: number, backwards: boolean): numbe
 export type UiModule = { name: string; enabled: boolean; errors: string[] }
 /** One view slot as the Views section lists it: who draws it, how it behaves, whether the user switched it off. */
 export type UiView = { slot: ViewSlot; label: string; owner: string; disabled: boolean; tripped: boolean; strikes: number; calls: number; avgMs: number; lastError?: string }
-export type CustomizeAction = { type: "none" } | { type: "close" } | { type: "set"; patch: Partial<TuiProfile> } | { type: "open"; command: string } | { type: "pet" } | { type: "reset" } | { type: "toggleExtension"; name: string } | { type: "exportLook" } | { type: "toggleView"; slot: ViewSlot } | { type: "resetView"; slot: ViewSlot } | { type: "scaffoldView"; slot: ViewSlot }
+export type CustomizeAction = { type: "none" } | { type: "close" } | { type: "set"; patch: Partial<TuiProfile> } | { type: "open"; command: string } | { type: "pet" } | { type: "reset" } | { type: "toggleExtension"; name: string } | { type: "exportLook" } | { type: "toggleView"; slot: ViewSlot } | { type: "resetView"; slot: ViewSlot } | { type: "scaffoldView"; slot: ViewSlot } | { type: "stepSetting"; id: string }
 const NONE: CustomizeAction = { type: "none" }
 export const createCustomizePageState = (): CustomizePageState => ({ row: 0 })
 const rowAt = (state: CustomizePageState) => CUSTOMIZE_ROWS[Math.max(0, Math.min(state.row, CUSTOMIZE_ROWS.length - 1))]!
-const TEXT_ROWS = new Set<CustomizeRow>(["imageWaitSpeed", "quotaRefresh", "footerRows", "footerText", "userIcon", "assistantIcon", "userLead", "assistantLead", "username", "statusLeft", "statusRight", "statusColors", "pasteSummaryMinChars", "draftRetentionDays", "logoText", "customAscii", "productName", "promptLead", "statusSeparator", "titleTemplate", "tagline", "promptGlyphs", "activityStates", "activityMessages", "doneSymbol", "wheelLines", "toastSeconds", "sidebarWidth", "markdownColors", "activityParts", "topbarStats", "jumpText", "scrollbarGlyphs", "placeholderText", "assistantName"])
+const TEXT_ROWS = new Set<CustomizeRow>(["imageWaitSpeed", "reasoningLabel","quotaRefresh", "footerRows", "footerText", "userIcon", "assistantIcon", "userLead", "assistantLead", "username", "statusLeft", "statusRight", "statusColors", "pasteSummaryMinChars", "draftRetentionDays", "logoText", "customAscii", "productName", "promptLead", "statusSeparator", "titleTemplate", "tagline", "promptGlyphs", "activityStates", "activityMessages", "doneSymbol", "wheelLines", "toastSeconds", "sidebarWidth", "markdownColors", "activityParts", "topbarStats", "jumpText", "scrollbarGlyphs", "placeholderText", "assistantName"])
 /** The Comments rows that are typed (numbers, glyphs, the keys, the wording), with what each may hold. */
 const COMMENT_TEXT_ROWS = ["commentHintSeconds", "commentCollapse", "commentMax", "commentMarkGlyph", "commentReplyKeys", "commentTemplate", "commentEntry"] as const
 for (const row of COMMENT_TEXT_ROWS) TEXT_ROWS.add(row)
@@ -261,7 +263,7 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     }
     if (row === "customAscii" && (key === "\x0a" || key === "\x1b\r")) return { state: { ...state, typing: `${state.typing}\n` }, action: NONE }
     if ((row === "customAscii" ? /^[^\x00-\x09\x0b-\x1f\x7f-\x9f]+$/u : /^[^\x00-\x1f\x7f-\x9f]+$/u).test(key)) {
-      const max = (COMMENT_TEXT_ROWS as readonly string[]).includes(row) ? COMMENT_TEXT_MAX[row as (typeof COMMENT_TEXT_ROWS)[number]] : row === "markdownColors" ? MARKDOWN_COLORS_MAX : row === "footerRows" ? 600 : row === "footerText" ? 2000 : row === "quotaRefresh" ? 200 : row === "statusColors" ? 4096 : row === "statusLeft" || row === "statusRight" ? 256 : row === "username" ? 64 : row === "activityStates" || row === "activityMessages" ? 16_000 : row === "tagline" ? 80 : row === "placeholderText" ? 120 : row === "assistantName" ? 32 : row === "promptGlyphs" ? 12 : row === "activityParts" ? 256 : row === "topbarStats" ? 128 : row === "jumpText" ? 40 : row === "scrollbarGlyphs" ? 2 : row === "doneSymbol" ? 2 : row === "customAscii" ? 1452 : row === "logoText" ? LOGO_TEXT_MAX[profile.logoFont] : row === "titleTemplate" ? 180 : row === "promptLead" ? 12 : row === "statusSeparator" ? 8 : 32
+      const max = (COMMENT_TEXT_ROWS as readonly string[]).includes(row) ? COMMENT_TEXT_MAX[row as (typeof COMMENT_TEXT_ROWS)[number]] : row === "markdownColors" ? MARKDOWN_COLORS_MAX : row === "footerRows" ? 600 : row === "footerText" ? 2000 : row === "quotaRefresh" ? 200 : row === "statusColors" ? 4096 : row === "statusLeft" || row === "statusRight" ? 256 : row === "username" ? 64 : row === "activityStates" || row === "activityMessages" ? 16_000 : row === "tagline" ? 80 : row === "placeholderText" ? 120 : row === "assistantName" ? 32 : row === "promptGlyphs" ? 12 : row === "activityParts" ? 256 : row === "topbarStats" ? 128 : row === "jumpText" || row === "reasoningLabel" ? 40 : row === "scrollbarGlyphs" ? 2 : row === "doneSymbol" ? 2 : row === "customAscii" ? 1452 : row === "logoText" ? LOGO_TEXT_MAX[profile.logoFont] : row === "titleTemplate" ? 180 : row === "promptLead" ? 12 : row === "statusSeparator" ? 8 : 32
       return { state: { ...state, typing: (state.typing + key).slice(0, max) }, action: NONE }
     }
     return { state, action: NONE }
@@ -284,6 +286,15 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     return { state: next === state.row ? state : { row: next, ...(state.view !== undefined ? { view: state.view } : {}), ...(state.search ? { search: state.search } : {}) }, action: NONE }
   }
   const backwards = ["\x1b[D", "\x1bOD", "h"].includes(key)
+  // Extension rows: ←→ pick a row, enter turns a toggle over or moves a choice to its next value (the extension keeps the value).
+  if (row === "extRows") {
+    const rows = facts.extRows ?? []
+    if (!rows.length) return { state, action: NONE }
+    const at = Math.min(state.ext ?? 0, rows.length - 1)
+    if (key === "\r" || key === " ") return { state, action: { type: "stepSetting", id: rows[at]!.id } }
+    if (backwards || ["\x1b[C", "\x1bOC", "l"].includes(key)) return { state: { ...state, ext: (at + (backwards ? -1 : 1) + rows.length) % rows.length }, action: NONE }
+    return { state, action: NONE }
+  }
   // Views: ←→ pick a slot, enter switches its custom view off or on, r clears its faults (and its switch).
   if (row === "views" || row === "viewScaffold") {
     const picked = views[Math.min(state.view ?? 0, Math.max(0, views.length - 1))]
@@ -610,6 +621,7 @@ export function customizePreview(input: { profile: TuiProfile; preview: Customiz
 function rowValue(field: CustomizeRow, profile: TuiProfile, input: CustomizeInput): string {
   if (field === "graphIndex") return `${input.graphIndex ?? "auto"} · git repos under 10,000 files`
   if (field === "replyLanguage") return input.replyLanguage && input.replyLanguage !== "auto" ? input.replyLanguage : "auto · your latest message"
+  if (field === "extRows") return `${input.facts?.extRows?.length ?? 0} rows`
   if (field === "views") return `${(input.views ?? []).filter((view) => view.owner !== "built-in").length} custom`
   if (field === "viewScaffold") return "enter writes a starter"
   if (field === "slashCommands") return "enter edit"
@@ -669,6 +681,7 @@ function rowNotes(field: CustomizeRow, profile: TuiProfile, input: CustomizeInpu
     case "imageWaitPreset": return [muted(IMAGE_WAIT_PRESETS.join(", ")), muted(profile.imageWaitArt.length ? `Yours: ${profile.imageWaitArt.map((art) => art.name).join(", ")}` : "Your own: imageWaitArt in tui/profile.json")]
     case "activitySound": return [muted(profile.activitySound === "off" ? "Silent" : profile.activitySound === "pulse" ? "Pulse on completion or approval" : "Hum while working; pulse when done")]
     case "views": return [muted("←→ slot · enter on/off · r clears its faults")]
+    case "extRows": return [muted("←→ row · enter changes it (the extension keeps the value)")]
     case "extensions": return [muted("←→ module · enter on/off")]
     case "sidebarHiddenProjects": return [muted(profile.sidebarHiddenProjects.length ? "←→ project · enter brings it back" : "Press x on a project's row in the sidebar to hide it here")]
     default: return NUMBER_ROWS[field] ? [muted("←→ change · enter type a value")] : []
@@ -749,6 +762,9 @@ export function renderCustomizePage(input: CustomizeInput): Line[] {
             rows.push([{ text: `${here ? "  ›" : "   "} ${view.slot.padEnd(slotWidth)}  ${view.owner.padEnd(ownerWidth)}  `, fg: here ? "primary" : "text" }, { text: [status, timing].filter(Boolean).join(" · "), fg: view.tripped ? "error" : "muted" }])
             if (view.lastError && here) rows.push([{ text: `    ${view.lastError}`, fg: "error" }])
           }
+        }
+        if (field === "extRows") for (const [index, item] of (input.facts?.extRows ?? []).entries()) {
+          rows.push([{ text: `${selected && index === Math.min(state.ext ?? 0, (input.facts?.extRows?.length ?? 1) - 1) ? "  ›" : "   "} ${truncateEnd(`${item.section}: ${item.label}`, Math.max(8, choicesWidth - 14))}  `, fg: "text" }, { text: item.value, fg: item.value === "on" ? "success" : "muted" }])
         }
         if (field === "sidebarHiddenProjects") for (const [index, directory] of profile.sidebarHiddenProjects.entries()) {
           rows.push([{ text: `${selected && index === Math.min(state.hidden ?? 0, profile.sidebarHiddenProjects.length - 1) ? "  ›" : "   "} ${truncateEnd(directory, Math.max(8, choicesWidth - 6))}`, fg: "text" }])

@@ -271,11 +271,18 @@ export function reasoningTitle(text: string): { title: string | undefined; rest:
   return first.length > 120 ? { title: undefined, rest: text } : { title: first, rest: lines.slice(1).join("\n") }
 }
 
+/** The `reasoningLabel` setting as the two words of a reasoning block: `Pondering|Pondered`, one word for both, or the defaults. */
+export function reasoningLabelOf(setting: string): { running: string; done: string } {
+  const [running, done] = setting.split("|").map((word) => word.trim())
+  if (!running) return { running: "Thinking", done: "Thought" }
+  return { running, done: done || running }
+}
+
 /**
  * v1's reasoning block: a left rail in the `element` color, a `Thinking`/`Thought: <title> · <duration>` header in
  * `warning` (dim when done) and the body bounded to `rows` (the last rows while it streams).
  */
-export function reasoningBlock(input: { text: string; running: boolean; ms?: number; width: number; rows: number; glyphs: Glyphs; oneLine: boolean }): Line[] {
+export function reasoningBlock(input: { text: string; running: boolean; ms?: number; width: number; rows: number; glyphs: Glyphs; oneLine: boolean; /** The words that head the block (`reasoningLabel`); default `Thinking` / `Thought`. */ label?: { running: string; done: string } }): Line[] {
   const { width, glyphs } = input
   const parsed = reasoningTitle(input.text)
   const { rest } = parsed
@@ -283,7 +290,7 @@ export function reasoningBlock(input: { text: string; running: boolean; ms?: num
   const lead = input.text.trim().split("\n")[0]?.trim() ?? ""
   const title = parsed.title ?? (input.oneLine && lead ? `${lead.slice(0, 119)}…` : undefined)
   const duration = !input.running && input.ms !== undefined ? formatDuration(input.ms) : undefined
-  const label = input.running ? "Thinking" : "Thought"
+  const label = input.running ? (input.label?.running ?? "Thinking") : (input.label?.done ?? "Thought")
   const headText = `${label}${title ? `: ${title}` : ""}${duration ? ` · ${duration}` : ""}`
   const tone: Span = { text: "", fg: "warning", ...(input.running ? {} : { dim: true }) }
   if (input.oneLine) return wrapSpans([{ ...tone, text: headText }], width, [{ text: INDENT }])

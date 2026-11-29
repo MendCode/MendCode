@@ -25,7 +25,7 @@ import type { DaemonServiceCommand } from "./daemon-service"
 import { daemonCommand } from "./launcher"
 import { clearRestart, markRestart } from "./restart-mark"
 import { droppedEnvLog, hostSessionEnvNames, restartWithoutHostSessionEnv, withoutHostSessionEnv } from "@mendcode/client/inherited-env"
-import { parseViewCommand, runViewCommand } from "./view-args"
+import { parseToolDesignCommand, parseViewCommand, runToolDesignCommand, runViewCommand } from "./view-args"
 import { parsePackageFileCommand, runPackageFileCommand } from "./package-file-command"
 import { PROGRAM_NAME } from "@mendcode/program"
 import { sameDir } from "@mendcode/program/data-dir"
@@ -248,6 +248,10 @@ const viewCommand = parseViewCommand(argv)
 // A starter is this program's own template in a new file, so a session may write one; replacing a view the user already has (`--force`) stays the user's.
 if (viewCommand?.action === "scaffold" && viewCommand.force) refuseFromSession(viewCommand.dir, "replaces an extension view the user has")
 if (viewCommand) process.exit(runViewCommand(viewCommand, { dataDir: viewCommand.dir ?? envDataDir(), out: process.stdout, err: process.stderr }))
+const toolDesignCommand = parseToolDesignCommand(argv)
+// The file is this program's own template in a new name, like a view starter; replacing one the user has (`--force`) stays the user's.
+if (toolDesignCommand && toolDesignCommand.force) refuseFromSession(toolDesignCommand.dir, "replaces a tool design the user has")
+if (toolDesignCommand) process.exit(await runToolDesignCommand(toolDesignCommand, { dataDir: toolDesignCommand.dir ?? envDataDir(), out: process.stdout, err: process.stderr }))
 // `docs [topic]` prints a reference card of this version from the binary and local files; a daemon is asked only when one already runs. The cards load on demand.
 const docsCommand = argv.includes("docs") ? (await import("./docs-args")).parseDocsCommand(argv) : undefined
 if (docsCommand) process.exit(await (await import("./docs-run")).runDocsCommand(docsCommand, { dataDir: docsCommand.dir ?? envDataDir(), cwd: process.cwd(), out: process.stdout, err: process.stderr }))

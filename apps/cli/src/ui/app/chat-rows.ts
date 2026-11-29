@@ -328,7 +328,11 @@ export function createChatRows(ctx: AppContext, actions: {
     const lifted = homeLifted && homeGap !== undefined ? { rows: homeLifted, above: Math.max(0, homeGap - above.length - popup.length) } : undefined
     const promptMap = { width, bodyTop: 0, body: [], promptTop: lifted ? topbar.length + lifted.above + above.length + popup.length + promptTop.length : height - below.length - frameBottom.length - framedCount, promptRows: !asking && !replacement && !rawReplacement ? framedCount : 0, promptBelow: frameBottom.length, promptFirst: firstRow, promptInset: frame.inset, promptLines: visual }
     const selected = (state.selection?.area === "prompt" ? promptRange(promptMap, state.selection) : undefined) ?? editor.selection
-    const framed: Line[] = asking ? request!.rows : replacement?.lines ?? rawReplacement ?? shown.map((line, i) => frame.row(promptRow({ text: line.text, ...(selected ? { selection: { start: Math.max(0, selected.start - line.start), end: Math.max(0, Math.min(line.end, selected.end) - line.start) } } : {}), first: firstRow + i === 0, rich, glyphs: g, lead, shell: state.shellMode, tokens: looks, ...(shownPlaceholder && editor.isEmpty() ? { placeholder: shownPlaceholder } : {}) })))
+    // A `prompt.body` view restyles the typed text (the text, cursor and selection stay the terminal's): not while text is selected, the prompt is empty or a question or an extension owns the rows.
+    const bodyDrawn = !asking && !replacement && !rawReplacement && !selected && !editor.isEmpty() && ctx.views.hasCustom("prompt.body")
+      ? ctx.views.custom("prompt.body", { rows: shown.map((line) => ({ text: line.text })), first: firstRow, total: visual.length, cursor: { row: cursorAt - firstRow, col: textWidth(cursorText) }, shell: state.shellMode }, { width: Math.max(1, width - frame.inset - (frame.rightEdge ?? PROMPT_MARGIN)), height: shown.length })
+      : undefined
+    const framed: Line[] = asking ? request!.rows : replacement?.lines ?? rawReplacement ?? shown.map((line, i) => frame.row(promptRow({ text: line.text, ...(bodyDrawn?.lines[i] ? { body: bodyDrawn.lines[i]! } : {}), ...(selected ? { selection: { start: Math.max(0, selected.start - line.start), end: Math.max(0, Math.min(line.end, selected.end) - line.start) } } : {}), first: firstRow + i === 0, rich, glyphs: g, lead, shell: state.shellMode, tokens: looks, ...(shownPlaceholder && editor.isEmpty() ? { placeholder: shownPlaceholder } : {}) })))
     // `inside`: the status sits at the right end of the prompt's first row, only where the typed text leaves room for it. The text and the
     // cursor do not move, and a prompt another module draws (an extension's replacement) is left alone.
     if (overlay === "inside" && workingBuilt && !replacement && !rawReplacement && shown.length) {
@@ -877,7 +881,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // session's live state carries it.
     const turnStart = state.turnState.startedAt ?? state.sessions.find((session) => session.sessionId === state.sessionId && session.state !== "idle")?.since
     const elapsedMs = turnStart !== undefined ? now() - turnStart : undefined
-    return renderWorkingRow({
+    const built = renderWorkingRow({
       width,
       margin,
       parts: partsOverride ?? activityPartsOf(state.tuiProfile.activityParts),
@@ -897,6 +901,10 @@ export function createChatRows(ctx: AppContext, actions: {
       interruptHint: state.tuiProfile.showInterruptHint && hint,
       ...(stalledMs !== undefined ? { stalledMs } : {}),
     })
+    // A terminal extension's `working.after` adds its first row to the end of the row, in what room is left.
+    const room = state.ext && extOn() ? width - lineWidth(built) - 2 : 0
+    const added = room > 0 ? state.ext!.row("working.after", slotContext(room, 1)) : undefined
+    return added?.length ? [...built, { text: "  " }, ...added] : built
   }
 
   /** The farthest the transcript scrolls up: its first line at the top of the viewport, never blank rows above it. */

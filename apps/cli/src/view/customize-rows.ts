@@ -24,7 +24,7 @@ export const GROUPS = [
   ] },
   { title: "Chat", parts: [
     { title: "Messages", rows: ["presentation", "messageRenderer", "messageLayout", "userIcon", "userLabel", "userLead", "userTint", "showUsername", "username", "assistantIcon", "assistantLabel", "assistantName", "assistantLead", "messageMeta", "timestamps", "replyLanguage"] },
-    { title: "Tools", rows: ["reasoning", "toolLayout", "toolOutput", "toolDensity", "codeMapCard", "transcriptImages"] },
+    { title: "Tools", rows: ["reasoning", "reasoningLabel", "toolLayout", "toolOutput", "toolDensity", "codeMapCard", "transcriptImages"] },
     { title: "Scrolling", rows: ["submitScroll", "scrollbar", "scrollbarGlyphs", "jumpHint", "jumpText", "stickyPrompt"] },
   ] },
   { title: "Activity", parts: [
@@ -54,6 +54,7 @@ export const GROUPS = [
   { title: "Advanced", parts: [
     { title: "Extensions", rows: ["extensions", "exportLook"] },
     { title: "Views", rows: ["views", "viewScaffold"] },
+    { title: "Extension settings", rows: ["extRows"] },
     { title: "Slash menu", rows: ["slashMenu", "slashCommands"] },
     { title: "Capabilities", rows: ["promptContext", "capabilityCatalogue", "graphIndex"] },
     { title: "Terminal", rows: ["images", "altScreen", "accessible", "processMode", "usageClock", "reset"] },
@@ -70,9 +71,9 @@ export const LABELS: Record<CustomizeRow, string> = {
   tableStyle: "Table style", headingStyle: "Heading style", markdownCopyHints: "Copy hints", markdownRtl: "Right-to-left", markdownColors: "Markdown colors",
   limitCheckpoint: "Pre-limit checkpoint",
   activitySound: "Activity sound", promptStatus: "Status line", sidebarWidth: "Right bar width", sidebarProjects: "Sidebar projects", sidebarPreviewCount: "Sessions per project", sidebarProjectCount: "Projects shown", sidebarRecentDays: "Recent days", sidebarProjectsFrom: "Projects from", sidebarHiddenProjects: "Hidden projects",sidebarLayout: "Sidebar layout", sidebarSections: "Sidebar sections",
-  scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", toastSeconds: "Notice seconds", toastPosition: "Notice position", activityPlacement: "Activity status", activityParts: "Activity parts",
+  scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", reasoningLabel: "Reasoning label", toastSeconds: "Notice seconds", toastPosition: "Notice position", activityPlacement: "Activity status", activityParts: "Activity parts",
   compactionPanel: "Compaction panel", compactionStyle: "Compaction card", compactionProgress: "Stage progress", compactionScratchpad: "Scratchpad", compactionArcadeStay: "Keep arcade game",
-  extensions: "UI modules", exportLook: "Export look", views: "Views", viewScaffold: "New view file",
+  extensions: "UI modules", exportLook: "Export look", views: "Views", viewScaffold: "New view file", extRows: "Extension rows",
   messageLayout: "Message layout", userIcon: "User icon", assistantIcon: "Assistant icon", userLabel: "User label", assistantLabel: "Assistant label", assistantName: "Assistant name", userLead: "User lead", assistantLead: "Assistant lead", userTint: "User tint", messageMeta: "Message meta",
   messageRenderer: "Message renderer", submitScroll: "Submit scroll", timestamps: "Timestamps", username: "Username", showUsername: "Show username", scrollbar: "Scrollbar", pasteSummary: "Paste summaries", pasteSummaryMinChars: "Paste threshold", copyOnSelect: "Copy on select", vimMode: "Vim mode", multiline: "Enter adds a line", shortcutOverlay: "? shortcut overlay", escBacktrack: "Esc Esc backtrack", queueRestore: "Interrupt restores queue", escRetract: "Esc takes back unanswered", pasteBurst: "Paste burst detection", draftRetentionDays: "Draft retention (days)", statusLeft: "Left segments", statusRight: "Right segments", statusColors: "Segment colors JSON", capabilityCatalogue: "Capabilities", promptContext: "Prompt context", graphIndex: "Code graph index", replyLanguage: "Reply language",
   tagline: "Tagline", promptGlyphs: "Border glyphs", activityStates: "Mascot states JSON", activityMessages: "Activity text JSON", showActivityModel: "Activity model", doneSymbol: "Completion symbol",

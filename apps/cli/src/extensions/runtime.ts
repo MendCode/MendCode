@@ -7,13 +7,15 @@ import { preflightModule } from "@mendcode/extension-api/preflight"
 import type { Extension, MessageStyle, MessageRole, MessageData, MessageRenderer, MarkdownTransformer, PromptChrome, PromptRenderer, PromptContext, PendingComment, ExtensionWidget, ExtensionPage, ExtensionModal, SlotContext, SlotName, SlotRenderer, ToolRenderer, TuiActions, TuiExtensionAPI } from "@mendcode/extension-api"
 import { FOOTER_ROWS_MAX, tuiProblems, type PrecedenceClaim, type PrecedenceSurface } from "@mendcode/protocol/wire"
 import { activeTheme, type Line, type Span } from "../ui/theme"
-import { clean, themeLines } from "./sanitize"
+import { clean, isThemeRole, themeLines } from "./sanitize"
+import { createLists } from "./lists"
 import { clip, fit } from "../view/deck"
 import type { ExtensionFile, ExtensionSource } from "./discover"
 import type { ToolView } from "./hooks"
 import { toolMatch, type ToolArgs } from "./tool-args"
 import { parseKeySpec, type ExtensionKey } from "./keybindings"
 import { adaptRowPlugin } from "./plugin-adapter"
+import { cleanOptionColors } from "../view/option-colors"
 import { CUSTOM_SLOT_NAME, isViewSlot, VIEW_SLOT_NAMES, type ViewSlot } from "@mendcode/extension-api/views"
 import { createViewRegistry, type ViewRegistry } from "./views"
 import type { CustomViews } from "../view/views"
@@ -35,7 +37,7 @@ const NO_STATS: SessionStats = computeSessionStats({ usage: EMPTY_USAGE })
  */
 
 export const SLOT_NAMES: ReadonlySet<string> = new Set<SlotName>([
-  "header.replace", "footer.replace", "footer.left", "footer.right", "welcome.replace", "welcome.below", "prompt.above", "prompt.below", "prompt.replace", "working.replace",
+  "header.replace", "footer.replace", "footer.left", "footer.right", "welcome.replace", "welcome.below", "prompt.above", "prompt.below", "prompt.replace", "working.replace", "working.after",
 ])
 /** These slots take the place of what MendCode draws (the last extension that answers wins); the rest add to it. */
 const REPLACE_SLOTS: ReadonlySet<string> = new Set<SlotName>(["header.replace", "footer.replace", "welcome.replace", "working.replace", "prompt.replace"])
@@ -150,6 +152,8 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   /** Everything an extension registered that another one could also register, for the precedence report. Resolved by `claims()` from the load order. */
   const claimed: Array<{ surface: PrecedenceSurface; name: string; owner: string }> = []
   const viewRegistry = createViewRegistry({ problem: (owner, text) => problem(owner, text), changed: () => changed() })
+  /** Palette entries, help sections, settings rows and page sections extensions add (lists.ts); empty and never read until one registers. */
+  const lists = createLists({ guard: (entry, what, work) => guard(entry, what, work), fail: (message) => { throw new TypeError(`[EXT]: ${message}`) }, changed: () => changed() })
   let generation = 0
   let loading = false
   let disposed = false
@@ -242,6 +246,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     for (const list of [slots, parts, tools, markdowns, pages, modals, messageStyles, messages, prompts, chrome, widgets, commentTransforms] as Owned[][])
       for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
     for (const list of [keys, commands, actionEntries] as Array<Array<{ owner: string }>>) for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
+    lists.removeOwner(owner)
   }
 
   function makeApi(owner: string, dir: string): TuiExtensionAPI {
@@ -415,15 +420,19 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         claimed.push({ surface: "commands", name: `action:${id}`, owner })
         changed()
       },
-      view(name: string, render: unknown, settings?: { handles?: unknown }) {
+      view(name: string, render: unknown, settings?: { handles?: unknown; optionColors?: unknown }) {
         check()
         const legacy = name === "slashMenu"
         const slot = legacy ? "slash.menu" : name
         if (!isViewSlot(slot) && !(typeof slot === "string" && CUSTOM_SLOT_NAME.test(slot))) fail(`unknown view slot "${String(name)}" (known: ${VIEW_SLOT_NAMES.join(", ")}, or a custom slot like "ext:name" an extension defined)`)
         if (typeof render !== "function") fail(`view ${String(name)} needs a function`)
-        viewRegistry.register(owner, slot, render as (input: never) => unknown, legacy, Array.isArray(settings?.handles) ? settings.handles.filter((item): item is string => typeof item === "string") : [])
+        viewRegistry.register(owner, slot, render as (input: never) => unknown, legacy, Array.isArray(settings?.handles) ? settings.handles.filter((item): item is string => typeof item === "string") : [], slot === "approval" || slot === "question" ? cleanOptionColors(settings?.optionColors, isThemeRole) : undefined)
         claimed.push({ surface: "views", name: slot, owner })
       },
+      palette: { provider: (provide) => lists.register.palette(owner, provide) },
+      help: { section: (section) => lists.register.help(owner, section) },
+      settingsRow: (row) => lists.register.setting(owner, row),
+      pageSection: (page, section) => lists.register.pageSection(owner, page, section),
       defineSlot(name, slotOptions) {
         check()
         if (typeof name !== "string" || !CUSTOM_SLOT_NAME.test(name)) fail(`slot name "${String(name)}" must look like "extension:name" in lower case`)
@@ -533,6 +542,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       starters.length = 0
       const pending = disposers.splice(0).map((entry) => guard(entry, "dispose", entry.dispose)).filter((result): result is Promise<void> => result instanceof Promise)
       viewRegistry.clear()
+      lists.clear()
       claimed.length = 0
       for (const list of [slots, parts, tools, markdowns, messageStyles, messages, prompts, chrome, widgets, keys, commands, pages, modals, actionEntries]) list.length = 0
       // An extension that stops a process waits for it; a stuck one does not hold the copy that replaces it for more than this.
@@ -560,7 +570,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     },
     /** False until some extension registered something: the frame code checks this first and does nothing more. */
     get active() {
-      return !disposed && slots.length + parts.length + tools.length + messageStyles.length + messages.length + prompts.length + chrome.length + widgets.length + markdowns.length + keys.length + commands.length + pages.length + modals.length + actionEntries.length + viewRegistry.size > 0
+      return !disposed && slots.length + parts.length + tools.length + messageStyles.length + messages.length + prompts.length + chrome.length + widgets.length + markdowns.length + keys.length + commands.length + pages.length + modals.length + actionEntries.length + viewRegistry.size + lists.size > 0
     },
     /** Imports each module (once per file, in order) and runs its `tui`. Notifies once at the end. */
     async load(files: readonly ExtensionFile[]) {
@@ -595,7 +605,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         commands: commands.filter((entry) => entry.owner === extension.name).map((entry) => `/${entry.name}${entry.replaces ? " (replaces the built-in)" : ""}`),
         pages: pages.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${entry.replaces ? " (replaces the built-in)" : ""}${flag(entry)}`),
         modals: modals.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${flag(entry)}`),
-        actions: actionEntries.filter((entry) => entry.owner === extension.name).map((entry) => entry.id),
+        actions: [...actionEntries.filter((entry) => entry.owner === extension.name).map((entry) => entry.id), ...lists.names(extension.name)],
         renderers: [...viewRegistry.definitions().filter((entry) => entry.owner === extension.name).map((entry) => `defines:${entry.name}`), ...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`), ...parts.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.kind === "footer" ? "footerSegment" : "stat"}:ext:${entry.id}${flag(entry)}`)],
         transforms: markdowns.filter((entry) => entry.owner === extension.name).length,
       }))
@@ -605,7 +615,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
      * The view-slot registry (docs/views.md): `has`/`call` are what the view host uses; `status` and `reset` feed
      * `/customize` → Views. Faults open a circuit breaker per view; nothing a view does reaches a frame.
      */
-    views: { has: viewRegistry.has, call: viewRegistry.call, handles: viewRegistry.handles, status: viewRegistry.status, reset: viewRegistry.reset } satisfies CustomViews & { status: ViewRegistry["status"]; reset: ViewRegistry["reset"] },
+    views: { has: viewRegistry.has, call: viewRegistry.call, handles: viewRegistry.handles, optionColors: viewRegistry.optionColors, status: viewRegistry.status, reset: viewRegistry.reset } satisfies CustomViews & { status: ViewRegistry["status"]; reset: ViewRegistry["reset"] },
     hasSlot: (name: SlotName) => slots.some((entry) => entry.name === name && !entry.disabled),
     /** The extension that draws `name` (the last one loaded wins, as in `slot`), for a page that says who owns a part of the screen. */
     slotOwner: (name: SlotName): string | undefined => slots.findLast((entry) => entry.name === name && !entry.disabled)?.owner,
@@ -847,14 +857,16 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
 
     /** The named actions, in load order (a later registration of an id replaced the earlier one). */
     actions: (): ReadonlyArray<{ id: string; title: string; description: string }> => actionEntries.map(({ id, title, description }) => ({ id, title, description })),
-    hasAction: (id: string) => actionEntries.some((entry) => entry.id === id),
+    hasAction: (id: string) => actionEntries.some((entry) => entry.id === id) || lists.hasProvided(id),
     /** Runs a named action; false when no extension has it. A throw is reported and the action stays. */
     runAction(id: string, actions: TuiActions): boolean {
       const entry = actionEntries.find((candidate) => candidate.id === id)
-      if (!entry) return false
+      if (!entry) return lists.runProvided(id, actions)
       guard(entry, `action ${id}`, () => entry.run(actions))
       return true
     },
+    /** The extensible built-in lists (palette entries, help sections, settings rows, page sections): docs/extension-platform.md. */
+    lists,
   }
 }
 

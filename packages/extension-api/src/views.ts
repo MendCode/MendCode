@@ -45,7 +45,15 @@ type MessageCommon = Readonly<{
 
 /** `variant`: a normal message, a `!command` the user ran, or a system notice written as a user turn. */
 /** What a view declares beyond its function. `handles: ["comments"]` on `message.user`: the view draws a sent set of comments itself; without it the terminal draws the message and its comments card. */
-export type ViewOptions = Readonly<{ handles?: readonly "comments"[] }>
+export type ViewOptions = Readonly<{
+  handles?: readonly "comments"[]
+  /**
+   * On `approval` and `question` only: recolours the option block the terminal draws (the answers, their keys and the marker). A map
+   * from a theme role the built-in uses (`element`, `panel`, `muted`, `primary`, `text`...) to another role or a `#hex`, at most 16
+   * entries. The block's rows, keys and click regions stay the terminal's; a span whose new text colour would equal its background is left as drawn.
+   */
+  optionColors?: Readonly<Record<string, string>>
+}>
 
 export type UserMessageModel = MessageCommon & Readonly<{
   variant: "message" | "shell" | "notice"
@@ -96,10 +104,27 @@ export type ReasoningModel = Readonly<{
   oneLine: boolean
   /** The profile hides reasoning: the built-in draws nothing. */
   hidden: boolean
+  /** The words that head the block (the `reasoningLabel` setting; `Thinking` and `Thought` by default). */
+  label: Readonly<{ running: string; done: string }>
 }>
 
 export type ToolStatus = "running" | "ok" | "error" | "cancelled" | "interrupted" | "unknown"
 export type ToolCounts = Readonly<{ lines?: number; entries?: number; matches?: number }>
+/**
+ * What a finished tool reported, parsed per kind: only the fields the tool reported are present. `meta` stays the raw bag (and carries
+ * other tools' keys); this is the typed form of the kinds the terminal knows.
+ */
+export type ToolData = Readonly<
+  | { kind: "read"; path?: string | undefined; /** A file: the lines read. */ lines?: number | undefined; /** A folder: the entries shown and how many it holds. */ entries?: number | undefined; total?: number | undefined; mime?: string | undefined; bytes?: number | undefined; /** A batch read: files asked for and how many failed. */ files?: number | undefined; failed?: number | undefined }
+  | { kind: "glob"; pattern?: string | undefined; matches: number; /** The walk gave up before the end; `entries` is how many it looked at. */ partial?: boolean | undefined; entries?: number | undefined }
+  | { kind: "grep"; pattern?: string | undefined; matches: number }
+  | { kind: "edit"; path?: string | undefined; replacements?: number | undefined; edits?: number | undefined }
+  | { kind: "write"; path?: string | undefined; bytes?: number | undefined; created?: boolean | undefined }
+  | { kind: "shell"; exitCode?: number | undefined; durationMs?: number | undefined; timedOut?: boolean | undefined; cancelled?: boolean | undefined; background?: boolean | undefined }
+  | { kind: "web"; status?: number | undefined; contentType?: string | undefined; bytes?: number | undefined; finalUrl?: string | undefined }
+  | { kind: "search"; provider?: string | undefined; results?: number | undefined }
+>
+
 export type ToolCardModel = Readonly<{
   itemId: string
   /** The tool's name: `read`, `shell`, `edit`, `grep`, `custom__x`, `mcp__server__tool`... */
@@ -135,6 +160,8 @@ export type ToolCardModel = Readonly<{
   /** The full view's `toolDensity` for this call: `line` keeps a finished call to its header row, `brief` a short preview capped by kind. Absent: the level decides. */
   density?: "line" | "brief"
   meta?: Readonly<Record<string, unknown>>
+  /** `meta` parsed per tool kind (`read`, `glob`, `grep`, `edit`, `write`, `shell`, `web`, `search`); absent for other kinds and for a call that reported nothing. */
+  data?: ToolData
   /** Spinner frame while running, and how many tail lines a running card shows. */
   frame: number
   tailLines: number
@@ -197,6 +224,39 @@ export type PromptFrameModel = Readonly<{
   /** The profile's six custom border glyphs (h, v, tl, tr, bl, br), or "". */
   borders: string
 }>
+/**
+ * What is typed in the prompt, read only: the rows on screen as the terminal wrapped them and where its cursor is. A view restyles
+ * the text (colour a `/command`, mark a `@file`, dim a comment): it returns one line per row whose text is exactly that row's text
+ * (anything else is invalid output). Editing, the cursor, selection and the placeholder stay the terminal's: while text is selected
+ * or the prompt is empty the built-in draws.
+ */
+export type PromptBodyModel = Readonly<{
+  rows: readonly Readonly<{ text: string }>[]
+  /** The index of the first row among all of the typed text (a tall prompt scrolls), and how many rows there are in all. */
+  first: number
+  total: number
+  /** The cursor inside `rows`: `row` is an index of `rows`, `col` is in cells. */
+  cursor: Readonly<{ row: number; col: number }>
+  /** The prompt is in shell mode (`!`). */
+  shell: boolean
+}>
+
+/**
+ * The transcript as a list: one summary per block of the last `TRANSCRIPT_ITEMS` (no text, to stay small). The view answers with a plan
+ * over that list: `hide` leaves blocks out, `order` puts them in another order (ids it leaves out follow in their own order) and `before`
+ * puts up to 3 rows of its own, a separator or a group heading, above a block. A block that is still running is never hidden or moved,
+ * and what a block draws is not changed here (use its own slot for that). `kind` is `user`, `assistant`, `reasoning`, `tool`,
+ * `compaction`, `status` (a turn end, goal, limit or note row) or `artifact`.
+ */
+export type TranscriptItem = Readonly<{ itemId: string; turnId: string; kind: "user" | "assistant" | "reasoning" | "tool" | "compaction" | "status" | "artifact"; status?: ToolStatus | undefined; at?: number | undefined; title?: string | undefined }>
+export type TranscriptModel = Readonly<{ items: readonly TranscriptItem[] }>
+export type TranscriptPlan = Readonly<{ order?: readonly string[]; hide?: readonly string[]; before?: Readonly<Record<string, readonly ViewLine[]>> }>
+/** How many of the newest blocks a `transcript` view sees and plans. */
+export const TRANSCRIPT_ITEMS = 400
+/** Most separators a plan may add, and rows each may have. */
+export const TRANSCRIPT_SEPARATORS = 100
+export const TRANSCRIPT_SEPARATOR_ROWS = 3
+
 /** The frame around the prompt: rows above and below it, and the cells before and after each prompt row. Each row is cut to `width`. */
 export type PromptFrameOutput = Readonly<{ top: readonly ViewLine[]; bottom: readonly ViewLine[]; left?: readonly ViewSpan[]; right?: readonly ViewSpan[] }>
 
@@ -551,6 +611,8 @@ export type ViewModels = {
   approval: ApprovalModel
   question: QuestionModel
   "prompt.frame": PromptFrameModel
+  "prompt.body": PromptBodyModel
+  transcript: TranscriptModel
   topbar: TopbarModel
   "sessions.sidebar": SessionsSidebarModel
   notice: NoticeModel
@@ -570,7 +632,7 @@ export type ViewSlot = keyof ViewModels
 /** The input of a renderer: the slot's model plus the environment. */
 export type ViewInput<S extends ViewSlot> = Readonly<ViewModels[S] & ViewEnv>
 /** What a renderer returns: lines (most slots), a frame (`prompt.frame`), or `undefined` to use the built-in. */
-export type ViewOutput<S extends ViewSlot> = S extends "prompt.frame" ? PromptFrameOutput | undefined : ViewLine[] | undefined
+export type ViewOutput<S extends ViewSlot> = S extends "prompt.frame" ? PromptFrameOutput | undefined : S extends "transcript" ? TranscriptPlan | undefined : ViewLine[] | undefined
 export type ViewRenderer<S extends ViewSlot> = (input: ViewInput<S>) => ViewOutput<S>
 
 export type ViewSlotInfo = Readonly<{
@@ -603,6 +665,8 @@ export const VIEW_SLOTS: Readonly<Record<ViewSlot, ViewSlotInfo>> = {
   approval: { label: "The approval prompt above the input; the terminal draws the options (place them with a {options} row)", actions: [], hostOptions: true, kind: "chrome", maxRows: 40 },
   question: { label: "The question prompt above the input; the terminal draws the options (place them with a {options} row)", actions: [], hostOptions: true, kind: "chrome", maxRows: 40 },
   "prompt.frame": { label: "The rules or box around the input", actions: [], kind: "chrome", maxRows: 3 },
+  transcript: { label: "The transcript as a list of blocks: hide, reorder or put a separator above a block", actions: [], kind: "block", maxRows: 3 },
+  "prompt.body": { label: "The typed text in the input, restyled row by row (the text itself is the terminal's)", actions: [], kind: "block", maxRows: 40 },
   topbar: { label: "The session top bar", actions: [], kind: "chrome", maxRows: 3 },
   "sessions.sidebar": { label: "The left session list", actions: ["open"], arg: "sessionId", kind: "chrome", maxRows: 200 },
   notice: { label: "Toasts, the usage-limit bar and the queue rows", actions: ["send", "resume", "schedule", "cancel", "snooze", "dismiss"], kind: "chrome", maxRows: 12 },

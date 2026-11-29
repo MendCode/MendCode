@@ -169,6 +169,7 @@ Nothing an extension does can fail a frame.
 | `prompt.above` / `prompt.below` | `ui/app.ts` `chatRows` (`promptSlotRows`), `view/prompt-chrome.ts` `slotRows` | Up to 3 rows directly above / below the prompt box (1 row under 20 screen rows, none under 14). |
 | `prompt.replace` | `app/chat-rows.ts` | Replaces the input's rendered rows; use `api.prompt.replace` to supply an explicit cursor too. |
 | `sidebar:<id>` | Right sidebar `extension:<id>` widget | Renders one custom widget at its available width. Add it with the `sidebar` tool or `/sidebar edit`; an unregistered slot shows unavailable. |
+| `working.after` | `app/chat-rows.ts` working row | Adds the first row of each extension to the end of the working row (spinner, phase, elapsed), in the room left; nothing is added when there is none. |
 | `working.replace` | `ui/app.ts` `workingRow`, `view/working-row.ts` `renderWorkingReplacement` | Replaces the spinner row whenever it would show (first line only; the `[esc again to interrupt]` hint is kept). |
 
 Balanced and full use one footer under the prompt (agent · model · effort/provider), also used on pages. `footer.*`
@@ -606,6 +607,37 @@ The palette shows `title`, or the id when absent, and `description`. `run(action
 An id uses letters, digits, `_`, `.`, `:` or `-`. A later module's action with the same id wins, with the conflict listed in `/extensions`.
 
 An id no loaded extension has produces a toast: `unknown action: <id>`.
+
+### Add to the built-in lists
+
+Four calls add to lists MendCode draws itself. Each costs nothing until an extension uses it, and a callback that throws is reported on its extension while the list draws without it.
+
+| Call | Adds | Where |
+|---|---|---|
+| `api.palette.provider(() => [{ id, title, hint?, keywords?, run(actions) }])` | up to 100 entries under **Actions** | the palette (ctrl+p). The provider is asked each time the palette opens, not on every key; `id` uses letters, digits, `_`, `.`, `:` or `-` and is yours alone |
+| `api.help.section({ title, rows })` | a heading and `[key, what]` rows (a list, or a function asked each time the page draws) | the Extensions pane of `/help` |
+| `api.settingsRow({ id, label, kind, choices?, section?, get, set })` | a toggle or a choice (2 to 12 `choices`) | `/customize` > Advanced > Extension settings: `←→` picks a row, enter turns a toggle over or moves a choice on, through your `set`; you keep the value (in a file, in your own state), `get` says what it is now |
+| `api.pageSection(page, { id, title, render })` | a titled block of rows (at most 60) | under any built-in page (`help`, `usage`, `sessions`, `settings`...) |
+
+```ts
+// <data dir>/extensions/deploy.ts
+export default {
+  name: "deploy",
+  tui(api) {
+    let target = "staging"
+    let notify = true
+    api.palette.provider(() => [
+      { id: "deploy.preview", title: "Deploy preview", hint: target, keywords: "ship", run: (actions) => actions.toast(`deploying to ${target}`) },
+    ])
+    api.help.section({ title: "Deploy", rows: [["ctrl+x D", "deploy the preview"]] })
+    api.settingsRow({ id: "target", label: "Deploy target", kind: "choice", choices: ["staging", "production"], get: () => target, set: (value) => { target = String(value) } })
+    api.settingsRow({ id: "notify", label: "Notify when done", kind: "toggle", get: () => notify, set: (value) => { notify = value === true } })
+    api.pageSection("help", { id: "deploy.status", title: "Deploy", render: () => [[{ text: `target: ${target}`, fg: "muted" }]] })
+  },
+}
+```
+
+A page with sections is drawn in the room they leave, so none of its own rows is cut; the sections take at most a third of the screen and follow the page whichever view draws it.
 
 ### Use terminal actions
 

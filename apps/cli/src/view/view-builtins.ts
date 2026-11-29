@@ -117,7 +117,9 @@ function questionHits(card: QuestionCard, width: number): ViewHit[] {
 
 const panel =(rows: PanelRows, action: string, width: number): BuiltinResult => ({ lines: rows.rows, hits: rowHits(rows.hits, action, width) })
 
-export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame">]: (input: BuiltinInput<S>, glyphs: Glyphs) => BuiltinResult } = {
+export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame" | "transcript">]: (input: BuiltinInput<S>, glyphs: Glyphs) => BuiltinResult } = {
+  // The typed text as plain rows: the prompt draws its own styled rows and asks a view only to restyle them.
+  "prompt.body": (m) => m.rows.map((row): Line => [{ text: row.text }]),
   "message.user": (m, g) => userRows(m, g),
   "message.assistant": (m) => assistantRows(m),
   "message.reasoning": (m, g) => reasoningRows(m, g),

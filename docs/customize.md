@@ -1376,13 +1376,15 @@ The Diff preview shows the sample edit in the chosen design.
 
 A design is a JSON file, `tool-designs/<name>.json`, in a profile, in the data folder or in the project's `.mendcode/` (a later layer replaces the same name; the file name is the design's name).
 
-Every field is optional and falls back to `rail`'s: `label`, `description`, `header` (`mark`: `kind` or `bullet`; `bullet`: a glyph or `[glyph, ascii glyph]`; `call`: `spaced` or `parens`; `label`: whether the tool's name shows), `rail` (`kind`: `line`, `branch` or `none`; `glyph`), `diff` (`tint`: `row`, `code` or `none`; `numbers`; `signs`), `output` (`rows`: 0 to 20 rows of a finished command's output in a collapsed card) and `colors` (theme roles such as `muted`, `success`, `diffAddedBg`, for `mark` and `rule` in the resting state, `label`, `target`, `number`, `added`, `removed`, `addedBg`, `removedBg`, `output`).
+Every field is optional and falls back to `rail`'s: `label`, `description`, `header` (`mark`: `kind` or `bullet`; `bullet`: a glyph or `[glyph, ascii glyph]`; `call`: `spaced` or `parens`; `label`: whether the tool's name shows), `rail` (`kind`: `line`, `branch` or `none`; `glyph`), `diff` (`tint`: `row`, `code` or `none`; `numbers`; `signs`), `output` (`rows`: 0 to 20 rows of a finished command's output in a collapsed card), `glyphs` (a glyph per tool kind over the built-in ones, as `{ "read": ["▤", "r"], "mcp__github__search": "G" }`: a glyph or `[glyph, ascii glyph]`, at most 64 kinds, used when `header.mark` is `kind`) and `colors` (theme roles such as `muted`, `success`, `diffAddedBg`, for `mark` and `rule` in the resting state, `label`, `target`, `number`, `added`, `removed`, `addedBg`, `removedBg`, `output`).
 
 Glyphs take one cell.
 
 A file with an unknown field or value is not used and the start-up notice names it; a `toolDesign` naming a design no layer has (a profile turned off) draws `rail`.
 
 `toolRail` still decides per tool whether the rule shows.
+
+`mendcode tool-design scaffold <name>` writes `<data dir>/tool-designs/<name>.json` with every field of `rail` written out, ready to edit (`--force` replaces an existing file).
 
 Example: `{ "label": "Branch", "header": { "mark": "bullet", "call": "parens" }, "rail": { "kind": "branch", "glyph": ["╰", "`"] } }`.
 #### File viewer

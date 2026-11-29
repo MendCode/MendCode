@@ -17,6 +17,8 @@ export type HelpExtensions = {
   loaded: ReadonlyArray<{ name: string; detail: string }>
   /** One line each: extensions that failed to load, renderers that were disabled, invalid keybindings. */
   problems: readonly string[]
+  /** Sections extensions added (`api.help.section`): a heading, then `[key, what]` rows, in the Extensions pane. */
+  sections?: ReadonlyArray<{ title: string; rows: ReadonlyArray<readonly [string, string]> }>
 }
 
 type Row = [key: string, what: string]
@@ -90,7 +92,7 @@ export function renderHelpPage(input: {
   const scroll = input.scroll ?? 0
   const compact = width < 70
   const extensions = input.extensions
-  const extRows: Line[] = extensions ? [...extensions.loaded.map(({ name, detail }) => entry(name, detail, width - 4)), ...extensions.problems.map((text): Line => [{ text, fg: "warning" }])] : []
+  const extRows: Line[] = extensions ? [...extensions.loaded.map(({ name, detail }) => entry(name, detail, width - 4)), ...extensions.problems.map((text): Line => [{ text, fg: "warning" }]), ...(extensions.sections ?? []).flatMap((section): Line[] => [[{ text: section.title, fg: "primary", bold: true }], ...section.rows.map(([key, what]) => entry(key, what, width - 4))])] : []
   const { extHeight, heights } = helpPageWindow(width, height, extRows.length)
   const pane = (title: string, rows: Row[]) => ({ title, scroll, body: (w: number) => rows.map(([name, what]) => entry(name, what, w)) })
   const main = panelGrid({ width, padding: true, compact: false, maxColumns: compact ? 1 : 2, heights, rows: compact ? [[pane("Keys", keyRows)], [pane("Commands", commandRows)]] : [[pane("Keys", keyRows), pane("Commands", commandRows)]] })

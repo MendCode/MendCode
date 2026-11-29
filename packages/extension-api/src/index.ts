@@ -359,6 +359,8 @@ export type SlotName =
   | "prompt.below"
   | "prompt.replace"
   | "working.replace"
+  /** Adds its first row to the end of the working row (spinner, phase, elapsed), in the room left; the row is a list of segments the extension owns. */
+  | "working.after"
   | `sidebar:${string}`
 
 export type SlotRenderer = (ctx: SlotContext) => Line[] | undefined
@@ -415,6 +417,28 @@ export type MessageStyle = { icon?: string; label?: boolean | string; lead?: str
 /** `replaces: true` is the explicit, reported opt-in to take the place of a built-in command or page; without it a built-in name is never taken. */
 export type ReplaceOptions = { replaces?: boolean }
 
+/** An entry the palette lists (`api.palette.provider`): chosen by the user, it runs like a named action. `id` is unique within your extension. */
+export type PaletteEntry = { id: string; title: string; hint?: string; keywords?: string; run(actions: TuiActions): void }
+/** Rows of a help section: `[key, what]` pairs, or a function that makes them each time the help page draws. */
+export type HelpSectionRows = readonly (readonly [key: string, what: string])[] | (() => readonly (readonly [key: string, what: string])[])
+/**
+ * A row `/customize` lists under Advanced > Extension settings: a toggle or a choice whose value you keep (in a file, in your own state):
+ * `get` says what it is now, `set` is called with the new value (`true | false`, or one of `choices`) when the user changes it there.
+ */
+export type ExtensionSettingRow = {
+  id: string
+  label: string
+  /** The heading it is listed under (default: the extension's name). */
+  section?: string
+  kind: "toggle" | "choice"
+  /** For `choice`: two to twelve values. */
+  choices?: readonly string[]
+  get(): boolean | string
+  set(value: boolean | string): void
+}
+/** A titled block added after the rows of a built-in page (`pageSection("help", ...)`), drawn with the page's width. */
+export type PageSection = { id: string; title: string; render(ctx: SlotContext): Line[] }
+
 export type TuiExtensionAPI = {
   readonly version: typeof EXTENSION_API_VERSION
   readonly dir: string
@@ -448,6 +472,14 @@ export type TuiExtensionAPI = {
   command(name: string, description: string, run: (args: string, actions: TuiActions) => void, options?: ReplaceOptions): void
   /** A full-screen page. With `replaces: true` and the id of a built-in page (`git`, `usage`, `sessions`...), `/id` opens yours instead of the built-in one. */
   page(id: string, page: ExtensionPage, options?: ReplaceOptions): void
+  /** Adds rows to the command palette: `provide` is asked each time the palette opens and answers up to 100 entries. */
+  palette: { provider(provide: () => readonly PaletteEntry[]): void }
+  /** Adds a section to the help page (under Extensions): a title and `[key, what]` rows. */
+  help: { section(section: { title: string; rows: HelpSectionRows }): void }
+  /** Adds a toggle or choice row to `/customize` (Advanced > Extension settings). */
+  settingsRow(row: ExtensionSettingRow): void
+  /** Adds a titled section after the rows of a built-in page (its id: `help`, `usage`, `sessions`, `settings`...). */
+  pageSection(page: string, section: PageSection): void
   /** An overlay card (see `ExtensionModal`), opened with `actions.openModal(id)` or the `modal:<id>` action. */
   modal(id: string, modal: ExtensionModal): void
   /**

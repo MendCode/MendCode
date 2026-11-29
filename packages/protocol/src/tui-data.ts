@@ -64,6 +64,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "jumpText": "",
   "toastSeconds": 5,
   "toastPosition": "prompt",
+  "reasoningLabel": "",
   "activityPlacement": "transcript",
   "activityParts": ACTIVITY_PARTS_DEFAULT,
   "activityStyle": "inline",
@@ -508,6 +509,7 @@ export function tuiProblems(raw: unknown): string[] {
     else if (key === "diffContext" && (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 6)) problems.push("diffContext: expected integer 0..6")
     else if (key === "diffLineRows" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 50)) problems.push("diffLineRows: expected integer 1..50")
     else if (key === "jumpText" &&String(value).length > 40) problems.push("jumpText: at most 40 characters")
+    else if (key === "reasoningLabel" && String(value).length > 40) problems.push("reasoningLabel: at most 40 characters")
     else if (key === "commentHintSeconds" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 60)) problems.push("commentHintSeconds: expected integer 1..60")
     else if (key === "commentCollapse" && (!Number.isInteger(value) || Number(value) < 6 || Number(value) > 40)) problems.push("commentCollapse: expected integer 6..40")
     else if (key === "commentMax" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 9)) problems.push("commentMax: expected integer 1..9")

@@ -14,6 +14,12 @@ One index for everything an extension or a profile can change in MendCode. Each 
 | Take the place of a built-in command or page | `{ replaces: true }` on `api.command` and `api.page` | [replace a built-in](extensions-tui.md#replace-a-built-in-command-or-page) |
 | Bind a key | `api.key`, `keybindings.json` | [keys](extensions-tui.md#keys), [customize keys](customize-keys.md) |
 | Add rows to the footer, sidebar, prompt or welcome screen | `api.slot("footer.right" ...)`, `api.widget` | [slots](extensions-tui.md#slots) |
+| Add entries to the palette, a section to help, a toggle or choice to `/customize`, a block under a page | `api.palette.provider`, `api.help.section`, `api.settingsRow`, `api.pageSection` | [built-in lists](extensions-tui.md#add-to-the-built-in-lists) |
+| Restyle the typed text in the prompt | `api.view("prompt.body", render)` | [views](views.md#promptbody) |
+| Hide, reorder or put separators between transcript blocks | `api.view("transcript", render)` | [views](views.md#transcript) |
+| Restyle the option rows of an approval or a question | `api.view("approval", render, { optionColors })` | [views](views.md#approval) |
+| Add a segment to the working row | `api.slot("working.after", ...)` | [slots](extensions-tui.md#slots) |
+| Give a tool design its own glyphs, or start one | `glyphs` in `tool-designs/<name>.json`, `mendcode tool-design scaffold <name>` | [tool design](customize.md#tool-design) |
 | Restyle tool cards and assistant text | `api.renderTool`, `api.markdown`, `api.messageStyle` | [tool cards](extensions-tui.md#tool-cards-markdown) |
 | Add a tool, a hook or a model to the agent | the daemon half, `daemon(api)` | [extensions](extensions.md) |
 | Package a look, views and extensions to share | profiles | [packages](packages.md), [profiles](profiles.md) |

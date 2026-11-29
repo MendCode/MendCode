@@ -802,7 +802,7 @@ export function createApp(input: AppInput) {
   appState.extSettingsKey = ""
   appState.extLoad = Promise.resolve()
   // Factories capture these callbacks; cross-feature calls resolve after composition is complete.
-  const { slotContext, footerSlots, extPart, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, openExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines: extensionProblems, reloadKeybindings } = createExtensions(ctx, {
+  const { slotContext, footerSlots, extPart, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, pageSections, openExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines: extensionProblems, reloadKeybindings } = createExtensions(ctx, {
     recordSlash: slashMenu.record,
     changeProfile: (...args) => changeProfile(...args),
     profileLayers: () => profileLayers,
@@ -1237,6 +1237,7 @@ export function createApp(input: AppInput) {
     otherExtensionProblems,
     helpExtensions: (...args) => helpExtensions(...args),
     extensionPageRows: (...args) => extensionPageRows(...args),
+    pageSections: (...args) => pageSections(...args),
     extensionModalOverlay: (...args) => extensionModalOverlay(...args),
     footer: (...args) => footer(...args),
     paneFacts: () => paneFacts(),

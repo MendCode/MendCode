@@ -1,9 +1,10 @@
-import { VIEW_BUDGET_MS, VIEW_MAX_STRIKES, VIEW_SLOTS, type CustomSlotOptions, type ViewSlot, type ViewSlotInfo } from "@mendcode/extension-api/views"
+import { TRANSCRIPT_ITEMS, TRANSCRIPT_SEPARATOR_ROWS, TRANSCRIPT_SEPARATORS, VIEW_BUDGET_MS, VIEW_MAX_STRIKES, VIEW_SLOTS, type CustomSlotOptions, type ViewSlot, type ViewSlotInfo } from "@mendcode/extension-api/views"
 import type { Line, Span } from "../ui/theme"
 import { clip, fit } from "../view/deck"
-import type { CustomResult, ViewCallOptions, ViewEnvValues, ViewHit } from "../view/views"
+import type { CustomResult, PlanParts, ViewCallOptions, ViewEnvValues, ViewHit } from "../view/views"
 import { textWidth } from "../view/wrap"
-import { themeSpan } from "./sanitize"
+import { clean, themeSpan } from "./sanitize"
+import type { OptionColors } from "../view/option-colors"
 
 /**
  * The custom half of the view-slot contract (docs/views.md): registered views, their circuit breaker, time budget,
@@ -28,6 +29,8 @@ export type ViewEntry = {
   legacy: boolean
   /** What the view declared it draws itself (`handles` of `api.view`); the terminal draws the rest (docs/views.md). */
   handles: readonly string[]
+  /** `optionColors` of the view (approval and question only): recolours the terminal's option block. */
+  optionColors?: OptionColors | undefined
   /** The breaker opened: the view is not called until it is reset or reloaded. */
   disabled: boolean
   strikes: number
@@ -106,7 +109,7 @@ export function createViewRegistry(options: ViewRegistryOptions) {
     options.changed()
   }
 
-  function lines(slot: string, raw: unknown, env: ViewEnvValues, validArg: ViewCallOptions["validArg"]): { lines: Line[]; hits: ViewHit[] } {
+  function lines(slot: string, raw: unknown, env: ViewEnvValues, validArg: ViewCallOptions["validArg"], model?: unknown): { lines: Line[]; hits: ViewHit[] } {
     if (!Array.isArray(raw)) throw new TypeError(`expected lines or undefined, got ${typeof raw}`)
     const info = infoOf(slot)
     if (!info) throw new TypeError(`${slot} is not a defined slot`)
@@ -116,6 +119,14 @@ export function createViewRegistry(options: ViewRegistryOptions) {
       const spans = convertLine(slot, info, line, row, env.width, hits, validArg)
       return info.kind === "chrome" ? fit(spans, env.width) : clip(spans, env.width)
     })
+    // The typed text is the terminal's: a view restyles each row and may not change, drop or add a character.
+    if (slot === "prompt.body") {
+      const rows = (model as { rows: ReadonlyArray<{ text: string }> }).rows
+      if (raw.length !== rows.length) throw new RangeError(`prompt.body returns one line per row (${rows.length}), got ${raw.length}`)
+      raw.forEach((line, row) => {
+        if ((line as Array<{ text?: unknown }>).map((span) => (typeof span.text === "string" ? clean(span.text) : "")).join("") !== rows[row]!.text) throw new RangeError(`prompt.body row ${row} must hold exactly the typed text`)
+      })
+    }
     return { lines: out, hits }
   }
 
@@ -136,6 +147,30 @@ export function createViewRegistry(options: ViewRegistryOptions) {
       return spans
     }
     return { top: rows("top"), bottom: rows("bottom"), left: side("left"), right: side("right") }
+  }
+
+  /** `transcript`: ids to hide, an order and the rows above some blocks. Ids are cut to a block's worth, rows to the separator limits. */
+  function plan(raw: unknown, env: ViewEnvValues): PlanParts {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new TypeError("transcript returns { order?, hide?, before? }")
+    const source = raw as Record<string, unknown>
+    const ids = (name: "order" | "hide"): string[] => {
+      const value = source[name]
+      if (value === undefined) return []
+      if (!Array.isArray(value) || value.length > TRANSCRIPT_ITEMS || value.some((id) => typeof id !== "string")) throw new TypeError(`${name} must be an array of at most ${TRANSCRIPT_ITEMS} item ids`)
+      return value as string[]
+    }
+    const before: Record<string, Line[]> = {}
+    const given = source.before
+    if (given !== undefined) {
+      if (typeof given !== "object" || given === null || Array.isArray(given)) throw new TypeError("before must map an item id to rows")
+      const entries = Object.entries(given)
+      if (entries.length > TRANSCRIPT_SEPARATORS) throw new RangeError(`before may have at most ${TRANSCRIPT_SEPARATORS} separators`)
+      for (const [id, rows] of entries) {
+        if (!Array.isArray(rows) || rows.length > TRANSCRIPT_SEPARATOR_ROWS) throw new RangeError(`a separator may have at most ${TRANSCRIPT_SEPARATOR_ROWS} rows`)
+        before[id] = rows.map((line, row) => clip(convertLine("transcript", VIEW_SLOTS.transcript, line, row, env.width, undefined, () => false), env.width))
+      }
+    }
+    return { order: ids("order"), hide: ids("hide"), before }
   }
 
   function call(slot: string, model: unknown, env: ViewEnvValues, opts: ViewCallOptions): CustomResult | undefined {
@@ -181,7 +216,7 @@ export function createViewRegistry(options: ViewRegistryOptions) {
     }
     let result: CustomResult | typeof NONE
     try {
-      result = raw === undefined ? NONE : slot === "prompt.frame" ? { frame: frame(raw, env) } : lines(slot, raw, env, opts.validArg)
+      result = raw === undefined ? NONE : slot === "prompt.frame" ? { frame: frame(raw, env) } : slot === "transcript" ? { plan: plan(raw, env) } : lines(slot, raw, env, opts.validArg, model)
     } catch (error) {
       strike(entry, `invalid output: ${message(error)}`)
       return undefined
@@ -203,14 +238,16 @@ export function createViewRegistry(options: ViewRegistryOptions) {
     },
     definitions: () => [...custom].map(([name, { owner, info }]) => ({ name, owner, label: info.label, kind: info.kind, maxRows: info.maxRows, actions: info.actions })),
     isDefined: (slot: string) => infoOf(slot) !== undefined,
-    register(owner: string, slot: string, render: (input: never) => unknown, legacy = false, handles: readonly string[] = []) {
-      entries.push({ owner, slot, render, legacy, handles, disabled: false, strikes: 0, calls: 0, totalMs: 0, memo: new Map() })
+    register(owner: string, slot: string, render: (input: never) => unknown, legacy = false, handles: readonly string[] = [], optionColors?: OptionColors) {
+      entries.push({ owner, slot, render, legacy, handles, optionColors, disabled: false, strikes: 0, calls: 0, totalMs: 0, memo: new Map() })
       options.changed()
     },
     /** Whether the view answering for `slot` declared that it draws `part` of its model itself. */
     handles(slot: string, part: string): boolean {
       return top(slot)?.handles.includes(part) === true
     },
+    /** The option-block colours the view answering for `slot` asked for. */
+    optionColors: (slot: string): OptionColors | undefined => top(slot)?.optionColors,
     /** Whether a view that is not tripped answers for the slot. */
     has: (slot: string) => top(slot) !== undefined,
     call,
