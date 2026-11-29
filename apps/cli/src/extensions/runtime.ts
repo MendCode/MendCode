@@ -14,7 +14,7 @@ import type { ToolView } from "./hooks"
 import { toolMatch, type ToolArgs } from "./tool-args"
 import { parseKeySpec, type ExtensionKey } from "./keybindings"
 import { adaptRowPlugin } from "./plugin-adapter"
-import { isViewSlot, VIEW_SLOT_NAMES, type ViewSlot } from "@mendcode/extension-api/views"
+import { CUSTOM_SLOT_NAME, isViewSlot, VIEW_SLOT_NAMES, type ViewSlot } from "@mendcode/extension-api/views"
 import { createViewRegistry, type ViewRegistry } from "./views"
 import type { CustomViews } from "../view/views"
 import type { SessionStats, UsageSnapshot } from "@mendcode/extension-api"
@@ -62,8 +62,8 @@ type SlotEntry = Owned & { name: SlotName; render: SlotRenderer }
 type ToolEntry = Owned & { tool: string; render: ToolRenderer }
 type MessageStyleEntry = Owned & { role: MessageRole; style: MessageStyle }
 type MarkdownEntry = Owned & { role: MessageRole; transform: MarkdownTransformer }
-type CommandEntry = { owner: string; name: string; description: string; run: (args: string, actions: TuiActions) => void }
-type PageEntry = Owned & { id: string; page: ExtensionPage }
+type CommandEntry = { owner: string; name: string; description: string; run: (args: string, actions: TuiActions) => void; replaces?: true }
+type PageEntry = Owned & { id: string; page: ExtensionPage; replaces?: true }
 type ModalEntry = Owned & { id: string; modal: ExtensionModal }
 type ActionEntry = { owner: string; id: string; title: string; description: string; run: (actions: TuiActions) => void }
 
@@ -342,29 +342,32 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         claimed.push({ surface: "keybindings", name: String(key).toLowerCase(), owner })
         changed()
       },
-      command(name, description, run) {
+      command(name, description, run, replaceOptions) {
         check()
         if (typeof run !== "function") fail("command needs a function")
         const command = String(name).replace(/^\//, "").toLowerCase()
         if (!COMMAND_NAME.test(command)) return problem(owner, `command "${String(name)}" is not a valid name`)
-        if (reserved.has(command)) return problem(owner, `command /${command} is built in and cannot be replaced`)
+        const replaces = replaceOptions?.replaces === true
+        if (reserved.has(command) && !replaces) return problem(owner, `command /${command} is built in and cannot be replaced (pass { replaces: true } to take its place)`)
         for (let i = commands.length - 1; i >= 0; i--) if (commands[i]!.name === command) {
           const [replaced] = commands.splice(i, 1)
           if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `/${command} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
         }
-        commands.push({ owner, name: command, description: oneLine(description), run })
+        commands.push({ owner, name: command, description: oneLine(description), run, ...(replaces && reserved.has(command) ? { replaces: true as const } : {}) })
         claimed.push({ surface: "commands", name: `/${command}`, owner })
         changed()
       },
-      page(id, page) {
+      page(id, page, replaceOptions) {
         check()
         if (typeof id !== "string" || !PAGE_ID.test(id)) fail(`page id "${String(id)}" is not valid`)
         if (typeof page?.render !== "function" || typeof page.title !== "string") fail(`page ${id} needs a title and render()`)
+        const replaces = replaceOptions?.replaces === true
+        if (replaces && !reserved.has(id)) return problem(owner, `page ${id}: no built-in page of that name to replace`)
         for (let i = pages.length - 1; i >= 0; i--) if (pages[i]!.id === id) {
           const [replaced] = pages.splice(i, 1)
           if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `page ${id} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
         }
-        pages.push({ owner, id, page, disabled: false })
+        pages.push({ owner, id, page, disabled: false, ...(replaces ? { replaces: true as const } : {}) })
         claimed.push({ surface: "pages", name: id, owner })
         changed()
       },
@@ -399,10 +402,28 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         check()
         const legacy = name === "slashMenu"
         const slot = legacy ? "slash.menu" : name
-        if (!isViewSlot(slot)) fail(`unknown view slot "${String(name)}" (known: ${VIEW_SLOT_NAMES.join(", ")})`)
+        if (!isViewSlot(slot) && !(typeof slot === "string" && CUSTOM_SLOT_NAME.test(slot))) fail(`unknown view slot "${String(name)}" (known: ${VIEW_SLOT_NAMES.join(", ")}, or a custom slot like "ext:name" an extension defined)`)
         if (typeof render !== "function") fail(`view ${String(name)} needs a function`)
-        viewRegistry.register(owner, slot as ViewSlot, render as (input: never) => unknown, legacy, Array.isArray(settings?.handles) ? settings.handles.filter((item): item is string => typeof item === "string") : [])
+        viewRegistry.register(owner, slot, render as (input: never) => unknown, legacy, Array.isArray(settings?.handles) ? settings.handles.filter((item): item is string => typeof item === "string") : [])
         claimed.push({ surface: "views", name: slot, owner })
+      },
+      defineSlot(name, slotOptions) {
+        check()
+        if (typeof name !== "string" || !CUSTOM_SLOT_NAME.test(name)) fail(`slot name "${String(name)}" must look like "extension:name" in lower case`)
+        if (typeof slotOptions?.label !== "string" || !slotOptions.label.trim()) fail(`slot ${name} needs a label`)
+        if (slotOptions.kind !== undefined && slotOptions.kind !== "block" && slotOptions.kind !== "chrome") fail(`slot ${name}: kind is block or chrome`)
+        if (slotOptions.actions !== undefined && (!Array.isArray(slotOptions.actions) || slotOptions.actions.some((action) => typeof action !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(action)))) fail(`slot ${name}: actions are short lower-case ids`)
+        if (!viewRegistry.define(owner, name, { ...slotOptions, label: oneLine(slotOptions.label) })) return problem(owner, `slot ${name} is already defined by another extension`)
+        claimed.push({ surface: "views", name, owner })
+      },
+      drawSlot(name, model, size) {
+        if (disposed || !alive || faulted.has(owner)) return undefined
+        if (!viewRegistry.isDefined(name) || !viewRegistry.has(name)) return undefined
+        const width = Math.max(1, Math.floor(Number(size?.width) || 0))
+        const height = Math.max(1, Math.floor(Number(size?.height) || 0))
+        const theme = activeTheme()
+        const result = viewRegistry.call(name, model, { width, height, theme: { name: theme.name, colors: theme.colors }, ascii: false, now: Date.now() }, { memo: "none", validArg: () => true })
+        return result && "lines" in result ? { lines: result.lines, hits: result.hits } : undefined
       },
       redraw() {
         if (!disposed) options.redraw()
@@ -552,11 +573,11 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         name: extension.name,
         slots: slots.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.name}${flag(entry)}`),
         keys: keys.filter((entry) => entry.owner === extension.name).map((entry) => entry.spec),
-        commands: commands.filter((entry) => entry.owner === extension.name).map((entry) => `/${entry.name}`),
-        pages: pages.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${flag(entry)}`),
+        commands: commands.filter((entry) => entry.owner === extension.name).map((entry) => `/${entry.name}${entry.replaces ? " (replaces the built-in)" : ""}`),
+        pages: pages.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${entry.replaces ? " (replaces the built-in)" : ""}${flag(entry)}`),
         modals: modals.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${flag(entry)}`),
         actions: actionEntries.filter((entry) => entry.owner === extension.name).map((entry) => entry.id),
-        renderers: [...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`)],
+        renderers: [...viewRegistry.definitions().filter((entry) => entry.owner === extension.name).map((entry) => `defines:${entry.name}`), ...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`)],
         transforms: markdowns.filter((entry) => entry.owner === extension.name).length,
       }))
     },
@@ -710,12 +731,24 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       return Array.from({ length: Math.min(MAX_FOOTER_ROWS, Math.max(0, ...parts.map((rows) => rows.length))) }, (_, row) => clip(parts.flatMap((part, index) => part[row] ? [...(index ? [GAP] : []), ...part[row]!] : []), ctx.width))
     },
 
-    hasCommand: (name: string) => commands.some((candidate) => candidate.name === name.toLowerCase()),
+    hasCommand: (name: string) => commands.some((candidate) => candidate.name === name.toLowerCase()) || pages.some((entry) => entry.replaces && !entry.disabled && entry.id === name.toLowerCase()),
+
+    /** The built-in commands and pages extensions took the place of with `replaces: true`, for `/doctor` and `/extensions`. */
+    replacements: (): ReadonlyArray<{ kind: "command" | "page"; name: string; owner: string }> => [
+      ...commands.filter((entry) => entry.replaces).map((entry) => ({ kind: "command" as const, name: `/${entry.name}`, owner: entry.owner })),
+      ...pages.filter((entry) => entry.replaces && !entry.disabled).map((entry) => ({ kind: "page" as const, name: `/${entry.id}`, owner: entry.owner })),
+    ],
 
     /** Runs a terminal `/name args`; false when no extension has that command. */
     runCommand(name: string, args: string, actions: TuiActions): boolean {
       const entry = commands.find((candidate) => candidate.name === name.toLowerCase())
-      if (!entry) return false
+      if (!entry) {
+        // A page that replaces a built-in one answers its `/name`.
+        const page = pages.findLast((candidate) => candidate.replaces && !candidate.disabled && candidate.id === name.toLowerCase())
+        if (!page) return false
+        guard(page, `/${page.id}`, () => actions.openPage(page.id))
+        return true
+      }
       guard(entry, `/${entry.name}`, () => entry.run(args, actions))
       return true
     },

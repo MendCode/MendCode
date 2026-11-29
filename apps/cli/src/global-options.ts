@@ -15,6 +15,7 @@ export function parseGlobalOptions(argv: string[]) {
   let approve: boolean | undefined
   let strictConfig = false
   let processMode: (typeof PROCESS_MODES)[number] | undefined
+  let tuiCommand: string | undefined
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!
     if (token === "--") { args.push(...argv.slice(i)); break }
@@ -23,6 +24,12 @@ export function parseGlobalOptions(argv: string[]) {
       const mode = PROCESS_MODES.find((entry) => entry === value)
       if (!mode) throw new Error("--process needs auto|solo|daemon")
       processMode = mode
+      continue
+    }
+    if (token === "--tui" || token.startsWith("--tui=")) {
+      const value = token === "--tui" ? argv[++i] : token.slice(6)
+      if (!value || value.startsWith("--")) throw new Error("--tui needs a command, or builtin")
+      tuiCommand = value
       continue
     }
     if (token === "--pure" || token === "--pure=true") pure = true
@@ -47,7 +54,7 @@ export function parseGlobalOptions(argv: string[]) {
       logLevel = level as LogLevel
     } else args.push(token === "-h" ? "--help" : token === "-v" ? "--version" : token)
   }
-  return { args, printLogs, ...(processMode ? { processMode } : {}), ...(strictConfig ? { strictConfig: true } : {}), ...(pure ? { pure: true } : {}), ...(safeMode ? { safeMode: true } : {}), ...(offline ? { offline: true } : {}), ...(logLevel ? { logLevel } : {}), ...(trace === undefined ? {} : { trace }), ...(approve === undefined ? {} : { approve }) }
+  return { args, printLogs, ...(processMode ? { processMode } : {}), ...(tuiCommand ? { tuiCommand } : {}), ...(strictConfig ? { strictConfig: true } : {}), ...(pure ? { pure: true } : {}), ...(safeMode ? { safeMode: true } : {}), ...(offline ? { offline: true } : {}), ...(logLevel ? { logLevel } : {}), ...(trace === undefined ? {} : { trace }), ...(approve === undefined ? {} : { approve }) }
 }
 
 /** Diagnostics never echo argv, prompts or credential-bearing responses. */

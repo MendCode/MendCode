@@ -1,6 +1,6 @@
 ---
 summary: TypeScript extensions: slots, keys, pages, views, daemon hooks
-docs: extensions-tui, extensions, views
+docs: extensions-tui, extensions, views, extension-platform
 aliases: extension, slots, views, slot
 ---
 An extension is one .ts or .js file in <data dir>/extensions/ (also extensions/<name>/index.ts). Adding a file adds the feature; deleting it removes it. Layers: user profiles, user folder, project profiles, project folder (later wins a name, key or slot); project modules load only after the user trusts the project in /tools. Code runs with the user's privileges, not sandboxed.
@@ -17,4 +17,5 @@ tui(api), drawing and input:
 - api.renderMessage(role, ctx => rows), api.markdown(role, fn), api.messageStyle(role, {icon, label, lead, tint, layout}), api.prompt.chrome({lead, border, preset}), api.widget("tray"|"sidebar", id, {title, render}), api.page(id, {title, render}).
 - api.key(key, run) binds a key live; api.command(name, description, (args, actions) => ...) adds a slash command; api.onStart(start) for processes, sockets and timers (runs after the old copy's api.onDispose finished, so a reload never runs two); api.onDispose(cleanup, may return a promise), api.redraw().
 daemon(api): api.on("tool.before" | "tool.after" | "input" | "turn.end" | "prompt.system" | ..., handler), api.registerTool(tool), api.registerCommand({name, description, run}). Hooks apply to the native engine. Commands that only run a shell command at an event need no TypeScript: {{program}} docs hooks.
+New slots and replacing built-ins (tui): api.defineSlot("ext:name", {label}) opens a region other extensions fill with api.view("ext:name", ...) and you draw with api.drawSlot(name, model, size); api.command(name, d, run, { replaces: true }) and api.page(id, page, { replaces: true }) take the place of a built-in command or page and /doctor lists them. Index: the extension-platform doc (listed in the docs header).
 Profile it for sharing: {{program}} docs profiles. A failing module is skipped and listed in /extensions and /doctor.

@@ -120,7 +120,7 @@ To undo, remove the word from `aliases` (or the entry).
 
 ### Replacing the slash menu view
 
-A trusted user or profile extension can register `api.view("slashMenu", render)`; the daemon's existing customize-ui watcher reloads it after edits.
+A trusted user or profile extension can register `api.view("slash.menu", render)`; the daemon's existing customize-ui watcher reloads it after edits.
 
 The synchronous, data-only context has `catalog` (enabled commands with name, aliases, summary, group, optional shortcut/setting/custom/ext/mcp), `query` (without slash), `selection` (index in `items`), `items` (command/group rows), `groups` (id/label/count), `group` (active id), `layout`, `width`, `height` and `ascii`.
 
@@ -136,7 +136,7 @@ Return `undefined` to use the built-in layout.
 
 The last registered view wins.
 
-`slashMenu` is the old name of the `slash.menu` view slot (see [views.md](views.md)): three faults (an exception, an async return, malformed lines, a call over the 4 ms budget) open the circuit breaker, the built-in layout draws again with one notice, and the view is not called again until reset in `/customize` > Views or reloaded.
+`slash.menu` is the view slot (see [views.md](views.md); `slashMenu` still works as its old name): three faults (an exception, an async return, malformed lines, a call over the 4 ms budget) open the circuit breaker, the built-in layout draws again with one notice, and the view is not called again until reset in `/customize` > Views or reloaded.
 
 Output is sanitized and bounded to the supplied size.
 
@@ -148,7 +148,7 @@ Complete example, saved as `<dataDir>/extensions/my-menu.ts`:
 export default {
   name: "my-menu",
   tui(api) {
-    api.view("slashMenu", (ctx) => {
+    api.view("slash.menu", (ctx) => {
       const capacity = Math.max(1, Math.min(10, ctx.height - 2))
       const first = Math.max(0, Math.min(ctx.selection - capacity + 1, ctx.items.length - capacity))
       const body = ctx.items.slice(first, first + capacity).map((item, offset) => [

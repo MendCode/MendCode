@@ -214,6 +214,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   usageWidgets: "widgets of the usage dashboard",
   usageWeatherEnabled: "the weather widget of the usage dashboard",
   usageWeatherRegion: "the weather widget's region",
+  tuiCommand: "a program that replaces the built-in terminal (only profile.json, --tui or MENDCODE_TUI)",
   tutorialDone: "the tutorial already seen (internal)",
   imageWait: "the canvas shown while an image is generated: animated or static",
   imageWaitPreset: "the art of that canvas",

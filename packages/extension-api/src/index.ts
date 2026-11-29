@@ -17,7 +17,7 @@
  * project profiles, project); the first `block` wins, rewrites chain.
  */
 
-import type { SlashMenuModel, ViewOptions, ViewRenderer, ViewSlot } from "./views"
+import type { CustomSlotName, CustomSlotOptions, CustomViewRenderer, SlashMenuModel, ViewOptions, ViewRenderer, ViewSlot } from "./views"
 export type * from "./views"
 
 export const EXTENSION_API_VERSION = 1
@@ -412,6 +412,9 @@ export type ExtensionModal = {
 /** Display-only message chrome. The original transcript and model context stay unchanged. */
 export type MessageStyle = { icon?: string; label?: boolean | string; lead?: string; tint?: boolean; layout?: "quiet" | "classic" }
 
+/** `replaces: true` is the explicit, reported opt-in to take the place of a built-in command or page; without it a built-in name is never taken. */
+export type ReplaceOptions = { replaces?: boolean }
+
 export type TuiExtensionAPI = {
   readonly version: typeof EXTENSION_API_VERSION
   readonly dir: string
@@ -438,9 +441,13 @@ export type TuiExtensionAPI = {
   onStart(start: () => void): void
   /** A key (raw sequence or name like "ctrl+g", "leader+g") that runs an action; overrides keybindings.json. */
   key(key: string, run: (actions: TuiActions) => void): void
-  /** `/name` handled in the terminal (no daemon round trip). */
-  command(name: string, description: string, run: (args: string, actions: TuiActions) => void): void
-  page(id: string, page: ExtensionPage): void
+  /**
+   * `/name` handled in the terminal (no daemon round trip). A name MendCode already has is refused unless `replaces: true`: then yours
+   * runs instead of the built-in for as long as the extension is loaded, and `/doctor` and `/extensions` say so.
+   */
+  command(name: string, description: string, run: (args: string, actions: TuiActions) => void, options?: ReplaceOptions): void
+  /** A full-screen page. With `replaces: true` and the id of a built-in page (`git`, `usage`, `sessions`...), `/id` opens yours instead of the built-in one. */
+  page(id: string, page: ExtensionPage, options?: ReplaceOptions): void
   /** An overlay card (see `ExtensionModal`), opened with `actions.openModal(id)` or the `modal:<id>` action. */
   modal(id: string, modal: ExtensionModal): void
   /**
@@ -454,6 +461,19 @@ export type TuiExtensionAPI = {
    */
   view(name: "slashMenu", render: SlashMenuRenderer): void
   view<S extends ViewSlot>(slot: S, render: ViewRenderer<S>, options?: ViewOptions): void
+  /** Fills a slot an extension defined with `defineSlot` (a name like `weather:card`); same contract, same circuit breaker. Order of loading does not matter. */
+  view(slot: CustomSlotName, render: CustomViewRenderer): void
+  /**
+   * Opens a NEW view slot, a region of your own that other extensions can fill with `view(name, render)` (docs/extension-platform.md).
+   * `name` is `<extension>:<name>`; the first extension to define a name keeps it. Costs nothing until something draws it.
+   */
+  defineSlot(name: CustomSlotName, options: CustomSlotOptions): void
+  /**
+   * Asks the views registered for a slot you defined and returns their rows (and click regions) at `size`, theme-mapped and fitted;
+   * `undefined` when none answers (draw your own default). `model` is plain data, copied; the view gets it with the size, theme and clock.
+   * Call it from a page, modal or slot of your own.
+   */
+  drawSlot(name: CustomSlotName, model: Readonly<Record<string, unknown>>, size: Readonly<{ width: number; height: number }>): { lines: Line[]; hits: ReadonlyArray<{ row: number; from: number; to: number; action: string; arg?: string | number }> } | undefined
   /** Asks for a redraw (after the extension's own state changed, e.g. a timer). */
   redraw(): void
   /** Comments on the passages of an answer (docs/editor.md, "Extending"). */

@@ -892,9 +892,35 @@ api.view("tool.card", (card) => card.kind === "read"
   : undefined)
 ```
 
+### Open your own slot
+
+The built-in slots are a closed list, but an extension can open a new one: a region of its own that other extensions fill. `api.defineSlot(name, options)` names it (`<extension>:<name>`, lower case, the first extension to define a name keeps it) and `api.drawSlot(name, model, size)` asks the views registered for it, from your page, modal or slot. Views fill it with `api.view(name, render)`, in any load order. The same guarantees apply as for built-in slots: plain data in, span lines out, a time budget, three faults and the view is off, nothing a view returns reaches a frame unchecked. A slot nobody fills returns `undefined`, so you draw your own default.
+
+```ts
+// weather:card is a region of this extension; any extension may redraw it with api.view("weather:card", ...).
+api.defineSlot("weather:card", { label: "One weather card", maxRows: 3, actions: ["open"] })
+api.page("weather", {
+  title: "Weather",
+  render: (ctx) => api.drawSlot("weather:card", { city: "Lima" }, ctx)?.lines ?? [[{ text: "Lima: sunny" }]],
+})
+```
+
+`/extensions` lists the slots an extension defines (`defines:weather:card`) and the views that fill them.
+
+### Replace a built-in command or page
+
+A name MendCode already has is never taken by accident: `api.command("help", ...)` is refused with a notice. Pass `{ replaces: true }` to take its place on purpose; yours runs instead of the built-in for as long as the extension is loaded, `/extensions` marks it `(replaces the built-in)` and `/doctor` lists it under "Replaced built-ins". Project extensions load only in a trusted folder, so a repository cannot replace a command without your trust.
+
+```ts
+// /help now opens this toast instead of the built-in help page.
+api.command("help", "My help", (args, actions) => actions.toast("my help"), { replaces: true })
+```
+
+For a page, `api.page("usage", page, { replaces: true })` with the id of a built-in page (the name of its slash command) makes `/usage` open yours; an id that is no built-in page is refused.
+
 ## Slash command menu view
 
-`api.view("slashMenu", renderer)` replaces the menu using the enabled catalog, query, selected
+`api.view("slash.menu", renderer)` replaces the menu (`slashMenu` is its old name and still works) using the enabled catalog, query, selected
 item, groups, effective layout and terminal size. It is synchronous and returns span lines;
 the terminal keeps key handling, permissions and execution. Returning undefined uses the built-in
 view. Three faults disable that renderer until reset or reload and the built-in layout draws with a notice. The runtime sanitizes

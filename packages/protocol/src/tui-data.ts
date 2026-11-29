@@ -240,6 +240,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "accessible": false,
   "glyphs": "auto",
   "processMode": "auto",
+  "tuiCommand": "",
   "compactionStyle": "auto",
   "compactionPanel": "panel",
   "compactionProgress": true,
@@ -472,6 +473,7 @@ export function tuiProblems(raw: unknown): string[] {
     else if (key === "disabledUiExtensions" && ((value as unknown[]).length > 128 || (value as unknown[]).some((name) => typeof name !== "string" || name.length < 1 || name.length > 64 || /[\x00-\x1f\x7f]/.test(name)))) problems.push("disabledUiExtensions: expected up to 128 module names")
     else if (key === "disabledViews" && ((value as unknown[]).length > 32 || (value as unknown[]).some((name) => typeof name !== "string" || !/^[a-z]+(\.[a-z]+)?$/.test(name)))) problems.push("disabledViews: expected up to 32 view slot names")
     else if (key === "usageWidgets" && ((value as unknown[]).length > USAGE_WIDGET_IDS.length || (value as unknown[]).some((id) => !USAGE_WIDGET_IDS.includes(id as typeof USAGE_WIDGET_IDS[number])))) problems.push("usageWidgets: unknown widget")
+    else if (key === "tuiCommand" && value !== "") problems.push("tuiCommand: starts a program, so only your own tui/profile.json (or --tui / MENDCODE_TUI) sets it; no extension, profile or tool does")
     else if (key === "usageWeatherRegion" && (String(value).length > 120 || /[\x00-\x1f\x7f-\x9f]/.test(String(value)))) problems.push("usageWeatherRegion: invalid region")
     else if (typeof value === "string" && (value.length > (key === "customAscii" ? 16000 : 4096) || /[\x1b\x00]/.test(value))) problems.push(`${key}: invalid terminal text`)
     else if (key === "draftRetentionDays" && (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 3650)) problems.push("draftRetentionDays: expected integer 0..3650")

@@ -468,7 +468,7 @@ if (automation.ok === true && (automation.command.kind === "version" || automati
 if (automation.ok === true) {
   if (automation.command.kind === "generate" && automation.command.backend === "httpapi") {
     const { loadHttpApi, renderHttpApi } = await import("./generate-httpapi")
-    const text = renderHttpApi({ spec: await loadHttpApi(), json: automation.command.json, compat: automation.command.compat, schema: (await automationApi()).SCHEMA, now: Date.now() })
+    const text = renderHttpApi({ spec: await loadHttpApi({ contract: automation.command.contract === true }), json: automation.command.json, compat: automation.command.compat, schema: (await automationApi()).SCHEMA, now: Date.now() })
     // The document exceeds a pipe's buffer: exit only after the write is flushed.
     await new Promise<void>((resolve) => process.stdout.write(text, () => resolve()))
     process.exit(0)
@@ -499,8 +499,17 @@ if (flag("restart-daemon")) {
  * first connection: `--process`, `MENDCODE_PROCESS` and the saved profile's `processMode` (default `auto`) choose; a daemon
  * that is already running (or an installed user service) keeps the separate-process shape.
  */
-const processMode = startup?.kind === "tui" && !remoteAttach
-  ? resolveProcessMode({ flag: globalOptions.processMode, env: process.env.MENDCODE_PROCESS, profile: readTuiProfile(daemonDataDir ?? envDataDir()).processMode })
+const launchProfile = startup?.kind === "tui" && !remoteAttach ? readTuiProfile(daemonDataDir ?? envDataDir()) : undefined
+// A replaceable terminal (custom-tui.ts, docs/build-your-own-tui.md): the user's own program runs instead of the built-in one. Opt-in only.
+const customTui = launchProfile && !startup?.prompt && !startup?.initialMessage && (globalOptions.tuiCommand || process.env.MENDCODE_TUI || launchProfile.tuiCommand)
+  ? await import("./custom-tui") : undefined
+const customTuiCommand = customTui?.resolveTuiCommand({ flag: globalOptions.tuiCommand, env: process.env.MENDCODE_TUI, profile: launchProfile?.tuiCommand })
+if (customTui && customTuiCommand) {
+  process.stderr.write(`mendcode: custom terminal (tuiCommand): ${customTuiCommand}\n`)
+  process.exit(await customTui.runCustomTui({ command: customTuiCommand, dir: daemonDataDir ?? envDataDir(), project, ...(startup?.session ? { session: startup.session } : {}), ensure: () => ensureDaemon(daemonOptions) }))
+}
+const processMode = launchProfile
+  ? resolveProcessMode({ flag: globalOptions.processMode, env: process.env.MENDCODE_PROCESS, profile: launchProfile.processMode })
   : "daemon"
 let soloPending = startsSolo({ mode: processMode, interactive: startup?.kind === "tui", remote: remoteAttach, explicitSocket: Boolean(transportFlags.socketPath), printLogs: globalOptions.printLogs })
 // A compiled interactive terminal restarts itself once, in place (`execve`: same pid, same terminal), with fewer JIT tiers: they are

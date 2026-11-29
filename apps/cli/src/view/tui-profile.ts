@@ -470,6 +470,8 @@ export type TuiProfile = {
   glyphs: GlyphChoice
   /** How many processes this terminal uses. `daemon` always uses a separate detached daemon. `auto` (default; `solo` is the same) hosts the daemon in the terminal's own process when none is running (it exits, or hands over to a detached daemon, when the terminal closes): less RAM, but a hard-killed terminal interrupts its running turn, and the first frame is slower. Every tier's bundle is `auto`. Applies at the next launch; `--process` and `MENDCODE_PROCESS` override it (docs/performance.md). */
   processMode: ProcessMode
+  /** A program that replaces the built-in terminal (docs/build-your-own-tui.md); empty keeps the built-in one. `--tui CMD` and `MENDCODE_TUI` override it. */
+  tuiCommand: string
   usageWidgets: UsageWidgetId[]
   usageWeatherEnabled: boolean
   usageWeatherRegion: string
@@ -704,6 +706,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   processMode: "auto",
   usageWidgets: [],
   usageWeatherEnabled: false,
+  tuiCommand: "",
   usageWeatherRegion: "",
   tutorialDone: "",
   imageWait: "animated",
@@ -1089,6 +1092,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     processMode: oneOf(PROCESS_MODES, source.processMode) ?? DEFAULT_TUI_PROFILE.processMode,
     usageWidgets: normalizeUsageWidgets(source.usageWidgets),
     usageWeatherEnabled: bool("usageWeatherEnabled"),
+    tuiCommand: oneLine(source.tuiCommand, 500),
     usageWeatherRegion: oneLine(source.usageWeatherRegion, 120),
     tutorialDone: typeof source.tutorialDone === "string" ? source.tutorialDone.replace(/[^a-z0-9,-]/g, "").slice(0, 400) : "",
     ...imageWaitKeys(source),

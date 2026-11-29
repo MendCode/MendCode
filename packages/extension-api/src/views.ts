@@ -608,6 +608,26 @@ export const VIEW_SLOTS: Readonly<Record<ViewSlot, ViewSlotInfo>> = {
   bar: { label: "The working row, find bar, chips, vim, voice, IDE and daemon rows, shortcuts and the @ popup", actions: [], kind: "chrome", maxRows: 24 },
 }
 
+/**
+ * An extension's own slot (`api.defineSlot`): `<extension>:<name>`, lower case. It is a region only that extension draws into, by
+ * asking `api.drawSlot(name, model, size)` from its own page, modal or slot; other extensions fill it with `api.view(name, render)`.
+ * The built-in slots above stay a closed set: a custom name never collides with one.
+ */
+export const CUSTOM_SLOT_NAME = /^(?!sidebar:)[a-z][a-z0-9-]{0,30}:[a-z0-9][a-z0-9._-]{0,40}$/
+export type CustomSlotName = `${string}:${string}`
+/** A view of a custom slot: plain data in (the model `drawSlot` was given, plus `width`, `height`, `theme`, `ascii`, `now`), lines out or `undefined`. */
+export type CustomViewRenderer = (input: Readonly<Record<string, unknown> & ViewEnv>) => readonly ViewLine[] | undefined
+export type CustomSlotOptions = Readonly<{
+  /** What the slot is for, shown by `/extensions` and `mendcode view list`. */
+  label: string
+  /** `block` (the default) or `chrome`: rows are fitted to the width (`chrome`) or clipped (`block`). */
+  kind?: "block" | "chrome"
+  /** At most this many rows are kept (default 40, at most 200). */
+  maxRows?: number
+  /** The click-region action ids a view of this slot may use; `drawSlot` returns the regions to the host (default none). */
+  actions?: readonly string[]
+}>
+
 /** A row of a `hostOptions` slot's output that holds only this text is replaced by the terminal's option block; without one the block goes under the view's rows. */
 export const HOST_OPTIONS_ROW = "{options}"
 
