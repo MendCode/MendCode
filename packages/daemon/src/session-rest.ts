@@ -15,15 +15,31 @@ import { DEV_VERSION } from "@mendcode/program"
 import { readRestArchives } from "./session-rest-archives"
 
 const CONTEXT_TEXT_LIMIT = 40_000
+/** Turns a first tail projection covers; each widening multiplies it by 4. */
+const TAIL_TURNS = 12
+const TODO_TURNS = 48
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
 type Control = Extract<Command, { type: "session.rest.control" }>
 type Update = Extract<Command, { type: "session.rest.update" }>
 const failure = (code: "invalid_command" | "unknown_session" | "target_mismatch" | "busy", message: string): Outcome<Record<string, unknown>> => ({ ok: false, code, message })
 type Cursor = { scope: string; operation: string; anchor: string; order: "asc" | "desc"; previous?: boolean; filters: Pick<RestReadInput, "roots" | "start" | "search" | "archived" | "global" | "scope" | "path"> }
 const encode = (value: Cursor) => Buffer.from(JSON.stringify(value)).toString("base64url")
 const exact = (directory: string) => { try { return realpathSync(directory) } catch { return path.resolve(directory) } }
+/** `usageProject` walks the file system (up to 40 `.git` probes); a directory's answer is reused for 10 s, the newest 256 directories. */
+const projects = new Map<string, { at: number; value: ReturnType<typeof usageProject> }>()
+function projectOf(directory: string) {
+  const now = Date.now()
+  const held = projects.get(directory)
+  if (held && now - held.at < 10_000) return held.value
+  const value = usageProject(directory)
+  projects.delete(directory)
+  projects.set(directory, { at: now, value })
+  if (projects.size > 256) projects.delete(projects.keys().next().value!)
+  return value
+}
 /** Project-relative location of a session directory, forward-slashed; "" at the project root. */
 function projectPlace(directory: string) {
-  const project = usageProject(directory)
+  const project = projectOf(directory)
   const relative = path.relative(project.directory, exact(directory)).split(path.sep).join("/")
   return { id: project.id, root: project.directory, path: relative === ".." || relative.startsWith("../") ? "" : relative }
 }
@@ -49,9 +65,10 @@ export function createRestSessions(input: {
   let archives = input.archives ?? readRestArchives(input.dir)
   const observers = new Set<() => void>()
   const cancellations = new Set<() => void>()
-  function events(id: SessionId) {
+  /** The session's visible events after `afterSeq` (0: all of them). */
+  function events(id: SessionId, afterSeq = 0) {
     const result: SessionEvent[] = []
-    for (let cursor = 0;;) {
+    for (let cursor = afterSeq;;) {
       const page = store.readAfter(id, cursor, 1_000)
       result.push(...page)
       if (page.length < 1_000) break
@@ -63,6 +80,17 @@ export function createRestSessions(input: {
     const mask = (entry: unknown): unknown => typeof entry === "string" ? input.mask(id, entry) : Array.isArray(entry) ? entry.map(mask) : entry && typeof entry === "object" ? Object.fromEntries(Object.entries(entry).map(([key, value]) => [key, mask(value)])) : entry
     return mask(sanitizeSession(value)) as T
   }
+  /** The session's change summary adds up every turn's snapshot: kept per session while its event log has not moved (a few numbers each, newest 64 sessions). */
+  const summaries = new Map<SessionId, { seq: string; value: ReturnType<typeof restSessionSummary> }>()
+  function changeSummary(id: SessionId, seq: string) {
+    const held = summaries.get(id)
+    if (held?.seq === seq) return held.value
+    const value = restSessionSummary({ store, sessionId: id })
+    summaries.delete(id)
+    summaries.set(id, { seq, value })
+    if (summaries.size > 64) summaries.delete(summaries.keys().next().value!)
+    return value
+  }
   /** `detailed` adds the session's persisted change summary (reads every turn's summary, so single-session reads only). */
   function session(id: SessionId, detailed = false): RestSession | undefined {
     const value = input.detail(id)
@@ -70,7 +98,7 @@ export function createRestSessions(input: {
     const project = projectPlace(value.directory)
     const model = input.model(id)
     const revert = restRevert({ store, sessionId: id })
-    const summary = detailed ? restSessionSummary({ store, sessionId: id }) : undefined
+    const summary = detailed ? changeSummary(id, `${value.lastSeq}:${value.updatedAt}`) : undefined
     const permission = input.permissions?.own(id)
     return safe(id, {
       ...(permission ? { permission: [...permission] } : {}),
@@ -83,7 +111,8 @@ export function createRestSessions(input: {
       time: { created: value.createdAt, updated: value.updatedAt, ...(archives[id] !== undefined ? { archived: archives[id] } : {}) },
     })
   }
-  function messages(id: SessionId): RestMessage[] {
+  /** The transcript as REST messages, secrets not yet masked: callers mask what they return (`safe`), never the whole projection. */
+  function project(id: SessionId, afterSeq = 0): RestMessage[] {
     const projected: RestMessage[] = []
     const byItem = new Map<string, { message: RestMessage; part: RestMessage["parts"][number] }>()
     const turnMessages = new Map<string, RestMessage[]>()
@@ -92,7 +121,7 @@ export function createRestSessions(input: {
     let user: RestMessage | undefined
     const detail = input.detail(id)!
     const model = input.model(id)
-    const root = usageProject(detail.directory).directory
+    const root = projectOf(detail.directory).directory
     const agent = detail.agent ?? "build"
     const assistantInfo = (itemId: ItemId, at: number, parentID?: ItemId): RestMessage["info"] => ({
       id: itemId, sessionID: id, role: "assistant", time: { created: at }, ...(parentID ? { parentID } : {}), agent, mode: agent, path: { cwd: detail.directory, root },
@@ -125,7 +154,7 @@ export function createRestSessions(input: {
       }))
       step = undefined
     }
-    for (const event of events(id)) {
+    for (const event of events(id, afterSeq)) {
       if (event.type === "turn.started") { current = undefined; user = undefined; step = undefined; turnMessages.set(event.turnId, []) }
       if (event.type === "item.started") {
         if (event.kind === "compaction") compactionTurns.add(event.turnId)
@@ -210,10 +239,32 @@ export function createRestSessions(input: {
       // The persisted per-message summary survives byte retention (turn snapshots), like v1's `info.summary.diffs`.
       const summary = message.info.role === "user" ? restMessageSummary({ store, sessionId: id, itemId: message.info.id }) : undefined
       if (summary) message.info.summary = summary
-      while (message.parts.length > 1 && Buffer.byteLength(JSON.stringify(message)) > MAX_FRAME_BYTES - 32_000) { message.parts.pop(); message.partsMore = true }
+      // One pass: sum the parts' sizes and keep the longest prefix that fits (re-measuring the whole message after each pop was quadratic).
+      if (message.parts.length > 1) {
+        const sizes = message.parts.map((part) => jsonBytes(part) + 1)
+        let total = jsonBytes(message.info) + 64
+        for (const size of sizes) total += size
+        let keep = sizes.length
+        while (keep > 1 && total > MAX_FRAME_BYTES - 32_000) total -= sizes[--keep]!
+        if (keep < sizes.length) { message.parts.length = keep; message.partsMore = true }
+      }
       if (message.partsMore && message.parts.at(-1)) message.partsCursor = message.parts.at(-1)!.id
     }
-    return safe(id, projected)
+    return projected
+  }
+  const messages = (id: SessionId): RestMessage[] => safe(id, project(id))
+  /**
+   * The newest turns' messages, widening (x4) until `enough` accepts them or the whole session is projected. `complete` says
+   * nothing older was left out. A turn's events never depend on earlier turns, so a tail projection equals the full one's tail.
+   */
+  function tail(id: SessionId, enough: (all: RestMessage[]) => boolean, first = TAIL_TURNS, cap?: number): { all: RestMessage[]; complete: boolean } {
+    const turns = store.turns.list(id)
+    for (let count = first;; count *= 4) {
+      if (count >= turns.length) return { all: project(id), complete: true }
+      const all = project(id, turns[turns.length - count]!.seq - 1)
+      // `cap`: the widest window worth reading, for answers about the present that older turns would only make stale.
+      if (enough(all) || cap !== undefined && count * 4 > cap) return { all, complete: false }
+    }
   }
   /** tui/history views drop reasoning and cap tool output; the other views return the message untouched. */
   function preview(message: RestMessage, view: RestReadInput["view"]): RestMessage {
@@ -279,31 +330,64 @@ export function createRestSessions(input: {
     }
     return { items: safe(id, kept.reverse()) }
   }
-  function page(items: Array<{ id: string; value: unknown }>, query: RestReadInput, scope: string) {
+  /** A page cursor's decoded target; undefined without one. Throws on a cursor that is not this query's. */
+  function cursorOf(query: RestReadInput, scope: string) {
+    const token = query.cursor ?? query.before ?? query.after
+    if (!token) return undefined
+    const cursor = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as Cursor
+    if (cursor.scope !== scope || cursor.operation !== query.operation || !["asc", "desc"].includes(cursor.order) || typeof cursor.anchor !== "string" || !cursor.filters || typeof cursor.filters !== "object") throw new Error("invalid cursor")
+    // `cursor` carries its own direction; `before` always means older and `after` newer, whichever order the cursor was cut in.
+    const previous = query.cursor ? cursor.previous === true : query.before ? cursor.order === "asc" : cursor.order === "desc"
+    return { cursor, previous }
+  }
+  /** Whether a tail projection (`all`, oldest first) holds the page this query asks for, so older turns need not be read. */
+  function tailHolds(all: RestMessage[], query: RestReadInput, scope: string) {
+    const target = cursorOf(query, scope)
+    const limit = query.limit || (query.v2 ? 50 : 0)
+    // Without a limit the page is whatever newest messages fill a frame, so the window must outweigh one.
+    if (!target) return limit > 0 ? all.length >= limit : all.reduce((total, message) => total + jsonBytes(message), 0) >= MAX_FRAME_BYTES - 16_000
+    const at = all.findIndex((message) => message.info.id === target.cursor.anchor)
+    if (at < 0) return false
+    const towardOlder = target.cursor.order === "asc" ? target.previous : !target.previous
+    return !towardOlder || at >= limit
+  }
+  /** `hiddenOlder`: items older than the first of `items` exist but were not loaded (a tail projection). Values may be built lazily (`make`), only for the selected page. */
+  function page(items: Array<{ id: string; value?: unknown; make?: () => unknown }>, query: RestReadInput, scope: string, hiddenOlder = false) {
     let order = query.order ?? (query.v2 ? "desc" : "asc")
     let anchor: string | undefined
     let previous = false
     let filters: Cursor["filters"] = { ...(query.roots !== undefined ? { roots: query.roots } : {}), ...(query.start !== undefined ? { start: query.start } : {}), ...(query.search !== undefined ? { search: query.search } : {}), ...(query.archived !== undefined ? { archived: query.archived } : {}), ...(query.global !== undefined ? { global: query.global } : {}), ...(query.scope !== undefined ? { scope: query.scope } : {}), ...(query.path !== undefined ? { path: query.path } : {}) }
-    const token = query.cursor ?? query.before ?? query.after
-    if (token) {
-      const cursor = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as Cursor
-      if (cursor.scope !== scope || cursor.operation !== query.operation || !["asc", "desc"].includes(cursor.order) || typeof cursor.anchor !== "string" || !cursor.filters || typeof cursor.filters !== "object") throw new Error("invalid cursor")
-      order = cursor.order
-      anchor = cursor.anchor
-      previous = query.cursor ? cursor.previous === true : !!query.before
-      filters = cursor.filters
+    const target = cursorOf(query, scope)
+    if (target) {
+      order = target.cursor.order
+      anchor = target.cursor.anchor
+      previous = target.previous
+      filters = target.cursor.filters
     }
     const sorted = order === "asc" ? items : [...items].reverse()
     const at = anchor ? sorted.findIndex((item) => item.id === anchor) : -1
     if (anchor && at < 0) throw new Error("cursor target missing")
     const limit = query.operation === "list" ? query.limit ?? (query.v2 ? 50 : 100) : query.limit || (query.v2 ? 50 : items.length || 1)
-    const begin = anchor ? previous ? Math.max(0, at - limit) : at + 1 : query.v2 || query.operation === "list" ? 0 : Math.max(0, sorted.length - limit)
+    // Without a cursor a message page is the END of the chat: the newest `limit` messages in either order (ascending lists the last ones, oldest first).
+    const begin = anchor ? previous ? Math.max(0, at - limit) : at + 1 : query.v2 || query.operation === "list" || order === "desc" ? 0 : Math.max(0, sorted.length - limit)
     const end = anchor && previous ? at : Math.min(sorted.length, begin + limit)
-    let selected = sorted.slice(begin, end)
-    let truncated = false
-    while (selected.length && Buffer.byteLength(JSON.stringify(selected)) > MAX_FRAME_BYTES - 16_000) { selected.pop(); truncated = true }
+    const chosen = sorted.slice(begin, end)
+    const values = chosen.map((item) => item.make ? item.make() : item.value)
+    // One pass over the sizes: drop values until the frame fits (re-measuring the whole page after each drop was quadratic).
+    // The side that goes is the one far from where the page started: a page that ends at the end of the chat or at a `before` cursor loses its oldest.
+    const sizes = values.map((value) => jsonBytes(value) + 1)
+    let total = 2
+    for (const size of sizes) total += size
+    const fromStart = query.operation !== "list" && (previous || !anchor && order === "asc")
+    let dropped = 0
+    while (dropped < values.length && total > MAX_FRAME_BYTES - 16_000) total -= sizes[fromStart ? dropped++ : values.length - 1 - dropped++]!
+    const selected = fromStart ? chosen.slice(dropped) : chosen.slice(0, chosen.length - dropped)
+    const kept = fromStart ? values.slice(dropped) : values.slice(0, values.length - dropped)
+    const first = begin + (fromStart ? dropped : 0)
     const cursor = (item: { id: string }, prev = false) => encode({ scope, operation: query.operation, anchor: item.id, order, ...(prev ? { previous: true } : {}), filters })
-    return { items: selected.map((item) => item.value), cursor: { ...(begin > 0 && selected[0] ? { previous: cursor(selected[0], true) } : {}), ...(begin + selected.length < sorted.length && selected.at(-1) ? { next: cursor(selected.at(-1)!) } : {}) }, ...(truncated ? { truncated: true } : {}) }
+    const older = first > 0 || hiddenOlder && order === "asc"
+    const more = first + selected.length < sorted.length || hiddenOlder && order === "desc"
+    return { items: kept, cursor: { ...(older && selected[0] ? { previous: cursor(selected[0], true) } : {}), ...(more && selected.at(-1) ? { next: cursor(selected.at(-1)!) } : {}) }, ...(dropped ? { truncated: true } : {}) }
   }
   /** Donor Agent View row: background record, derived state, writer lease and metadata overrides, plus the native session and idle/busy status. */
   function agentEntry(row: SessionDetail) {
@@ -358,7 +442,7 @@ export function createRestSessions(input: {
         }
         if (query.operation === "status") return { ok: true, result: { value: Object.fromEntries(values.map((row) => [row.sessionId, { type: idle(row.state) ? "idle" : "busy", ...(row.since ? { startedAt: row.since } : {}) }])) } }
         if (query.operation === "agent-view") return { ok: true, result: { value: values.slice(0, query.limit ?? 100).map(agentEntry) } }
-        const items = [...values].reverse().map((row) => ({ id: row.sessionId, value: { ...session(row.sessionId), ...(filters.global ? { project: { id: session(row.sessionId)!.projectID, worktree: usageProject(row.directory).directory } } : {}) } }))
+        const items = [...values].reverse().map((row) => ({ id: row.sessionId, make: () => { const rest = session(row.sessionId); return { ...rest, ...(filters.global ? { project: { id: rest!.projectID, worktree: projectOf(row.directory).directory } } : {}) } } }))
         return { ok: true, result: page(items, { ...query, order: query.order ?? "desc" }, directory) }
       }
       if (query.operation === "get") return { ok: true, result: { value: session(id!, true) } }
@@ -367,21 +451,39 @@ export function createRestSessions(input: {
         const exact = engineContext(id!)
         if (exact) return { ok: true, result: { value: exact.items, source: "engine", ...(exact.truncated ? { truncated: true } : {}) } }
       }
-      let all = messages(id!)
-      if (query.queueId) {
-        const started = events(id!).find((event) => event.type === "turn.started" && startedQueueIds(event).includes(query.queueId!))
-        all = started && "turnId" in started ? all.filter((message) => store.itemStart(id!, message.info.id)?.turnId === started.turnId) : []
-      }
-      if (query.operation === "todo") {
-        const last = all.flatMap((message) => message.parts).findLast((part) => part.type === "tool" && ["todo", "todowrite"].includes(String(part.tool)))
-        const state = last?.state as { input?: { items?: Array<{ text: string; status: string; priority?: string }> } } | undefined
-        return { ok: true, result: { value: (state?.input?.items ?? []).map((item) => ({ content: item.text, status: item.status === "done" ? "completed" : item.status, priority: item.priority ?? "medium" })) } }
-      }
+      const scope = `${directory}:${id}`
       if (query.operation === "diff") {
         // Net session diff (first before to last after of every file) or one message's persisted diff; a path whose bytes
         // were pruned falls back to the persisted per-turn patches (see history.changes).
         const report = input.changes(id!, query.messageId)
         return { ok: true, result: { value: safe(id!, report ? restFileDiffs(report) : []) } }
+      }
+      if (query.operation === "todo") {
+        const lastTodo = (all: RestMessage[]) => all.flatMap((message) => message.parts).findLast((part) => part.type === "tool" && ["todo", "todowrite"].includes(String(part.tool)))
+        // The current list is the latest write; one older than the newest 48 turns is long stale and not worth reading the whole log for.
+        const last = lastTodo(tail(id!, (all) => !!lastTodo(all), TAIL_TURNS, TODO_TURNS).all)
+        const state = last?.state as { input?: { items?: Array<{ text: string; status: string; priority?: string }> } } | undefined
+        return { ok: true, result: { value: safe(id!, (state?.input?.items ?? []).map((item) => ({ content: item.text, status: item.status === "done" ? "completed" : item.status, priority: item.priority ?? "medium" }))) } }
+      }
+      let all: RestMessage[]
+      let hiddenOlder = false
+      if (query.operation === "message") {
+        // The message's own turn and every later one: its events are all there, whatever came before.
+        const turns = store.turns.list(id!)
+        const own = query.messageId ? store.turns.byItem(id!, query.messageId) : undefined
+        const from = own ? turns.findIndex((turn) => turn.turnId === own.turnId) : -1
+        all = tail(id!, (found) => found.some((message) => message.info.id === query.messageId), from < 0 ? turns.length : turns.length - from).all
+      } else if (query.queueId || query.operation === "context" || query.unit === "turn") {
+        all = project(id!)
+        if (query.queueId) {
+          const started = events(id!).find((event) => event.type === "turn.started" && startedQueueIds(event).includes(query.queueId!))
+          all = started && "turnId" in started ? all.filter((message) => store.itemStart(id!, message.info.id)?.turnId === started.turnId) : []
+        }
+      } else {
+        // A page of the newest messages reads only the newest turns; deeper cursors widen the window until their anchor is in it.
+        const view = tail(id!, (found) => tailHolds(found, query, scope))
+        all = view.all
+        hiddenOlder = !view.complete
       }
       if (query.operation === "message") {
         const found = all.find((message) => message.info.id === query.messageId)
@@ -392,11 +494,11 @@ export function createRestSessions(input: {
         if (query.partsAfter && start === 0) return failure("invalid_command", "invalid parts cursor")
         message.parts = parts.slice(start, query.partsLimit ? start + query.partsLimit : undefined)
         if (start + message.parts.length < parts.length && message.parts.at(-1)) { message.partsMore = true; message.partsCursor = message.parts.at(-1)!.id }
-        return { ok: true, result: { value: message } }
+        return { ok: true, result: { value: safe(id!, message) } }
       }
       if (query.operation === "context") {
         const compacted = store.turns.list(id!).findLast((turn) => turn.compacted && !turn.reverted)
-        return { ok: true, result: { value: all.filter((message) => !compacted || message.info.time.created >= compacted.at).map(v2) } }
+        return { ok: true, result: { value: safe(id!, all.filter((message) => !compacted || message.info.time.created >= compacted.at).map(v2)) } }
       }
       let projected = all.map((message) => preview(message, query.view))
       if (query.partsLimit) projected = projected.map((message) => message.parts.length > query.partsLimit! ? { ...message, parts: message.parts.slice(0, query.partsLimit), partsMore: true, partsCursor: message.parts[query.partsLimit! - 1]!.id } : message)
@@ -408,10 +510,11 @@ export function createRestSessions(input: {
           group.push(message)
           groups.set(turn, group)
         }
-        const result = page([...groups].map(([id, value]) => ({ id, value: query.v2 ? value.map(v2) : value })), query, `${directory}:${id}`)
-        return { ok: true, result: { ...result, items: result.items.flat() } }
+        const result = page([...groups].map(([id, value]) => ({ id, value: query.v2 ? value.map(v2) : value })), query, scope)
+        return { ok: true, result: { ...result, items: safe(id!, result.items.flat()) } }
       }
-      return { ok: true, result: page(projected.map((message) => ({ id: message.info.id, value: query.v2 ? v2(message) : message })), query, `${directory}:${id}`) }
+      const result = page(projected.map((message) => ({ id: message.info.id, value: query.v2 ? v2(message) : message })), query, scope, hiddenOlder)
+      return { ok: true, result: { ...result, items: safe(id!, result.items) } }
     } catch { return failure("invalid_command", "invalid REST cursor or projection") }
   }
   function update(command: Update): Outcome<Record<string, unknown>> {

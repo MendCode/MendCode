@@ -107,7 +107,9 @@ export function createHttpSessions(input: {
       if (v2) return json(value)
       const cursors = value.cursor as { previous?: string; next?: string } | undefined
       const headers: Record<string, string> = { "Access-Control-Expose-Headers": "Link, X-Next-Cursor, X-Older-Cursor, X-Newer-Cursor, X-Truncated" }
-      const asc = route.endsWith("/message") && url.searchParams.get("order") !== "desc"
+      // The page's own order is the one its cursors were cut in (a `cursor=` request carries no `order` in the URL).
+      const cutIn = (token?: string) => { try { return (JSON.parse(Buffer.from(token!, "base64url").toString("utf8")) as { order?: string }).order } catch { return undefined } }
+      const asc = route.endsWith("/message") && (cutIn(cursors?.next ?? cursors?.previous) ?? url.searchParams.get("order")) !== "desc"
       const older = asc ? cursors?.previous : cursors?.next, newer = asc ? cursors?.next : cursors?.previous
       if (older) headers["X-Older-Cursor"] = older
       if (newer) headers["X-Newer-Cursor"] = newer
