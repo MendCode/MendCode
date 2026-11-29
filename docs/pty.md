@@ -14,6 +14,8 @@ Choose how to enable PTY:
 
 The existing HTTP listener is opt-in, loopback-only and token-authenticated. `--pty` is a server opt-in, not permission for the terminal to create shells automatically.
 
+Over the command protocol (a paired app or terminal on another machine) the same operations are `pty.shells`, `pty.list`, `pty.create`, `pty.get`, `pty.update`, `pty.remove` and `pty.connect-token` with a `directory`: a registered workspace or a project folder the daemon already works in. A full token or a `--sync --run` token may send them (a run token only inside known project folders); a read-only or sync-only token is refused with `pty_requires_full_token`, a daemon with terminals off with `pty_disabled` ([refusal codes](remote.md#refusal-codes)).
+
 PTY adds no terminal page to the TUI and no startup process. The browser's Terminal tab uses a line terminal over the ticket flow below: colors are dropped and full-screen programs are unsupported.
 
 ## Routes

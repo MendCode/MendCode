@@ -9,6 +9,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+### New
+
+- A remote client with a full token or a `--sync --run` token can list and edit the queue of a chat, read the attachments a chat holds, and, where the host turned terminals on, open terminals; a full token can also commit in a project folder the daemon works in. Sync-only and read-only tokens stay refused. What stays local (memory, bots, push and pull requests, engines the host does not list) is refused with a stable `[REMOTE:<code>]` message, listed in the remote docs.
+- `remoteEngines` also accepts `opencode` and `cursor`. Claude Code and Codex turns from a remote client no longer need the thread bridge off; they run without it.
+
 ### Changed
 
 - The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
@@ -41,6 +46,12 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
+- A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
+- Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.
+- A daemon service definition edited by hand with unquoted `--listen`, `--tls-cert` and `--tls-key` words keeps its remote listener when the service is reinstalled.
+- `mendcode storage --move-dir` also moves the folder stored in saved workflow definitions.
+- The changed-files list of a project (`/file/status`) no longer fails as a whole when the project holds a nested repository, a symlinked folder, a socket or a file over the read limit: those entries are left out, or listed without a line count.
 - An approval or question in a session nobody has open (a bot, an ACP agent, an HTTP client's chat) no longer holds its turn for ever: it is rejected with a reason after 10 minutes (`unattendedApprovalTimeout`, 0 waits for ever), a session a terminal or phone watches keeps waiting, and an ACP agent that gives up on a request takes its approval card with it.
 - The Galaxy panel's code mode no longer slows the daemon on big projects: its code overview is drawn once for every panel that asks at the same time, kept for a few seconds and refreshed in the background, and the project is checked by a separate process instead of the daemon.
 - The code graph autopilot's log line now says "N files changed, new or gone against M indexed", so a project that grew since it was indexed no longer reads like a wrong count.

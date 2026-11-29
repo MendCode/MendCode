@@ -266,7 +266,7 @@ import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, type AgentOrigin } from "./agent-origin"
 import { createSessionStarter } from "./session-start"
-import { continuationTurnOptions, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteTurnOptions } from "./remote-policy"
+import { continuationTurnOptions, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
 import { createAgentCommands } from "./agent-commands"
 import { asideTranscript, createAsideStore } from "./aside"
@@ -4019,7 +4019,7 @@ export async function startDaemon(options: DaemonOptions) {
     // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
     if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
       const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
-      const refusal = connection.peer.scope === "sync" ? SYNC_TOKEN_REFUSAL : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes })
+      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes })
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
     // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
@@ -4032,9 +4032,9 @@ export async function startDaemon(options: DaemonOptions) {
       const refusal = syncGuard(command.sessionId, "queue.added")
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
-    if ((connection.remoteAddress || connection.peer) && command.type.startsWith("memory."))return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: memory is local only" })
+    if ((connection.remoteAddress || connection.peer) && command.type.startsWith("memory."))return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("memory_local_only") })
     if (command.type.startsWith("bot.")) {
-      if ((connection.remoteAddress || connection.peer) && command.type !== "bot.list") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[BOT]: making, editing and teaching bots is local only" })
+      if ((connection.remoteAddress || connection.peer) && command.type !== "bot.list") return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("bots_edit_local_only") })
       if (!botsOn()) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[BOT]: bots are off here: remove `experimental.bots: false` from the settings (or leave safe mode)" })
     }
     if (connection.peer?.readOnly && !isReadOnlyCommand(command.type)) {
@@ -4750,7 +4750,8 @@ export async function startDaemon(options: DaemonOptions) {
       case "session.compact": {
         const peer = Boolean(connection.remoteAddress || connection.peer)
         // A device with a run token acts on the queue of the hub chats it runs (docs/sync.md); any other remote peer may not.
-        if (peer && connection.peer?.scope !== "sync-run" && ["queue.list", "queue.edit", "queue.reorder", "queue.steer"].includes(command.type)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: queue inspection and editing are local only" })
+        // A full token or a run token acts on the queue; a remote peer without either (a read-only token never gets here) may not.
+        if (peer && !runCapablePeer(connection.peer) && ["queue.list", "queue.edit", "queue.reorder", "queue.steer"].includes(command.type)) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("run_token_scope") })
         if (peer && (command.type === "user.submit" || command.type === "session.compact")) {
           const model = command.type === "user.submit" ? command.selection?.model : command.model
           const selected = model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(command.sessionId)), catalog })
@@ -4888,7 +4889,8 @@ export async function startDaemon(options: DaemonOptions) {
           const key = modelEngine(model, catalog) ?? options.info?.engine
           // The agent's own model counts, not only the submitted one: an agent set to pi or an ACP agent must not start them for a peer.
           const engineRefusal = remoteEngineRefusal({ engine: key, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: directLocalPeer(connection) })
-          if (engineRefusal || (key === "claude" || key === "codex") && threadMcpEnabled(store.settings.get(), key, options.safeMode)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: local tool engines are local only" })
+          // Claude and Codex with the thread bridge on may run for a peer: the bridge is never opened for a session restricted to remote tools (`allowed()` at the turn), so the peer gets no sub-agent or other-session tools.
+          if (engineRefusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: engineRefusal })
           safe = { ...safe, turnOptions: remoteTurnOptions(safe.turnOptions) }
         }
         // Only the submitted text grants resource reads; attached thread/PR/agent context does not.
@@ -5028,7 +5030,7 @@ export async function startDaemon(options: DaemonOptions) {
       case "git.pr.view":
       case "git.pr.create": {
         // Runs git and gh on this machine and reaches the network with the user's own logins: never for a remote or peer client, and only while the switch is on.
-        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[GIT]: push, publish and pull requests run on this machine and are local only" })
+        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("git_push_local_only") })
         if (!gitActionsOn()) return reply(connection, command.id, { ok: false, code: "forbidden", message: GIT_ACTIONS_OFF })
         const denied = denyingRule({ settings: store.settings.get(), directory: command.directory, session: command.sessionId ? sessionPermissions.effective(command.sessionId) : undefined })
         try {
@@ -5056,7 +5058,7 @@ export async function startDaemon(options: DaemonOptions) {
       }
       case "git.init": {
         // Makes a repository on this machine: never for a remote or peer client, not a read-only command, and only in the project folder of the session.
-        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[GIT]: initializing a repository runs git on this machine and is local only" })
+        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("git_init_local_only") })
         const project = store.sessionDirectory(command.sessionId)
         if (!project) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[GIT]: unknown session" })
         try {
@@ -5070,8 +5072,11 @@ export async function startDaemon(options: DaemonOptions) {
         }
       }
       case "git.commit": {
-        // Runs git and the repository's hooks on this machine: never for a remote or peer client, and not a read-only command.
-        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[GIT]: commits run on this machine and are local only" })
+        // Runs git and the repository's hooks on this machine: a remote client needs a full token (the authority to run commands here anyway) and a folder this daemon already works in; never a read-only, sync or run token.
+        if (connection.remoteAddress || connection.peer) {
+          if (!connection.peer || connection.peer.readOnly || connection.peer.scope !== undefined) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("git_commit_requires_full_token") })
+          if (!knownProjectDirectory(command.directory)) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("git_folder_unknown") })
+        }
         const { gitCommit, GitCommitRefusal } = await import("./git-commit")
         try {
           return reply(connection, command.id, { ok: true, result: await gitCommit({ directory: command.directory, message: command.message, paths: command.paths, ...(command.preview ? { preview: true } : {}) }) })
@@ -6210,8 +6215,8 @@ export async function startDaemon(options: DaemonOptions) {
           throw error
         }
       case "attachment.read": {
-        // Session blobs are served to local clients only, and only by hash: no path ever reaches the filesystem from the wire.
-        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: attachment reads are local only" })
+        // Session blobs are served by hash only (no path ever reaches the filesystem from the wire), to local clients and to a remote client with a full or run token, for a blob that belongs to the session it names.
+        if ((connection.remoteAddress || connection.peer) && !runCapablePeer(connection.peer)) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("run_token_scope") })
         const info = store.sessionBlob(command.sessionId, command.sha256)
         if (!info) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "[DAEMON]: no such attachment in this session" })
         const offset = command.offset ?? 0
@@ -7349,7 +7354,10 @@ export async function startDaemon(options: DaemonOptions) {
       case "pty.remove":
       case "pty.connect-token": {
         try {
-          const directory = workspaceCatalog().resolve({ directory: command.directory })
+          // A terminal opens in a registered workspace or in a project folder this daemon already works in (a run token only in the latter), never in another folder of the machine.
+          const known = (() => { try { return canonicalDir(command.directory) } catch { return undefined } })()
+          const directory = connection.peer?.scope !== "sync-run" && (() => { try { return workspaceCatalog().resolve({ directory: command.directory }) } catch { return undefined } })() || known !== undefined && knownProjectDirectory(known) && known || undefined
+          if (!directory) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("pty_folder_unknown") })
           const scope = { directory, peer: connection.peer }
           const result = command.type === "pty.shells" ? { shells: pty.shells(scope) }
             : command.type === "pty.list" ? { ptys: pty.list(scope) }
@@ -7363,7 +7371,7 @@ export async function startDaemon(options: DaemonOptions) {
             : { token: pty.ticket(scope, command.ptyId) }
           return reply(connection, command.id, { ok: true, result })
         } catch (error) {
-          return reply(connection, command.id, { ok: false, code: error instanceof PtyError ? error.code : "invalid_command", message: error instanceof PtyError ? error.message : "PTY operation failed" })
+          return reply(connection, command.id, error instanceof PtyError ? { ok: false, code: error.code, message: error.message } : { ok: false, code: "internal", message: "[DAEMON]: terminal operation failed" })
         }
       }
     }
