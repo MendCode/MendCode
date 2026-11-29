@@ -791,3 +791,28 @@ test("copying a file to the hub needs a run or full token, stays inside the chat
   expect(await full.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "huge.bin", size: 100 * 1024 * 1024 + 1, offset: 0, data: "eA==" } } as never)).toMatchObject({ ok: false })
   expect(await full.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "late.bin", size: 5, offset: 3, data: "eA==" } } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("out of order") } })
 })
+
+test("a polled tail of several large chats answers within one frame and the rest on the next ask", async () => {
+  const hub = await startHub()
+  const folder = tempDir("hubfolder")
+  const ids: SessionId[] = []
+  for (const label of ["a", "b", "c"]) {
+    const id = await newSession(hub.client, folder)
+    for (let n = 0; n < 3; n++) expect(await turn(hub, id, `${label}${n} ${"x".repeat(60_000)}`)).toMatchObject({ ok: true })
+    ids.push(id)
+  }
+  const sync = createClient({ name: "dev", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token: remoteTokens(hub.dir).create({ name: "dev", sync: true }).token }, reconnect: false })
+  await sync.connect()
+  cleanups.push(() => sync.close())
+  const cursors = new Map(ids.map((id) => [id, 0]))
+  const seen = new Set<string>()
+  for (let ask = 0; ask < 60 && seen.size < ids.length; ask++) {
+    const reply = await sync.send({ type: "sync.peer", input: { op: "tail", sessions: [...cursors].map(([sessionId, after]) => ({ sessionId, after })), waitMs: 0 } } as never)
+    expect(reply.ok).toBe(true)
+    const pages = (reply.ok ? reply.result?.sessions : []) as Array<{ sessionId: SessionId; events: Array<{ seq: number }>; hasMore: boolean }>
+    expect(pages.length).toBeGreaterThan(0)
+    for (const page of pages) { cursors.set(page.sessionId, page.events.at(-1)!.seq); if (!page.hasMore) seen.add(page.sessionId) }
+  }
+  expect(seen.size).toBe(ids.length)
+}, 60_000)
+

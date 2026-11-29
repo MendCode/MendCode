@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import path from "node:path"
@@ -811,6 +811,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    */
   async function forward(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
+    // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
+    if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
     const what = command.type === "session.create" ? "a new chat" : command.type === "user.submit" ? "this prompt" : command.type === "turn.cancel" ? "a cancel" : command.type === "session.cd" ? "a directory change" : command.type === "session.dirs" ? "the folder list" : command.type === "request.resolve" ? "an answer" : "this change to the queue"
     return inOrder(async () => {
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
@@ -888,6 +890,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         // The prompt goes with the references the hub was sent (a smaller copy of a large picture has another hash).
         const toSend = await putAttachments(next.command)
         reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
+        // A link that ended while the command was on its way answers with this error instead of throwing: the command stays held.
+        if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
       } catch (error) {
         if (error instanceof SyncRefusal) { held.shift(); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
         throw new TransportError(error instanceof Error ? error.message : String(error)) }
