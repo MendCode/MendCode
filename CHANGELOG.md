@@ -17,6 +17,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - Start a chat on the sync hub in one step: `+ New chat…` › `Browse <hub>…` lists the hub's own folders and projects, and Enter starts the chat there on the model of your open chat. `mendcode session create --hub [--dir PATH] [--model ID]` does the same from the command line, and `/model` on a chat the hub owns changes its model on the hub.
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
+### Fixed
+
+- A web search run by Claude shows how many results it found and their titles, instead of always saying "no results".
+
 ## v0.0.21 - 2026-11-27
 
 Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
