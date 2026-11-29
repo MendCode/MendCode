@@ -70,6 +70,7 @@ import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
 import { parseRemoteAddress } from "@mendcode/protocol/wire"
+import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
 import type { createHttpAdapter, HttpPeer } from "./http"
@@ -330,7 +331,7 @@ type Connection = {
   directory?: string
   trace?: boolean
   remoteAddress?: string
-  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" }
+  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string }
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
@@ -393,7 +394,7 @@ export type EngineExtensions = DaemonExtensions & { hooks: EngineHooks; prompts:
 
 export type DaemonOptions = RemoteListenerOptions & {
   /** Session sync timings (tests shorten them): a device's round interval, a lease's length and how long an idle held session waits before it goes back to the hub. */
-  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number }
+  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number }
   /**
    * `descendants`: every local client that descends from this process is agent-origin unless the user opened its terminal
    * here. On for the real daemon; off by default so a host that starts its own clients (tests, embeddings) is not refused.
@@ -1783,6 +1784,8 @@ export async function startDaemon(options: DaemonOptions) {
   }
 
   function send(connection: Connection, frame: Frame) {
+    // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
+    if (connection.peer?.scope === "bot" && frame.kind === "global") return
     // The whole settings object (proxy URL credentials, provider parameters) is not for a read-only peer; `settings.get` is denied to it as well.
     if (connection.peer?.readOnly && frame.kind === "global" && frame.body.type === "settings.changed") return
     // A read-only token cannot read drafts (`draft.get`, `draft.list`), so it does not hear of one in an activity push either.
@@ -3866,9 +3869,11 @@ export async function startDaemon(options: DaemonOptions) {
   let sync: Promise<import("./sync").Sync> | undefined
   /** Set once sync has loaded: a prompt to a session another machine owns is refused before it is queued, with that machine's name. */
   let syncGuard: import("./sync").Sync["guard"] | undefined
+  let syncRoute: import("./sync").Sync["route"] | undefined
   const syncService = () => sync ??= import("./sync").then(({ createSync }) => {
     const service = createSync(syncPorts())
     syncGuard = service.guard
+    syncRoute = service.route
     return service
   })
   const syncPorts = (): import("./sync").SyncPorts => ({
@@ -3895,6 +3900,25 @@ export async function startDaemon(options: DaemonOptions) {
       await settingsSaved(before, store.settings.set(patch), patch)
     },
     log: (message) => logLine("warn", message),
+    followMs: options.sync?.followMs ?? 10 * 60_000,
+    parity: async ({ remote }) => {
+      const { paritySummary } = await import("./parity")
+      return { summary: paritySummary(await (await parityService()).run({ remote, apply: true })) }
+    },
+  })
+  /** Configuration parity with a hub (docs/sync.md): loaded by the first `config.parity` command or the first following round. */
+  let parity: Promise<import("./parity").Parity> | undefined
+  const parityService = () => parity ??= import("./parity").then(({ createParity }) => {
+    const directory = options.dir
+    return createParity({
+      dir: options.dir, now: () => clock.now(), version: options.runtimeInfo?.version ?? DEV_VERSION, buildId: options.buildId, log: (message) => logLine("warn", message),
+      settings: async () => store.settings.get() as Record<string, unknown>,
+      setSettings: async (patch) => { const before = store.settings.get(); await settingsSaved(before, store.settings.set(patch), patch) },
+      installPackage: async ({ dir, replace }) => { await managePackages({ type: "profiles.install", directory, source: dir, scope: "user", ...(replace ? { replace: true } : {}) } as ManagedCommand) },
+      enablePackage: async ({ key, enabled }) => { await managePackages({ type: "profiles.enable", directory, key, enabled } as ManagedCommand) },
+      removePackage: async ({ name }) => { await managePackages({ type: "profiles.remove", directory, name, scope: "user" } as ManagedCommand) },
+      setPackageResource: async ({ key, resource, enabled }) => { await packageCatalog({ type: "profiles.resource", directory, key, resource, enabled } as Parameters<typeof packageCatalog>[0]) },
+    })
   })
   /** A sync refusal as a reply: a conflict travels as `target_mismatch` (the protocol has no conflict code). */
   function syncFailure(error: unknown) {
@@ -3922,7 +3946,27 @@ export async function startDaemon(options: DaemonOptions) {
     if (connection.rejected) return
     if (connection.remoteAddress && !activePeer(connection)) return rejectRemote(connection, "unauthorized", command.id)
     // A device daemon's sync token syncs sessions and nothing else (docs/sync.md).
-    if (connection.peer?.scope === "sync" && command.type !== "hello" && command.type !== "sync.peer") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a sync token only syncs sessions" })
+    // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
+      const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
+      const refusal = connection.peer.scope === "sync" ? SYNC_TOKEN_REFUSAL : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory) })
+      if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
+    }
+    // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
+    if (connection.peer?.scope === "bot") {
+      const refusal = botPeerRefusal({ command, root: connection.peer.root ?? "/nonexistent", sessionDirectory: (id) => store.sessionDirectory(id as SessionId), canonical: canonicalDir })
+      if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
+    }
+    // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create")) {
+      const forward = syncRoute(command)
+      if (forward) {
+        const done = await forward(command)
+        if (done.ok) return reply(connection, command.id, { ok: true, ...(done.result ? { result: done.result } : {}) })
+        const refused = command.type === "user.submit" && syncGuard?.(command.sessionId, "queue.added")
+        return reply(connection, command.id, { ok: false, code: "forbidden", message: refused ? `${refused} (${done.message.replace(/^\[SYNC\]: /, "")})` : done.message })
+      }
+    }
     if (syncGuard && command.type === "user.submit") {
       const refusal = syncGuard(command.sessionId, "queue.added")
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
@@ -4266,7 +4310,7 @@ export async function startDaemon(options: DaemonOptions) {
         const actor = actorFor(id)
         publishActivity(id, "idle", true)
         // New sessions start in the user's default permission mode, recorded as a normal event.
-        const usual = selectedAgent === "plan" ? "plan" : defaultPermissionFor(store.settings.get(), command.directory)
+        const usual = connection.peer?.scope === "sync-run" ? (store.settings.get().syncRunPermission ?? "edits") : selectedAgent === "plan" ? "plan" : defaultPermissionFor(store.settings.get(), command.directory)
         // A session started from a session's shell never begins with more authority than the session that started it.
         const mode = connection.agent ? agentGate.cap(connection.agent, usual ?? "ask") : usual
         if (connection.agent) agentGate.started(connection.agent, id)
@@ -4471,7 +4515,7 @@ export async function startDaemon(options: DaemonOptions) {
         const saved = store.settings.get()
         if (!featureOn(saved, "whats_new", { safeMode: options.safeMode })) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: /whatsnew is off in this tier (/tier whats_new on)" })
         if (!completeBudgeted) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: /whatsnew needs the native engine; /whatsnew all lists the changes" })
-        const { checkSuggestions, parseWhatsNew, whatsNewContext, whatsNewRequest, WHATS_NEW_TIMEOUT_MS } = await import("./whats-new")
+        const { checkSuggestions, parseWhatsNew, readWhatsNewCache, whatsNewContext, whatsNewRequest, writeWhatsNewCache, WHATS_NEW_TIMEOUT_MS } = await import("./whats-new")
         const directory = command.directory
         const memoryOn = memorySettings(saved, directory).memoryEnabled !== false
         const context = whatsNewContext({
@@ -4483,11 +4527,15 @@ export async function startDaemon(options: DaemonOptions) {
         const roles = rolesFor(saved, directory)
         const session = command.sessionId && store.hasSession(command.sessionId) ? store.sessionModel(command.sessionId) : undefined
         const model = resolveModel({ role: "aside", session, roles, catalog })
-        const shown = { model: model.model, estimate: request.estimate, memories: context.memories.length, sessions: context.sessions.length }
+        const savedAnswer = command.cacheKey ? readWhatsNewCache(options.dir, command.cacheKey) : undefined
+        const shown = { model: savedAnswer?.model ?? model.model, estimate: request.estimate, memories: context.memories.length, sessions: context.sessions.length, ...(savedAnswer ? { cached: true } : {}) }
         if (command.dryRun) return reply(connection, command.id, { ok: true, result: shown })
+        // The same version and changelog content were summarized before: no model call (docs/whats-new.md).
+        if (savedAnswer) return reply(connection, command.id, { ok: true, result: { ...shown, suggestions: checkSuggestions(parseWhatsNew(savedAnswer.text), { settings: saved, check: (patch) => store.settings.check(patch) }) } })
         let usage: BudgetUsage | undefined
         try {
           const text = redactSecrets(await completeBudgeted({ system: request.system, prompt: request.prompt, signal: AbortSignal.timeout(WHATS_NEW_TIMEOUT_MS), ...(options.models?.selectable ? { model } : {}), auxiliary: { role: "whatsNew", directory, ...(command.sessionId ? { sessionId: command.sessionId } : {}) }, onUsage: (value) => { usage = value } })).text
+          if (command.cacheKey && text.trim()) writeWhatsNewCache(options.dir, { key: command.cacheKey, model: model.model, text })
           const suggestions = checkSuggestions(parseWhatsNew(text), { settings: saved, check: (patch) => store.settings.check(patch) })
           const cost = usage ? usage.costMicros ?? budgets.price(usage) : undefined
           return reply(connection, command.id, { ok: true, result: { ...shown, suggestions, ...(usage ? { usage: { input: usage.input, output: usage.output, ...(cost !== undefined ? { costMicros: cost } : {}) } } : {}) } })
@@ -6917,6 +6965,21 @@ export async function startDaemon(options: DaemonOptions) {
         if (connection.remoteAddress || connection.peer || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: sync is managed on this machine only" })
         try { return reply(connection, command.id, { ok: true, result: await (await syncService()).control(command.input) }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
+      }
+      case "config.parity": {
+        // The hub side takes a bundle from a full token (never a sync, run, bot or read-only one: those are refused before this point) or a local client; `run` is this machine's own.
+        const input = command.input
+        const local = !connection.remoteAddress && !connection.peer
+        if (connection.agent && input.op !== "manifest") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[PARITY]: a session cannot change configuration: run it yourself in a terminal" })
+        if (input.op === "run" ? !local : !local && (!connection.peer || connection.peer.readOnly || connection.peer.scope !== undefined)) return reply(connection, command.id, { ok: false, code: "forbidden", message: input.op === "run" ? "[PARITY]: parity is run on the machine whose configuration is the reference" : "[PARITY]: configuration parity needs a full token" })
+        try {
+          const service = await parityService()
+          const result = input.op === "manifest" ? { manifest: await service.manifest(input.tools === true) }
+            : input.op === "stage" ? service.stage(input)
+              : input.op === "apply" ? await service.apply(input)
+                : { ...await service.run({ ...(input.remote ? { remote: input.remote } : {}), apply: input.apply === true, allowFlagged: input.allowFlagged ?? [], allowCode: input.allowCode === true }) }
+          return reply(connection, command.id, { ok: true, result })
+        } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 1000) }) }
       }
       case "project.rest": {
         try { return reply(connection, command.id, { ok: true, result: await (await projectRestService()).run(command.directory, command.input, connection.signal ?? new AbortController().signal) }) }

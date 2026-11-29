@@ -46,6 +46,8 @@ test("token subcommand: explicit dir, create/list/revoke, no token or hash in li
   const dir = tempDir()
   expect(() => parseTokenCommand(["remote", "token", "create"])).toThrow("explicit --dir")
   expect(parseTokenCommand(["session", "list"])).toBeUndefined()
+  expect(parseTokenCommand(["remote", "token", "create", "--dir", dir, "--sync", "--run", "--name", "dev"])).toMatchObject({ action: "create", sync: true, run: true })
+  expect(() => parseTokenCommand(["remote", "token", "create", "--dir", dir, "--run"])).toThrow("--run goes with --sync")
   const command = parseTokenCommand(["remote", "token", "create", "--dir", dir, "--read-only", "--name", "viewer"])!
   expect(command).toEqual({ action: "create", dir, readOnly: true, name: "viewer" })
   let output = ""
@@ -61,6 +63,20 @@ test("token subcommand: explicit dir, create/list/revoke, no token or hash in li
   expect(output).not.toContain(disk[0].hash)
   await runTokenCommand(parseTokenCommand(["remote", "token", "revoke", "viewer", "--dir", dir])!, out)
   expect(JSON.parse(readFileSync(path.join(dir, "remote-tokens.json"), "utf8"))).toEqual([])
+})
+
+test("token subcommand: --bot makes a folder-scoped token, lists it with its folder and refuses mixes", async () => {
+  const dir = tempDir()
+  expect(() => parseTokenCommand(["remote", "token", "create", "--dir", dir, "--bot", "relative"])).toThrow("absolute")
+  expect(() => parseTokenCommand(["remote", "token", "create", "--dir", dir, "--bot", "/bots/a", "--read-only"])).toThrow("only one of")
+  const command = parseTokenCommand(["remote", "token", "create", "--dir", dir, "--bot", "/bots/a", "--name", "vorlen"])!
+  expect(command).toEqual({ action: "create", dir, readOnly: false, botRoot: "/bots/a", name: "vorlen" })
+  let output = ""
+  const out = { write: (text: string) => { output += text } }
+  await runTokenCommand(command, out)
+  output = ""
+  await runTokenCommand(parseTokenCommand(["remote", "token", "list", "--dir", dir])!, out)
+  expect(output).toContain("vorlen\tbot /bots/a\t")
 })
 
 function harness(readOnly = false, width = 100) {
