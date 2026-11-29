@@ -219,30 +219,34 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return { ...command, attachments: sent }
   }
   /** Pictures copied for the hub, by the hash of the picture they were made from: the file this machine holds stays whole, only the copy sent is smaller. */
-  const hubRefs = new Map<string, Promise<{ sha256: string; bytes: number; mime: string }>>()
+  const hubRefs = new Map<string, Promise<{ sha256: string; bytes: number; mime: string } | undefined>>()
   /** The bytes of those smaller copies, until they have been sent (a few at most). */
   const shrunk = new Map<string, Buffer | Uint8Array>()
   /**
    * What the hub is sent for an attachment: a PNG over 2048 pixels on its longest side goes as a smaller PNG (the models shrink it
-   * to that or less themselves), when that is smaller in bytes; anything else goes as it is.
+   * to that or less themselves), when that is smaller in bytes; anything else goes as it is. Only the picture's hash, size and type
+   * are remembered per original: the name, label and place of each submission stay the caller's own.
    */
   function hubRef<R extends { sha256: string; bytes: number; mime: string }>(ref: R): Promise<R> {
     if (ref.mime !== "image/png" || ref.bytes < MIN_SHRINK_BYTES) return Promise.resolve(ref)
-    let known = hubRefs.get(ref.sha256) as Promise<R> | undefined
+    let known = hubRefs.get(ref.sha256)
     if (!known) {
       known = import("@mendcode/tools/image-downscale").then(async ({ shrinkForHub }) => {
         const smaller = await shrinkForHub(ports.store.readBlob(ref.sha256))
-        if (!smaller) return ref
+        if (!smaller) return undefined
         const sha256 = createHash("sha256").update(smaller.bytes).digest("hex")
         shrunk.set(sha256, smaller.bytes)
         if (shrunk.size > 32) shrunk.delete(shrunk.keys().next().value!)
-        const name = (ref as { name?: string }).name
-        return { ...ref, sha256, bytes: smaller.bytes.length, mime: smaller.mime, ...(name && smaller.mime === "image/jpeg" ? { name: name.replace(/\.png$/i, ".jpg") } : {}) }
-      }).catch(() => ref)
+        return { sha256, bytes: smaller.bytes.length, mime: smaller.mime }
+      }).catch(() => undefined)
       hubRefs.set(ref.sha256, known)
       if (hubRefs.size > 16) hubRefs.delete(hubRefs.keys().next().value!)
     }
-    return known
+    return known.then((smaller) => {
+      if (!smaller) return ref
+      const name = (ref as { name?: string }).name
+      return { ...ref, ...smaller, ...(name && smaller.mime === "image/jpeg" ? { name: name.replace(/\.png$/i, ".jpg") } : {}) }
+    })
   }
   async function downloadBlobs(events: readonly SessionEvent[], counted = true) {
     const refs = blobRefs(events)
@@ -881,8 +885,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
       try {
         await connect()
-        await putAttachments(next.command)
-        reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(next.command)
+        // The prompt goes with the references the hub was sent (a smaller copy of a large picture has another hash).
+        const toSend = await putAttachments(next.command)
+        reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
       } catch (error) {
         if (error instanceof SyncRefusal) { held.shift(); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
         throw new TransportError(error instanceof Error ? error.message : String(error)) }

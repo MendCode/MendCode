@@ -954,7 +954,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (latestCallsOf !== blocks || latestCallsAt !== blocks.length) {
       latestCalls = new Map()
       for (const entry of blocks) {
-        if (entry.kind !== "tool_call") continue
+        // A call that failed changed nothing about the task (a resume refused because it is active): it takes no card from the one that works.
+        if (entry.kind !== "tool_call" || entry.status === "error") continue
         const named = typeof entry.meta?.taskId === "string" ? entry.meta.taskId : entry.args?.taskId
         if (named) latestCalls.set(named, entry.itemId)
       }
