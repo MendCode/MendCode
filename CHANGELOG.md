@@ -16,7 +16,6 @@ Workflows and sync get most of this release. Say `fanout` and the model writes a
 ### Fixed
 
 - `remote setup HOST --sync --run` replaces a sync token left by an earlier setup without `--run`, instead of reporting it as already there.
-- A message written while the previous one uploads its files no longer takes those files.
 - A saved workflow typed as `/name` in a fresh terminal starts, and it no longer erases a draft you wrote or opened while it started.
 - `/workflows save` and `workflow save-run` only accept names that can run as `/<name>` (no dots).
 
