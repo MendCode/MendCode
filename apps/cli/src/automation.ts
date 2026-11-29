@@ -852,7 +852,7 @@ export function parseAutomation(argv: string[]): ParseResult {
         return rest.length ? bad("workflow saved takes no arguments") : ok({ kind: "workflow.saved" })
       case "save-run": {
         const name = rest[1]
-        if (!id || !name || rest.length > 2 || !WORKFLOW_NAME.test(name)) return bad("workflow save-run needs <id> <name> (a-z 0-9 . _ -)")
+        if (!id || !name || rest.length > 2 || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return bad("workflow save-run needs <id> <name> (a-z 0-9 _ -; it runs as /<name>)")
         return ok({ kind: "workflow.save-run", id, name })
       }
       case "revision":
