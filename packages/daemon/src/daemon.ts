@@ -2198,12 +2198,14 @@ export async function startDaemon(options: DaemonOptions) {
     },
   })
   /** A running child with how full its context is, from the last model call its own session recorded (the Agents strip shows it). */
-  function withContext<T extends { taskId: SessionId; state: string }>(task: T): T & { context?: { tokens: number; limit?: number } } {
+  function withContext<T extends { taskId: SessionId; state: string }>(task: T): T & { context?: { tokens: number; limit?: number }; calls?: number } {
     if (task.state !== "running" && task.state !== "needs_input") return task
+    const calls = tasks.liveCalls(task.taskId)
+    const counted = calls ? { ...task, calls } : task
     const last = store.recentUsage(task.taskId, 1).at(-1)
-    if (last?.context === undefined) return task
+    if (last?.context === undefined) return counted
     const limit = last.contextWindow ?? last.compactAt
-    return { ...task, context: { tokens: last.context, ...(limit ? { limit } : {}) } }
+    return { ...counted, context: { tokens: last.context, ...(limit ? { limit } : {}) } }
   }
   /** Chats a terminal's "new chat" handed out that nothing was typed in yet: other terminals do not hear of them until they have something. */
   const quietEmpties = new Set<SessionId>()
@@ -3878,6 +3880,7 @@ export async function startDaemon(options: DaemonOptions) {
   /** Set once sync has loaded: a prompt to a session another machine owns is refused before it is queued, with that machine's name. */
   let syncGuard: import("./sync").Sync["guard"] | undefined
   let syncRoute: import("./sync").Sync["route"] | undefined
+  let syncFocus: import("./sync").Sync["focus"] | undefined
   /** Set with `syncRoute`: the hub's name and folder of a chat the hub owns, which lists and the footer show. */
   let syncHubOf: import("./sync").Sync["hubOf"] | undefined
   /**
@@ -3891,11 +3894,13 @@ export async function startDaemon(options: DaemonOptions) {
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
+    syncFocus = service.focus
     return service
   })
   const syncPorts = (): import("./sync").SyncPorts => ({
     dir: options.dir, store, now: () => clock.now(), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
+    watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
     publish: (event) => {
       for (const connection of connections) {
         const cursor = connection.subscriptions.get(event.sessionId)
@@ -4660,6 +4665,7 @@ export async function startDaemon(options: DaemonOptions) {
         reply(connection, command.id, { ok: true, result: { lastSeq: store.lastSeq(command.sessionId) ?? 0 } })
         // A goal that was active when the daemon stopped goes on once someone opens its session.
         goals.opened(command.sessionId)
+        syncFocus?.(command.sessionId)
         return
       }
       case "client.unsubscribe":
@@ -6146,6 +6152,15 @@ export async function startDaemon(options: DaemonOptions) {
         if (!syncHubOf?.(command.sessionId)) return reply(connection, command.id, { ok: true, result: { path: file, size: info.size, copied: false } })
         try { return reply(connection, command.id, { ok: true, result: await (await syncService()).upload(command.sessionId, file) }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
+      }
+      case "attachment.stage": {
+        // Best effort: the prompt copies whatever is still missing when it goes. Only blobs this machine holds, whole, are sent.
+        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[ATTACHMENT]: files are attached from this machine only" })
+        if (!syncHubOf?.(command.sessionId)) return reply(connection, command.id, { ok: true, result: { staged: false } })
+        const held = existsSync(store.blobPath(command.attachment.sha256)) && store.readBlob(command.attachment.sha256).length === command.attachment.bytes
+        if (!held) return reply(connection, command.id, { ok: true, result: { staged: false } })
+        const staged = await (await syncService()).stage(command.sessionId, command.attachment)
+        return reply(connection, command.id, { ok: true, result: { staged } })
       }
       case "review.query":
       case "review.update":
