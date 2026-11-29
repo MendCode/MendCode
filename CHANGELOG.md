@@ -13,19 +13,27 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 - `mendcode sync parity [REMOTE]` (also `remote parity`) shows how a hub's portable setup differs from this machine's: profiles and whether they are on, skills, agents, themes, prompt files, MCP servers, and whether graft is installed there. `--apply` brings the hub level through an import with backups (`config-bundle rollback` undoes it); MCP servers arrive pending and sign in on the hub, and credentials, settings and the terminal look never travel. Code that runs on its own (extensions, profiles with tools or hooks) is listed and sent only with `--code`; a folder the credential scan held back is sent only when named with `--allow-flagged`. It uses the saved remote's full token; a sync, run, bot or read-only token cannot reach it.
 - `mendcode sync enable REMOTE --follow` (or `sync follow on|off`) keeps the hub level on its own: while sync runs, the device compares with the hub every 10 minutes and on `sync now`, and sends what differs except code. Off by default; `sync status` shows the last check.
+- The "New chat in…" picker browses folders: type `~/`, `/`, `./` or any path (or pick `Browse folders…`) to list the subfolders as you type, with `Tab` to complete, `→` to go in, `←` or Backspace to go up and git repositories marked; a path that does not exist offers `create folder`, made only after a second Enter. Projects that live on the sync hub show its name, and a chat started in one runs there.
 - Work on a sync hub (a VPS) from this machine: with a sync token made by `remote setup HOST --sync --run` (or `remote token create --sync --run`), a new chat in the hub's project folder, a prompt to a mirrored chat, a cancel and an approval answer run on the hub and stream back into this machine's copy. A chat started this way begins in the hub's `syncRunPermission` mode (default `edits`). The token may do only those four things; without `--run`, or with the hub unreachable, they are refused with a short message naming the hub instead of starting a chat here that fails on the missing folder.
 - `mendcode storage --move-dir OLD=NEW --offline --dir DATA` moves every stored folder at or under OLD (sessions, prompt history, workflows, memories) to NEW while the daemon is stopped; it keeps a backup and `--dry-run` counts what would move.
 - `remote token create --bot FOLDER` makes a token for a chat bot on another machine: it can start sessions and run turns only inside that folder, answer their approvals and cancel, and it never hears the daemon's other activity or reaches settings, secrets or other projects.
 
 ### Changed
 
+- In a chat that runs on the sync hub, `/cd` completion lists the hub's folders and `/cd PATH` moves the hub's chat there (the folder must exist on the hub, inside its project folders), instead of looking for the hub's folder on this machine; the existing `--run` token covers it, and a hub without it says to update the hub.
+- A chat running on a sync hub streams into this machine as the hub writes it, a few words at a time, instead of in bursts; an older hub is still followed by polling.
+- In a chat running on a sync hub, Esc, send now, steer, drop, edit and move of queued messages and approvals work from this machine as in a local chat, and an action given while the hub is away waits ("sending when reconnected") and is sent when it is back.
 - On the Claude engine, background commands are no longer stopped after 2 hours ("stopped after reaching its background time limit"): MendCode starts Claude Code with its background cap at the maximum, or at `processLimits.lifetimeMinutes` when you set one, unless you set `BASH_MAX_TIMEOUT_MS` yourself.
 - The `shell_session` tool description no longer tells the model its terminals stop after 15 minutes idle or 2 hours: they have no time cap unless `processLimits` sets one, as for background commands.
 - `/whatsnew` asks the model once per version and changelog content and reuses the saved answer after that, and its page is shorter: at most 8 changes grouped New, Fixed and Changed, with `/whatsnew all` for the rest.
-- `/connect` lists the subscription sign-ins (ChatGPT, Claude Code, GitHub Copilot) first and API keys after, shows each one as signed in, expired or not signed in, and puts the cursor on an expired sign-in.
+- `/connect` lists the subscription sign-ins (ChatGPT, Claude Code, GitHub Copilot) first and API keys after, shows each one as signed in, expired or not signed
+- Docs: the sync pages say how to stop copying (`sync follow off`, `sync disable`, revoking the device token), and the storage page covers `--move-dir`. in, and puts the cursor on an expired sign-in.
+- Docs: the automation page indexes every top-level command with its page, the `ps`, `logs` and `kill` shorthands and the missing subcommands, and the what's-new page lists the latest versions.
 
 ### Fixed
 
+- A Hermes bot now lists the chats it has in its own app, not only the running ones: the newest three under the bot in the sidebar and the recent list on its page (`o`), each titled and readable. Empty chats started with a Hermes bot and never used no longer show as `Untitled session`.
+- A session in the home folder no longer lists every profile a second time as a project profile, and two profiles that ship the identical extension file load it once instead of warning that it is skipped.
 - `sync status` no longer shows the hub as not connected between rounds that succeed.
 - An expired ChatGPT sign-in now says so in the chat and points to `/connect chatgpt` instead of another tool, and a ChatGPT browser sign-in on a remote server can be finished by pasting the address the browser ended on.
 - `/pet` lists only MendAscii and MendGirl out of the box: an imported pet that repeats MendGirl's name is no longer listed twice, and in a terminal that cannot draw images MendGirl shows as unavailable and MendAscii takes her place.
@@ -43,6 +51,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ### Changed
 
 - MendCode now runs on Bun 1.4.5: it uses less CPU and memory while working and at rest, and starts faster. The download is larger.
+- Docs: the bots, loops, workflows, goals and extensions pages gain shell how-tos and the commands for `bot list`, `loop fire` and the workflow subcommands, and say how a goal waits for background commands.
 
 ## v0.0.20 - 2026-11-24
 
