@@ -85,6 +85,8 @@ export function renderHelpPage(input: {
   /** Terminal extension commands, listed after the built-in ones. */
   commands?: ReadonlyArray<{ name: string; summary: string }>
   extensions?: HelpExtensions
+  /** `api.pageLayout("help", ...)`: the panes to hide (`keys`, `commands`, `extensions`) and the order of the rest. */
+  layout?: { hide: readonly string[]; order: readonly string[] }
 }): Line[] {
   const { width, height } = input
   const keyRows = helpKeyRows(input.bindings)
@@ -93,10 +95,16 @@ export function renderHelpPage(input: {
   const compact = width < 70
   const extensions = input.extensions
   const extRows: Line[] = extensions ? [...extensions.loaded.map(({ name, detail }) => entry(name, detail, width - 4)), ...extensions.problems.map((text): Line => [{ text, fg: "warning" }]), ...(extensions.sections ?? []).flatMap((section): Line[] => [[{ text: section.title, fg: "primary", bold: true }], ...section.rows.map(([key, what]) => entry(key, what, width - 4))])] : []
-  const { extHeight, heights } = helpPageWindow(width, height, extRows.length)
+  const layout = input.layout
+  const shown = (id: string) => !layout?.hide.includes(id)
+  const { extHeight, heights: windowHeights } = helpPageWindow(width, height, shown("extensions") ? extRows.length : 0)
   const pane = (title: string, rows: Row[]) => ({ title, scroll, body: (w: number) => rows.map(([name, what]) => entry(name, what, w)) })
-  const main = panelGrid({ width, padding: true, compact: false, maxColumns: compact ? 1 : 2, heights, rows: compact ? [[pane("Keys", keyRows)], [pane("Commands", commandRows)]] : [[pane("Keys", keyRows), pane("Commands", commandRows)]] })
-  const extra = extHeight ? panelGrid({ width, padding: true, compact: false, heights: [extHeight], rows: [[{ title: "Extensions", body: extRows, scroll }]] }) : []
+  const placed = (id: string) => { const at = layout?.order.indexOf(id) ?? -1; return at < 0 ? (layout?.order.length ?? 0) : at }
+  const panes = [{ id: "keys", pane: pane("Keys", keyRows) }, { id: "commands", pane: pane("Commands", commandRows) }].filter(({ id }) => shown(id)).sort((a, b) => placed(a.id) - placed(b.id)).map(({ pane: item }) => item)
+  // One pane left takes the room of the two (stacked on a narrow terminal).
+  const heights = panes.length === 1 && windowHeights.length === 2 ? [windowHeights[0]! + windowHeights[1]! + 1] : windowHeights
+  const main = panes.length === 0 ? [] : panelGrid({ width, padding: true, compact: false, maxColumns: compact ? 1 : 2, heights, rows: compact ? panes.map((item) => [item]) : [panes] })
+  const extra = extHeight && shown("extensions") ? panelGrid({ width, padding: true, compact: false, heights: [extHeight], rows: [[{ title: "Extensions", body: extRows, scroll }]] }) : []
   return pickerFrame("Help", HINTS, width, height, [...main, ...(extra.length ? [[], ...extra] : [])], `${keyRows.length} keys · ${commandRows.length} commands`)
 
 }

@@ -47,7 +47,7 @@ const GROUP_OF = new Map<CustomizeRow, { group: GroupTitle; part: string }>(GROU
 export type CustomizePageState = { row: number; typing?: string; error?: string; module?: number; view?: number; /** The extension row picked under "Extension rows". */ ext?: number; /** The hidden project picked under "Hidden projects". */ hidden?: number; menu?: SlashEditorState; search?: PageSearch }
 
 /** What the page knows besides the profile: the view's mode (the full view draws default footer rows) and an extension that draws the footer. */
-export type ExtRowFact = { id: string; label: string; section: string; kind: string; value: string }
+export type ExtRowFact = { id: string; label: string; section: string; kind: string; value: string; maxLength?: number }
 export type CustomizeFacts = { mode?: PresentationMode; /** The rows extensions added (`api.settingsRow`): the "Extension rows" row lists them and is hidden without any. */ extRows?: readonly ExtRowFact[]; footerExtension?: string; /** A bot exists (or the sidebar sections are set): the sidebar's bot rows are listed. */ bots?: boolean }
 
 /** The footer rows that draw the footer now (the user's, a preset's, or the full view's default), or none while one row does. */
@@ -126,7 +126,7 @@ function stepNumber(row: CustomizeRow, value: number, backwards: boolean): numbe
 export type UiModule = { name: string; enabled: boolean; errors: string[] }
 /** One view slot as the Views section lists it: who draws it, how it behaves, whether the user switched it off. */
 export type UiView = { slot: ViewSlot; label: string; owner: string; disabled: boolean; tripped: boolean; strikes: number; calls: number; avgMs: number; lastError?: string }
-export type CustomizeAction = { type: "none" } | { type: "close" } | { type: "set"; patch: Partial<TuiProfile> } | { type: "open"; command: string } | { type: "pet" } | { type: "reset" } | { type: "toggleExtension"; name: string } | { type: "exportLook" } | { type: "toggleView"; slot: ViewSlot } | { type: "resetView"; slot: ViewSlot } | { type: "scaffoldView"; slot: ViewSlot } | { type: "stepSetting"; id: string }
+export type CustomizeAction = { type: "none" } | { type: "close" } | { type: "set"; patch: Partial<TuiProfile> } | { type: "open"; command: string } | { type: "pet" } | { type: "reset" } | { type: "toggleExtension"; name: string } | { type: "exportLook" } | { type: "toggleView"; slot: ViewSlot } | { type: "resetView"; slot: ViewSlot } | { type: "scaffoldView"; slot: ViewSlot } | { type: "setSetting"; id: string; value: string } | { type: "stepSetting"; id: string }
 const NONE: CustomizeAction = { type: "none" }
 export const createCustomizePageState = (): CustomizePageState => ({ row: 0 })
 const rowAt = (state: CustomizePageState) => CUSTOMIZE_ROWS[Math.max(0, Math.min(state.row, CUSTOMIZE_ROWS.length - 1))]!
@@ -226,6 +226,10 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     if (key === "\x1b") return { state: { row: state.row }, action: NONE }
     if (key === "\x7f" || key === "\b") return { state: { ...state, typing: state.typing.slice(0, -1) }, action: NONE }
     if (key === "\r") {
+      if (row === "extRows") {
+        const item = (facts.extRows ?? [])[Math.min(state.ext ?? 0, (facts.extRows?.length ?? 1) - 1)]
+        return { state: { row: state.row, ...(state.ext !== undefined ? { ext: state.ext } : {}) }, action: item ? { type: "setSetting", id: item.id, value: state.typing } : NONE }
+      }
       if ((row === "statusLeft" || row === "statusRight") && state.typing.trim() && state.typing.split(",").some((name) => !STATUS_BUILTINS.includes(name.trim() as (typeof STATUS_BUILTINS)[number]))) return { state: { ...state, error: "Unknown status segment" }, action: NONE }
       if (row === "statusColors" && state.typing.trim()) {
         try {
@@ -263,7 +267,7 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     }
     if (row === "customAscii" && (key === "\x0a" || key === "\x1b\r")) return { state: { ...state, typing: `${state.typing}\n` }, action: NONE }
     if ((row === "customAscii" ? /^[^\x00-\x09\x0b-\x1f\x7f-\x9f]+$/u : /^[^\x00-\x1f\x7f-\x9f]+$/u).test(key)) {
-      const max = (COMMENT_TEXT_ROWS as readonly string[]).includes(row) ? COMMENT_TEXT_MAX[row as (typeof COMMENT_TEXT_ROWS)[number]] : row === "markdownColors" ? MARKDOWN_COLORS_MAX : row === "footerRows" ? 600 : row === "footerText" ? 2000 : row === "quotaRefresh" ? 200 : row === "statusColors" ? 4096 : row === "statusLeft" || row === "statusRight" ? 256 : row === "username" ? 64 : row === "activityStates" || row === "activityMessages" ? 16_000 : row === "tagline" ? 80 : row === "placeholderText" ? 120 : row === "assistantName" ? 32 : row === "promptGlyphs" ? 12 : row === "activityParts" ? 256 : row === "topbarStats" ? 128 : row === "jumpText" || row === "reasoningLabel" ? 40 : row === "scrollbarGlyphs" ? 2 : row === "doneSymbol" ? 2 : row === "customAscii" ? 1452 : row === "logoText" ? LOGO_TEXT_MAX[profile.logoFont] : row === "titleTemplate" ? 180 : row === "promptLead" ? 12 : row === "statusSeparator" ? 8 : 32
+      const max = row === "extRows" ? (facts.extRows ?? [])[Math.min(state.ext ?? 0, (facts.extRows?.length ?? 1) - 1)]?.maxLength ?? 80 : (COMMENT_TEXT_ROWS as readonly string[]).includes(row) ? COMMENT_TEXT_MAX[row as (typeof COMMENT_TEXT_ROWS)[number]] : row === "markdownColors" ? MARKDOWN_COLORS_MAX : row === "footerRows" ? 600 : row === "footerText" ? 2000 : row === "quotaRefresh" ? 200 : row === "statusColors" ? 4096 : row === "statusLeft" || row === "statusRight" ? 256 : row === "username" ? 64 : row === "activityStates" || row === "activityMessages" ? 16_000 : row === "tagline" ? 80 : row === "placeholderText" ? 120 : row === "assistantName" ? 32 : row === "promptGlyphs" ? 12 : row === "activityParts" ? 256 : row === "topbarStats" ? 128 : row === "jumpText" || row === "reasoningLabel" ? 40 : row === "scrollbarGlyphs" ? 2 : row === "doneSymbol" ? 2 : row === "customAscii" ? 1452 : row === "logoText" ? LOGO_TEXT_MAX[profile.logoFont] : row === "titleTemplate" ? 180 : row === "promptLead" ? 12 : row === "statusSeparator" ? 8 : 32
       return { state: { ...state, typing: (state.typing + key).slice(0, max) }, action: NONE }
     }
     return { state, action: NONE }
@@ -291,7 +295,9 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     const rows = facts.extRows ?? []
     if (!rows.length) return { state, action: NONE }
     const at = Math.min(state.ext ?? 0, rows.length - 1)
-    if (key === "\r" || key === " ") return { state, action: { type: "stepSetting", id: rows[at]!.id } }
+    const item = rows[at]!
+    if (item.kind === "text") return key === "\r" ? { state: { ...state, typing: item.value === "?" ? "" : item.value }, action: NONE } : { state, action: NONE }
+    if (key === "\r" || key === " ") return { state, action: { type: "stepSetting", id: item.id } }
     if (backwards || ["\x1b[C", "\x1bOC", "l"].includes(key)) return { state: { ...state, ext: (at + (backwards ? -1 : 1) + rows.length) % rows.length }, action: NONE }
     return { state, action: NONE }
   }
@@ -764,7 +770,7 @@ export function renderCustomizePage(input: CustomizeInput): Line[] {
           }
         }
         if (field === "extRows") for (const [index, item] of (input.facts?.extRows ?? []).entries()) {
-          rows.push([{ text: `${selected && index === Math.min(state.ext ?? 0, (input.facts?.extRows?.length ?? 1) - 1) ? "  ›" : "   "} ${truncateEnd(`${item.section}: ${item.label}`, Math.max(8, choicesWidth - 14))}  `, fg: "text" }, { text: item.value, fg: item.value === "on" ? "success" : "muted" }])
+          rows.push([{ text: `${selected && index === Math.min(state.ext ?? 0, (input.facts?.extRows?.length ?? 1) - 1) ? "  ›" : "   "} ${truncateEnd(`${item.section}: ${item.label}`, Math.max(8, choicesWidth - 14))}  `, fg: "text" }, { text: selected && index === Math.min(state.ext ?? 0, (input.facts?.extRows?.length ?? 1) - 1) && state.typing !== undefined ? `${state.typing}_` : item.value, fg: item.value === "on" ? "success" : "muted" }])
         }
         if (field === "sidebarHiddenProjects") for (const [index, directory] of profile.sidebarHiddenProjects.entries()) {
           rows.push([{ text: `${selected && index === Math.min(state.hidden ?? 0, profile.sidebarHiddenProjects.length - 1) ? "  ›" : "   "} ${truncateEnd(directory, Math.max(8, choicesWidth - 6))}`, fg: "text" }])

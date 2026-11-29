@@ -552,7 +552,10 @@ export function createChatRows(ctx: AppContext, actions: {
     // Terminal extensions: `welcome.replace` is the whole home, `welcome.below` adds rows under its centered block.
     const replaced = state.ext && extOn() ? state.ext.slot("welcome.replace", slotContext(width, height)) : undefined
     if (replaced) return renderWelcomeReplacement(replaced, width, height)
-    const below = state.ext && extOn() ? state.ext.slot("welcome.below", slotContext(width, Math.max(1, Math.min(8, height - 6)))) : undefined
+    const belowSlot = state.ext && extOn() ? state.ext.slot("welcome.below", slotContext(width, Math.max(1, Math.min(8, height - 6)))) : undefined
+    // Sections extensions added to the home (`api.homeSection`) follow the slot's rows, the whole block kept to the room under the logo.
+    const homeAdded = state.ext && extOn() && state.ext.lists.hasPageSections("home") ? state.ext.lists.sectionRows("home", slotContext(width, Math.max(1, Math.min(8, height - 6)))) : []
+    const below = homeAdded.length ? [...(belowSlot ?? []), ...homeAdded].slice(0, Math.max(1, Math.min(8, height - 6))) : belowSlot
     // The /customize profile shapes the home; an extension's `welcome.*` and `footer.*` slots win over its tip and footer.
     const footerTaken = state.ext && extOn() && (state.ext.hasSlot("footer.replace") || state.ext.hasSlot("footer.left") || state.ext.hasSlot("footer.right"))
     // A pet mascot belongs to the pet companion (full tier): below it, and wherever its picture cannot go, the home keeps the ASCII Mend.

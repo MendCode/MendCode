@@ -433,6 +433,8 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       help: { section: (section) => lists.register.help(owner, section) },
       settingsRow: (row) => lists.register.setting(owner, row),
       pageSection: (page, section) => lists.register.pageSection(owner, page, section),
+      pageLayout: (page, layout) => lists.register.layout(owner, page, layout),
+      homeSection: (section) => lists.register.pageSection(owner, "home", section),
       defineSlot(name, slotOptions) {
         check()
         if (typeof name !== "string" || !CUSTOM_SLOT_NAME.test(name)) fail(`slot name "${String(name)}" must look like "extension:name" in lower case`)

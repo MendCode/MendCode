@@ -413,7 +413,10 @@ export function createPageKeys(ctx: AppContext, actions: {
       else if (action.type === "open") await openFromPage(action.command)
       else if (action.type === "toggleExtension") changeProfile({ disabledUiExtensions: state.tuiProfile.disabledUiExtensions.includes(action.name) ? state.tuiProfile.disabledUiExtensions.filter((name) => name !== action.name) : [...state.tuiProfile.disabledUiExtensions, action.name] })
       else if (action.type === "toggleView") changeProfile({ disabledViews: state.tuiProfile.disabledViews.includes(action.slot) ? state.tuiProfile.disabledViews.filter((slot) => slot !== action.slot) : [...state.tuiProfile.disabledViews, action.slot] })
-      else if (action.type === "stepSetting") {
+      else if (action.type === "setSetting") {
+        state.ext?.lists.setText(action.id, action.value)
+        requestFrame()
+      } else if (action.type === "stepSetting") {
         state.ext?.lists.stepSetting(action.id)
         requestFrame()
       } else if (action.type === "resetView") {

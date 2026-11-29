@@ -360,6 +360,8 @@ export const focusAfterCheck: OnboardingMod["focusAfterCheck"] = (...args) => on
 export const detectReady: typeof import("../view/onboarding-detect").detectReady = (...args) => onboardingDetect.get().detectReady(...args)
 
 type CustomizeMod = typeof import("../view/customize-page")
+/** The rows' sections and names, for the typed customize model (the page is loaded whenever it is drawn). */
+export const customizeSections = () => ({ groups: customize.get().GROUPS, labels: customize.get().LABELS as Readonly<Record<string, string>> })
 export const customizeRow = (field: string) => customize.get().CUSTOMIZE_ROWS.indexOf(field as CustomizeMod["CUSTOMIZE_ROWS"][number])
 export const renderStashPage: typeof import("../view/stash-page").renderStashPage = (...args) => stash.get().renderStashPage(...args)
 export const renderDraftsPage: typeof import("../view/stash-page").renderDraftsPage = (...args) => stash.get().renderDraftsPage(...args)

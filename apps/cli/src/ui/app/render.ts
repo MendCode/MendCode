@@ -39,6 +39,7 @@ import { applyGlyphMode } from "./glyph-mode"
 import { renderModelPage } from "../lazy-pages"
 import type { PaletteItem, PaletteOverlay, PaletteState } from "../../view/palette"
 import { pageModel } from "../../view/page-views"
+import { changesData, customizeData, helpData, loopsData, modelPickerData, sessionsData, workflowsData } from "../../view/page-data"
 import { sideChat, sideChatRows, sideInput } from "./aside"
 import { markdownStyleFor } from "../../view/markdown-style"
 import { renderFetchCard } from "../../view/fetch-card"
@@ -310,6 +311,21 @@ export function createRender(ctx: AppContext, actions: {
     try { return draw() } finally { state.tuiProfile = saved }
   }
 
+  /** The typed model of the page now drawn (`PageModel.data`), for the pages that have one; only asked while a `page` view exists. */
+  function typedPageData(): import("@mendcode/extension-api/views").PageData | undefined {
+    switch (state.page) {
+      case "sessions": return sessionsData({ sessions: state.sessions, currentId: state.sessionId, ...(state.sessionList.selectedId ? { selectedId: state.sessionList.selectedId } : {}), query: state.sessionList.filter })
+      case "loops": return state.loopsLoaded ? loopsData({ loops: state.loops, selected: state.loopsState.selected, scope: state.loopsState.scope }) : undefined
+      case "workflows": return state.workflowsLoaded ? workflowsData({ runs: state.workflows, saved: state.workflowSaved, scope: state.workflowsState.scope }) : undefined
+      case "changes": return state.changesReport ? changesData({ report: state.changesReport, selected: state.changesState.selected }) : undefined
+      case "model-picker": return state.modelReport ? modelPickerData({ report: state.modelReport, favorites: state.modelPrefs?.favorites ?? [] }) : undefined
+      case "customize": return customizeData({ page: "customize" })
+      case "settings": return state.settingsPageState.tui !== undefined ? customizeData({ page: "settings" }) : undefined
+      case "help": return helpData({ bindings: state.bindings, builtin: listedBuiltins(state.settingsNow, state.tuiProfile.slashCommands) })
+      default: return undefined
+    }
+  }
+
   function pageRows(width: number, height: number, placements: ImagePlacement[] = []): Line[] {
     const customizing = state.page === "customize" || state.page === "settings" && state.settingsPageState.tui !== undefined
     // An extension that replaces the footer owns it: the page says so instead of offering rows that cannot change it.
@@ -498,10 +514,10 @@ export function createRender(ctx: AppContext, actions: {
         : [[{ text: state.hooksError || "loading hooks…", fg: state.hooksError ? "warning" : "muted" }], [], [{ text: "esc back", fg: "muted", dim: true }]]
     else if (state.page === "help") {
       const extensions = helpExtensions()
-      body = renderHelpPage({ width, height: bodyHeight, bindings: state.bindings, scroll: state.helpScroll ?? 0, builtin: listedBuiltins(state.settingsNow, state.tuiProfile.slashCommands), ...(state.ext ? { commands: state.ext.commands().map(({ name, description }) => ({ name, summary: description })) } : {}), ...(extensions ? { extensions } : {}) })
+      body = renderHelpPage({ width, height: bodyHeight, bindings: state.bindings, scroll: state.helpScroll ?? 0, builtin: listedBuiltins(state.settingsNow, state.tuiProfile.slashCommands), ...(state.ext ? { commands: state.ext.commands().map(({ name, description }) => ({ name, summary: description })) } : {}), ...(extensions ? { extensions } : {}), ...(state.ext?.active && state.ext.lists.hasLayout("help") ? { layout: state.ext.lists.layoutOf("help") } : {}) })
     } else if (state.page === "extension") body = extensionPageRows(width, bodyHeight)
     // Every page, built-in or not, passes through the `page` slot; the page's own state and keys stay with the terminal.
-    if (ctx.views.hasCustom("page")) body = ctx.views.wrap("page", () => pageModel({ page: state.automationLedger ? "automation" : state.page, body, status: foot, ...(state.page === "help" ? { scroll: state.helpScroll ?? 0 } : {}) }), body, { width, height: bodyHeight })
+    if (ctx.views.hasCustom("page")) body = ctx.views.wrap("page", () => pageModel({ page: state.automationLedger ? "automation" : state.page, body, status: foot, data: typedPageData(), ...(state.page === "help" ? { scroll: state.helpScroll ?? 0 } : {}) }), body, { width, height: bodyHeight })
     body = body.slice(0, bodyHeight)
     while (body.length < bodyHeight) body.push([])
     return [...body, ...added, ...foot]

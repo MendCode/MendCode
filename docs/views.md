@@ -491,6 +491,13 @@ Their previews are not mock-ups:
 
 Inside the practice chat no extension or custom view is loaded, so it shows the built-in look.
 
+### Typed page models (`page` slot)
+
+The `page` slot's input carries `data` for the pages that have a typed model: `sessions` (items with id, title, directory, state, current and
+selected), `loops`, `workflows` (runs and saved names), `changes` (files with status and line counts), `model-picker` (models, favorites),
+`customize` and `settings` (every group, part and row by id) and `help` (the keys and commands sections). Switch on `data.kind`. A list is cut
+to 200 entries and `omitted` counts the rest; selection, scroll and keys stay the terminal's. The model is built only while a `page` view exists.
+
 ### page.status (pages)
 
 A page slot returns the whole page body (`height` rows). `page.status` is wired: the `/status` page draws through it

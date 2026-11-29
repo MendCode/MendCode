@@ -422,7 +422,7 @@ export type PaletteEntry = { id: string; title: string; hint?: string; keywords?
 /** Rows of a help section: `[key, what]` pairs, or a function that makes them each time the help page draws. */
 export type HelpSectionRows = readonly (readonly [key: string, what: string])[] | (() => readonly (readonly [key: string, what: string])[])
 /**
- * A row `/customize` lists under Advanced > Extension settings: a toggle or a choice whose value you keep (in a file, in your own state):
+ * A row `/customize` lists under Advanced > Extension settings: a toggle, a choice or a line of text whose value you keep (in a file, in your own state):
  * `get` says what it is now, `set` is called with the new value (`true | false`, or one of `choices`) when the user changes it there.
  */
 export type ExtensionSettingRow = {
@@ -430,14 +430,19 @@ export type ExtensionSettingRow = {
   label: string
   /** The heading it is listed under (default: the extension's name). */
   section?: string
-  kind: "toggle" | "choice"
+  kind: "toggle" | "choice" | "text"
   /** For `choice`: two to twelve values. */
   choices?: readonly string[]
+  /** For `text`: the longest value the user can type (default 80, at most 200). */
+  maxLength?: number
   get(): boolean | string
   set(value: boolean | string): void
 }
 /** A titled block added after the rows of a built-in page (`pageSection("help", ...)`), drawn with the page's width. */
 export type PageSection = { id: string; title: string; render(ctx: SlotContext): Line[] }
+
+/** Which sections of a page to hide and in what order to draw the rest (ids not listed keep their place, after the listed ones). */
+export type PageLayout = { hide?: readonly string[]; order?: readonly string[] }
 
 export type TuiExtensionAPI = {
   readonly version: typeof EXTENSION_API_VERSION
@@ -480,6 +485,10 @@ export type TuiExtensionAPI = {
   settingsRow(row: ExtensionSettingRow): void
   /** Adds a titled section after the rows of a built-in page (its id: `help`, `usage`, `sessions`, `settings`...). */
   pageSection(page: string, section: PageSection): void
+  /** Adds a titled section to the home screen, under what `welcome.below` draws (the same as `pageSection("home", section)`). */
+  homeSection(section: PageSection): void
+  /** Hides or reorders the sections of a page by id: the built-in ones of `PAGE_BUILTIN_SECTIONS` (the help page's `keys`, `commands`, `extensions`) and the ones extensions added. */
+  pageLayout(page: string, layout: PageLayout): void
   /** An overlay card (see `ExtensionModal`), opened with `actions.openModal(id)` or the `modal:<id>` action. */
   modal(id: string, modal: ExtensionModal): void
   /**

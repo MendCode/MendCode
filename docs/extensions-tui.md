@@ -610,14 +610,16 @@ An id no loaded extension has produces a toast: `unknown action: <id>`.
 
 ### Add to the built-in lists
 
-Four calls add to lists MendCode draws itself. Each costs nothing until an extension uses it, and a callback that throws is reported on its extension while the list draws without it.
+Six calls add to or arrange lists MendCode draws itself. Each costs nothing until an extension uses it, and a callback that throws is reported on its extension while the list draws without it.
 
 | Call | Adds | Where |
 |---|---|---|
 | `api.palette.provider(() => [{ id, title, hint?, keywords?, run(actions) }])` | up to 100 entries under **Actions** | the palette (ctrl+p). The provider is asked each time the palette opens, not on every key; `id` uses letters, digits, `_`, `.`, `:` or `-` and is yours alone |
 | `api.help.section({ title, rows })` | a heading and `[key, what]` rows (a list, or a function asked each time the page draws) | the Extensions pane of `/help` |
-| `api.settingsRow({ id, label, kind, choices?, section?, get, set })` | a toggle or a choice (2 to 12 `choices`) | `/customize` > Advanced > Extension settings: `←→` picks a row, enter turns a toggle over or moves a choice on, through your `set`; you keep the value (in a file, in your own state), `get` says what it is now |
+| `api.settingsRow({ id, label, kind, choices?, maxLength?, section?, get, set })` | a toggle, a choice (2 to 12 `choices`) or a line of text (`kind: "text"`, at most `maxLength` characters, 80 by default, 200 at most) | `/customize` > Advanced > Extension settings: `←→` picks a row, enter turns a toggle over or moves a choice on, through your `set`; for a text row enter starts typing the current value and enter saves it (esc leaves it); you keep the value (in a file, in your own state), `get` says what it is now |
 | `api.pageSection(page, { id, title, render })` | a titled block of rows (at most 60) | under any built-in page (`help`, `usage`, `sessions`, `settings`...) |
+| `api.homeSection({ id, title, render })` | the same block, on the new-chat home | under what `welcome.below` draws, as many rows as the home has room for |
+| `api.pageLayout(page, { hide?, order? })` | nothing: hides sections by id and puts the listed ids first | the built-in panes of the help page (`keys`, `commands`, `extensions`) and every section an extension added; the other built-in pages are lists whose selection belongs to their rows, so they take sections only |
 
 ```ts
 // <data dir>/extensions/deploy.ts
@@ -626,6 +628,7 @@ export default {
   tui(api) {
     let target = "staging"
     let notify = true
+    let note = ""
     api.palette.provider(() => [
       { id: "deploy.preview", title: "Deploy preview", hint: target, keywords: "ship", run: (actions) => actions.toast(`deploying to ${target}`) },
     ])
@@ -633,6 +636,10 @@ export default {
     api.settingsRow({ id: "target", label: "Deploy target", kind: "choice", choices: ["staging", "production"], get: () => target, set: (value) => { target = String(value) } })
     api.settingsRow({ id: "notify", label: "Notify when done", kind: "toggle", get: () => notify, set: (value) => { notify = value === true } })
     api.pageSection("help", { id: "deploy.status", title: "Deploy", render: () => [[{ text: `target: ${target}`, fg: "muted" }]] })
+    api.homeSection({ id: "deploy.last", title: "Deploys", render: () => [[{ text: "last: friday", fg: "muted" }]] })
+    api.settingsRow({ id: "note", label: "Deploy note", kind: "text", maxLength: 60, get: () => note, set: (value) => { note = String(value) } })
+    // The help page without its Commands pane, Keys first.
+    api.pageLayout("help", { hide: ["commands"], order: ["keys"] })
   },
 }
 ```

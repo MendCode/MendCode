@@ -552,6 +552,31 @@ export type ToolRowModel = Readonly<{
   where?: string
 }>
 
+// ─── Typed page models ─────────────────────────────────────────────────────────────────────────────────────────
+
+/** A model list is cut to this many entries (the rest is `omitted`): a page model is a view of the page, not a dump of the store. */
+export const PAGE_DATA_ITEMS = 200
+
+/**
+ * What a page shows, as data, in `PageModel.data`: a view can draw it however it likes (keys, selection and scroll stay with the
+ * terminal). `kind` is the page id. Lists are cut to `PAGE_DATA_ITEMS` entries; `omitted` counts the rest.
+ */
+export type PageData =
+  | Readonly<{ kind: "sessions"; items: readonly Readonly<{ id: string; title: string; directory: string; state: string; updatedAt: number; current: boolean; selected: boolean }>[]; omitted: number; query: string }>
+  | Readonly<{ kind: "loops"; items: readonly Readonly<{ id: string; name: string; state: string; runs: number; nextWakeAt?: number; selected: boolean }>[]; omitted: number; scope: string }>
+  | Readonly<{ kind: "workflows"; scope: string; runs: readonly Readonly<{ id: string; name: string; state: string; startedAt: number; endedAt?: number; objective: string }>[]; saved: readonly string[]; omitted: number }>
+  | Readonly<{ kind: "changes"; root: string; branch?: string; files: readonly Readonly<{ path: string; status: string; additions: number; deletions: number; binary: boolean; selected: boolean }>[]; omitted: number }>
+  | Readonly<{ kind: "model-picker"; engine: string; selectable: boolean; current?: string; models: readonly Readonly<{ id: string; provider?: string; favorite: boolean }>[]; omitted: number }>
+  | Readonly<{ kind: "customize" | "settings"; groups: readonly Readonly<{ title: string; parts: readonly Readonly<{ title: string; rows: readonly Readonly<{ id: string; label: string }>[] }>[] }>[]; row?: string }>
+  | Readonly<{ kind: "help"; sections: readonly Readonly<{ id: string; title: string; rows: readonly (readonly [string, string])[] }>[] }>
+
+/**
+ * The sections of a built-in page an extension can hide or reorder with `api.pageLayout(page, { hide, order })`, by id. The other
+ * built-in pages are lists whose selection and scroll belong to their rows: they take extension sections (`api.pageSection`) only.
+ * Sections an extension added are hidden and ordered by their own ids in the same layout.
+ */
+export const PAGE_BUILTIN_SECTIONS: Readonly<Record<string, readonly string[]>> = { help: ["keys", "commands", "extensions"] }
+
 // ─── Pages, overlays and bars: the envelope slots ──────────────────────────────────────────────────────────────
 
 /**
@@ -568,6 +593,8 @@ export type PageModel = Readonly<{
   /** The page's id (`settings`, `usage`, `sessions`, ...). */
   page: string
   title: string
+  /** What the page shows as plain data, for the pages that have a typed model (`PageData`); absent for the rest. */
+  data?: PageData
   /** The built-in hint line of the page (`esc back`, `↑↓ select`...), when it drew one. */
   hints?: string
   selected?: number

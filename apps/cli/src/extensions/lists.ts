@@ -1,4 +1,4 @@
-import type { ExtensionSettingRow, HelpSectionRows, PaletteEntry, PageSection, SlotContext, TuiActions } from "@mendcode/extension-api"
+import type { PageLayout, ExtensionSettingRow, HelpSectionRows, PaletteEntry, PageSection, SlotContext, TuiActions } from "@mendcode/extension-api"
 import type { Line } from "../ui/theme"
 import { clean, themeLines } from "./sanitize"
 
@@ -11,13 +11,14 @@ import { clean, themeLines } from "./sanitize"
 type Guard = <T>(entry: { owner: string; disabled?: boolean }, what: string, work: () => T) => T | undefined
 
 export type ProvidedEntry = { id: string; title: string; description: string; keywords: string }
-export type SettingRowView = { id: string; owner: string; label: string; section: string; kind: "toggle" | "choice"; choices: readonly string[]; value: string }
+export type SettingRowView = { id: string; owner: string; label: string; section: string; kind: "toggle" | "choice" | "text"; choices: readonly string[]; value: string; maxLength: number }
 export type HelpSectionView = { title: string; rows: ReadonlyArray<readonly [string, string]> }
 
 const MAX_PROVIDED = 100
 const MAX_HELP_ROWS = 60
 const MAX_SECTION_ROWS = 60
 const MAX_CHOICES = 12
+const maxOf = (row: ExtensionSettingRow) => (Number.isInteger(row.maxLength) ? Math.min(200, Math.max(1, row.maxLength!)) : 80)
 const ID = /^[\w.:-]{1,60}$/
 const text = (value: unknown, max = 120) => clean(value).trim().slice(0, max)
 
@@ -28,6 +29,12 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
   const helps: Array<{ owner: string; title: string; rows: HelpSectionRows; disabled: boolean }> = []
   const settingRows: Array<{ owner: string; row: ExtensionSettingRow; disabled: boolean }> = []
   const pageSections: Array<{ owner: string; page: string; section: PageSection; disabled: boolean }> = []
+  const layouts: Array<{ owner: string; page: string; hide: readonly string[]; order: readonly string[] }> = []
+
+  function layoutOf(page: string): { hide: readonly string[]; order: readonly string[] } {
+    const mine = layouts.filter((entry) => entry.page === page)
+    return { hide: mine.flatMap((entry) => entry.hide), order: [...new Set(mine.flatMap((entry) => entry.order))] }
+  }
 
   return {
     register: {
@@ -44,10 +51,16 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
       },
       setting(owner: string, row: ExtensionSettingRow) {
         if (typeof row?.id !== "string" || !ID.test(row.id)) options.fail(`settings row id "${String(row?.id)}" is not valid`)
-        if (!text(row.label, 40) || (row.kind !== "toggle" && row.kind !== "choice") || typeof row.get !== "function" || typeof row.set !== "function") options.fail("a settings row needs id, label, kind (toggle | choice), get and set")
+        if (!text(row.label, 40) || (row.kind !== "toggle" && row.kind !== "choice" && row.kind !== "text") || typeof row.get !== "function" || typeof row.set !== "function") options.fail("a settings row needs id, label, kind (toggle | choice | text), get and set")
         if (row.kind === "choice" && (!Array.isArray(row.choices) || row.choices.length < 2 || row.choices.length > MAX_CHOICES || row.choices.some((choice) => typeof choice !== "string" || !text(choice, 30)))) options.fail(`a choice row needs 2 to ${MAX_CHOICES} choices`)
         for (let i = settingRows.length - 1; i >= 0; i--) if (settingRows[i]!.row.id === row.id) settingRows.splice(i, 1)
         settingRows.push({ owner, row, disabled: false })
+        options.changed()
+      },
+      layout(owner: string, page: unknown, layout: PageLayout) {
+        if (typeof page !== "string" || !ID.test(page)) options.fail(`pageLayout page "${String(page)}" is not valid`)
+        const ids = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && ID.test(id)).slice(0, 40) : [])
+        layouts.push({ owner, page, hide: ids(layout?.hide), order: ids(layout?.order) })
         options.changed()
       },
       pageSection(owner: string, page: unknown, section: PageSection) {
@@ -59,15 +72,15 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
     },
 
     removeOwner(owner: string) {
-      for (const list of [providers, helps, settingRows, pageSections] as Array<Array<{ owner: string }>>) for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
+      for (const list of [providers, helps, settingRows, pageSections, layouts] as Array<Array<{ owner: string }>>) for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
       provided = provided.filter((entry) => entry.owner !== owner)
     },
     clear() {
-      for (const list of [providers, helps, settingRows, pageSections] as unknown[][]) list.length = 0
+      for (const list of [providers, helps, settingRows, pageSections, layouts] as unknown[][]) list.length = 0
       provided = []
     },
     get size() {
-      return providers.length + helps.length + settingRows.length + pageSections.length
+      return providers.length + helps.length + settingRows.length + pageSections.length + layouts.length
     },
     names(owner: string) {
       return [
@@ -75,6 +88,7 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
         ...helps.filter((entry) => entry.owner === owner).map((entry) => `help:${entry.title}`),
         ...settingRows.filter((entry) => entry.owner === owner).map((entry) => `setting:${entry.row.id}`),
         ...pageSections.filter((entry) => entry.owner === owner).map((entry) => `section:${entry.page}/${entry.section.id}`),
+        ...layouts.filter((entry) => entry.owner === owner).map((entry) => `layout:${entry.page}`),
       ]
     },
 
@@ -122,9 +136,16 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
     settingRows(): SettingRowView[] {
       return settingRows.filter((entry) => !entry.disabled).map(({ owner, row }) => {
         const value = options.guard({ owner }, `settings row ${row.id}`, () => row.get())
-        const shown = row.kind === "toggle" ? (value === true ? "on" : "off") : typeof value === "string" ? text(value, 30) : "?"
-        return { id: row.id, owner, label: text(row.label, 40), section: text(row.section ?? owner, 30), kind: row.kind, choices: row.kind === "choice" ? row.choices!.map((choice) => text(choice, 30)) : ["off", "on"], value: shown }
+        const shown = row.kind === "toggle" ? (value === true ? "on" : "off") : typeof value === "string" ? text(value, row.kind === "text" ? 60 : 30) : "?"
+        return { id: row.id, owner, label: text(row.label, 40), section: text(row.section ?? owner, 30), kind: row.kind, choices: row.kind === "choice" ? row.choices!.map((choice) => text(choice, 30)) : ["off", "on"], value: shown, maxLength: maxOf(row) }
       })
+    },
+    /** Hands a typed line to a text row's `set` (cut to the row's `maxLength`). */
+    setText(id: string, value: string): boolean {
+      const entry = settingRows.find((candidate) => candidate.row.id === id && !candidate.disabled && candidate.row.kind === "text")
+      if (!entry) return false
+      options.guard(entry, `settings row ${id}`, () => entry.row.set(clean(value).slice(0, maxOf(entry.row))))
+      return true
     },
     /** Turns a toggle over or moves a choice to its next value, through the owner's `set`. */
     stepSetting(id: string): boolean {
@@ -132,6 +153,7 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
       if (!entry) return false
       const { row, owner } = entry
       options.guard({ owner }, `settings row ${id}`, () => {
+        if (row.kind === "text") return
         if (row.kind === "toggle") row.set(row.get() !== true)
         else {
           const choices = row.choices!
@@ -144,14 +166,19 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
     /** The sections extensions added to `page`: a titled block each, to follow the page's own rows. */
     sectionRows(page: string, ctx: SlotContext): Line[] {
       const out: Line[] = []
-      for (const entry of pageSections) {
-        if (entry.page !== page || entry.disabled) continue
+      const layout = layoutOf(page)
+      const placed = (id: string) => { const at = layout.order.indexOf(id); return at < 0 ? layout.order.length : at }
+      const added = pageSections.filter((entry) => entry.page === page && !entry.disabled && !layout.hide.includes(entry.section.id))
+      for (const entry of added.map((item, index) => ({ item, index })).sort((a, b) => placed(a.item.section.id) - placed(b.item.section.id) || a.index - b.index).map(({ item }) => item)) {
         const rows = options.guard(entry, `page section ${entry.section.id}`, () => themeLines(entry.section.render(Object.freeze({ ...ctx })), MAX_SECTION_ROWS))
         if (!rows?.length) continue
         out.push([], [{ text: text(entry.section.title, 40), fg: "primary", bold: true }], ...rows)
       }
       return out
     },
+    /** What the layouts registered for `page` hide and order (every extension's, in registration order). */
+    layoutOf,
+    hasLayout: (page: string) => layouts.some((entry) => entry.page === page),
     hasPageSections: (page: string) => pageSections.some((entry) => entry.page === page && !entry.disabled),
   }
 }
