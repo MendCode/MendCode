@@ -110,7 +110,7 @@ function nextShown(from: number, delta: number, profile: TuiProfile, facts: Cust
 
 /** Rows that hold a whole number: ←→ step it (Enter types it), within the bounds the profile accepts. `auto` is 0 below `min`. */
 const NUMBER_ROWS: Partial<Record<CustomizeRow, { min: number; max: number; step: number; auto?: true }>> = {
-  imageWaitSpeed: { min: 80, max: 5000, step: 20 }, pasteSummaryMinChars: { min: 1, max: 100_000, step: 100 }, draftRetentionDays: { min: 0, max: 3650, step: 1 },
+  imageWaitSpeed: { min: 80, max: 5000, step: 20 }, pasteSummaryMinChars: { min: 1, max: 100_000, step: 100 }, draftRetentionDays: { min: 0, max: 3650, step: 1 }, toastSeconds: { min: 0, max: 60, step: 1 },
   wheelLines: { min: 1, max: 20, step: 1 }, sidebarPreviewCount: { min: 1, max: 50, step: 1 }, sidebarProjectCount: { min: 1, max: 30, step: 1, auto: true }, sidebarRecentDays: { min: 0, max: 365, step: 1 }, sidebarWidth: { min: 32, max: 80, step: 2, auto: true },
   commentHintSeconds: { min: 1, max: 60, step: 1 }, commentCollapse: { min: 6, max: 40, step: 1 }, commentMax: { min: 1, max: 9, step: 1 },
 }
@@ -128,7 +128,7 @@ export type CustomizeAction = { type: "none" } | { type: "close" } | { type: "se
 const NONE: CustomizeAction = { type: "none" }
 export const createCustomizePageState = (): CustomizePageState => ({ row: 0 })
 const rowAt = (state: CustomizePageState) => CUSTOMIZE_ROWS[Math.max(0, Math.min(state.row, CUSTOMIZE_ROWS.length - 1))]!
-const TEXT_ROWS = new Set<CustomizeRow>(["imageWaitSpeed", "quotaRefresh", "footerRows", "footerText", "userIcon", "assistantIcon", "userLead", "assistantLead", "username", "statusLeft", "statusRight", "statusColors", "pasteSummaryMinChars", "draftRetentionDays", "logoText", "customAscii", "productName", "promptLead", "statusSeparator", "titleTemplate", "tagline", "promptGlyphs", "activityStates", "activityMessages", "doneSymbol", "wheelLines", "sidebarWidth", "markdownColors", "activityParts", "topbarStats", "jumpText", "scrollbarGlyphs", "placeholderText", "assistantName"])
+const TEXT_ROWS = new Set<CustomizeRow>(["imageWaitSpeed", "quotaRefresh", "footerRows", "footerText", "userIcon", "assistantIcon", "userLead", "assistantLead", "username", "statusLeft", "statusRight", "statusColors", "pasteSummaryMinChars", "draftRetentionDays", "logoText", "customAscii", "productName", "promptLead", "statusSeparator", "titleTemplate", "tagline", "promptGlyphs", "activityStates", "activityMessages", "doneSymbol", "wheelLines", "toastSeconds", "sidebarWidth", "markdownColors", "activityParts", "topbarStats", "jumpText", "scrollbarGlyphs", "placeholderText", "assistantName"])
 /** The Comments rows that are typed (numbers, glyphs, the keys, the wording), with what each may hold. */
 const COMMENT_TEXT_ROWS = ["commentHintSeconds", "commentCollapse", "commentMax", "commentMarkGlyph", "commentReplyKeys", "commentTemplate", "commentEntry"] as const
 for (const row of COMMENT_TEXT_ROWS) TEXT_ROWS.add(row)
@@ -156,7 +156,7 @@ const CHOICES: Partial<Record<CustomizeRow, readonly string[]>> = {
   promptStatus: ["off", "border"],
   attachmentChips: ["inline", "above", "both"],
   timestamps: TIMESTAMP_PLACES,
-  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], activityPlacement: ["transcript", "above", "inside", "off"],
+  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], toastPosition: ["prompt", "corner"], activityPlacement: ["transcript", "above", "inside", "off"],
   turnNotify: ["off", "osc9", "osc777"],
   notifyWhen: ["unfocused", "always"],
   idleReturn: ["off", "30m", "1h", "3h"],
@@ -187,6 +187,7 @@ function textPatch(row: CustomizeRow, text: string, profile: TuiProfile): Partia
   if (row === "pasteSummaryMinChars") return { pasteSummaryMinChars: Number(text) }
   if (row === "imageWaitSpeed") return { imageWaitSpeed: Number(text) }
   if (row === "draftRetentionDays") return { draftRetentionDays: Number(text) }
+  if (row === "toastSeconds") return { toastSeconds: Number(text) }
   if (row === "wheelLines") return { wheelLines: Number(text) }
   if (row === "sidebarWidth") return { sidebarWidth: Number(text) }
   if (row === "sidebarPreviewCount") return { sidebarPreviewCount: Number(text) }
@@ -242,6 +243,7 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
       if (row === "markdownColors" && state.typing.trim() && parseMarkdownColors(state.typing).error) return { state: { ...state, error: `Use { "mdHeading1": "#rrggbb" }: ${parseMarkdownColors(state.typing).error}` }, action: NONE }
       if ((COMMENT_TEXT_ROWS as readonly string[]).includes(row) && state.typing && (tuiProblems(textPatch(row, state.typing, profile)).length || ((row === "commentHintSeconds" || row === "commentCollapse" || row === "commentMax") && !/^\d+$/.test(state.typing)))) return { state: { ...state, error: COMMENT_TEXT_HELP[row as (typeof COMMENT_TEXT_ROWS)[number]] }, action: NONE }
       if (row === "draftRetentionDays" && (!/^\d+$/.test(state.typing) || tuiProblems({ draftRetentionDays: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 0..3650 (0 keeps drafts)" }, action: NONE }
+      if (row === "toastSeconds" && (!/^\d+$/.test(state.typing) || tuiProblems({ toastSeconds: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 0..60 (0 keeps notices until dismissed)" }, action: NONE }
       if (row === "wheelLines" && (!/^\d+$/.test(state.typing) || tuiProblems({ wheelLines: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 1..20" }, action: NONE }
       if (row === "sidebarSections" && tuiProblems({ sidebarSections: state.typing.trim() }).length) return { state: { ...state, error: "Use projects, bots, sessions in order, none, or leave empty" }, action: NONE }
       if (row === "sidebarPreviewCount" && (!/^\d+$/.test(state.typing) || tuiProblems({ sidebarPreviewCount: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 1..50" }, action: NONE }

@@ -907,6 +907,20 @@ api.page("weather", {
 
 `/extensions` lists the slots an extension defines (`defines:weather:card`) and the views that fill them.
 
+### Footer segments, session figures and the quota view
+
+Three more parts of the status area are open (docs/extension-platform.md):
+
+- `api.footerSegment(id, render)` adds a footer segment. Place it in `footerRows` as `ext:<id>` (`/footer row 1 model ext:mood directory`, or `/customize` › Footer). `render(ctx)` gets the [slot context](#slots) (`ctx.width` is the room of the row) and returns one line of spans, a plain string, or `undefined` for nothing. It is asked only while a row names it, ranks and drops like any segment (rank 2), and a throw turns it off with one notice. The `id` is lower case letters, digits, `-` and `_`, at most 32; a later extension takes an id over from an earlier one (reported).
+- `api.stat(id, render)` adds a session figure: name it `ext:<id>` in `topbarStats` (`cache,ctx,ext:mood`). `render(stats)` gets the same `SessionStats` as `api.stats()` and returns one line or a string.
+- The `footer.quota` view slot draws the footer's quota segment: input `{ provider?, windows }` (the same readings as `api.usage().quota`, filtered to `provider` for `quota:<provider>`). Return one line to draw the segment yourself (`CODEX`, `CLAUDE` bars, a dot per window, a number), `undefined` to keep the built-in bars. The slot is looked up only while one is installed.
+
+```ts
+api.footerSegment("mood", (ctx) => [{ text: ctx.state === "working" ? "busy" : "calm", fg: "success" }])
+api.stat("calls", (stats) => `${stats.calls} calls`)
+api.view("footer.quota", (input) => [[{ text: input.windows.map((w) => `${w.window} ${w.leftPercent}%`).join(" · "), fg: "accent" }]])
+```
+
 ### Replace a built-in command or page
 
 A name MendCode already has is never taken by accident: `api.command("help", ...)` is refused with a notice. Pass `{ replaces: true }` to take its place on purpose; yours runs instead of the built-in for as long as the extension is loaded, `/extensions` marks it `(replaces the built-in)` and `/doctor` lists it under "Replaced built-ins". Project extensions load only in a trusted folder, so a repository cannot replace a command without your trust.

@@ -14,7 +14,10 @@ import { DEFAULT_TOOL_DESIGN_NAME, TIMESTAMP_PLACES, TOOL_DESIGN_NAME, TOOL_RAIL
 export const STAT_PART_IDS = ["cache", "hit", "ctx", "tokens", "think", "calls", "spend", "tps", "ttft", "effort", "forecast"] as const
 export type StatPartId = (typeof STAT_PART_IDS)[number]
 /** The names in `text` (a comma list) that are not stat parts. */
-export const unknownStatParts = (text: string): string[] => text.split(",").map((name) => name.trim()).filter((name) => name && !(STAT_PART_IDS as readonly string[]).includes(name))
+export const unknownStatParts = (text: string): string[] => text.split(",").map((name) => name.trim()).filter((name) => name && !isStatPartName(name))
+/** A stat part name: one of the built-in ones, or `ext:<name>` for a figure an extension registered with `api.stat` (drawn only while that extension is loaded). */
+export const isStatPartName = (name: string): boolean => (STAT_PART_IDS as readonly string[]).includes(name) || EXTENSION_PART.test(name)
+export const EXTENSION_PART = /^ext:[a-z0-9_-]{1,32}$/
 
 /**
  * The parts of the activity status (the working row), in the order the default draws them; `activityParts` lists them by name.
@@ -59,6 +62,8 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "scrollbarGlyphs": "",
   "jumpHint": "right",
   "jumpText": "",
+  "toastSeconds": 5,
+  "toastPosition": "prompt",
   "activityPlacement": "transcript",
   "activityParts": ACTIVITY_PARTS_DEFAULT,
   "activityStyle": "inline",
@@ -389,6 +394,7 @@ export const TUI_ENUMS: Readonly<Record<string, readonly string[]>> = {
   "promptStatus": ["off", "border"],
   "scrollbar": ["auto", "always", "off"],
   "jumpHint": ["right", "center", "left", "off"],
+  "toastPosition": ["prompt", "corner"],
   "attachmentChips": ["inline", "above", "both"],
   "activityPlacement": ["transcript", "above", "inside", "off"],
   "activityStyle": ACTIVITY_STYLES,
@@ -480,6 +486,7 @@ export function tuiProblems(raw: unknown): string[] {
     else if (key === "tuiCommand" && value !== "") problems.push("tuiCommand: starts a program, so only your own tui/profile.json (or --tui / MENDCODE_TUI) sets it; no extension, profile or tool does")
     else if (key === "usageWeatherRegion" && (String(value).length > 120 || /[\x00-\x1f\x7f-\x9f]/.test(String(value)))) problems.push("usageWeatherRegion: invalid region")
     else if (typeof value === "string" && (value.length > (key === "customAscii" ? 16000 : 4096) || /[\x1b\x00]/.test(value))) problems.push(`${key}: invalid terminal text`)
+    else if (key === "toastSeconds" && (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 60)) problems.push("toastSeconds: expected integer 0..60")
     else if (key === "draftRetentionDays" && (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 3650)) problems.push("draftRetentionDays: expected integer 0..3650")
     else if (key === "sidebarWidth" && (!Number.isInteger(value) || Number(value) !== 0 && (Number(value) < 32 || Number(value) > 80))) problems.push("sidebarWidth: expected 0 (automatic) or an integer 32..80")
     else if (key === "sidebarHiddenProjects" && ((value as unknown[]).length > 200 || (value as unknown[]).some((name) => typeof name !== "string" || name.length < 1 || name.length > 4096 || /[\x00-\x1f\x7f]/.test(name)))) problems.push("sidebarHiddenProjects: expected up to 200 folder paths")

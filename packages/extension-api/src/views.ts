@@ -231,7 +231,15 @@ export type NoticeModel =
   | Readonly<{ kind: "limit"; view: Readonly<{ state: "paused" | "scheduled" | "snoozed" | "ready"; provider?: string; message: string; resetsAt?: number }>; chips: readonly Readonly<{ action: LimitAction; label: string }>[] }>
   | Readonly<{ kind: "queue"; previews: readonly string[]; delivery: readonly (("queue" | "steer" | "restart") | undefined)[]; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** With `heldBy: "cancel"`: the title of the session that cancelled the turn; absent when the user did. */ heldBySession?: string; paused: boolean; mode?: string; shell: readonly number[]; /** Positions that are system notices, not the user's messages. */ notices?: readonly number[]; /** Positions that are the daemon's internal notes for the agent: not listed or counted. */ internal?: readonly number[]; /** Positions the engine already holds: no longer droppable or editable. */ handed?: readonly number[] }>
 
-export type ScriptSegment = Readonly<{ text: string; fg?: string | undefined; bold?: boolean | undefined; prepend?: boolean | undefined }>
+/** One quota window as the footer's `quota` segment reads it (the same figures as `api.usage().quota`). */
+export type FooterQuotaWindow = Readonly<{ provider: string; window: string; usedPercent: number; leftPercent: number; resetsAt?: number; observedAt: number; ageMs: number; stale: boolean }>
+/**
+ * The footer's quota segment: the `quota` segment of a row draws every provider's windows, `quota:<provider>` one provider's (`provider`
+ * is then set). A view that returns a line draws the segment instead of the built-in bars (CODEX / CLAUDE); `undefined` keeps them.
+ */
+export type FooterQuotaModel = Readonly<{ provider?: string; windows: readonly FooterQuotaWindow[] }>
+
+export type ScriptSegment =Readonly<{ text: string; fg?: string | undefined; bold?: boolean | undefined; prepend?: boolean | undefined }>
 /** The rows under the prompt (agent, model, runtime, counters). Spans inside are theme spans. */
 export type FooterModel = Readonly<{
   leftItems?: readonly ViewSpan[]
@@ -547,6 +555,7 @@ export type ViewModels = {
   "sessions.sidebar": SessionsSidebarModel
   notice: NoticeModel
   footer: FooterModel
+  "footer.quota": FooterQuotaModel
   home: HomeModel
   "panel.widget": PanelWidgetModel
   "file.viewer": FileViewerModel
@@ -598,6 +607,7 @@ export const VIEW_SLOTS: Readonly<Record<ViewSlot, ViewSlotInfo>> = {
   "sessions.sidebar": { label: "The left session list", actions: ["open"], arg: "sessionId", kind: "chrome", maxRows: 200 },
   notice: { label: "Toasts, the usage-limit bar and the queue rows", actions: ["send", "resume", "schedule", "cancel", "snooze", "dismiss"], kind: "chrome", maxRows: 12 },
   footer: { label: "The row under the input", actions: [], kind: "chrome", maxRows: 4 },
+  "footer.quota": { label: "The quota segment of a footer row: the provider windows (the CODEX / CLAUDE bars)", actions: [], kind: "chrome", maxRows: 1 },
   home: { label: "The new-chat home screen", actions: ["open"], arg: "session id", kind: "chrome", maxRows: 200 },
   "panel.widget": { label: "One widget body of the right panel", actions: [], kind: "chrome", maxRows: 40 },
   "file.viewer": { label: "The file viewer: the file a click on a path opened, in the right slot or as a page", actions: ["close", "switch", "open", "ask", "copy", "line", "entry"], arg: "a line number (action line) or an entry index (action entry)", kind: "chrome", maxRows: 200 },

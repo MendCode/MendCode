@@ -194,6 +194,8 @@ export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame">]: 
     const rest = extraRows.map((row, index) => renderStatusRow({ width: m.width, loops: 0, ...(m.separator !== undefined ? { separator: m.separator } : {}), scriptLeftRow: row.scriptLeftRow, scriptRightRow: row.scriptRightRow, ...(rowExt[index] ? { ext: rowExt[index] } : {}) }))
     return [head, ...rest]
   },
+  // The footer draws its quota windows itself (footer-quota.ts) and asks the slot first; this entry only completes the table.
+  "footer.quota": () => [],
   home: (m) => {
     const lines = renderHome({ ...(m as unknown as HomeInput), width: m.width, height: m.height, now: m.now, ...(m.extra?.below ? { below: m.extra.below as Line[] } : {}), ...(m.extra?.mascot ? { mascot: m.extra.mascot as NonNullable<HomeInput["mascot"]> } : {}), ...(m.extra?.prompt ? { prompt: m.extra.prompt as NonNullable<HomeInput["prompt"]> } : {}), ...(m.extra?.bots ? { bots: m.extra.bots as NonNullable<HomeInput["bots"]> } : {}) })
     return { lines, hits: homeHits(lines, m.sessions) }

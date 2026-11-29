@@ -274,6 +274,10 @@ The row or rows under the prompt, at most 4. Actions: none.
 
 The legacy `footer.*` slots add to or replace the built-in row inside the built-in only.
 
+### footer.quota
+
+The `quota` segment of a footer row (`quota`, or `quota:<provider>` for one provider): the CODEX / CLAUDE windows. Input: `provider?` (set for `quota:<provider>`) and `windows` (`provider`, `window`, `usedPercent`, `leftPercent`, `resetsAt?`, `observedAt`, `ageMs`, `stale`). One row, no actions. Return a line to draw the segment, or `undefined` to keep the built-in bars; the segment still ranks, drops and takes its icon and colour like the built-in.
+
 ### home
 
 The new-chat screen. The home's keyboard selection stays the terminal's; the legacy `welcome.replace` slot takes priority.

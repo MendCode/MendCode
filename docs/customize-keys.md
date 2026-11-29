@@ -221,6 +221,8 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `usageNotices` | Limit notices |
 | `cacheNotices` | Cache notices |
 | `confirmNotices` | Confirmations |
+| `toastSeconds` | Notice seconds |
+| `toastPosition` | Notice position |
 
 #### Mascot
 

@@ -89,6 +89,12 @@ export function createExtensions(ctx: AppContext, actions: {
     return rows.length ? { ...rows[0], rows: rows.slice(1) } : undefined
   }
 
+  /** An extension's footer segment (`ext:<id>` in `footerRows`) or session figure (`ext:<id>` in `topbarStats`); empty when none is registered. */
+  function extPart(kind: "footer" | "stat", id: string, width: number): Line {
+    if (!state.ext || !extOn() || !state.ext.hasPart(kind, id)) return []
+    return state.ext.part(kind, id, kind === "footer" ? slotContext(width, 1) : ctx.stats.read(), width)
+  }
+
   /** Rows an extension adds above or below the prompt, as many as the screen can spare. */
   function promptSlotRows(name: "prompt.above" | "prompt.below", width: number, height: number): Line[] {
     if (!state.ext || !extOn()) return []
@@ -438,5 +444,5 @@ export function createExtensions(ctx: AppContext, actions: {
 
   const extToldAbout = new Set<string>()
 
-  return { reloadKeybindings, slotContext, footerSlots, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, openExtensionModal, closeExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines }
+  return { reloadKeybindings, slotContext, footerSlots, extPart, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, openExtensionModal, closeExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines }
 }

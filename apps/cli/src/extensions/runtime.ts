@@ -65,6 +65,9 @@ type MarkdownEntry = Owned & { role: MessageRole; transform: MarkdownTransformer
 type CommandEntry = { owner: string; name: string; description: string; run: (args: string, actions: TuiActions) => void; replaces?: true }
 type PageEntry = Owned & { id: string; page: ExtensionPage; replaces?: true }
 type ModalEntry = Owned & { id: string; modal: ExtensionModal }
+/** A footer segment (`api.footerSegment`, drawn from `ext:<id>` in `footerRows`) or a session figure (`api.stat`, from `ext:<id>` in `topbarStats`). */
+type PartEntry = Owned & { kind: "footer" | "stat"; id: string; render: (input: never) => unknown }
+const PART_ID = /^[a-z0-9_-]{1,32}$/
 type ActionEntry = { owner: string; id: string; title: string; description: string; run: (actions: TuiActions) => void }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 160)
@@ -127,6 +130,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   /** Extension names already loaded, with the file that holds each: two packages that ship the very same file load it once, quietly. */
   const seen = new Map<string, string>()
   const slots: SlotEntry[] = []
+  const parts: PartEntry[] = []
   const tools: ToolEntry[] = []
   const markdowns: MarkdownEntry[] = []
   const messageStyles: MessageStyleEntry[] = []
@@ -235,7 +239,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     }
     viewRegistry.removeOwner(owner)
     for (let i = claimed.length - 1; i >= 0; i--) if (claimed[i]!.owner === owner) claimed.splice(i, 1)
-    for (const list of [slots, tools, markdowns, pages, modals, messageStyles, messages, prompts, chrome, widgets, commentTransforms] as Owned[][])
+    for (const list of [slots, parts, tools, markdowns, pages, modals, messageStyles, messages, prompts, chrome, widgets, commentTransforms] as Owned[][])
       for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
     for (const list of [keys, commands, actionEntries] as Array<Array<{ owner: string }>>) for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
   }
@@ -261,6 +265,19 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       if (!options.settings) fail("settings are unavailable")
       if (accepting) Object.assign(pendingSettings, patch)
       else options.settings!.set(patch)
+    }
+    const addPart = (kind: PartEntry["kind"], id: string, render: unknown) => {
+      check()
+      const what = kind === "footer" ? "footerSegment" : "stat"
+      if (typeof id !== "string" || !PART_ID.test(id)) fail(`${what} id "${String(id)}" must be lower case letters, digits, - and _ (at most 32)`)
+      if (typeof render !== "function") fail(`${what} ${id} needs a function`)
+      for (let i = parts.length - 1; i >= 0; i--) if (parts[i]!.kind === kind && parts[i]!.id === id) {
+        const [replaced] = parts.splice(i, 1)
+        if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `${what} ext:${id} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
+      }
+      parts.push({ owner, kind, id, render: render as (input: never) => unknown, disabled: false })
+      claimed.push({ surface: "views", name: `${kind === "footer" ? "footer" : "stat"}:${id}`, owner })
+      changed()
     }
     const api: TuiExtensionAPI = {
       version: EXTENSION_API_VERSION,
@@ -425,6 +442,8 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         const result = viewRegistry.call(name, model, { width, height, theme: { name: theme.name, colors: theme.colors }, ascii: false, now: Date.now() }, { memo: "none", validArg: () => true })
         return result && "lines" in result ? { lines: result.lines, hits: result.hits } : undefined
       },
+      footerSegment(id, render) { addPart("footer", id, render) },
+      stat(id, render) { addPart("stat", id, render) },
       redraw() {
         if (!disposed) options.redraw()
       },
@@ -515,7 +534,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       const pending = disposers.splice(0).map((entry) => guard(entry, "dispose", entry.dispose)).filter((result): result is Promise<void> => result instanceof Promise)
       viewRegistry.clear()
       claimed.length = 0
-      for (const list of [slots, tools, markdowns, messageStyles, messages, prompts, chrome, widgets, keys, commands, pages, modals, actionEntries]) list.length = 0
+      for (const list of [slots, parts, tools, markdowns, messageStyles, messages, prompts, chrome, widgets, keys, commands, pages, modals, actionEntries]) list.length = 0
       // An extension that stops a process waits for it; a stuck one does not hold the copy that replaces it for more than this.
       if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise((resolve) => setTimeout(resolve, DISPOSE_WAIT_MS).unref?.())])
     },
@@ -541,7 +560,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     },
     /** False until some extension registered something: the frame code checks this first and does nothing more. */
     get active() {
-      return !disposed && slots.length + tools.length + messageStyles.length + messages.length + prompts.length + chrome.length + widgets.length + markdowns.length + keys.length + commands.length + pages.length + modals.length + actionEntries.length + viewRegistry.size > 0
+      return !disposed && slots.length + parts.length + tools.length + messageStyles.length + messages.length + prompts.length + chrome.length + widgets.length + markdowns.length + keys.length + commands.length + pages.length + modals.length + actionEntries.length + viewRegistry.size > 0
     },
     /** Imports each module (once per file, in order) and runs its `tui`. Notifies once at the end. */
     async load(files: readonly ExtensionFile[]) {
@@ -577,7 +596,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         pages: pages.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${entry.replaces ? " (replaces the built-in)" : ""}${flag(entry)}`),
         modals: modals.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${flag(entry)}`),
         actions: actionEntries.filter((entry) => entry.owner === extension.name).map((entry) => entry.id),
-        renderers: [...viewRegistry.definitions().filter((entry) => entry.owner === extension.name).map((entry) => `defines:${entry.name}`), ...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`)],
+        renderers: [...viewRegistry.definitions().filter((entry) => entry.owner === extension.name).map((entry) => `defines:${entry.name}`), ...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`), ...parts.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.kind === "footer" ? "footerSegment" : "stat"}:ext:${entry.id}${flag(entry)}`)],
         transforms: markdowns.filter((entry) => entry.owner === extension.name).length,
       }))
     },
@@ -721,6 +740,23 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         const body = guard(entry, `widget ${entry.id}`, () => themeLines(entry.widget.render(Object.freeze({ ...ctx })) ?? [], Math.min(8, ctx.height)).map((row) => fit(row, ctx.width)))
         return body ? [{ id: entry.id, title: entry.widget.title, body }] : []
       })
+    },
+    /** Whether an extension registered `ext:<id>` as a footer segment (`footer`) or a session figure (`stat`), and it is not turned off. */
+    hasPart: (kind: PartEntry["kind"], id: string) => parts.some((entry) => entry.kind === kind && entry.id === id && !entry.disabled),
+    /**
+     * One line of an extension's footer segment or session figure, theme-mapped and cut to `width` cells; empty while it says nothing,
+     * is unknown or was turned off by a fault. `input` is the slot context (footer) or the session stats (stat).
+     */
+    part(kind: PartEntry["kind"], id: string, input: SlotContext | SessionStats, width: number): Line {
+      const entry = parts.findLast((candidate) => candidate.kind === kind && candidate.id === id && !candidate.disabled)
+      if (!entry) return []
+      const rows = guard(entry, `${kind === "footer" ? "footerSegment" : "stat"} ext:${id}`, () => {
+        const raw = entry.render(Object.freeze({ ...input }) as never)
+        if (raw === undefined || raw === "") return undefined
+        return themeLines([typeof raw === "string" ? [{ text: clean(raw) }] : raw], 1)
+      })
+      const line = rows?.[0]
+      return line?.length ? clip(line, Math.max(0, width)) : []
     },
     hasWidgets: (surface: "tray" | "sidebar") => widgets.some((entry) => entry.surface === surface && !entry.disabled),
     footerRows(name: "footer.left" | "footer.right", ctx: SlotContext): Line[] {

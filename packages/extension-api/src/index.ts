@@ -474,6 +474,17 @@ export type TuiExtensionAPI = {
    * Call it from a page, modal or slot of your own.
    */
   drawSlot(name: CustomSlotName, model: Readonly<Record<string, unknown>>, size: Readonly<{ width: number; height: number }>): { lines: Line[]; hits: ReadonlyArray<{ row: number; from: number; to: number; action: string; arg?: string | number }> } | undefined
+  /**
+   * A footer segment of your own: place it in `footerRows` as `ext:<id>` (docs/extension-platform.md). `render` gets the slot context
+   * (`width` is the room the row gives it) and returns one line of spans, a plain string, or `undefined` for nothing. It is called only
+   * while a row that names it is drawn; the row drops it by rank like any segment. A throw turns that segment off.
+   */
+  footerSegment(id: string, render: (ctx: SlotContext) => Line | string | undefined): void
+  /**
+   * A session figure of your own: name it `ext:<id>` in `topbarStats` and the top bar draws it with the built-in figures. `render` gets
+   * the same `SessionStats` as `api.stats()` and returns one line of spans, a plain string, or `undefined` while there is nothing to say.
+   */
+  stat(id: string, render: (stats: SessionStats) => Line | string | undefined): void
   /** Asks for a redraw (after the extension's own state changed, e.g. a timer). */
   redraw(): void
   /** Comments on the passages of an answer (docs/editor.md, "Extending"). */

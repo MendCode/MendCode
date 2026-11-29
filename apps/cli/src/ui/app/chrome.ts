@@ -60,11 +60,13 @@ export function createChrome(ctx: AppContext, actions: {
   agentSubtasks: ReturnType<typeof createAgents>["agentSubtasks"]
   changeProfile: (patch: Partial<TuiProfile>, options?: { session?: boolean }) => void
   footerSlots: (width: number) => { left?: Line; right?: Line; replace?: Line; rows?: Array<{ left?: Line; right?: Line; replace?: Line }> } | undefined
+  /** An extension's `ext:<id>` footer segment or session figure (`api.footerSegment`, `api.stat`); empty when none is registered. */
+  extPart: (kind: "footer" | "stat", id: string, width: number) => Line
 }) {
   const { input, state, now, editor, stateLabels: STATE_LABEL, permissionLabels: PERMISSION_LABEL, say, requestFrame, glyphs: g, quotas, codegraph } = ctx
   /** Children waiting for approval whose card is not in the open session: the footer says so and `/approvals` goes there. */
   const childrenWaitingElsewhere = () => [...state.childWaiting].reduce((sum, [launcher, waiting]) => sum + (launcher === state.sessionId ? 0 : waiting.total), 0)
-  const { loadBranch, ensureScratch, secretTail, agentSubtasks, changeProfile, footerSlots } = actions
+  const { loadBranch, ensureScratch, secretTail, agentSubtasks, changeProfile, footerSlots, extPart } = actions
   const cacheClock = createCacheClock({ send: (command) => input.send(command), requestFrame })
 
   /** The agent title (kept live by `session.activity`), else the title of the session's own listed summary. */
@@ -91,7 +93,7 @@ export function createChrome(ctx: AppContext, actions: {
     // v1's session container pads two cells on each side.
     const room = width - PROMPT_MARGIN * 2
     // The stat parts the profile places in the bar (`topbarStats`), drawn by the registry like every other surface.
-    const topbarStats = state.tuiProfile.topbarStats ? partsLine(state.tuiProfile.topbarStats.split(","), ctx.stats.read(), { quiet: true }) : []
+    const topbarStats = state.tuiProfile.topbarStats ? partsLine(state.tuiProfile.topbarStats.split(","), ctx.stats.read(), { quiet: true, ext: (id) => extPart("stat", id, room) }) : []
     const bar = {
       path: !state.tuiProfile.showProject ? "" : input.remote ? `remote ${input.remote.host}${input.remote.readOnly ? " · read-only" : ""}` : chatFolder(openSummary(), input.directory) ?? "",
       hideProject: !state.tuiProfile.showProject,
@@ -415,6 +417,13 @@ export function createChrome(ctx: AppContext, actions: {
       quotas: [...quotas.values()], quotaStyle: footerQuotaStyle({ profile: state.tuiProfile, builtIn: rowsNow().builtIn }), now: now(), notice: "",
       usage: state.transcript.sessionUsage, jobs, sandbox, calls: state.transcript.recentCalls,
       stats: ctx.stats.read(),
+      // Extension hooks, read only by the segments that need them: an `ext:<id>` entry, and a `footer.quota` view while one is installed.
+      extSegment: (id, room) => extPart("footer", id, room),
+      ...(ctx.views.hasCustom("footer.quota") ? { quotaView: (provider, room) => {
+        const windows = ctx.usage.read().quota.filter((reading) => provider === undefined || reading.provider === provider)
+        const drawn = ctx.views.custom("footer.quota", { ...(provider !== undefined ? { provider } : {}), windows }, { width: room, height: 1 })
+        return drawn?.lines[0]?.length ? drawn.lines[0] : undefined
+      } } : {}),
       ...(state.transcript.sessionCost !== undefined ? { spentMicros: state.transcript.sessionCost } : {}),
       ...(state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       // Priority processing is a setting of the daemon's own providers: the mark shows when this model is served by one, and says `n/a` when it is not.

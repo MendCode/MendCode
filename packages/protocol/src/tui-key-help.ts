@@ -25,6 +25,8 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   scrollbarGlyphs: "the scrollbar's thumb and track glyphs",
   jumpHint: "the 'jump to latest' button/pill shown when scrolled up: right, center, left or off",
   jumpText: "the text of the 'jump to latest' button",
+  toastSeconds: "seconds an info or success notice stays (a warning stays 1.6 times as long), 0..60; 0 keeps every notice until it is dismissed",
+  toastPosition: "where a notice shows in the chat: prompt (the row above the input) or corner (floating in the top right, as on a page)",
   activityPlacement: "the working/activity line (spinner, 'thinking', elapsed) while a turn runs: transcript row, above the prompt, inside it, or off",
   activityParts: "which parts the activity line shows, comma list (spinner, verb, elapsed, model, tokens, interrupt, ...)",
   activityStyle: "how the activity line is laid out: inline ('Generating… (2m 53s · ↓ 4.3k tokens)') or classic (parts separated by blanks)",

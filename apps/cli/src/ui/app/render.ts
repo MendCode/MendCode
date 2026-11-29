@@ -193,7 +193,9 @@ export function createRender(ctx: AppContext, actions: {
       const hint = noticeHint(current!, inline ? cols - PROMPT_MARGIN - 3 : Math.min(100, cols - 4), inline ? 2 : 1)
       return ctx.views.draw("notice", { kind: "toast", ...(inline ? { inline: true } : {}), variant: current!.variant, ...(current!.title ? { title: current!.title } : {}), message: current!.message, ...(hint ? { hint } : {}) }, { width: cols, height: 1 }).lines
     }
-    const toast = current && state.page !== "chat" ? toastView(false, chatCols) : []
+    // `toastPosition: corner` floats the chat's notice too, in the top right as on a page.
+    const cornerInChat = state.tuiProfile.toastPosition === "corner"
+    const toast = current && (state.page !== "chat" || cornerInChat) ? toastView(false, chatCols) : []
     const accentColors = ["#86efac", "#67e8f9", "#fcd34d", "#c4b5fd", "#fda4af"]
     const accentIndex = [...(state.sessionId ?? "")].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % accentColors.length
     const withToast = (raw: Line[]) => {
@@ -212,7 +214,7 @@ export function createRender(ctx: AppContext, actions: {
         // An open side chat is being typed in and keeps its sheet; the cards give the chat back its rows (`panelNarrow: hide`).
         return chat.open ? sideChatRows(chat, chatCols, sheetHeight, undefined, now(), markdownStyleFor({ profile: state.tuiProfile, mode: state.mode })) : state.tuiProfile.rightSidebar && state.tuiProfile.panelNarrow === "sheet" ? actions.rightRows(chatCols, sheetHeight) : []
       } : undefined
-      const laid = chatRows(chatCols, height, undefined, bottomPanel, current ? toastView(true, chatCols)[0] : undefined)
+      const laid = chatRows(chatCols, height, undefined, bottomPanel, current && !cornerInChat ? toastView(true, chatCols)[0] : undefined)
       const { rows, cursor, placements, panel } = laid
       const bottom = Math.max(0, Math.min(cursor.row, laid.promptFirst ?? cursor.row) - 1)
       const asideCard = state.palette ? undefined : state.fetchFacts ? card("Fetch", renderFetchCard({ facts: state.fetchFacts, width: chatCols, bottom })) : undefined
@@ -239,7 +241,7 @@ export function createRender(ctx: AppContext, actions: {
         : { ...cursor, col: cursor.col + chatOffset }
       const sideCursor = chat.open && chat.focused && (right.right || panel) ? { row: right.right ? ((state.rightChatArea?.top ?? 0) + (state.rightChatArea?.height ?? height) - 2) : panel!.top + panel!.height - 2, col: (right.right ? chatOffset + chatCols + 5 : chatOffset + 4) + sideInput(chat, right.right || chatCols).cursor } : shiftedCursor
 
-      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, paint || modal || quick || asideCard || rewind || goalView || returnView ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])])
+      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, paint || modal || quick || asideCard || rewind || goalView || returnView || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])])
     } else {
       if (state.rightTick) {
         clearInterval(state.rightTick)

@@ -8,6 +8,8 @@ One index for everything an extension or a profile can change in MendCode. Each 
 |---|---|---|
 | Redraw a part of the terminal (message, tool card, approval, top bar, footer, home, pages, menus) | `api.view(slot, render)` | [views](views.md), [view slots](extensions-tui.md#view-slots) |
 | Open a new region other extensions can redraw | `api.defineSlot(name, options)`, `api.drawSlot(...)` | [open your own slot](extensions-tui.md#open-your-own-slot) |
+| Add a footer segment, a top bar figure, or draw the quota windows yourself | `api.footerSegment`, `api.stat`, view `footer.quota` | [footer segments](extensions-tui.md#footer-segments-session-figures-and-the-quota-view) |
+| Restyle with a theme: colors, glyphs, notices, footer rows, top bar | profile settings | [theme authoring](theme-authoring.md) |
 | Add a command, a full-screen page, an overlay card or a named action | `api.command`, `api.page`, `api.modal`, `api.action` | [commands, pages, actions](extensions-tui.md#commands-pages-actions) |
 | Take the place of a built-in command or page | `{ replaces: true }` on `api.command` and `api.page` | [replace a built-in](extensions-tui.md#replace-a-built-in-command-or-page) |
 | Bind a key | `api.key`, `keybindings.json` | [keys](extensions-tui.md#keys), [customize keys](customize-keys.md) |

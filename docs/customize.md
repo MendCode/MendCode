@@ -908,6 +908,8 @@ The context has its own line in the transcript, the [notice before a compaction]
 
 `Cache notices` (off by default, opt-in) add muted transcript lines: `cache miss` (a call read under a tenth of what the previous one cached, with the reason: idle past the cache lifetime or prompt prefix changed; model switches and the call after a compaction are expected and skipped), `thinking off for this call` (Anthropic calls whose tool loop has no signed thinking from this model) and what a compaction's own model calls cost.
 
+`Notice seconds` (`toastSeconds`, default 5, 0..60) is how long an info or success notice stays; a warning stays 1.6 times as long, `0` keeps every notice until it is dismissed, and an error always stays until the next prompt or command, a newer notice or F4. `Notice position` (`toastPosition`) is `prompt` (the row above the input, the default) or `corner` (floating in the top right of the chat, as on a page).
+
 ### Quota and today
 
 Quota and today are opt-in footer items, both off by default.
@@ -1031,7 +1033,7 @@ Rows belong to the chat, so pages such as `/profiles` do not carry them. The min
 
 ##### Available row segments
 
-Available segments include `directory`, `branch`, `model`, `effort`, `context`, `cache`, `tokens`, `quota`, `quota:<provider>`, `codegraph`, `text:<name>`, `time`, and the older ones above.
+Available segments include `directory`, `branch`, `model`, `effort`, `context`, `cache`, `tokens`, `quota`, `quota:<provider>`, `codegraph`, `text:<name>`, `ext:<id>` (a segment an extension added with `api.footerSegment`; empty while that extension is not loaded), `time`, and the older ones above.
 
 The `effort` segment adds the `:JEV` marker when adaptive reasoning is on.
 
@@ -1256,7 +1258,7 @@ The full view puts the session's cache share in its default model row from the s
 `/footer +cache` places it anywhere, at once.
 #### Top bar
 
-(`topbarStats`, Session chrome, a comma list such as `cache,ctx`, empty by default): drawn at the right of the bar and only when it fits after the path; the stats give way first.
+(`topbarStats`, Session chrome, a comma list such as `cache,ctx`, empty by default): drawn at the right of the bar and only when it fits after the path; the stats give way first. `ext:<id>` names a figure an extension added with `api.stat`.
 #### Activity status
 
 add the names to `activityParts` (see above).

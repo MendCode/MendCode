@@ -548,7 +548,7 @@ export function createApp(input: AppInput) {
   appState.statusLine = undefined!
   appState.statusProblem = ""
   /** Toasts (v1's floating notices): results and errors. `notice` stays for hints like "view: minimal". */
-  const toasts = createToasts(() => requestFrame())
+  const toasts = createToasts(() => requestFrame(), undefined, () => appState.tuiProfile?.toastSeconds)
   /** The leader key (`ctrl+x`): armed for LEADER_TIMEOUT_MS, disarmed by the one timer below. */
   const leader: LeaderState = {}
   appState.leaderTimer = undefined!
@@ -802,7 +802,7 @@ export function createApp(input: AppInput) {
   appState.extSettingsKey = ""
   appState.extLoad = Promise.resolve()
   // Factories capture these callbacks; cross-feature calls resolve after composition is complete.
-  const { slotContext, footerSlots, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, openExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines: extensionProblems, reloadKeybindings } = createExtensions(ctx, {
+  const { slotContext, footerSlots, extPart, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, openExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines: extensionProblems, reloadKeybindings } = createExtensions(ctx, {
     recordSlash: slashMenu.record,
     changeProfile: (...args) => changeProfile(...args),
     profileLayers: () => profileLayers,
@@ -1274,6 +1274,7 @@ export function createApp(input: AppInput) {
     agentSubtasks,
     changeProfile: (...args) => changeProfile(...args),
     footerSlots: (...args) => footerSlots(...args),
+    extPart: (...args) => extPart(...args),
   })
   const { syncPulse, syncTopbarTick, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncBackgroundTick, requestFrame: tickFrame } = createTicks(ctx, {
     chatWidth: (...args) => chatWidth(...args),

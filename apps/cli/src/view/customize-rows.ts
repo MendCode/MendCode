@@ -29,7 +29,7 @@ export const GROUPS = [
   ] },
   { title: "Activity", parts: [
     { title: "Status", rows: ["activityPlacement", "showActivity", "activityParts", "showElapsed", "showTokens", "showInterruptHint", "showStalled", "showActivityModel", "doneSymbol"] },
-    { title: "Notices", rows: ["usageNotices", "cacheNotices", "confirmNotices"] },
+    { title: "Notices", rows: ["usageNotices", "cacheNotices", "confirmNotices", "toastSeconds", "toastPosition"] },
     { title: "Mascot", rows: ["activityMascot", "activityStates", "activityMessages", "pet", "petSize"] },
     { title: "Image wait", rows: ["imageWait", "imageWaitPreset", "imageWaitSpeed", "imageWaitColor", "imageWaitMeta"] },
     { title: "Compaction", rows: ["limitCheckpoint", "compactionPanel", "compactionStyle", "compactionProgress", "compactionScratchpad", "compactionArcadeStay"] },
@@ -70,7 +70,7 @@ export const LABELS: Record<CustomizeRow, string> = {
   tableStyle: "Table style", headingStyle: "Heading style", markdownCopyHints: "Copy hints", markdownRtl: "Right-to-left", markdownColors: "Markdown colors",
   limitCheckpoint: "Pre-limit checkpoint",
   activitySound: "Activity sound", promptStatus: "Status line", sidebarWidth: "Right bar width", sidebarProjects: "Sidebar projects", sidebarPreviewCount: "Sessions per project", sidebarProjectCount: "Projects shown", sidebarRecentDays: "Recent days", sidebarProjectsFrom: "Projects from", sidebarHiddenProjects: "Hidden projects",sidebarLayout: "Sidebar layout", sidebarSections: "Sidebar sections",
-  scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", activityPlacement: "Activity status", activityParts: "Activity parts",
+  scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", toastSeconds: "Notice seconds", toastPosition: "Notice position", activityPlacement: "Activity status", activityParts: "Activity parts",
   compactionPanel: "Compaction panel", compactionStyle: "Compaction card", compactionProgress: "Stage progress", compactionScratchpad: "Scratchpad", compactionArcadeStay: "Keep arcade game",
   extensions: "UI modules", exportLook: "Export look", views: "Views", viewScaffold: "New view file",
   messageLayout: "Message layout", userIcon: "User icon", assistantIcon: "Assistant icon", userLabel: "User label", assistantLabel: "Assistant label", assistantName: "Assistant name", userLead: "User lead", assistantLead: "Assistant lead", userTint: "User tint", messageMeta: "Message meta",

@@ -9,7 +9,7 @@ import { IMAGE_MODES, type ImageMode } from "../pets/detect"
 import { FILE_OPENERS, type FileOpener } from "./links"
 import { PROCESS_MODES, type ProcessMode } from "../process-modes"
 import { GLYPH_CHOICES, type GlyphChoice } from "../ui/theme"
-import { SIDEBAR_SECTION_IDS, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
+import { SIDEBAR_SECTION_IDS, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, isStatPartName, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
 import { DEFAULT_TOOL_DESIGN_NAME, parseMarkdownColors, TIMESTAMP_PLACES, TOOL_DESIGN_NAME, TOOL_RAIL_DEFAULT, toolRailProblems } from "@mendcode/protocol/wire"
 import { SLASH_LAYOUTS, slashProfileProblems, type SlashLayout, type SlashGroup, type SlashPreference } from "@mendcode/protocol/wire"
 import { DEFAULT_IMAGE_WAIT_CANVAS, DEFAULT_IMAGE_WAIT_INTERVAL, IMAGE_WAIT_COLORS, IMAGE_WAIT_LIMITS, IMAGE_WAIT_MODES, normalizeImageWaitArt, normalizeImageWaitCanvas, imageWaitPresetNames, type ImageWaitArt, type ImageWaitCanvas, type ImageWaitColor, type ImageWaitMode } from "./image-wait"
@@ -192,6 +192,10 @@ export type TuiProfile = {
   jumpHint: "right" | "center" | "left" | "off"
   /** Its text; `{n}` is the rows that arrived while scrolled up, `{key}` the End hint. Empty is the default text. */
   jumpText: string
+  /** Seconds an info or success notice stays (a warning 1.6 times as long); 0 keeps every notice until dismissed. */
+  toastSeconds: number
+  /** Where a notice shows in the chat: the row above the prompt, or floating in the top right corner as on a page. */
+  toastPosition: "prompt" | "corner"
   /** Where the working row (spinner, phase, elapsed) sits: its own row in the transcript, over the prompt's top rule, inside the prompt's first row, or not at all. */
   activityPlacement: "transcript" | "above" | "inside" | "off"
   /** The parts it shows, in order (`ACTIVITY_PARTS`); a part the old `show*` toggles switch off stays hidden. */
@@ -530,6 +534,8 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   scrollbarGlyphs: "",
   jumpHint: "right",
   jumpText: "",
+  toastSeconds: 5,
+  toastPosition: "prompt",
   activityPlacement: "transcript",
   activityParts: ACTIVITY_PARTS_DEFAULT,
   activityStyle: "inline",
@@ -850,7 +856,7 @@ export function parseFooterRowsText(text: string): string[][] {
 
 export function normalizeStatParts(raw: unknown): string {
   if (typeof raw !== "string" || raw.length > 128) return ""
-  return raw.split(",").map((name) => name.trim()).filter((name, index, all) => (STAT_PART_IDS as readonly string[]).includes(name) && all.indexOf(name) === index).join(",")
+  return raw.split(",").map((name) => name.trim()).filter((name, index, all) => isStatPartName(name) && all.indexOf(name) === index).join(",")
 }
 
 /** Bounded data-only activity overrides; invalid JSON keeps the last/default map. */
@@ -920,6 +926,8 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     scrollbarGlyphs: normalizeScrollbarGlyphs(source.scrollbarGlyphs),
     jumpHint: oneOf(["right", "center", "left", "off"] as const, source.jumpHint) ?? "right",
     jumpText: oneLine(source.jumpText, 40),
+    toastSeconds: boundedInt(source.toastSeconds, 0, 60, 5),
+    toastPosition: oneOf(["prompt", "corner"] as const, source.toastPosition) ?? "prompt",
     activityPlacement: oneOf(["transcript", "above", "inside", "off"] as const, source.activityPlacement) ?? "transcript",
     activityParts: normalizeActivityParts(source.activityParts),
     activityStyle: oneOf(ACTIVITY_STYLES, source.activityStyle) ?? "inline",

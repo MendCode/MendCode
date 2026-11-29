@@ -23,6 +23,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
 ### New
 
+- Extensions can add footer segments (`api.footerSegment`, placed as `ext:<id>` in the footer rows) and top bar figures (`api.stat`, `ext:<id>` in `topbarStats`), and can draw the footer's quota windows themselves with the `footer.quota` view slot. A new theme-authoring page lists what a look can change.
+- Notices take their time and place from settings: `toastSeconds` (how long an info or success notice stays, 0 keeps it until dismissed) and `toastPosition` (the row above the prompt, or floating in the top right corner), both in `/customize` > Activity > Notices.
 - Run your own program instead of the built-in terminal: `mendcode --tui "CMD"`, `MENDCODE_TUI` or `tuiCommand` in the terminal profile. It gets the daemon's socket, data folder, project and session in its environment; `--tui builtin` opens the built-in terminal, and `/doctor` says whether one is set. See `docs/build-your-own-tui.md`.
 - A versioned client contract for third-party terminals and apps over HTTP and SSE (sessions, events, messages, submit, approvals): `mendcode generate --httpapi --contract` prints its OpenAPI document, `docs/client-contract.md` explains it and `examples/minimal-client` is a complete client.
 - Extensions can open new view slots of their own (`api.defineSlot`, `api.drawSlot`) that other extensions fill with `api.view`.
