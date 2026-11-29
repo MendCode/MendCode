@@ -40,6 +40,21 @@ describe("an extension that throws never takes the app down", () => {
     expect(runtime.slot("header.replace", ctx)?.[0]?.[0]?.text).toBe("GOOD-HEADER")
   })
 
+  test("the callbacks an extension registered after the one that threw never run", async () => {
+    const { runtime } = await boot({ "twice.ts": extension("twice", `${footer}\nglobalThis.__faultLog = []\napi.onStart(() => { throw new Error("first") })\napi.onStart(() => { globalThis.__faultLog.push("second ran") })`) })
+    runtime.start()
+    expect((globalThis as { __faultLog?: string[] }).__faultLog).toEqual([])
+  })
+
+  test("a faulted extension's API is revoked: a late settings change or stats listener is refused", async () => {
+    const { runtime } = await boot({ "late.ts": extension("late", `${footer}\nglobalThis.__lateApi = api\napi.onStart(() => { throw new Error("boom") })`) })
+    runtime.start()
+    const late = (globalThis as unknown as { __lateApi: { settings: { set(key: string, value: unknown): void }; onStats(listener: () => void): unknown } }).__lateApi
+    expect(() => late.settings.set("density", "compact")).toThrow(/disposed or failed/)
+    expect(() => late.onStats(() => {})).toThrow(/disposed or failed/)
+    delete (globalThis as { __lateApi?: unknown }).__lateApi
+  })
+
   test("an async onStart that rejects is attributed to the extension and its footer falls back", async () => {
     const { runtime, toasts } = await boot({ "weekly.ts": extension("weekly", `${footer}\napi.onStart(async () => { await 0; throw new ReferenceError("readFile is not defined") })`) })
     runtime.start()

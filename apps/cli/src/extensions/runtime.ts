@@ -254,7 +254,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     }
     const check = () => { if (disposed || !accepting) fail("registration after tui() settled") }
     const set = (key: string | Record<string, unknown>, value?: unknown) => {
-      if (disposed || !alive) fail("extension was disposed or failed")
+      if (disposed || !alive || faulted.has(owner)) fail("extension was disposed or failed")
       const patch = typeof key === "string" ? { [key]: value } : key
       const errors = tuiProblems(patch)
       if (errors.length) fail(errors.join("; "))
@@ -417,12 +417,12 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       stats: () => options.stats?.read() ?? NO_STATS,
       usage: () => options.usage?.read() ?? NO_USAGE,
       onStats(listener) {
-        if (disposed || !alive) fail("extension was disposed or failed")
+        if (disposed || !alive || faulted.has(owner)) fail("extension was disposed or failed")
         if (typeof listener !== "function") fail("onStats needs a function")
         if (!options.stats) return () => {}
         const entry = { owner, disabled: false }
         const stop = options.stats.subscribe((stats) => {
-          if (!entry.disabled && !disposed) guard(entry, "stats listener", () => listener(stats))
+          if (!entry.disabled && !disposed && !faulted.has(owner)) guard(entry, "stats listener", () => listener(stats))
         })
         disposers.push({ owner, dispose: stop })
         return stop
@@ -503,6 +503,8 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       if (started || disposed) return
       started = true
       for (const entry of starters.splice(0)) {
+        // An extension that faulted on an earlier callback runs no more of them: its disposers are gone, so what they start would never stop.
+        if (faulted.has(entry.owner)) continue
         const failed = (error: unknown) => fault(entry.owner, "start", error)
         try {
           const result: unknown = entry.start()

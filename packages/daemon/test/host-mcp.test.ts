@@ -10,7 +10,7 @@ const TOOLS = [
   { name: "computer_observe", description: "Read the screen", parameters: { type: "object", properties: {} } },
 ]
 
-function bridge(input: { enabled?: () => boolean } = {}) {
+function bridge(input: { enabled?: () => boolean; asks?: unknown[] } = {}) {
   const calls: Array<{ name: string; args: unknown; turn: string }> = []
   let handler: ((request: Request) => Promise<Response>) | undefined
   const host = createHostMcp({
@@ -19,6 +19,7 @@ function bridge(input: { enabled?: () => boolean } = {}) {
     tools: async () => TOOLS,
     call: async ({ turn, name, args }) => {
       calls.push({ name, args, turn: turn.turnId })
+      if (input.asks && name === "computer_observe") { const answer = await turn.ask({ kind: "approval", title: "observe", detail: "" } as never); input.asks.push(answer); return { output: answer.kind, isError: answer.kind !== "approve" } }
       return name === "computer_observe" ? { output: "window", isError: false, images: [{ mime: "image/png" as const, bytes: new Uint8Array([1, 2, 3]) }] } : { output: `found ${JSON.stringify(args)}`, isError: false }
     },
     listen: (handle) => { handler = handle; return { url: "http://127.0.0.1:1/mcp", stop() { handler = undefined } } },
@@ -187,6 +188,20 @@ describe("native tools bridge for another harness", () => {
     const now = Date.now
     Date.now = () => now() + HOST_LINGER_MS + 1
     try { expect((await rpc(auth, "tools/call", { name: "graph_find", arguments: {} })).result.isError).toBe(true) } finally { Date.now = now }
+  })
+
+  test("a background sub-agent's call that needs approval after the turn ended is refused saying nobody can approve it", async () => {
+    const asks: unknown[] = []
+    const { config, rpc, host, turn } = bridge({ asks })
+    const auth = config().server.headers.Authorization
+    const asked: unknown[] = []
+    const live = { ...turn("turn_1"), ask: async (request: unknown) => { asked.push(request); return { kind: "approve", scope: "once" } } } as unknown as TurnInput
+    const leave = host.enter(live)
+    leave()
+    const answer = await rpc(auth, "tools/call", { name: "computer_observe", arguments: {} })
+    expect(answer.result.isError).toBe(true)
+    expect(asks).toEqual([{ kind: "deny", reason: expect.stringContaining("nobody can approve") }])
+    expect(asked).toEqual([])
   })
 
   test("the next turn takes over from a lingering one, and a stopped turn leaves nothing to call into", async () => {
