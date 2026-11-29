@@ -1,4 +1,5 @@
 import type { BotListReport, BotState, ExternalBotInfo, SessionSummary } from "@mendcode/protocol"
+import { glyph } from "../ui/theme"
 import { glyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import type { ImagePlacement } from "../ui/image-layer"
 import { botIcon, type BotIcon, type IconFaces } from "./bot-icon"
@@ -634,7 +635,7 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
   }
   if (overflow) {
     const hidden = entries.filter((entry, index) => (index < start || index >= start + windowed.length) && entry.id !== undefined).length
-    const [up, down] = input.ascii ? ["^", "v"] : ["↑", "↓"]
+    const [up, down] = input.ascii ? ["^", "v"] : [glyph("up"), "↓"]
     body.push({ line: [{ text: `${start > 0 ? `${up} ` : ""}${start + windowed.length < entries.length ? `${down} ` : ""}${hidden} more`, fg: "muted" }] })
   }
   while (body.length < input.height - reserved - hintRow) body.push({ line: [] })

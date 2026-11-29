@@ -226,8 +226,12 @@ test("window title tokens, accent and sidebar side apply to the real app", async
   chat.exchange("Show the layout", "Current conversation")
   h.app.render()
   expect(h.titles.at(-1)).toBe("MendCode · chat · /work/mend")
+  const primary = () => h.frames.at(-1)!.flat().filter((span) => span.fg === "primary" || span.fg === "accent").length
+  const before = primary()
+  expect(before).toBeGreaterThan(0)
   await change(h, "sessionAccent")
-  expect(h.frames.at(-1)!.flat().some((span) => span.fg === "primary" && !!span.fgHex)).toBe(true)
+  // The session's accent is a theme role now, drawn in place of the primary and accent spans.
+  expect(primary()).toBeLessThan(before)
   await change(h, "terminalTitle")
   expect(h.titles.at(-1)).toBe("")
   await change(h, "sidebarSide", "\x1b[C")

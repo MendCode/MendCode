@@ -13,6 +13,7 @@ import { noteRecent } from "../../view/model-prefs"
 import type { PermissionMode, ModelsReport, SessionId } from "@mendcode/protocol"
 import { workflowOf } from "../../view/session-label"
 import { COMMENT_KEY, LEADER_TIMEOUT_MS, resolveKey, type BindingAction } from "../keymap"
+import { mouseGesture } from "../mouse-gestures"
 import type { TuiActions } from "@mendcode/extension-api"
 import { nextVariantChoice, nextModelChoice } from "../model-cycle"
 import { answersForItself, parseSlash, runsOnSelect, takesArguments } from "../../view/commands"
@@ -244,13 +245,44 @@ export function createKeys(ctx: AppContext, actions: {
     if (before && editor.isEmpty() && state.submits === submits) void actions.keepDiscarded({ text: before, toast: true })
   }
 
+  /** The contexts the keyboard is in now, most specific first. */
+  function activeContexts(): string[] {
+    if (state.page === "changes") return ["changes"]
+    if (state.page === "extension" && state.extPageId) return [`page:${state.extPageId}`]
+    if (state.page === "file") return ["file"]
+    if (state.page !== "chat") return []
+    return [...(state.fileViewer?.focused ? ["file"] : vimLive() && vim.mode === "normal" ? ["vim"] : []), "chat"]
+  }
+
+  /** What `keybindings.json` → `contexts` says about this key in the contexts now active. */
+  function contextHit(key: string) {
+    for (const name of activeContexts()) {
+      const hit = state.bindings.contexts?.get(name)?.get(key)
+      if (hit) return hit
+    }
+    return undefined
+  }
+
   async function handleKey(typed: string) {
     // Back in the chat the trail is over: a page opened from here later has no parent page.
     if (state.page === "chat") state.pageSeen = undefined
     // Before anything drops the selection or types the key: Option+Q arriving as `œ` is the comment key where that key means something (ui/app/option-keys.ts).
     const rewritten = optionKeys.rewrite(typed, plainPrompt() && !MOUSE_SGR.test(typed) && !(vimLive() && vim.mode !== "insert"))
     // Caps Lock: a page of letter shortcuts reads `Q` as `q` (ui/app/caps-pages.ts).
-    const key = foldForPage(state, rewritten)
+    let key = foldForPage(state, rewritten)
+    // `keybindings.json` → `contexts`: the key of the context the user is in may do something else, nothing, or be another key. Looked up only when the file has any.
+    if (state.bindings.contexts && !MOUSE_SGR.test(key)) {
+      const hit = contextHit(key)
+      if (hit?.kind === "action") return runKeyAction(hit.action)
+      if (hit?.kind === "ignore") return
+      if (hit) key = hit.seq
+    }
+    // `keybindings.json` → `mouse`: a bound gesture runs its action before the click does what it does by default.
+    if (state.bindings.mouse && MOUSE_SGR.test(key)) {
+      const gesture = mouseGesture(key, input.screen.size)
+      const bound = gesture && !state.palette && !state.extModalId ? state.bindings.mouse.get(gesture) : undefined
+      if (bound) return runKeyAction(bound)
+    }
     // The tutorial's practice chat is a whole terminal of its own: every key (ctrl+c and esc included) is its, never this one's.
     if (state.page === "tutorial") return MOUSE_SGR.test(key) ? undefined : pageKey(key)
     // An extension modal owns the keyboard while it is open, ctrl+c included (it closes the modal); mouse reports are dropped.

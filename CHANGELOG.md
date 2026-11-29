@@ -11,6 +11,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- `keybindings.json` takes `contexts` (keys for the chat, the open file, vim normal mode, the Changes page and extension pages: an action, another key or nothing) and `mouse` (right and middle click, the sideways wheel, a click on the top or last row, each bound to an action).
 - Workflows and extensions can read what you typed yourself in a chat: `api.session.userMessages(sessionId, { since, limit })` for extensions and `userMessages()` and `userApproval()` for script workflows. Text from a model, a tool, a sub-agent, another extension or another agent's `session send` never appears, and a script can record `Aprobado por tu mensaje: «…»` in its run with your real words.
 - A script workflow that declares `userApproval: true` in its meta starts without an approval card when your latest message approves it in plain words ("apruebo; al terminar sube el PR") and names anything that cannot be undone, such as a push or a delete. Anything ambiguous still asks.
 - Extensions can send actionable notices: `api.toast(text, { level, action: { label, command } })` (a terminal extension may pass `{ label, run }`) adds a button. Enter on the notice, a click, `F6` (the last one) or Enter in its `F4` detail runs it; it never runs without your key or click.
@@ -19,6 +20,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- The ellipsis, the rule, `↑`, `●`, `◆`, `▶` and `✓` that views draw on their own come from the glyph mode (ASCII, Unicode, Nerd Font). The session accent colors, the pen of bot faces, the Mend robot's error shades and the chart fallback color follow the theme instead of fixed hex values.
 - Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
 - The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
 - The working-sessions view (the chip, or `w` in the list) stays open when you open a session from it; its hint reads `esc all sessions`, and Esc or a click on the hint returns to the full list.

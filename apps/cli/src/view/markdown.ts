@@ -1,4 +1,5 @@
 import type { ColorName, Line, Span } from "../ui/theme"
+import { glyph } from "../ui/theme"
 import { ensureMermaid } from "./mermaid-lazy"
 import { mathDisplay, mathInline, subscript, superscript } from "./math"
 import { highlight, type HighlightState } from "./syntax"
@@ -239,7 +240,7 @@ function render(source: string, width: number, base: ColorName, context: RenderC
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(raw)) {
       flush()
       indents = []
-      out.push(enhanced ? [{ text: "─".repeat(width), fg: roles.rule }] : [{ text: "─".repeat(Math.min(width, 40)), fg: "muted", dim: true }])
+      out.push(enhanced ? [{ text: glyph("rule").repeat(width), fg: roles.rule }] : [{ text: glyph("rule").repeat(Math.min(width, 40)), fg: "muted", dim: true }])
       continue
     }
     const quote = QUOTE_LINE.exec(raw)

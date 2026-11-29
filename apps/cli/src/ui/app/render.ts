@@ -199,10 +199,10 @@ export function createRender(ctx: AppContext, actions: {
     // `toastPosition: corner` floats the chat's notice too, in the top right as on a page.
     const cornerInChat = state.tuiProfile.toastPosition === "corner"
     const toast = current && (state.page !== "chat" || cornerInChat) ? toastView(false, chatCols) : []
-    const accentColors = ["#86efac", "#67e8f9", "#fcd34d", "#c4b5fd", "#fda4af"]
-    const accentIndex = [...(state.sessionId ?? "")].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % accentColors.length
+    const accentRoles = ["success", "info", "warning", "secondary", "error"] as const
+    const accentIndex = [...(state.sessionId ?? "")].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % accentRoles.length
     const withToast = (raw: Line[]) => {
-      const rows = state.tuiProfile.sessionAccent && state.page === "chat" ? raw.map((row) => row.map((span) => span.fg === "primary" || span.fg === "accent" ? { ...span, fgHex: accentColors[accentIndex]! } : span)) : raw
+      const rows = state.tuiProfile.sessionAccent && state.page === "chat" ? raw.map((row) => row.map((span) => span.fg === "primary" || span.fg === "accent" ? { ...span, fg: accentRoles[accentIndex]! } : span)) : raw
       if (!toast.length) {
         if (state.page !== "chat") state.noticeArea = undefined
         return rows

@@ -1,4 +1,5 @@
 import type { McpServerStatus, SessionSummary } from "@mendcode/protocol"
+import { glyph } from "../ui/theme"
 import { BREAKPOINTS } from "../ui/breakpoints"
 import { glyphs, type ColorName, type Glyphs, type Line } from "../ui/theme"
 import type { SidebarMode } from "./tui-profile"
@@ -369,7 +370,7 @@ export function renderSessionSidebar(input: {
   }
   if (overflow) {
     const hidden = list.filter((entry, index) => (index < start || index >= start + windowed.length) && entry.id && !entry.detail).length
-    const [up, down] = input.ascii ? ["^", "v"] : ["↑", "↓"]
+    const [up, down] = input.ascii ? ["^", "v"] : [glyph("up"), "↓"]
     body.push({ line: [{ text: `${start > 0 ? `${up} ` : ""}${start + windowed.length < list.length ? `${down} ` : ""}${hidden} more`, fg: "muted" }] })
   }
   while (body.length < input.height) body.push({ line: [] })

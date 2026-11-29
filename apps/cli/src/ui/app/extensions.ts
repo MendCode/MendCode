@@ -132,12 +132,13 @@ export function createExtensions(ctx: AppContext, actions: {
   function rebuildBindings() {
     const keys = state.ext?.keys() ?? []
     const entries = fileEntries()
-    if (entries.length === 0 && keys.length === 0) {
+    const { contexts, mouse } = keybindingFile
+    if (entries.length === 0 && keys.length === 0 && !contexts && !mouse) {
       state.bindings = DEFAULT_BINDINGS
       state.extKeyProblems = []
       return
     }
-    const built = buildBindings({ file: entries, extensions: keys })
+    const built = buildBindings({ file: entries, extensions: keys, ...(contexts ? { contexts } : {}), ...(mouse ? { mouse } : {}) })
     state.bindings = built.bindings
     state.extKeyProblems = built.problems
   }
@@ -151,6 +152,8 @@ export function createExtensions(ctx: AppContext, actions: {
     const changed = fresh.entries.filter((entry) => before.get(entry.spec) !== JSON.stringify(entry.action)).map((entry) => entry.spec)
     if (changed.length && actions.profileLayers().keepKeybindings(changed)) requestFrame()
     keybindingFile.entries = fresh.entries
+    keybindingFile.contexts = fresh.contexts
+    keybindingFile.mouse = fresh.mouse
     keybindingFile.problems = fresh.problems
     rebuildBindings()
   }

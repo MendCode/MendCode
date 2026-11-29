@@ -207,7 +207,21 @@ export type Bound = { action: BindingAction } | { run: (actions: TuiActions) => 
 /** An extension key that took over a key something else held: who now holds it, what it replaced and where that came from. Reported in /keymap and /extensions. */
 export type KeyOverride = { key: string; owner: string; was: string; source: "built-in" | "keybindings.json" | "extension"; wasAction?: string }
 
+/**
+ * What a key does inside one context (`keybindings.json` → `contexts`): nothing (`null`), another key of that context
+ * (`key:<name>`, replayed as if typed) or a key action, command, page, modal or extension action.
+ */
+export type ContextEntry = { kind: "ignore" } | { kind: "key"; seq: string } | { kind: "action"; action: BindingAction }
+/** The contexts a key map can name: the chat, the open file, vim's normal mode, the Changes page, an extension page (`page:<id>`). */
+export const KEY_CONTEXTS = ["chat", "file", "vim", "changes"] as const
+export const MOUSE_GESTURES = ["right-click", "middle-click", "wheel-left", "wheel-right", "click:topbar", "click:footer"] as const
+export type MouseGesture = (typeof MOUSE_GESTURES)[number]
+
 export type Bindings = {
+  /** Per-context key maps from `keybindings.json`; absent when the file has none (then no key is looked up). */
+  contexts?: Map<string, Map<string, ContextEntry>>
+  /** Mouse gestures bound to an action; absent when the file has none. */
+  mouse?: Map<MouseGesture, BindingAction>
   /** Extension keys that replaced another binding (present only when there are some). */
   overrides?: KeyOverride[]
   disabled: Set<string>

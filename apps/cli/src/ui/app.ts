@@ -800,7 +800,7 @@ export function createApp(input: AppInput) {
   const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
   const { openConnect, connectAction, loadProviders, providersAction } = createProviders(ctx, { takeModels, loadPage: (...args) => loadPage(...args), runSlash: (...args) => runSlash(...args), returnFromConnect })
   /** Effective keys: the defaults, `keybindings.json`, then `api.key` of extensions. */
-  appState.bindings = input.bindings ?? (keybindingFile.entries.length > 0 ? buildBindings({ file: keybindingFile.entries }).bindings : DEFAULT_BINDINGS)
+  appState.bindings = input.bindings ?? (keybindingFile.entries.length > 0 || keybindingFile.contexts || keybindingFile.mouse ? buildBindings({ file: keybindingFile.entries, ...(keybindingFile.contexts ? { contexts: keybindingFile.contexts } : {}), ...(keybindingFile.mouse ? { mouse: keybindingFile.mouse } : {}) }).bindings : DEFAULT_BINDINGS)
   appState.extPageId = undefined!
   /** Project extension modules left unloaded because the directory is not trusted (shown in /help). */
   appState.extSkipped = 0

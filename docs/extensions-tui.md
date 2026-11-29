@@ -508,6 +508,28 @@ The prompt's own defaults (`palette` to `scroll.down`) keep their conditions on 
 
 Not rebindable: enter, esc, tab, `ctrl+c`, `ctrl+x`, editing keys, `a`/`s`/`d` and `1`–`3` on approvals, `!`, arrows in the prompt.
 
+### Contexts and the mouse
+
+Two more entries of `keybindings.json` change what a key or a gesture does only where you are. Both are read once at start and on a keymap change, and cost nothing when the file has neither.
+
+```json
+{
+  "contexts": {
+    "chat": { "f7": "command:review", "y": "key:z", "x": null },
+    "changes": { "w": "key:q" },
+    "file": { "j": "key:down" },
+    "vim": { "ctrl+n": "key:j" },
+    "page:board": { "n": "action:board.new" }
+  },
+  "mouse": { "wheel-right": "agent.next", "wheel-left": "agent.previous", "middle-click": "palette" }
+}
+```
+
+- **Contexts:** `chat` (the chat page), `file` (the open file has the keyboard, or the file page), `vim` (vim's normal mode, in the chat), `changes` (the Changes page: its keys are those of `view/changes-keys.ts`) and `page:<id>` (an extension page). Inside a context a key may be a plain character (`j`, `[`), `enter`, `esc`, `tab`, `space`, `backspace` or any name above, and may take keys the global map reserves.
+- **Value:** an action (the same names as above, `command:`, `page:`, `modal:`, `action:`), `"key:<name>"` (the key acts as if you had typed that one, so a page's own key can be moved) or `null` (the key does nothing there). A context key wins over the global key in that context. In the chat, `vim` and `file` are looked at before `chat`.
+- **Mouse gestures:** `right-click`, `middle-click`, `wheel-left`, `wheel-right`, `click:topbar` (a left press on the first row) and `click:footer` (on the last row). A bound gesture runs its action instead of its default (a bound `right-click` replaces `rightClickPaste`); it never acts under a modal, the palette or the keymap editor. Gestures need the terminal's mouse reporting, which is on by default.
+- Unknown contexts, gestures, keys and actions are reported as `keybindings.json` problems (`/extensions`) and skipped; the rest applies.
+
 ### `api.key(key, run)`
 
 Use the same key names, or a raw sequence. `run(actions)` gets `TuiActions`. An invalid key is reported and ignored.

@@ -1,4 +1,5 @@
 import { keyText } from "../ui/key-labels"
+import { glyph } from "../ui/theme"
 import type { Line, Span } from "../ui/theme"
 import { fit, lineWidth, spread } from "./deck"
 import { tabsRow, type PageTab } from "./page"
@@ -38,7 +39,7 @@ function statusSpans(status: GitStatusInfo, full: boolean): Line {
   if (!status.branch && !status.detached) return [{ text: status.error ?? "not a git repository", fg: "muted" }]
   const out: Span[] = [{ text: status.detached ? "detached HEAD" : status.branch!, fg: status.detached ? "warning" : "text" }]
   if (!full) return out
-  if (status.ahead !== undefined && status.behind !== undefined) out.push({ text: ` ↑${status.ahead} ↓${status.behind}`, fg: "muted" })
+  if (status.ahead !== undefined && status.behind !== undefined) out.push({ text: ` ${glyph("up")}${status.ahead} ↓${status.behind}`, fg: "muted" })
   const dirty = status.dirty ?? 0
   out.push({ text: " · ", fg: "muted" }, dirty > 0 ? { text: `${dirty} dirty`, fg: "text" } : { text: "clean", fg: "muted" })
   if (status.conflicts) out.push({ text: ` · ${status.conflicts} ${status.conflicts === 1 ? "conflict" : "conflicts"}`, fg: "warning" })
