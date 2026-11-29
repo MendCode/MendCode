@@ -212,6 +212,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   compactionPanel: "what the compaction panel shows",
   compactionProgress: "stage progress in the compaction card",
   compactionScratchpad: "the scratchpad in the compaction panel",
+  compactionArcadeStay: "an arcade game left with Esc stays in the chat",
   activitySound: "a sound while a turn runs",
   usageWidgets: "widgets of the usage dashboard",
   usageWeatherEnabled: "the weather widget of the usage dashboard",

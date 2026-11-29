@@ -247,6 +247,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "compactionPanel": "panel",
   "compactionProgress": true,
   "compactionScratchpad": true,
+  "compactionArcadeStay": true,
   "activitySound": "off",
   "usageWidgets": [],
   "usageWeatherEnabled": false,

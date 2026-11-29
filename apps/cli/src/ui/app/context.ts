@@ -441,6 +441,8 @@ export type AppState = {
     focused: boolean
     /** The compaction ended while the game had the keys: it stays on screen until it is closed. */
     kept: boolean
+    /** Esc let go of the game during the compaction (`compactionArcadeStay`): it stays after the compaction, unfocused, until it is closed. */
+    stay: boolean
     /** Best score per game for this run of the terminal. */
     best: Record<string, number>
     area: { top: number; rows: number; width: number } | undefined

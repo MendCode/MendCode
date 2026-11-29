@@ -253,6 +253,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `compactionStyle` | Compaction card |
 | `compactionProgress` | Stage progress |
 | `compactionScratchpad` | Scratchpad |
+| `compactionArcadeStay` | Keep arcade game |
 
 ### Top & side
 

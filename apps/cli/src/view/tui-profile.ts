@@ -171,6 +171,8 @@ export type TuiProfile = {
   compactionPanel: (typeof COMPACTION_PANELS)[number]
   compactionProgress: boolean
   compactionScratchpad: boolean
+  /** Esc on an arcade game during a compaction lets go of the keys but the game stays, also once the compaction ends, until it is closed. */
+  compactionArcadeStay: boolean
   disabledUiExtensions: string[]
   /** View slots the user switched off: their custom views are skipped and the built-in draws (docs/views.md). */
   disabledViews: string[]
@@ -515,6 +517,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   compactionPanel: "panel",
   compactionProgress: true,
   compactionScratchpad: true,
+  compactionArcadeStay: true,
   disabledUiExtensions: [],
   disabledViews: [],
   promptContext: "focus",
@@ -905,6 +908,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     compactionPanel: oneOf(COMPACTION_PANELS, source.compactionPanel) ?? "panel",
     compactionProgress: bool("compactionProgress"),
     compactionScratchpad: bool("compactionScratchpad"),
+    compactionArcadeStay: bool("compactionArcadeStay"),
     promptContext: oneOf(["minimal", "focus", "guide", "full", "custom"] as const, source.promptContext) ?? "focus",
     presentation: oneOf(["auto", "raw", "mendcode", "minimal", "balanced", "full"] as const, source.presentation) ?? "auto",
     messageRenderer: source.messageRenderer === "rich" ? "full" : oneOf(["plain", "markdown", "full"] as const, source.messageRenderer) ?? "full",

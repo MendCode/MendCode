@@ -32,7 +32,7 @@ export const GROUPS = [
     { title: "Notices", rows: ["usageNotices", "cacheNotices", "confirmNotices"] },
     { title: "Mascot", rows: ["activityMascot", "activityStates", "activityMessages", "pet", "petSize"] },
     { title: "Image wait", rows: ["imageWait", "imageWaitPreset", "imageWaitSpeed", "imageWaitColor", "imageWaitMeta"] },
-    { title: "Compaction", rows: ["limitCheckpoint", "compactionPanel", "compactionStyle", "compactionProgress", "compactionScratchpad"] },
+    { title: "Compaction", rows: ["limitCheckpoint", "compactionPanel", "compactionStyle", "compactionProgress", "compactionScratchpad", "compactionArcadeStay"] },
   ] },
   { title: "Top & side", parts: [
     { title: "Top bar", rows: ["showTopbar", "topbarStats", "showSessionTitle", "showProject", "contextBar", "contextStyle", "showDiffLines", "showDiffFiles"] },
@@ -71,7 +71,7 @@ export const LABELS: Record<CustomizeRow, string> = {
   limitCheckpoint: "Pre-limit checkpoint",
   activitySound: "Activity sound", promptStatus: "Status line", sidebarWidth: "Right bar width", sidebarProjects: "Sidebar projects", sidebarPreviewCount: "Sessions per project", sidebarProjectCount: "Projects shown", sidebarRecentDays: "Recent days", sidebarProjectsFrom: "Projects from", sidebarHiddenProjects: "Hidden projects",sidebarLayout: "Sidebar layout", sidebarSections: "Sidebar sections",
   scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", activityPlacement: "Activity status", activityParts: "Activity parts",
-  compactionPanel: "Compaction panel", compactionStyle: "Compaction card", compactionProgress: "Stage progress", compactionScratchpad: "Scratchpad",
+  compactionPanel: "Compaction panel", compactionStyle: "Compaction card", compactionProgress: "Stage progress", compactionScratchpad: "Scratchpad", compactionArcadeStay: "Keep arcade game",
   extensions: "UI modules", exportLook: "Export look", views: "Views", viewScaffold: "New view file",
   messageLayout: "Message layout", userIcon: "User icon", assistantIcon: "Assistant icon", userLabel: "User label", assistantLabel: "Assistant label", assistantName: "Assistant name", userLead: "User lead", assistantLead: "Assistant lead", userTint: "User tint", messageMeta: "Message meta",
   messageRenderer: "Message renderer", submitScroll: "Submit scroll", timestamps: "Timestamps", username: "Username", showUsername: "Show username", scrollbar: "Scrollbar", pasteSummary: "Paste summaries", pasteSummaryMinChars: "Paste threshold", copyOnSelect: "Copy on select", vimMode: "Vim mode", multiline: "Enter adds a line", shortcutOverlay: "? shortcut overlay", escBacktrack: "Esc Esc backtrack", queueRestore: "Interrupt restores queue", escRetract: "Esc takes back unanswered", pasteBurst: "Paste burst detection", draftRetentionDays: "Draft retention (days)", statusLeft: "Left segments", statusRight: "Right segments", statusColors: "Segment colors JSON", capabilityCatalogue: "Capabilities", promptContext: "Prompt context", graphIndex: "Code graph index", replyLanguage: "Reply language",
