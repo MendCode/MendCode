@@ -1114,6 +1114,7 @@ app = createApp({
   } } : {}),
   ...(process.platform === "darwin" ? { keyboardLayout: () => currentLayout(process.env.HOME) } : {}),
   terminalConfig: { home: homedir() },
+  hermesHome: process.env.MENDCODE_HERMES_HOME?.trim() || `${homedir()}/.hermes`,
   ...(startup?.tuiControl ? { tuiControl: true } : {}),
   ...(globalOptions.approve === false ? { trustPrompt: false } : {}),
   ...(traceEnabled ? { trace: (sample: import("@mendcode/protocol").TraceSample) => client.recordTrace(sample) } : {}),

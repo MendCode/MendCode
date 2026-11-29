@@ -139,6 +139,7 @@ import { createPaging } from "./app/paging"
 import { createActivityAudio } from "./app/activity-audio"
 import { createFind } from "./app/find"
 import { createComposerRecovery } from "./app/composer-recovery"
+import { botsHidden } from "./app/bots-gate"
 import { createInline } from "./app/inline"
 
 const STATE_LABEL: Record<ForegroundState, string> = {
@@ -1408,6 +1409,8 @@ export function createApp(input: AppInput) {
       void returnFlow.checkResume({ launch: true }).catch(() => undefined)
       // Agent View lists what already runs or waits in other terminals from the first frames, not at its next change.
       void loadAgentSessions(true).catch(() => undefined)
+      // Bots show once one exists: a look at the agent files and Hermes' folder, after the first frame, in a module nothing else loads.
+      if (!input.remote && !botsHidden(appState)) void import("./app/bots-probe").then(({ probeBots }) => probeBots({ dataDir: input.dataDir, hermesHome: input.hermesHome })).then((found) => { if (found) { appState.botsKnown = true; requestFrame() } }).catch(() => undefined)
       await tuiControl.register()
       await filling
     },

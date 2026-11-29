@@ -14,6 +14,7 @@ import { agentContextLine, cuePlaceholder, tintFrame } from "../../view/agent-cu
 import { agentThreadHeader, threadState } from "../../view/agent-thread-header"
 import { parentTitle, viewedAgent } from "./agent-cue"
 import { botAccent } from "./bot-accent"
+import { botsShown } from "./bots-gate"
 import { frameBottom as frameBottomEdge, frameSides, frameTop } from "../../view/agent-frame"
 import { DOCK_HEIGHT } from "../../view/dock"
 import { textWidth, truncateEnd } from "../../view/wrap"
@@ -553,10 +554,10 @@ export function createChatRows(ctx: AppContext, actions: {
     // A pet mascot belongs to the pet companion (full tier): below it, and wherever its picture cannot go, the home keeps the ASCII Mend.
     const mascot = homeMascot.art()
     const profile = state.tuiProfile
-    // Experimental bots: those at work, waiting or in trouble under the Agent View; the module loads here, on the first home frame with the flag on.
+    // Bots: those at work, waiting or in trouble under the Agent View; the module loads here, on the first home frame once a bot exists.
     let botHits: typeof homeHits = []
     let bots: HomeBots | undefined
-    if (state.settingsNow.experimental?.bots === true && !input.remote && profile.homeRightPanel === "agentManager") {
+    if (botsShown(state) && !input.remote && profile.homeRightPanel === "agentManager") {
       if (state.homeBots) bots = state.homeBots.view({ ascii: asciiGlyphs(), placed: (hits) => { botHits = hits.map((hit) => ({ row: hit.row, from: hit.from, to: hit.to, sessionId: hit.id })) } })
       else void import("./home-bots").then((loaded) => { state.homeBots ??= loaded.createHomeBots(ctx); ctx.requestFrame() }).catch(() => undefined)
     }

@@ -64,6 +64,8 @@ export type AppInput = {
   /** What `/terminal-setup` needs to add a setting to the terminal's own config file: the user's home, and the file access (the real one unless a test brings its own). Unset: the page only prints. */
   terminalConfig?: { home: string; files?: import("../terminal-config").ConfigFiles }
   tuiControl?: boolean
+  /** Where Hermes keeps its profiles (main.ts passes `MENDCODE_HERMES_HOME` or `~/.hermes`): looked at once after start to know whether any bot exists. Unset in tests. */
+  hermesHome?: string
   /** False (`--no-approve`): no startup prompt to trust the project's hooks, tools and extensions. */
   trustPrompt?: boolean
   trace?(sample: import("@mendcode/protocol").TraceSample): void
@@ -653,7 +655,7 @@ export type AppState = {
   sidebarScroll?: import("../../view/sidebar-window").SidebarScroll | undefined
   /** The columns a page is drawn in, beside the left list: where it starts and its width (0 until a page was drawn). */
   pageCols: { left: number; width: number }
-  sidebarHits?: Array<{ row: number; sessionId: string; /** The cells of a folding row's ▸/▾ glyph, from the sidebar's left edge. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number } }>
+  sidebarHits?: Array<{ row: number; sessionId: string; /** The cells of a folding row's ▸/▾ glyph, from the sidebar's left edge. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number }; /** The cells of the working-sessions chip on the New chat row. */ work?: { from: number; to: number } }>
   /** The bots' pictures in the left list, at the list's own rows and columns (empty unless the terminal draws images). */
   sidebarImages?: import("../image-layer").ImagePlacement[] | undefined
   /** The `updatedAt` each listed session had when the sessions sidebar last showed it as seen; memory only, filled as the list draws. A later one is an unread reply. */
@@ -664,7 +666,9 @@ export type AppState = {
   sidebarSettledShown?: number
   /** Whether the opened folder is a linked worktree, asked once per folder for the selected row's detail line. */
   sidebarWorktreeOf?: { directory: string; linked: boolean }
-  /** Experimental bots or all projects: the module that draws the left list, there once the first frame that needs it loaded it. */
+  /** Whether a bot exists (an agent file with a `bot:` block, a Hermes folder, or a bot made or listed here): only then the bots show and their module loads (ui/app/bots-gate.ts). */
+  botsKnown?: boolean
+  /** Bots, or all projects: the module that draws the left list, there once the first frame that needs it loaded it. */
   sidebarBots?: import("./sidebar-bots").SidebarBots
   /** The left list's search, there once the first `/` (or `sidebar.search`) loaded it. */
   sidebarSearch?: import("./sidebar-search").SidebarSearch

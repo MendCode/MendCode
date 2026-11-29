@@ -42,6 +42,8 @@ export const SIDEBAR_PROJECTS = ["auto", "folder", "all"] as const
 export type SidebarProjects = (typeof SIDEBAR_PROJECTS)[number]
 /** Whose projects the all-projects list shows: the ones you typed in, or every one. */
 export const SIDEBAR_PROJECTS_FROM = ["you", "all"] as const
+export const SIDEBAR_NEW_CHATS = ["button", "row"] as const
+export type SidebarNewChat = (typeof SIDEBAR_NEW_CHATS)[number]
 export type { SidebarProjectsFrom } from "./sidebar-projects"
 import type { SidebarProjectsFrom } from "./sidebar-projects"
 export const MAX_HIDDEN_PROJECTS = 200
@@ -395,6 +397,10 @@ export type TuiProfile = {
   placeholderText: string
   /** The left session list's first row ("Sessions" and the focus key); off gives the row to the sessions. */
   sidebarHeader: boolean
+  /** The chip beside the sidebar's New chat button that counts the sessions working now (a spinner and a number); a click lists just those. Off leaves the button alone. */
+  sidebarWorking: boolean
+  /** How the sidebar's New chat shows: a `button` (filled in the theme's colors, lit while it has focus) or the quiet `row` it used to be. */
+  sidebarNewChat: SidebarNewChat
   /** The running sub-agents and background commands listed over the prompt; off leaves them to /tasks and ctrl+t. */
   showTasks: boolean
   /** Opt-in Jobs panel in the balanced/full dock; minimal draws no dock. */
@@ -663,6 +669,8 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   showPlaceholder: true,
   placeholderText: "",
   sidebarHeader: true,
+  sidebarWorking: true,
+  sidebarNewChat: "button",
   showTasks: true,
   dockJobs: false,
   usageClock: true,
@@ -1049,6 +1057,8 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     showPlaceholder: bool("showPlaceholder"),
     placeholderText: oneLine(source.placeholderText, 120),
     sidebarHeader: bool("sidebarHeader"),
+    sidebarWorking: bool("sidebarWorking"),
+    sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
     showTasks: bool("showTasks"),
     dockJobs: bool("dockJobs"),
     usageClock: bool("usageClock"),

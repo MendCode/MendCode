@@ -481,7 +481,7 @@ export const BOT_HELP = text([
   "  show NAME               one bot: its chats by folder with their status,",
   "                          and its schedules",
   "",
-  "Read only; bots are experimental (/experimental bots on in the terminal).",
+  "Read only. A bot exists once an agent file has a bot: block or Hermes is here.",
   "Make, edit and teach them with /bot in the terminal.",
 ])
 

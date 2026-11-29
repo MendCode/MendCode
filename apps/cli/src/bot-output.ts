@@ -59,7 +59,7 @@ function counts(bot: BotView) {
 export function botListText(report: BotListReport, now: number): string {
   const bots = botViews(report)
   const lines: string[] = []
-  if (!bots.length) lines.push("No bots. Make one with /bot new in the terminal (bots are experimental: /experimental bots on).")
+  if (!bots.length) lines.push("No bots. Make one with /bot new in the terminal in the terminal.")
   const width = Math.min(24, Math.max(0, ...bots.map((bot) => bot.name.length)))
   for (const bot of bots) {
     const { chats, running, waiting, newest } = counts(bot)

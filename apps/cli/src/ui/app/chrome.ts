@@ -42,6 +42,7 @@ import { boxPanel } from "../../view/deck"
 import { createCacheClock } from "./cache-clock"
 import { usageInForce } from "./usage-in-force"
 import { noteSidebarFrame, OWN_INPUT_MS, type SidebarScroll } from "../../view/sidebar-window"
+import { botsShown } from "./bots-gate"
 
 /** The shortest terminal that gives the full view's footer its second row (docs/layout.md "Footer by tier"). */
 const DETAIL_ROW_MIN_HEIGHT = 24
@@ -203,7 +204,7 @@ export function createChrome(ctx: AppContext, actions: {
       } else {
         const sessions = multi.sessions()
         const drawn = multi.draw({ height, icons: sidebarKindNow(input.screen.size.width) === "icons", unread: unreadSessions(sessions), ...sidebarMotion(), ascii: asciiMarks(), header: state.tuiProfile.sidebarHeader, scroll: sidebarScrollNow() })
-        state.sidebarHits = drawn.hits.map((hit) => ({ row: hit.row, sessionId: hit.id, ...(hit.fold ? { fold: hit.fold } : {}), ...(hit.plus ? { plus: hit.plus } : {}) }))
+        state.sidebarHits = drawn.hits.map((hit) => ({ row: hit.row, sessionId: hit.id, ...(hit.fold ? { fold: hit.fold } : {}), ...(hit.plus ? { plus: hit.plus } : {}), ...(hit.work ? { work: hit.work } : {}) }))
         state.sidebarImages = drawn.images
         return drawn.lines
       }
@@ -700,8 +701,8 @@ export function createChrome(ctx: AppContext, actions: {
   // ─── Sidebar layout ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   const rightWanted = () => panelWanted(state) || fileInSlot(state)
-  const botsOn = () => state.settingsNow.experimental?.bots === true
-  /** The left list is drawn by the bots module: bots on, or every project's sessions asked for. */
+  const botsOn = () => botsShown(state)
+  /** The left list is drawn by the bots module: a bot exists, or every project's sessions asked for. */
   const multiWanted = () => (botsOn() || state.tuiProfile.sidebarProjects === "all") && !ctx.views.hasCustom("sessions.sidebar")
   // A custom `sessions.sidebar` view draws the classic full-width list: the bots' icon column (and its narrower reservation) is not for it.
   const botsSidebar = () => botsOn() && !ctx.views.hasCustom("sessions.sidebar")

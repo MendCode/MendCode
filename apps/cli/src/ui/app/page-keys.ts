@@ -28,6 +28,7 @@ import { preload, onboardingKey } from "../lazy-pages"
 import { keyName } from "../keymap"
 import { DEFAULT_TUI_PROFILE, normalizeHomeMascot, type TuiProfile } from "../../view/tui-profile"
 import { sessionListKey } from "../lazy-pages"
+import { withBots } from "../../view/session-list"
 import { slashCatalog } from "../../view/commands"
 import { viewRows } from "./view-rows"
 import { followPage } from "./page-back"
@@ -205,8 +206,8 @@ export function createPageKeys(ctx: AppContext, actions: {
     if (state.page === "marketplace") { await actions.catalogKey(key); return }
     if (state.page === "sessions") {
       const previous = state.sessionList
-      const result = sessionListKey(state.sessionList, key, state.sessions, state.sessionId)
-      state.sessionList = result.state
+      const result = sessionListKey(withBots(state.sessionList, state.sidebarBots?.live() ? state.sidebarBots.botNames(state.sessions) : undefined), key, state.sessions, state.sessionId)
+      state.sessionList = withBots(result.state, undefined)
       if (result.action.type === "close") state.page = "chat"
       if (result.action.type === "open") await switchSession(result.action.sessionId as SessionId)
       if (result.action.type === "reload") await actions.reloadSessions()

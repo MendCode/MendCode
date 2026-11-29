@@ -366,7 +366,12 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
 
   test("the first row starts a chat anywhere, and the rows a chat can be started from end in a `+` with its own hit zone", () => {
     const out = draw()
-    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +│$/)
+    // A button (a filled label) with the working chip at its end; the plain row is one setting away.
+    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +• 1 │$/)
+    expect(out.hits[0]!.work).toBeDefined()
+    const quiet = draw({ newChat: "row", working: false })
+    expect(plain(quiet.rows[quiet.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +│$/)
+    expect(quiet.hits[0]!.work).toBeUndefined()
     expect(out.hits[0]!.id).toBe("new:")
     const zones = out.hits.filter((hit) => hit.plus)
     expect(zones.map((hit) => hit.id)).toEqual(["group:/other/api", "group:/work/site", "group:/work/app", "bot:calm", "bot:scout", "bot:hermes-1", "bot:oops"])

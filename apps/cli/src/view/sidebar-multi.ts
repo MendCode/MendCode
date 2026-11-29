@@ -3,6 +3,7 @@ import { glyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui
 import type { ImagePlacement } from "../ui/image-layer"
 import { botIcon, type BotIcon, type IconFaces } from "./bot-icon"
 import { fit, spread } from "./deck"
+import { onColor } from "./panel-box"
 import { relativeTime, truncateEnd } from "./session-list"
 import { hubBadge, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
 import { ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
@@ -72,6 +73,10 @@ export type MultiInput = {
   blink?: boolean
   ascii?: boolean
   header?: boolean
+  /** How New chat draws: a filled `button` (the default) or the plain `row`. */
+  newChat?: "button" | "row"
+  /** The chip beside New chat that counts the sessions working now (`sidebarWorking`); false hides it. */
+  working?: boolean
   glyphs?: Glyphs
   /** The terminal draws images: bot icons become pictures (see `botIcon`); absent, the glyphs of today. */
   faces?: IconFaces | undefined
@@ -134,7 +139,7 @@ const STATE_MARK: Record<BotState, readonly [string, string]> = { working: ["●
 /** A row that works or waits for you: its header counts it while it is not drawn, and it keeps its project listed. */
 const busyMark = (value: SessionMark) => value === "running" || waitsOnYou(value)
 
-type Entry = { line: Line; lead?: Line; id?: string; /** A group heading's title: a held list takes the heading drawn now (its count, its stale mark) instead of the held one. */ heading?: string; fill?: boolean; /** A bot's picture over the cells `col` in from the line's start. */ picture?: { col: number; at: NonNullable<BotIcon["image"]> }; /** A folding header: its ▸/▾ glyph starts `col` cells in from the line's start. */ fold?: { col: number; open: boolean }; /** The row ends in a `+` that starts a chat. */ plus?: boolean }
+type Entry = { line: Line; lead?: Line; id?: string; /** A group heading's title: a held list takes the heading drawn now (its count, its stale mark) instead of the held one. */ heading?: string; fill?: boolean; /** A bot's picture over the cells `col` in from the line's start. */ picture?: { col: number; at: NonNullable<BotIcon["image"]> }; /** A folding header: its ▸/▾ glyph starts `col` cells in from the line's start. */ fold?: { col: number; open: boolean }; /** The row ends in a `+` that starts a chat. */ plus?: boolean; /** The working-sessions chip that ends the New chat row: `col` cells in from the line's start. */ work?: { col: number; width: number } }
 type Push = (line: Line, id?: string, picture?: { col: number; at: NonNullable<BotIcon["image"]> }, fold?: { col: number; open: boolean }, extra?: { /** A folded header that holds the open session carries its bar. */ holds?: boolean; plus?: boolean }) => void
 
 export const isGroupId = (id: string) => id.startsWith(GROUP)
@@ -396,7 +401,17 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   // The one row that starts a chat anywhere: it opens the folder picker, with the open folder first.
   if (!input.icons && sections.length) {
     names.set(NEW_CHAT_ID, "New chat")
-    push([{ text: "+ ", fg: "primary" }, { text: "New chat…", fg: NEW_CHAT_ID === picked ? "text" : "muted", bold: NEW_CHAT_ID === picked }], NEW_CHAT_ID)
+    // The sessions working now: a spinner and their number, ending the row; a click or `w` lists just those (ui/app/sidebar-search.ts).
+    let working = 0
+    if (input.working !== false) for (const session of input.sessions) if (session.archivedAt === undefined && sessionMark(session as never, false) === "running") working++
+    const chip: Line = working ? [{ text: `${input.spinner || g.running} ${working}`, fg: "primary", bold: true }] : []
+    const on = NEW_CHAT_ID === picked
+    // A button is a filled label: the theme's element fill at rest, its primary while it has the keyboard; the plain row is the quiet look it had.
+    const label: Line = input.newChat === "row"
+      ? [{ text: "+ ", fg: "primary" }, { text: "New chat…", fg: on ? "text" : "muted", bold: on }]
+      : [{ text: input.ascii ? "[ + New chat ]" : " + New chat ", ...(on ? onColor("primary") : { bg: "element" as const, fg: "text" as const }), bold: true }]
+    push(chip.length ? spread(label, chip, inner) : label, NEW_CHAT_ID)
+    if (chip.length) entries.at(-1)!.work = { col: inner - lineWidth(chip), width: lineWidth(chip) }
   }
   for (const section of sections) {
     inSection = section
@@ -566,7 +581,7 @@ export function multiFoldState(input: MultiInput, id: string): "open" | "folded"
 }
 
 /** The sidebar, exactly `input.height` rows by the width of its kind, every row closed by the rule. */
-export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Array<{ row: number; id: string; /** The cells (from the sidebar's left edge) of the ▸/▾ glyph of a folding row. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number } }>; /** The bots' pictures at the sidebar's own row and column; empty unless `faces` was given. */ images: ImagePlacement[] } {
+export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Array<{ row: number; id: string; /** The cells (from the sidebar's left edge) of the ▸/▾ glyph of a folding row. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number }; /** The cells of the working-sessions chip on the New chat row. */ work?: { from: number; to: number } }>; /** The bots' pictures at the sidebar's own row and column; empty unless `faces` was given. */ images: ImagePlacement[] } {
   const g = input.glyphs ?? glyphs()
   const width = input.icons ? ICON_SIDEBAR_WIDTH : SIDEBAR_WIDTH
   const inner = width - 1 - PAD_X - 2
@@ -596,11 +611,11 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
   const start = sidebarWindowStart({ total: entries.length, shownRoom, overflow, anchorIndex: lastOfPicked, scroll: input.scroll })
   const windowed = entries.slice(start, start + shownRoom)
   const body: Entry[] = [...head]
-  const hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number } }> = []
+  const hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number } }> = []
   const images: ImagePlacement[] = []
   for (const entry of windowed) {
     // One cell of margin, the two of the marker, then the cells before the glyph and its space. The `+` zone is the blank before it, the sign and the blank before the rule.
-    if (entry.id !== undefined) hits.push({ row: body.length, id: entry.id, ...(entry.fold ? { fold: { from: 1 + PAD_X + entry.fold.col, to: 1 + PAD_X + entry.fold.col + 2 } } : {}), ...(entry.plus ? { plus: { from: 1 + PAD_X + inner - 2, to: 1 + PAD_X + inner + 1 } } : {}) })
+    if (entry.id !== undefined) hits.push({ row: body.length, id: entry.id, ...(entry.fold ? { fold: { from: 1 + PAD_X + entry.fold.col, to: 1 + PAD_X + entry.fold.col + 2 } } : {}), ...(entry.plus ? { plus: { from: 1 + PAD_X + inner - 2, to: 1 + PAD_X + inner + 1 } } : {}), ...(entry.work ? { work: { from: 1 + PAD_X + entry.work.col - 1, to: 1 + PAD_X + entry.work.col + entry.work.width + 1 } } : {}) })
     // One cell of margin, the two of the marker, then the cells before the icon.
     const placed = entry.picture?.at({ row: body.length, col: 1 + PAD_X + entry.picture.col })
     if (placed && body.length < input.height) images.push(placed)

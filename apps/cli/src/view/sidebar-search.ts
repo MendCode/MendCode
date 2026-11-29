@@ -26,6 +26,8 @@ export type SearchSources = {
   tmpRoots: readonly string[]
   /** `sidebarHiddenProjects`: never offered. */
   hidden?: ReadonlySet<string> | undefined
+  /** Only the sessions working now: no folders, no bots (the chip beside New chat opens the search this way). */
+  workingOnly?: boolean | undefined
 }
 
 export const KIND_SESSION = 0
@@ -110,11 +112,13 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const seen = new Set<string>()
   const projects = new Map<string, number>()
   const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: BotState; look?: SearchIndex["botLook"][number]; note?: string }) => {
+    if (sources.workingOnly && item.kind !== KIND_SESSION) return
     kind.push(item.kind); id.push(item.id); label.push(item.label); recency.push(item.recency); path.push(item.path ?? "")
     session.push(item.session); botState.push(item.state); botLook.push(item.look); note.push(item.note ?? "")
   }
   const addSession = (summary: SearchSession) => {
     if (seen.has(summary.sessionId) || summary.archivedAt !== undefined) return
+    if (sources.workingOnly && sessionMark(summary as never, false) !== "running") return
     seen.add(summary.sessionId)
     const at = sessionActivityAt(summary)
     const directory = summary.directory

@@ -58,6 +58,8 @@ import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { renderAutomationLedger } from "../lazy-pages"
 import { sessionDisplayTitle } from "./display-title"
+import { botsShown } from "./bots-gate"
+import { withBots } from "../../view/session-list"
 
 export function createRender(ctx: AppContext, actions: {
   /** The Git page's frame: `framed` while a page of its three tabs is open with the feature on, `typing` while the page takes text. */
@@ -338,7 +340,7 @@ export function createRender(ctx: AppContext, actions: {
     else if (state.page === "model-picker") body = renderModelPicker({ state: state.modelPicker, report: state.modelReport, prefs: state.modelPrefs, error: state.modelError, width, height: bodyHeight })
     else if (state.page === "variants") body = renderVariantPicker({ state: state.variantState, report: state.modelReport, error: state.modelError, prefs: state.modelPrefs, width, height: bodyHeight })
     else if (state.page === "sidebar") body = renderSidebarEditor(state.tuiProfile.sidebarWidgets, state.sidebarEdit, width, bodyHeight)
-    else if (state.page === "sessions") body = renderSessionList({ sessions: state.sessions, state: state.sessionList, currentSessionId: state.sessionId, ...(process.env.HOME ? { home: process.env.HOME } : {}), width, height: bodyHeight, now: now(), glyphs: g })
+    else if (state.page === "sessions") body = renderSessionList({ sessions: state.sessions, state: withBots(state.sessionList, state.sidebarBots?.live() ? state.sidebarBots.botNames(state.sessions) : undefined),currentSessionId: state.sessionId, ...(process.env.HOME ? { home: process.env.HOME } : {}), width, height: bodyHeight, now: now(), glyphs: g })
     else if (state.page === "usage")
       body = state.usageReport
         ? renderUsagePage({ report: state.usageReport, state: state.usageState, today: localDay(now()), width, height: bodyHeight, now: now(), clock: state.tuiProfile.usageClock, widgets: state.tuiProfile.usageWidgets, profile: state.tuiProfile, glyphs: g, ...(state.usageWaste ? { waste: state.usageWaste } : {}), ...(state.usageWasteLoading === false ? { wasteLoading: false } : {}) })
@@ -449,7 +451,7 @@ export function createRender(ctx: AppContext, actions: {
         graphIndex: state.settingsNow.codegraph_index ?? "auto",
         replyLanguage: state.settingsNow.language ?? "auto",
         preview,
-        facts: { mode: state.mode, ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(state.settingsNow.experimental?.bots === true ? { bots: true } : {}) },
+        facts: { mode: state.mode, ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" ? { bots: true } : {}) },
         // The home's pet picture, placed over the preview's blank cells where the terminal draws pictures.
         mascotAt: (origin) => placements.push(...actions.homeMascot().placement(origin.row).map((placement) => ({ ...placement, col: placement.col + origin.col }))),
         width,

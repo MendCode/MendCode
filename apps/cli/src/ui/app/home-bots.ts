@@ -1,5 +1,6 @@
 import type { BotListReport, SessionId } from "@mendcode/protocol"
 import { botIndex, patchBotReport } from "../../view/bot-live"
+import { botsShown } from "./bots-gate"
 import type { HomeBotHit, HomeBots } from "../../view/home"
 import { homeBotEntries, renderHomeBots, type HomeBotEntry } from "../../view/home-bots"
 import type { ActivityEvent } from "../../view/session-activity"
@@ -36,7 +37,7 @@ export function createHomeBots(ctx: AppContext) {
 
   /** The report the left list already holds (it asks for and patches its own), so no second `bot.list` goes out. */
   const shared = () => (state.sidebarBots?.live() ? state.sidebarBots.report() : undefined)
-  const on = () => state.settingsNow.experimental?.bots === true && !input.remote
+  const on = () => botsShown(state) && !input.remote
 
   async function load() {
     loading = true

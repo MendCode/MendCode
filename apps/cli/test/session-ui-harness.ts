@@ -39,6 +39,8 @@ export function cleanTemps() {
 process.on("exit", cleanTemps)
 
 export type HarnessOptions = {
+  /** Where the probe looks for Hermes' profiles; unset, it looks nowhere (a test never reads the machine's own folder). */
+  hermesHome?: string
   tuiControl?: boolean
   trace?: Parameters<typeof createApp>[0]["trace"]
   editorLauncher?: Parameters<typeof createApp>[0]["editorLauncher"]
@@ -103,6 +105,7 @@ export function appHarness(options: HarnessOptions = {}) {
   // A profile the test already wrote keeps its keys; only the given ones are added.
   if (options.profile && dataDir) writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...readTuiProfile(dataDir), ...options.profile })
   const app = createApp({
+    ...(options.hermesHome ? { hermesHome: options.hermesHome } : {}),
     ...(options.tuiControl ? { tuiControl: true } : {}),
     ...(options.safeMode ? { safeMode: true, pure: true } : {}),
     ...(options.trace ? { trace: options.trace } : {}),

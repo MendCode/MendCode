@@ -1030,7 +1030,7 @@ export async function startDaemon(options: DaemonOptions) {
     ...(options.complete ? { complete: ({ sessionId, ...request }: { system: string; prompt: string; signal: AbortSignal; sessionId?: string }) => completeBudgeted!({ ...request, auxiliary: { role: "hook", ...(sessionId && store.hasSession(sessionId as SessionId) ? { sessionId: sessionId as SessionId } : {}) } }) } : {}),
   })
   const pluginMetadata = createPluginMetadata(options.dir)
-  /** Experimental bots: loaded by the first turn that runs with `experimental.bots` on (see `runTurn`). */
+  /** Bots: loaded by the first turn of a bot's session (see `runTurn`), never for any other. */
   let botMemoryModule: typeof import("./bot-memory") | undefined
   /** The recent-activity digest of a bot's turn, loaded with the memory reader (never at start). */
   let botRecallModule: typeof import("./bot-recall") | undefined
@@ -1074,6 +1074,12 @@ export async function startDaemon(options: DaemonOptions) {
     const directory = name ? store.sessionDirectory(sessionId) : undefined
     const bot = name && directory ? agents.auxiliary(directory, name) : undefined
     return bot?.bot && bot.source === "user" && bot.trusted ? name : undefined
+  }
+  /** Whether the session runs as an agent that has a `bot:` block: the only turns that load the bots' modules. */
+  function isBotSession(sessionId: SessionId): boolean {
+    const name = store.sessionAgent(sessionId)
+    const directory = name ? store.sessionDirectory(sessionId) : undefined
+    return Boolean(name && directory && agents.auxiliary(directory, name)?.bot)
   }
   let botSummaryAsker: ((sessionId: string) => void) | undefined
   let botDigestCache: { key: string; at: number; text: string } | undefined
@@ -1659,8 +1665,8 @@ export async function startDaemon(options: DaemonOptions) {
   const engine: typeof rawEngine = {
     ...rawEngine,
     async runTurn(turn) {
-      // Experimental bots: the memory reader loads at the first turn with the flag on, never otherwise.
-      if (botsOn()) {
+      // Bots: the memory reader loads at the first turn of a bot's session, never for any other turn.
+      if (botsOn() && isBotSession(turn.sessionId)) {
         botMemoryModule ??= await import("./bot-memory")
         botRecallModule ??= await import("./bot-recall")
         botLearnModule ??= await import("./bot-learn")
@@ -3650,8 +3656,9 @@ export async function startDaemon(options: DaemonOptions) {
 
   /** The Git page's push, create pull request and PR tab run git and gh on the network: off unless `experimental.git_actions` is on (docs/git.md). */
   const gitActionsOn = () => effectiveSettings(store.settings.get(), { safeMode: options.safeMode }).experimental?.git_actions === true
-  /** Experimental bots (docs/agents.md): off unless `experimental.bots` is on. */
-  function botsOn() { return !options.safeMode && store.settings.get().experimental?.bots === true }  /** The model's draft of an agent from a description (`agent.create` and `bot.create` with `generate`); any failure is a `fallback` for the plain template. */
+  /** Bots (docs/agents.md) are a normal feature: off only in safe mode or with the old switch written as `experimental.bots: false`. */
+  function botsOn() { return !options.safeMode && store.settings.get().experimental?.bots !== false }
+  /** The model's draft of an agent from a description (`agent.create` and `bot.create` with `generate`); any failure is a `fallback` for the plain template. */
   async function generateAgentOutcome(command: { directory: string; model?: string | undefined; name?: string | undefined; description: string }, signal: AbortSignal | undefined) {
     const listed = agents.report({ directory: canonicalDir(command.directory) }).agents
     const model = command.model ? { model: command.model } : options.models?.selectable ? resolveModel({ role: "main", roles: rolesFor(store.settings.get(), command.directory), catalog: options.models }) : undefined
@@ -4028,7 +4035,7 @@ export async function startDaemon(options: DaemonOptions) {
     if ((connection.remoteAddress || connection.peer) && command.type.startsWith("memory."))return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: memory is local only" })
     if (command.type.startsWith("bot.")) {
       if ((connection.remoteAddress || connection.peer) && command.type !== "bot.list") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[BOT]: making, editing and teaching bots is local only" })
-      if (!botsOn()) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[BOT]: bots are off: turn them on with /experimental bots on" })
+      if (!botsOn()) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[BOT]: bots are off here: remove `experimental.bots: false` from the settings (or leave safe mode)" })
     }
     if (connection.peer?.readOnly && !isReadOnlyCommand(command.type)) {
       return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "forbidden", message: "read-only token" } })

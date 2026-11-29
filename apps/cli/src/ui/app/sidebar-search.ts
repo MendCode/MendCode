@@ -25,6 +25,8 @@ const PRINTABLE = /^[^\x00-\x1f\x7f]+$/
 export function createSidebarSearch(ctx: AppContext) {
   const { state, input, env, requestFrame, fail } = ctx
   let open = false
+  /** Opened from the working chip: the index holds only the sessions working now. */
+  let workingOnly = false
   let query = ""
   let selected = 0
   /** The list's focus and selection before the search opened, given back by Esc. */
@@ -47,7 +49,7 @@ export function createSidebarSearch(ctx: AppContext) {
     if (index && now.length === builtFrom.length && now.every((part, at) => part === builtFrom[at])) return index
     builtFrom = now
     const [own, others, bots, extra, hidden] = now as [SessionSummary[], SessionSummary[] | undefined, import("@mendcode/protocol").BotListReport | undefined, SessionSummary[], readonly string[]]
-    index = buildSearchIndex({ sessions: [own, ...(others ? [others] : []), extra], bots, home, tmpRoots, hidden: new Set(hidden) })
+    index = buildSearchIndex({ sessions: [own, ...(others ? [others] : []), extra], bots, home, tmpRoots, hidden: new Set(hidden), ...(workingOnly ? { workingOnly } : {}) })
     return index
   }
 
@@ -97,10 +99,13 @@ export function createSidebarSearch(ctx: AppContext) {
     requestFrame()
   }
 
-  function show() {
+  function show(working = false) {
     if (open) return
     before = { focus: state.sidebarFocus === true, selected: state.sidebarSelected }
     open = true
+    workingOnly = working
+    index = undefined
+    builtFrom = []
     state.sidebarFocus = true
     setQuery("")
   }

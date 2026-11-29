@@ -396,6 +396,7 @@ export const renderHooksPage: HooksPageMod["renderHooksPage"] = (...args) => hoo
 type SessionsPageMod = typeof import("../view/sessions-page")
 export const renderSessionList: SessionsPageMod["renderSessionList"] = (...args) => sessionsPage.get().renderSessionList(...args)
 export const sessionListKey: SessionsPageMod["sessionListKey"] = (...args) => sessionsPage.get().sessionListKey(...args)
+export const scopeToggleHit: SessionsPageMod["scopeToggleHit"] = (...args) => sessionsPage.get().scopeToggleHit(...args)
 
 type SessionTreeMod = typeof import("../view/session-tree-page")
 export const buildTree: SessionTreeMod["buildTree"] = (...args) => sessionTree.get().buildTree(...args)

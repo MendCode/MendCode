@@ -743,7 +743,7 @@ const SharedSettings = lazySchema(() => z.strictObject({
     /** Opt-in network: the Git page's push, create pull request and PR tab run git and gh on this machine, each after a confirmation card. */
     git_actions: z.boolean().optional(),
     openTelemetry: z.boolean().optional(),
-    /** Opt-in: agents with a `bot:` block are bots (`/bot`, `bot.list`), each with its own memory (docs/agents.md). */
+    /** Bots are no longer experimental (docs/agents.md): only `false` still means something, and it hides them (`/bot`, `bot.list`, the Bots section). A file that says `true` stays valid. */
     bots: z.boolean().optional(),
   }).optional(),
   permissionReviewerRole: z.enum(MODEL_ROLES).optional(),

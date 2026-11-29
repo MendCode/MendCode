@@ -62,6 +62,8 @@ async function openBotForm(ctx: AppContext, initial: BotFormState) {
       return failed(`${message} · nothing was saved`, message.includes("already an agent name") ? { taken: [...current.taken, current.name], row: 0 } : {})
     }
     form = undefined
+    // A bot exists now: the Bots section and the rest of the bots module come with the next frame.
+    state.botsKnown = true
     // The page is left first: a notice belongs to the page it was said on.
     leave(true)
     say(`bot ${current.name} ${current.mode === "create" ? "made" : "saved"}${current.mode === "create" ? ` · /agent ${current.name} to use it here` : " · applies from its next turn"}`, "success", { detail: (reply.result as { file: string }).file })
@@ -128,7 +130,7 @@ async function openBotForm(ctx: AppContext, initial: BotFormState) {
 }
 
 /**
- * `/bot` (experimental bots, docs/agents.md). The daemon makes, copies, saves and lists; this only asks and shows. Loaded by the
+ * `/bot` (bots, docs/agents.md). The daemon makes, copies, saves and lists; this only asks and shows. Loaded by the
  * first `/bot`, so a terminal that never uses bots never evaluates it.
  */
 export async function runBotCommand(ctx: AppContext, args: string, options: { from?: "chat" | "bot"; switchSession?: (sessionId: SessionId) => Promise<void> } = {}) {
@@ -149,6 +151,7 @@ export async function runBotCommand(ctx: AppContext, args: string, options: { fr
     const reply = await input.send({ type: "bot.list" })
     if (!reply.ok) return fail(strip(reply.error.message))
     const report = reply.result as BotListReport
+    if (report.bots.length || report.external.length) state.botsKnown = true
     await preload("changelog")
     const lines = botListText(report)
     state.textPage = createTextPageState({
