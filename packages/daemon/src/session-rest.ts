@@ -416,7 +416,9 @@ export function createRestSessions(input: {
       const id = query.sessionId
       if (query.operation === "usage") return { ok: true, result: { value: restUsage({ store, messages, now: input.now(), start: query.start ?? 0, limit: query.limit || 1_000, messageLimit: query.messageLimit ?? 500 }) } }
       if (id && !store.hasSession(id)) return failure("unknown_session", "unknown session")
-      if (id && store.sessionDirectory(id) !== directory) return failure("target_mismatch", "session outside selected workspace")
+      // A session of the same project (its checkout or a worktree of it) reads from any of its folders; another project's says where the session is.
+      const own = id ? store.sessionDirectory(id) : undefined
+      if (id && own !== directory && (!own || usageProject(own).id !== usageProject(directory).id)) return failure("target_mismatch", `session outside selected workspace; it is in ${own}`)
       if (["list", "status", "agent-view"].includes(query.operation)) {
         let filters = query
         if (query.cursor) {

@@ -101,7 +101,8 @@ export const SessionCreate = lazySchema(() => z.strictObject({
   /**
    * A terminal's "new chat": answers with the project's empty chat (nothing typed, no title or setting) when there is one, and
    * creates one otherwise, so repeated new chats never pile up blank sessions. Ack: `{ sessionId, reused? }`. Without it the
-   * session is made on purpose, always new, and never treated as an empty chat.
+   * session is made on purpose, always new, and never treated as an empty chat. An HTTP client that sends it with a `choice` gets the
+   * empty chat an earlier create of its own left behind (its first turn failed), set to that model; the new one stays its own.
    */
   reuseEmpty: z.boolean().optional(),
   /**
@@ -1162,6 +1163,23 @@ export const AcpRegistry = lazySchema(() => z.strictObject({
   operation: z.enum(["list", "add"]),
   agentId: z.string().min(1).max(64).optional(),
 }).refine((value) => value.operation === "list" || value.agentId !== undefined, "agentId required to add"))
+
+/**
+ * The chats an ACP agent (a bot) keeps itself, for the machine's own user (local clients and a full token at the loopback port; the agent
+ * process runs here). `list`: its `session/list`, one page (`cursor`), optionally of one folder (`cwd`); ack `{ supported, chats: [{ id, title?, cwd?, updatedAt? }], next? }`.
+ * `read`: one chat replayed by `session/load` and never kept; ack `{ supported, messages: [{ role, text }], truncated }`.
+ * `resume`: a new MendCode session in `directory` on that agent, bound to the chat so its next message continues it; ack `{ sessionId }`.
+ */
+export const AcpChats = lazySchema(() => z.strictObject({
+  ...base,
+  type: z.literal("acp.chats"),
+  operation: z.enum(["list", "read", "resume"]),
+  agent: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+  chatId: z.string().min(1).max(200).optional(),
+  cwd: z.string().min(1).max(4096).optional(),
+  cursor: z.string().min(1).max(500).optional(),
+  directory: z.string().min(1).max(4096).optional(),
+}).refine((value) => value.operation === "list" || value.chatId !== undefined, "chatId required to read or resume").refine((value) => value.operation !== "resume" || value.directory !== undefined, "directory required to resume"))
 
 /** Merges `patch` (a `null` field resets it to default). Ack: `{ settings }`; everyone gets `settings.changed`. */
 export const SettingsSet = lazySchema(() => z.strictObject({
@@ -2231,6 +2249,7 @@ export const COMMAND_SCHEMAS = {
   "backlog.change": BacklogChange,
   "settings.get": SettingsGet,
   "acp.registry": AcpRegistry,
+  "acp.chats": AcpChats,
   "settings.set": SettingsSet,
   "memory.list": MemoryList,
   "memory.add": MemoryAdd,

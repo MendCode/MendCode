@@ -450,7 +450,10 @@ systemctl --user enable --now mendcode-cert.timer >&2`)
 
   begin("device token")
   const file = tokenFile(command.dir, command.name, command.device)
-  const listed = (await must("could not list the host's tokens", `"$MC" remote token list --dir "$D" || true`)).split("\n").map((line) => line.split("\t")[0]).filter(Boolean)
+  const rows = (await must("could not list the host's tokens", `"$MC" remote token list --dir "$D" || true`)).split("\n").map((line) => line.split("\t")).filter((cells) => cells[0])
+  const listed = rows.map((cells) => cells[0]!)
+  /** What a listed token may do: the second column of `remote token list`. */
+  const scopeOf = (name: string) => rows.find((cells) => cells[0] === name)?.[1]?.trim()
   const onHost = listed.includes(command.device)
   if (onHost && existsSync(file) && !command.rotate) say(`  token ${command.device} already exists; --rotate replaces it`)
   else {
@@ -463,8 +466,11 @@ systemctl --user enable --now mendcode-cert.timer >&2`)
   if (command.sync) {
     const syncName = `${command.device}-sync`
     const syncFile = syncTokenFile(command.dir, command.name)
-    if (listed.includes(syncName) && existsSync(syncFile) && !command.rotate) say(`  sync token ${syncName} already exists`)
+    // A sync-only token left by an earlier setup is replaced when this one asks for `--run`: reusing it would report success without the capability.
+    const lacksRun = command.syncRun === true && listed.includes(syncName) && scopeOf(syncName) !== "sync + run"
+    if (listed.includes(syncName) && existsSync(syncFile) && !command.rotate && !lacksRun) say(`  sync token ${syncName} already exists`)
     else {
+      if (lacksRun) say(`  sync token ${syncName} cannot run chats; replacing it`)
       if (listed.includes(syncName)) await must("could not revoke the old sync token", `"$MC" remote token revoke ${shq(syncName)} --dir "$D"`)
       const created = (await must("could not create the sync token", `"$MC" remote token create --sync${command.syncRun ? " --run" : ""} --dir "$D" --name ${shq(syncName)}${command.expiresDays ? ` --expires-days ${command.expiresDays}` : ""}`)).trim()
       if (!/^[A-Za-z0-9_-]{20,}$/.test(created)) throw new SetupError("the host returned something that is not a token")

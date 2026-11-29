@@ -71,7 +71,8 @@ export function createHttpSessions(input: {
     const choice = async (model: { providerID: string; modelID: string; variant?: string | undefined }) => {
       const report = await call({ type: "models.list" })
       const models = report.models as Array<{ id: string; provider?: string }>
-      const found = models.find((entry) => (entry.provider ?? "openai") === model.providerID && [model.modelID, `${model.providerID}:${model.modelID}`].includes(entry.id))
+      // A bot (an ACP agent) lists under the `acp` provider; builds before that named it with the native provider, which still resolves.
+      const found = models.find((entry) => (entry.id.startsWith("acp:") && !entry.provider ? ["acp", "openai", "chatgpt"].includes(model.providerID) && entry.id === model.modelID : (entry.provider ?? "openai") === model.providerID && [model.modelID, `${model.providerID}:${model.modelID}`].includes(entry.id)))
       if (!found) throw json({ error: { code: "invalid_command", message: "Unknown provider/model pair" } }, 400)
       return { model: found.id, ...(model.variant ? { variant: model.variant } : {}) }
     }
@@ -208,7 +209,7 @@ export function createHttpSessions(input: {
       }
       if (route === "/session" && request.method === "POST") {
         const payload = RestSessionCreate.parse(await body())
-        const created = await call({ type: "session.create", directory, title: payload.title, parentId: payload.parentID, agent: payload.agent, ...(payload.model ? { choice: await choice(payload.model) } : {}) })
+        const created = await call({ type: "session.create", directory, title: payload.title, parentId: payload.parentID, agent: payload.agent, ...(payload.reuseEmpty ? { reuseEmpty: true } : {}), ...(payload.model ? { choice: await choice(payload.model) } : {}) })
         if (payload.permission?.length) await call({ type: "session.rest.update", sessionId: SessionId.parse(created.sessionId), patch: { permission: payload.permission } })
         return json(await get(String(created.sessionId)))
       }

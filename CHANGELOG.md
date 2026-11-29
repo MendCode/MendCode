@@ -11,14 +11,17 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- Over the local HTTP API, bots (ACP agents such as Hermes profiles) list under their own provider with their own name and the model they really run, a turn that names a bot makes it the chat's model, and the machine's own user can run bot turns with a full token at the loopback port. A session of the same project, or one of its worktrees, reads by id from any of its folders, the error for another project names the folder, and a known project lists its sessions without being a registered workspace.
 - A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
 ### New
 
+- List, read and resume the chats an ACP agent keeps itself (`acp.chats`), send files and audio to bots whose agent declares it takes them, and ask `POST /session` to reuse an empty chat (`reuseEmpty`) so a refused first message no longer leaves blank chats behind.
 - Start a chat on the sync hub in one step: `+ New chat…` › `Browse <hub>…` lists the hub's own folders and projects, and Enter starts the chat there on the model of your open chat. `mendcode session create --hub [--dir PATH] [--model ID]` does the same from the command line, and `/model` on a chat the hub owns changes its model on the hub.
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
 
+- An approval or question in a session nobody has open (a bot, an ACP agent, an HTTP client's chat) no longer holds its turn for ever: it is rejected with a reason after 10 minutes (`unattendedApprovalTimeout`, 0 waits for ever), a session a terminal or phone watches keeps waiting, and an ACP agent that gives up on a request takes its approval card with it.
 - Opening a long session through the HTTP sessions API (the desktop app, scripts) no longer freezes the daemon: a page of messages, the todo list and the session summary read only the newest turns and answer at once.
 - The HTTP message history always returns the end of the chat: without `order` or `limit` it gives the newest messages that fit and trims from the old side, `order=desc&limit=N` gives the N newest, and a descending cursor keeps its order in `X-Older-Cursor`, `X-Newer-Cursor`, `X-Next-Cursor` and `Link`; `before` and `after` accept it too.
 - A web search run by Claude shows how many results it found and their titles, instead of always saying "no results".

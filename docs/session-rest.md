@@ -71,7 +71,7 @@ Unknown provider/model/cost counters are omitted. Reverted turns remain in the e
 
 | Route | Body and behavior |
 |---|---|
-| `POST /session` | Empty body or `{title?, parentID?, agent?, model?}`; `model` is `{providerID, modelID, variant?}` |
+| `POST /session` | Empty body or `{title?, parentID?, agent?, model?, reuseEmpty?}`; `model` is `{providerID, modelID, variant?}`. `reuseEmpty: true` with a `model` hands back an empty chat of this folder that an earlier create left behind (its first turn failed or was refused) set to that model, instead of a new one |
 | `PATCH /session/:id` | `{title?, time?: {archived?: epochMilliseconds | null}}` |
 | `DELETE /session/:id` | Existing session deletion safeguards apply |
 | `POST .../fork {messageID?}` | Copy the transcript, excluding the selected message |
