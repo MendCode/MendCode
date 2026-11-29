@@ -9,13 +9,39 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+## v0.0.21-beta.3 - 2026-11-29
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+
+### Fixed
+
+- On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
+- A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
+- Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.
+- A daemon service definition edited by hand with unquoted `--listen`, `--tls-cert` and `--tls-key` words keeps its remote listener when the service is reinstalled.
+- `mendcode storage --move-dir` also moves the folder stored in saved workflow definitions.
+
+### Known limitations
+
+- A message written while the previous one is still uploading a file can take that file.
+
+## v0.0.21-beta.2 - 2026-11-29
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+
+### Fixed
+
+- `remote setup HOST --sync --run` replaces a sync token left by an earlier setup without `--run`, instead of reporting it as already there.
+- A saved workflow typed as `/name` in a fresh terminal starts, and it no longer erases a draft you wrote or opened while it started.
+- `/workflows save` and `workflow save-run` only accept names that can run as `/<name>` (no dots).
+
 ## v0.0.21 - 2026-11-27
 
 Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
 
 ### Upgrade notes
 
-- Same code as v0.0.21-beta.1.
+- Same code as v0.0.21-beta.3.
 
 ## v0.0.21-beta.1 - 2026-11-27
 

@@ -21,6 +21,8 @@ export const WORKFLOW_USAGE = "usage: /workflows<name|file.json> [--permission a
 
 const PERMISSIONS = new Set(["ask", "edits", "full"])
 const NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/
+/** A saved workflow runs as `/<name>`, and a slash command has no dot in its name. */
+const SAVED_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/
 const BUDGET_KEYS = ["agents", "tokens", "usd", "minutes"] as const
 
 function parseRun(rest: string): WorkflowCommandParse {
@@ -91,7 +93,7 @@ export function parseWorkflowCommand(args: string): WorkflowCommandParse {
       case "update":
         return words.length === 2 && (isScriptFile(words[1]!) || words[1]!.includes("/")) ? { ok: true, spec: { kind: "update", workflowId: words[0]!, file: words[1]! } } : { ok: false, error: "usage: /workflows update <id> <file.js>" }
       case "save":
-        return words.length === 2 && NAME.test(words[1]!) ? { ok: true, spec: { kind: "save", workflowId: words[0]!, name: words[1]! } } : { ok: false, error: "usage: /workflows save <id> <name> (a-z 0-9 . _ -)" }
+        return words.length === 2 && SAVED_NAME.test(words[1]!) ? { ok: true, spec: { kind: "save", workflowId: words[0]!, name: words[1]! } } : { ok: false, error: "usage: /workflows save <id> <name> (a-z 0-9 _ -; it runs as /<name>)" }
       case "saved":
         return words.length === 0 ? { ok: true, spec: { kind: "saved" } } : { ok: false, error: "usage: /workflows saved" }
       default:

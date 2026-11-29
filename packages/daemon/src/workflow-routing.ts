@@ -124,7 +124,9 @@ export function createWorkflowRouter(options: {
         }
         // A model written as a literal fails here, with the catalog ids it was likely meant to be, not in every agent of a run whose `settled` calls hide it.
         if (options.catalog.selectable) {
-          for (const match of plan.script.source.matchAll(/\bmodel\s*:\s*(["'])([^"'\n]+)\1/g)) {
+          // Only a literal that is the whole value in an agent call's options counts: a comment, a computed model ("a" + "b") or an object that is not an agent call is left to the call-time check.
+          const code = plan.script.source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ")
+          for (const match of code.matchAll(/\bagent\s*\([^()]*?\bmodel\s*:\s*(["'])([^"'\n]+)\1\s*[,}]/g)) {
             const id = match[2]!
             if (id.startsWith("acp:") || catalogModel(options.catalog, id)) continue
             const near = nearModels(options.catalog, id, 4)
