@@ -344,7 +344,7 @@ export function createInput(ctx: AppContext, actions: {
       const set = await input.send({ type: "session.agent.set", sessionId: botChat.sessionId, agent: botChat.name })
       if (!set.ok) {
         fail(set.error.message)
-        if (state.sessionId === submissionSession) { state.attachments = [...live, ...state.attachments]; if (editor.isEmpty()) { if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) } }
+        if (state.sessionId === submissionSession) { if (editor.isEmpty()) { state.attachments = [...live, ...state.attachments]; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) } else actions.rememberComposed({ texts: [text], pastes: livePastes(typed.pastes, typed.text), attachments: live }) }
         return requestFrame()
       }
       if (state.pendingBot === botChat) state.pendingBot = undefined
@@ -353,7 +353,7 @@ export function createInput(ctx: AppContext, actions: {
     const uploaded = await uploadFiles(live, submissionSession)
     if ("error" in uploaded) {
       fail(uploaded.error)
-      if (state.sessionId === submissionSession) { state.attachments = [...live, ...state.attachments]; if (editor.isEmpty()) { if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) } }
+      if (state.sessionId === submissionSession) { if (editor.isEmpty()) { state.attachments = [...live, ...state.attachments]; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) } else actions.rememberComposed({ texts: [text], pastes: livePastes(typed.pastes, typed.text), attachments: live }) }
       return requestFrame()
     }
     const sending = live

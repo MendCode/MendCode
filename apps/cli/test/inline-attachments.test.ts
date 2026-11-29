@@ -96,25 +96,29 @@ describe("what lands in the prompt", () => {
     expect(b.h.text().join("\n")).toContain("the largest file copied to hub is 100 MB")
   })
 
-    test("a file whose upload fails while a newer draft was typed stays attached for the next send", async () => {
+    test("when an upload fails while a newer draft has its own image, the next send carries the draft's image, not the failed message's", async () => {
     let release: (() => void) | undefined
     const gate = new Promise<void>((resolve) => { release = resolve })
     let uploads = 0
-    const b = bench({ profile: { attachmentChips: "above" }, reply: (command) => {
+    const b = bench({ reply: (command) => {
       if (command.type !== "attachment.upload") return undefined
       return (++uploads === 1 ? gate.then(() => ({ ok: false, error: { code: "forbidden", message: "[SYNC]: too large" } })) : { ok: true, result: { path: "/hub/uploads/ses/board.excalidraw", size: 20_230_865, copied: true } }) as never
     } })
     await b.type(paste("/docs/board.excalidraw"))
+    await b.type(paste(SHOT))
     const first = b.type("\r")
     await Bun.sleep(20)
-    await b.type("newer draft")
+    await b.type(paste(SHOT2))
     release!()
     await first
     await Bun.sleep(20)
-    expect(b.prompt()).toContain("newer draft")
+    expect(b.prompt()).toContain("[Image #")
     await b.type("\r")
     await Bun.sleep(20)
-    expect(b.submitted()?.text).toContain("board.excalidraw")
+    const sent = b.h.sentOf("user.submit") as unknown as Array<{ attachments: Array<{ path?: string }> }>
+    expect(sent).toHaveLength(1)
+    expect(JSON.stringify(sent[0]!.attachments)).toContain("two.png")
+    expect(JSON.stringify(sent[0]!.attachments)).not.toContain("one.png")
   })
 
   test("a file with no attachments is sent exactly as before: text and an empty list", async () => {
