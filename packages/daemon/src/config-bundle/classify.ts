@@ -123,7 +123,7 @@ export const PORTABLE_SETTINGS: ReadonlySet<string> = new Set([
   "memoryMaxEntries", "memoryProjectMaxEntries", "memoryPolicies", "memoryGlobalCompactionMaxEntries", "memoryPendingDays", "memoryReviewEveryTurns", "memoryReviewIdleMinutes", "memoryReviewDailyCap", "dreamConsolidationPolicy", "retentionDays", "worktreeBranch",
   "git", "footer", "promptCache", "outputStyle", "language", "planExitAgent", "plan_exit_agent", "plan_files_location", "logLevel", "tool_output", "codegraph_index", "foreignResources",
   "instructionFallbacks", "projectRootMarkers", "queue", "snapshot", "snapshotScope", "compaction", "cache", "allowMessageEdits", "subagent_variant",
-  "subagentOwnerWake", "subagentCatalog", "processLimits", "resumeAfterRestart", "zeroDataRetention",
+  "subagentOwnerWake", "subagentApprovalTimeout", "subagentCatalog", "processLimits", "resumeAfterRestart", "zeroDataRetention",
 ])
 
 /**
@@ -131,8 +131,8 @@ export const PORTABLE_SETTINGS: ReadonlySet<string> = new Set([
  * hidden) so the report can show them, but an import never applies them: they wait for the native approval on the target.
  */
 export const APPROVAL_SETTINGS: ReadonlySet<string> = new Set([
-  "models", "defaultPermission", "permission", "permissionAllow", "permissionReviewerRole", "smartSandboxTrust", "engineSafetyPrompts", "sandbox", "tools", "threadMcp",
-  "tier", "remoteEngines", "features", "experimental", "advisor", "budgets", "serviceTier", "allowedHttpHookUrls", "disabledExtensions", "disabledProfiles", "disabledProfileResources",
+  "models", "defaultPermission", "syncRunPermission", "permission", "permissionAllow", "permissionReviewerRole", "smartSandboxTrust", "engineSafetyPrompts", "sandbox", "tools", "threadMcp",
+  "tier", "remoteEngines", "features", "experimental", "workflows", "advisor", "budgets", "serviceTier", "allowedHttpHookUrls", "disabledExtensions", "disabledProfiles", "disabledProfileResources",
   "subagentDepth", "subagentMaxChildren", "subagentMaxDescendants", "disabled_models", "enabled_providers", "agent", "default_agent", "defaultAgent", "web",
   "memoryRequireApproval", "evolution", "evolutionWorkflows", "share", "image_generation", "voice", "provider", "instructions", "skills", "dreamMaxTokens",
 ])

@@ -33,6 +33,7 @@ import type { PaneChild, PaneFacts } from "./herdr"
 import { callerCapabilities, guardClient, originCapabilities, originRefusal, startedBySession } from "./agent-origin"
 import { AGENT_SHELL_ENV, setBuildChannel } from "@mendcode/protocol/wire"
 import { EXTENSION_DIALOGS_CAPABILITY } from "@mendcode/extension-api"
+import { claimExtensionFault } from "./extensions/fault"
 
 /** The product version shown on the home screen. */
 const CLI_VERSION = packageJson.version
@@ -211,7 +212,7 @@ if (argv.includes("daemon") || argv.includes("service")) {
         const client = createClient({ ...(defaultLocalTransport() === "tcp" || readLocalEndpoint(dir) ? { localTcp: () => readLocalEndpoint(dir) } : { socketPath: path.join(dir, "mendd.sock") }), name: "daemon-control", reconnect: false, timeoutMs: 2000 })
         try { await client.connect(); return client } catch { client.close(); return undefined }
       },
-      launch: async () => { await runtime.launchUserDaemon(options) },
+      launch: async (remote) => { await runtime.launchUserDaemon(remote ? { ...options, remote } : options) },
       restarting: (on) => (on ? markRestart(dir) : clearRestart(dir)),
       foreground: async () => {
         // The daemon runs in this process: it restarts once, in place, without a Claude Code shell's session variables (inherited-env.ts).
@@ -359,6 +360,18 @@ const automationApi = async () => automationModule ?? await import("./automation
 if (automation.ok === true && automation.command.kind === "storage" && automation.command.offline) {
   if (remoteAttach) { process.stderr.write("error: offline storage compaction is local-only\n"); process.exit(64) }
   if (!automation.command.dryRun) refuseFromSession(arg("dir"), "rewrites the stored sessions")
+  if (automation.command.moveDir) {
+    try {
+      const { moveStoredDirectories } = await import("@mendcode/daemon/move-session-dirs")
+      const result = moveStoredDirectories({ dir: arg("dir")!, ...automation.command.moveDir, dryRun: automation.command.dryRun })
+      const moved = Object.entries(result.moved).map(([table, count]) => `${table} ${count}`).join(", ") || "nothing"
+      process.stdout.write(wantsJson ? `${JSON.stringify(result)}\n` : `${result.dryRun ? "preview" : "moved"}: ${result.from} → ${result.to} · ${moved}${result.backup ? ` · backup ${result.backup}` : ""}\n`)
+      process.exit(0)
+    } catch (error) {
+      process.stderr.write(`error: ${error instanceof Error ? error.message : "moving folders failed"}\n`)
+      process.exit(1)
+    }
+  }
   try {
     const { compactOfflineStorage } = await import("@mendcode/daemon/storage-compact")
     const result = compactOfflineStorage({ dir: arg("dir")!, dryRun: automation.command.dryRun })
@@ -1178,6 +1191,8 @@ const crash = createCrashGuard({ screen, now: Date.now, version: CLI_VERSION, en
 const uncaught = (error: unknown) => {
   // A write to a terminal that closed: not a crash, a hangup.
   if ((error as NodeJS.ErrnoException | undefined)?.code === "EIO") return hangUp()
+  // A promise or timer an extension left running: that extension stops and a notice names it; the app goes on.
+  if (claimExtensionFault(error)) return soloHost?.log("warn", `extension fault: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
   if (leaving) return soloHost?.log("error", `uncaught while leaving: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
   soloHost?.log("error", `uncaught: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
   void crash.handle(error)

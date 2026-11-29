@@ -41,6 +41,7 @@ import { createSlashMenu } from "./app/slash-menu"
 import { editableCatalog } from "../view/commands"
 import { expandUserAlias } from "../view/slash-aliases"
 import { createPets } from "./app/pets"
+import { featureOn } from "@mendcode/protocol/wire"
 import { createImages } from "./app/images"
 import { createLoops } from "./app/loops"
 import { createWorkflows } from "./app/workflows"
@@ -307,6 +308,7 @@ export function createApp(input: AppInput) {
     workflowsLoaded: false,
     workflowsError: "",
     workflowsSeen: {},
+    workflowSaved: [],
     liveWorkflows: new Map<string, boolean>(),
     permissionGrants: undefined,
     permissionGrantsError: "",
@@ -448,7 +450,7 @@ export function createApp(input: AppInput) {
     return { shells, agents }
   }
   /** A transcript with every option the app gives it; a chat switch makes its own through this, so views and model names keep applying. */
-  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
+  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
   appState.transcript = newTranscript()
   // Page states are created when the page first opens (its module loads lazily, see lazy-pages.ts).
   appState.contextState = {}
@@ -605,6 +607,8 @@ export function createApp(input: AppInput) {
   function report(reply: CommandReply) {
     appState.notice = ""
     if (!reply.ok) fail(reply.error.message)
+    // The hub that runs this chat is out of reach: the device holds the action and sends it when the link is back.
+    else if (reply.result?.held === true) say("sending when reconnected", "info")
   }
 
   // `keybindings.json` is read once here (one existsSync without it); extension modules load after the first settings
@@ -713,10 +717,10 @@ export function createApp(input: AppInput) {
   const { prCommand, reposKey } = createPrWatchCommand(ctx, { setFlags })
   const returnFlow = createReturn(ctx, { submit: () => submit() })
   const ps = createPs(ctx, { loadAgentShells })
-  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, expandCustom } = createPrompt(ctx, { extOn: () => extOn() })
+  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, expandCustom } = createPrompt(ctx, { extOn: () => extOn(), runWorkflow: (command) => runSavedWorkflow(command) })
   const slashMenu = createSlashMenu(ctx, { suggestionPool, extOn: () => extOn() })
   const { loadPetChoices, choosePet, petReady, petCommand, petPlanKey, petNames } = createPets(ctx, { changeProfile: (...args) => changeProfile(...args) })
-  const images = createImages(ctx)
+  const images = createImages(ctx, { onProtocol: () => void choosePet(featureOn(appState.settingsNow, "pets") ? appState.tuiProfile.pet || appState.settingsNow.pet : undefined) })
   const subagents = createSubagents(ctx, { switchSession: (id) => switchSession(id), loadPage: (name) => loadPage(name), loadWorkflows: () => loadWorkflows(), loadEarlier })
   const { releaseBackgroundWriter, forkSession, rewind, navigateMessage, renameSession, jumpTo, forkAt, forkCommand, mergeFork, switchSession, changeSession, searchSessions, reloadSessions, openSessions, loadTitle, loadBranch, recoverMissingSession, verifySession } = createSession(ctx, {
     resetAudio: audio.reset,
@@ -758,7 +762,7 @@ export function createApp(input: AppInput) {
   const sessionTree = createSessionTree(ctx, { loadPage: (...args) => loadPage(...args), sessionTitle: (...args) => sessionTitle(...args), switchSession: (id) => switchSession(id), jumpTo: (entry) => jumpTo(entry), forkAt: (entry) => forkAt(entry), mergeFork: (id) => mergeFork(id), openMessageActions: (...args) => openMessageActions(...args) })
   const composer = createComposerRecovery(ctx, { chipped, composedAttachments, attachmentsOf, syncMentions, syncDraft, recallEntriesOf, keepDiscarded, openBacktrack: () => openMessageActions(false, undefined, undefined, true) })
   const { loadLoops, saveLoop, fireLoop, resolveLoopRequest, setLoopMode, confirmLoopDraft, controlLoop, createLoop, loadLiveLoops, noteLoop } = createLoops(ctx, { switchSession: (sessionId) => switchSession(sessionId) })
-  const { loadWorkflows, openWorkflows, openWorkflowOf, controlWorkflow, workflowCommand, loadLiveWorkflows, noteWorkflow } = createWorkflows(ctx)
+  const { loadWorkflows, openWorkflows, openWorkflowOf, controlWorkflow, workflowCommand, runSavedWorkflow, loadLiveWorkflows, noteWorkflow } = createWorkflows(ctx)
   const automationLedger = createAutomationLedger(ctx)
   const { openPermissions, revokeGrant, approveRetry } = createPermissions(ctx)
   const { diagramLayout, openDiagram } = createDiagram(ctx)
@@ -1033,6 +1037,7 @@ export function createApp(input: AppInput) {
     diagramLayout,
     controlWorkflow,
     loadWorkflows,
+    runSavedWorkflow,
     loadContext,
     saveReview,
     orderReview,
@@ -1135,6 +1140,7 @@ export function createApp(input: AppInput) {
     suggestionPool,
     rewind,
     findPaste: find.paste,
+    connectAction,
     composer,
     prepareIdeContext,
     compactionPaste,

@@ -304,6 +304,7 @@ Reopening the daemon marks old grants inactive, cancels interrupted reviews and 
 | setting | meaning |
 |---|---|
 | `defaultPermission` | `ask` \| `edits` \| `full` \| `smart` for new sessions (per profile too) |
+| `syncRunPermission` | `ask` \| `edits` \| `full` for chats a device starts on this machine through a sync run token; default `edits`. The same token may also `/cd` a chat of this machine and list subfolders for `/cd` completion, only inside folders this machine already works in (read only, names only; [docs/sync.md](sync.md#running-on-the-hub)) |
 | `permissionAllow` | extra allow-listed command prefixes for smart mode |
 | `smartSandboxTrust` | `true` lets smart mode run commands it merely does not know (`unlisted-command`, `shell-expansion`) when the OS sandbox (`/sandbox`, `docs/sandbox.md`) is on with `network: off`. Off by default; local clients only |
 | `models.permissionReviewer` | the reviewer's model; unset = no reviewer |
@@ -546,6 +547,10 @@ Every other terminal of yours, on any session, shows a notice with the child's a
 notice goes when the children are answered.
 
 Only your own local terminal answers; dismissing a card answers nothing. A request answered in the child's own session leaves the card.
+
+A sub-agent the `task` tool started in the background is handled the same way: its parent's model is told it waits and you get the card. A sub-agent may use the folders outside the project its parent was let into (an "approve for this session" of external directory access), never more than its parent; other session approvals are not shared.
+
+An approval of such a child that nobody answers is rejected as timed out after `subagentApprovalTimeout` minutes (default 10, 0 waits for ever); the child is told why and its parent gets a notice. Your own session's approvals never time out.
 
 `mendcode session status ID` names what a child waits on (`Waiting: approval …`); `mendcode logs ID` shows `waiting for approval` lines. Nothing runs until a child waits.
 

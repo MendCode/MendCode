@@ -220,6 +220,7 @@ Daemon admission limits come from `settings.set`:
 | `subagentDepth` | 1 | 0 disables |
 | `subagentMaxChildren` | 4 | `/settings` → Subagents → `at once` |
 | `subagentMaxDescendants` | 16 | `/settings` → Subagents → `whole tree` |
+| `subagentApprovalTimeout` | 10 | `settings.set` only; minutes a background sub-agent's approval waits before it is rejected as timed out (0 waits for ever) |
 
 The last two are also in `/settings` under Subagents; the limit error names the current number and that row.
 
@@ -634,6 +635,26 @@ Frames: `bun scripts/render-frames.ts .agents-frames/B66 --b66 100x30 180x50`.
 
 A bot is an agent with an identity: a name, a shape and color, its own memory, and a place you send it to work. It is off until you run `/experimental bots on`; with the flag off nothing about it loads, `/bot` is not in the menu and its commands answer `forbidden`.
 
+### Quick start
+
+Turn the flag on, draft a bot (the form opens to confirm it; nothing is written until you choose Create), then teach it something:
+
+```sh
+# in the terminal, once
+/experimental bots on
+/bot new calm "A calm reviewer that checks diffs before they ship"
+/bot memory calm add "Prefer short reviews with file:line references"
+```
+
+Then, in the sidebar, Enter on the bot (or `n`) asks for a folder and opens a chat with it there. A model you pick in that chat stays for that chat only. From a shell, the bot list is read only:
+
+```sh
+mendcode bot list
+mendcode bot show calm
+```
+
+A program that runs its own bot on another machine gets a bot token instead of a local bot file: see [bot tokens](remote.md#bot-tokens). A bot's chats are ordinary sessions, so [sessions](sessions.md) and [permissions](permissions.md) apply to them as they do to any session.
+
 A bot is the same file as any agent, with a `bot:` block, and it lives in your own `~/.mendcode/agents/` (a bot is global, so a project's `.mendcode/agents/` file keeps working as an agent and its block is ignored, with a note under `problems`):
 
 ```markdown
@@ -685,11 +706,11 @@ The home screen shows the bots that are not idle under its Agent View (see Agent
 
 With bots on and a [Hermes Agent](https://github.com/NousResearch/hermes-agent) on this machine, each of its profiles is a bot in the sidebar's Bots section (and in `/bot list`) from `hermes`, with its model and a working mark while one of its chats is active in Hermes. Enter or a click on one only folds and opens its chats, so looking at a bot never makes an empty MendCode session; `n` on it, or a click on the `+` that ends its row, asks for the folder of a new chat with it ([sidebar](sidebar.md#new-chat)), and the blank chat it opens is reused until you write in it. `o` opens its page (what it runs on, a new chat in another folder, and Open in the desktop app it lives in, when one started it). Edit, memory and delete stay in Hermes.
 
-While a profile works, the sessions it has running in Hermes list under it, newest first, three at most: the title (or what started it, `telegram session`) and how long ago it last moved. These rows are read-only and are not MendCode sessions. Enter or a click on one opens a page with what is known of that session and its newest messages as Hermes gives them (what it was asked, what it answered, the tools it ran, 40 at most), read when you open it and never stored; `Esc` goes back. When Hermes does not give the messages the page keeps what the list knew and says `Messages not read` with the reason. `bot.list` carries these in each external bot's `activity` (`id`, `title`, `source`, `startedAt`, `activeAt`, 8 at most), and `bot.activity` (`origin`, `bot`, `session`, `limit` up to 100; owner only, local) reads one session's messages through the connector, secrets redacted; nothing is written to Hermes.
+While a profile works, the sessions it has running in Hermes list under it, newest first, three at most: the title (or what started it, `telegram session`) and how long ago it last moved. When fewer than three run, the newest ones it finished there fill the rest (a dot instead of the spinner), and the bot's page (`o`) lists up to 30 of them under `In <app>` (a profile's own newest are asked for apart for the root profile, so other bots' runs never push its chats out). A title Hermes did not give reads as what the chat was asked first. These rows are read-only and are not MendCode sessions. Enter or a click on one opens a page with what is known of that session and its newest messages as Hermes gives them (what it was asked, what it answered, the tools it ran, 40 at most), read when you open it and never stored; `Esc` goes back. When Hermes does not give the messages the page keeps what the list knew and says `Messages not read` with the reason. `bot.list` carries these in each external bot's `activity` (`id`, `title`, `source`, `startedAt`, `activeAt`, 8 at most), and `bot.activity` (`origin`, `bot`, `session`, `limit` up to 100; owner only, local) reads one session's messages through the connector, secrets redacted; nothing is written to Hermes.
 
 The bots of one app (any connector, not only Hermes) list under one foldable row, `▸ hermes · 23`: folded unless a bot works or has a chat from the last day, and those show under it; Space, Enter or a click on the row opens all of them (kept in memory only). A chat is an ordinary MendCode session on the model `acp:hermes-<profile>`, run by the [ACP engine](acp-engine.md) as `hermes -p <profile> acp`, so the profile keeps its own memory, skills and history and its replies appear in the app too. `bot.list` groups the MendCode sessions on a bot's chat model under it in `projects`, with the same state rule as a MendCode bot's (a recent failure counts for ten minutes), and the sidebar and the bot's page list them like a MendCode bot's chats; the app's own server-side history is read only for the rows above. A chat started from the sidebar sits under its bot at once; the bot's chats stay folded or open as you left them. The permission mode and approvals are MendCode's, as for any ACP agent. The models appear in `/model` once the bots have been listed with the flag on, never before.
 
-Where Hermes is, in this order: `MENDCODE_HERMES_URL` (with `MENDCODE_HERMES_TOKEN` for its session token, `MENDCODE_HERMES_COMMAND` and `MENDCODE_HERMES_HOME` for the program and home that serve a chat), else the headless `hermes serve` an app runs on this machine, found in the process list. That server keeps its token only in its own environment; MendCode reads it for each look and never stores or logs it. If Hermes refuses the token (the app restarted) or does not answer, `bot.list` reports it under `problems` as `connector:hermes` with what to do. Nothing of this loads with the flag off or without a Hermes.
+Where Hermes is, in this order: `MENDCODE_HERMES_URL` (with `MENDCODE_HERMES_TOKEN` for its session token, `MENDCODE_HERMES_COMMAND` and `MENDCODE_HERMES_HOME` for the program and home that serve a chat), else the headless `hermes serve` an app runs on this machine, found in the process list. That server keeps its token only in its own environment; MendCode reads it for each look and never stores or logs it. With no such server (the desktop app works against a Hermes elsewhere, or only the Hermes gateway runs here), the running gateway, or `MENDCODE_HERMES_HOME` alone, gives the program and the home folder: the profiles are read from `<home>/profiles` and the root profile, their names, descriptions and models from their `profile.yaml` and `config.yaml`, and their newest sessions and messages from each profile's `state.db`, opened read-only; chats run as above. If Hermes refuses the token (the app restarted) or does not answer before any bot was known, `bot.list` reports it under `problems` as `connector:hermes` with what to do. Once bots were listed, a refresh that fails or a Hermes no longer found keeps them, idle and marked `stale` (`stale: true` in `bot.list`, `stale` on the sidebar's Bots heading), and their chats keep opening until a refresh answers again. Nothing of this loads with the flag off or without a Hermes.
 
 ### Bot memory
 

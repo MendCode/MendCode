@@ -47,6 +47,16 @@ mendcode remote token revoke laptop --dir /srv/mendcode
 
 Tokens are stored as SHA-256 hashes in `<dir>/remote-tokens.json`, mode 0600. Names use 1–64 letters, digits, `_` or `-`.
 
+### Bot tokens
+
+`mendcode remote token create --dir DIR --name vorlen --bot /home/coder/bots/vorlen` makes a token for a chat bot (another program on another machine that sends each of its turns to this daemon). `list` shows it as `bot FOLDER`. The token may only:
+
+- create sessions whose folder is inside `FOLDER` (symlinks are followed before the check), with no parent and no custom agent;
+- on sessions inside `FOLDER`: subscribe, send text messages (no attachments), cancel a turn or take a waiting message out of the queue, answer approvals and questions (`request.resolve`), set the session's permission mode and run limits (`session.run.configure`, for example a system prompt), and delete the session;
+- list the models (`models.list`).
+
+Everything else is refused as `forbidden`, and the daemon's broadcasts (other projects, settings, quota, activity) are never sent to it. The turns still run as the daemon's own user with the daemon's own logins, so give the bot a folder of its own and keep the daemon's container or user as small as the bot deserves.
+
 ### Start the daemon
 
 Start a foreground daemon that listens (`daemon start` and a background service installed without `--listener` stay local-only, so a stray `remote.json` never opens a port on their own; see [Remote daemon as a service](#remote-daemon-as-a-service)):
@@ -94,7 +104,7 @@ mendcode daemon service install --listener                       # listener from
 mendcode daemon service install --listen 100.64.0.9:9876 --tls-cert /srv/tls/c.pem --tls-key /srv/tls/k.pem
 ```
 
-The same checks as `daemon run` happen before anything is written: a non-loopback address needs both PEM files, and a listener that could not start is refused instead of crash-looping under the service manager. The flags are kept in the service binding, so `restart` and `status` keep them; to change them, stop and reinstall. Every other background daemon (`daemon start`, loops, Dream) stays local. Tokens are still created with `remote token create`, and a remote client still cannot change host-local authority settings.
+The same checks as `daemon run` happen before anything is written: a non-loopback address needs both PEM files, and a listener that could not start is refused instead of crash-looping under the service manager. The flags are kept in the service binding, so `restart` and `status` keep them; to change them, stop and reinstall. `daemon restart` of a daemon that listens (started with `daemon run --listen ...` or by another supervisor) starts the next one with the same `--listen`, `--tls-cert` and `--tls-key`. Every other background daemon (`daemon start`, loops, Dream) stays local. Tokens are still created with `remote token create`, and a remote client still cannot change host-local authority settings.
 
 **Tailscale mode.** `remote.json` accepts `"mode": "tailscale"`: the listener binds only a literal Tailscale address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`; a name or any other address is refused, TLS is still required) and a peer from outside those ranges is rejected before it can authenticate. A certificate from `tailscale cert` works as `tlsCert`/`tlsKey`.
 
@@ -134,6 +144,10 @@ HOST is the host's Tailscale name; the host must report the same name. The steps
 5. Create a token named after this device (`--device`, `--expires-days N` to make it expire) in the host's token store and save it to `<data dir>/remote/<remote>.<device>.token` (mode 0600; one file per host, so setting up a second host never replaces the first one's token). It is never printed or logged; `--rotate` replaces it.
 6. `daemon service install --listener` and start (`--reinstall-service` to force; it stops a running service first, which refuses while a turn runs).
 7. Save the remote (named after the host, `--name`) as the default (`--no-default` to skip) and check that it answers over the tailnet.
+
+**Tailscale without root (userspace).** Many shared VPSes run Tailscale as an unprivileged user service (`tailscaled --tun=userspace-networking --socket ~/.local/state/tailscale/tailscaled.sock`, often with a `~/.local/bin/tailscale` wrapper). Setup supports this: it looks for `tailscale` in PATH, `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/opt/homebrew/bin` (every remote script has those on its PATH), and uses `~/.local/state/tailscale/tailscaled.sock` when the system socket is absent. Name them yourself with `--tailscale PATH` and `--tailscale-socket PATH` (also on `remote pair`); the socket is passed to every `tailscale` call and to the renewal timer. Setup treats the host as userspace when its tailnet address is on no network interface (`tailscale status --json` has no field for the mode). Then the daemon cannot bind the tailnet address: `remote.json` gets `"listen": "127.0.0.1:PORT"` with the `tailscale cert` files and no `mode`, because userspace `tailscaled` accepts inbound tailnet TCP on its own address and dials `127.0.0.1` on the same port (`acceptTCP` in tailscale's `wgengine/netstack/netstack.go`; the [forum answer](https://forum.tailscale.com/t/why-does-localhost-work/4240) says such connections appear to come from the local machine). The saved remote still uses the tailnet name and port. This was confirmed live on a real userspace host: inbound tailnet TCP to the port reached a daemon listening on `127.0.0.1` with TLS, and a session list over the tailnet worked. `tailscale cert` needs no root with the user's socket. Setup prints which mode it found; `--dry-run` shows both.
+
+**No HTTPS certificates in the tailnet.** If `tailscale cert` fails with "your Tailscale account does not support getting TLS certs", setup does not stop: it makes a private CA on the host with `openssl` (EC P-256; the CA key stays in `<remote dir>/tls`, mode 0600), signs a 825-day server certificate for the DNS name, the short name, the tailnet address and 127.0.0.1, copies `ca.pem` to `<data dir>/remote/<remote>.ca.pem` (0600) and saves the remote with that CA (`--ca`). There is no renewal timer: setup prints the expiry date, and running the same command again renews the certificate. Enabling HTTPS certificates in the Tailscale admin console and running setup again switches to real certificates. Without `openssl` on the host, setup stops and says to enable HTTPS certificates.
 
 An SSH, Tailscale or certificate failure stops with the cause and what to do. Run the same command again to continue: finished steps are detected on the host or in the ledger `<data dir>/remote-setup/NAME.json` (mode 0600, no secrets).
 

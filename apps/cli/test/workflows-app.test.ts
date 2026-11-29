@@ -57,6 +57,11 @@ function harness(reply: (command: Record<string, unknown>) => unknown = () => un
 }
 
 describe("/workflows command", () => {
+  test("a workflow is saved only under a name that runs as a slash command: no dot", () => {
+    expect(parseWorkflowCommand("save wf_1 audit-v2")).toEqual({ ok: true, spec: { kind: "save", workflowId: "wf_1", name: "audit-v2" } })
+    expect(parseWorkflowCommand("save wf_1 audit.v2")).toMatchObject({ ok: false })
+  })
+
   test("parses names, files, permission, --yes and accept", () => {
     expect(parseWorkflowCommand("ship")).toEqual({ ok: true, spec: { kind: "start", source: { ref: "ship" }, confirmed: false } })
     expect(parseWorkflowCommand("plans/a.json --permission full --yes")).toEqual({ ok: true, spec: { kind: "start", source: { file: "plans/a.json" }, permission: "full", confirmed: true } })

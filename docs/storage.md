@@ -14,6 +14,7 @@ mendcode --dir DATA worktrees list|size|gc [--yes] [--artifacts] [--idle 14d]   
 mendcode --dir DATA storage --worktrees           worktrees the daemon created: size, merged or not, why one is kept
 mendcode --dir DATA storage --compact [--dry-run] pack old data, drop finished deltas (--delta-idle 3d)
 mendcode --dir DATA storage --compact --offline [--dry-run] convert pages without starting a daemon
+mendcode storage --move-dir OLD=NEW --offline --dir DATA [--dry-run] move stored folders (daemon stopped, backup kept)
 mendcode --dir DATA storage --clean [--older-than 90d] [--worktrees [--worktree-idle 14d]] [--dry-run] [--vacuum]
 ```
 
@@ -57,6 +58,19 @@ Compaction works in bounded batches. When it says more remain, run it again.
 The preserved backup occupies additional disk until you move it elsewhere. Small databases can grow with larger pages.
 
 This path converts page layout only. It neither cleans sessions nor drops deltas, and cannot be combined with cleanup flags; existing row packing remains the separate online `--compact` operation.
+
+## Move the data folder's stored paths
+
+Use `--move-dir` after a project or folder moved on disk, so stored sessions, prompt history, workflows and memories point at the new place.
+
+```sh
+mendcode storage --move-dir /old/code=/new/code --offline --dir DATA --dry-run   # count what would move
+mendcode storage --move-dir /old/code=/new/code --offline --dir DATA             # move it
+```
+
+- Both paths must be absolute. Every stored folder at or under `OLD` moves under `NEW`.
+- Stop the daemon first. The command refuses to combine with `--clean`, `--compact`, `--vacuum` or `--worktrees`.
+- It keeps a backup of the data it changed, so the preserved copy takes disk space until you remove it.
 
 ## Folded streaming history
 
@@ -283,7 +297,7 @@ Fixed schema/index pages make the small fixture's per-session cost higher than t
   The current long-session fixture grows by **104 KiB/fork**, versus 526 KiB for a physical copy (formerly about
   290 KiB with model sharing alone). The fork budget is **115 KiB/fork** and at most 25% of a copy.
   The 100-fork fixture grows by **68 KiB/fork**, with an 80 KiB budget. Address tables/indexes add fixed overhead:
-  the non-fork fixtures measured 154,283 bytes/session (60 sessions) and 235,356,160 bytes (2,000 sessions) on 2026-11-02 (README, Measurements).
+  the non-fork fixtures measured 154,010 bytes/session (60 sessions) and 231,784,448 bytes (2,000 sessions) on 2026-11-25 (README, Measurements).
 
 ## What changed
 

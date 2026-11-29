@@ -16,6 +16,8 @@ mendcode                                                             # now conne
 
 Setup installs MendCode, gets a TLS certificate, runs the daemon as a service, creates a token for this device and saves the VPS as your default remote. If it stops, run the same command again; finished steps are skipped.
 
+**Tailscale without root (userspace).** If Tailscale on the VPS runs as your own user (`tailscaled --tun=userspace-networking`), setup finds it in `~/.local/bin` and its socket under `~/.local/state/tailscale/`, and the daemon listens on `127.0.0.1` with TLS while Tailscale forwards the tailnet port to it. Use `--tailscale PATH` and `--tailscale-socket PATH` when they live elsewhere ([remote.md](remote.md#one-command-for-a-vps-remote-setup)).
+
 Each other device needs its own token. Run this on that device; it needs SSH to the VPS:
 
 ```sh
@@ -45,7 +47,7 @@ mendcode sync release SESSION_ID    # give it back to the VPS
 mendcode sync handoff SESSION_ID    # give the VPS a session made here
 ```
 
-One machine writes a session at a time, and a refused prompt names the one that does. Credentials, tokens and authority settings never sync. Details: [sync.md](sync.md).
+One machine writes a session at a time, and a refused prompt names the one that does. Credentials, tokens and authority settings never sync. To stop copying, run `mendcode sync follow off` (configuration only) or `mendcode sync disable` (all sync); what is already on the VPS stays there. Details: [sync.md](sync.md#stop-copying).
 
 ## 3. Move your code
 

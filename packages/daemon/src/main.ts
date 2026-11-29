@@ -25,6 +25,7 @@ import {
   CHATGPT_PLAN_BASE_URL,
   chatgptQuota,
   codexSubscriptionHeaders,
+  importedChatgptLogin,
   createChatgptModelCatalog,
   latestCodexRelease,
   createInstructionLoader,
@@ -76,7 +77,7 @@ import { createReviewConfigTool, type ReviewSetupPort } from "./review-config-to
 import { createPrReviewTool } from "./pr-review-tool-definition"
 import type { ConfigControl } from "./pr-review/config-control"
 import type { ReviewSetup, SetupMemory } from "./pr-review/setup"
-import { workflowScriptTool, workflowStartTool, workflowStatusTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool } from "./workflow-tools"
+import { noteFanout, workflowScriptTool, workflowStartTool, workflowStatusTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool } from "./workflow-tools"
 import { sessionsTool, tellTool } from "./peer-tools"
 import { threadsTool } from "./thread-tool"
 import { BOT_TOOLS } from "./bot-tools"
@@ -295,7 +296,7 @@ const LIST_PRICE_VENDOR: Readonly<Record<string, string>> = { chatgpt: "openai",
 /** models.dev's reasoning levels and prices for the models providers and ACP agents list; fetched in the background, never awaited. */
 const modelsDev = createModelsDev({ dir, log: (message) => logLine(`[MODELS]: ${message}`) })
 const providerService = createProviderService({ dir, settings: () => extractionSettings(), keyForEnv: providerMetadata.keyForEnv, extensions: () => extensionProviders(), modelsDev })
-const providerAuth = createProviderAuth({ dir, providers: providerService, metadata: providerMetadata })
+const providerAuth = createProviderAuth({ dir, providers: providerService, metadata: providerMetadata, importedLogin: () => (ownLoginsOnly() ? undefined : importedChatgptLogin()) })
 /** `ownLogins`: only MendCode's own ChatGPT login (/connect chatgpt) is used; the Codex CLI's login file is never read. */
 const NO_OWN_CHATGPT = "[AUTH]: sign in to ChatGPT for MendCode with /connect chatgpt (MendCode does not use the Codex CLI's login)"
 const subscriptionHeaders = async () => {
@@ -572,7 +573,16 @@ export const daemon = await startDaemon({
     let replyLanguageLine: Promise<ReturnType<typeof import("./reply-language").createReplyLanguage>> | undefined
     const replyLanguage = async (sessionId: import("@mendcode/protocol").SessionId, text: string) => {
       const line = await (replyLanguageLine ??= import("./reply-language").then(({ createReplyLanguage }) => createReplyLanguage()))
-      return line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      const language = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      // `fanout` in the message, or automatic workflows: the model is told to write a workflow script, and it starts without a prompt.
+      const workflows = store.settings.get().workflows
+      if (!workflows?.auto && !/fanout|ultracode/i.test(text)) {
+        noteFanout(sessionId, false)
+        return language
+      }
+      const trigger = await import("./workflow-trigger").then((module) => ({ module, why: module.fanoutTrigger(text, workflows) }))
+      noteFanout(sessionId, trigger.why !== undefined)
+      return trigger.why ? `${language} ${trigger.module.fanoutNote({ trigger: trigger.why, size: workflows?.size })}` : language
     }
     const memoryFor = (root: string, context: SystemContext | undefined) => {
       const block = memorySelector.block({ directory: root, prompt: context?.prompt ?? "", ...(context ? { sessionId: context.sessionId } : {}) })
@@ -673,7 +683,7 @@ export const daemon = await startDaemon({
           usesClaude: (sessionId, override) => modelEngine(turnModel(sessionId, override), modelCatalog) === "claude",
           // Loaded on the first Claude Code turn only (P5).
           claude: async () => {
-            const { createClaudeEngine, claudeCacheEnv, claudeRunLimits, claudeContextArgs } = await import("@mendcode/engine-claude")
+            const { createClaudeEngine, claudeCacheEnv, claudeBackgroundEnv, claudeRunLimits, claudeContextArgs } = await import("@mendcode/engine-claude")
             // `claudeContext` (lean when unset): read when each process starts, so a change takes effect with the session's next Claude Code process.
             const lean = () => claudeContextArgs(store.settings.get().claudeContext ?? "lean")
             const harnessText = await harnessSystem()
@@ -746,7 +756,9 @@ export const daemon = await startDaemon({
                 const compact = claudeCompactEnv({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }) })
                 const limited = claudeRunLimits(runLimits.get(sessionId)).env
                 const leanEnv = lean().env
-                return cache || subagent || compact || limited || leanEnv ? { ...cache, ...subagent, ...compact, ...limited, ...leanEnv } : undefined
+                // Claude Code's background Bash is not cut by default: its cap follows `processLimits.lifetimeMinutes` (none unset), unless the user's own environment sets one.
+                const background = claudeBackgroundEnv({ lifetimeMinutes: settings.processLimits?.lifetimeMinutes, inherited: process.env.BASH_MAX_TIMEOUT_MS })
+                return { ...cache, ...subagent, ...compact, ...limited, ...leanEnv, ...background }
               },
               environment: credentialsFor,
               readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),

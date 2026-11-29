@@ -19,6 +19,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   const leases = new Map<string, SyncLease>(state.leases.list().map((lease) => [lease.sessionId, lease]))
   const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: [], now: ports.now })
   const staging = createBlobStaging(ports.store)
+  let uploads: ReturnType<typeof import("./uploads").createUploads> | undefined
   const live = (lease: SyncLease | undefined) => lease !== undefined && lease.until > ports.now()
   const store: Store = ports.store
 
@@ -117,7 +118,82 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     return { released: true, lastSeq: head.last_seq }
   }
 
-  async function handle(holder: string, input: SyncPeerInput): Promise<Record<string, unknown>> {
+  /**
+   * Devices waiting in a `tail` for news of their chats: one per device (a newer wait ends the older), told of the hub's own
+   * events by `wake`.
+   */
+  const tails = new Map<string, { ids: ReadonlySet<string>; wake(): void; end(): void }>()
+  ports.observe((event) => { if (tails.size) for (const entry of tails.values()) if (entry.ids.has(event.sessionId)) entry.wake() })
+  /** What gathers after a first event before the answer leaves, so one answer carries a few events instead of each alone. */
+  const TAIL_COALESCE_MS = 15
+  /** The most event bytes one polled answer carries across sessions: the wire frame holds 256 KiB, and one page may already be `SYNC_PAGE_BYTES`. */
+  const TAIL_REPLY_BYTES = 200_000
+  /**
+   * A pushed tail sends what a burst of events stored within `PUSH_COALESCE_MS` in one frame, and during a steady stream at most one
+   * frame per `PUSH_GAP_MS` (what arrives meanwhile goes in the next): the first event after a pause leaves at once.
+   */
+  const PUSH_COALESCE_MS = 4
+  const PUSH_GAP_MS = 80
+
+  async function tail(holder: string, input: Extract<SyncPeerInput, { op: "tail" }>, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void) {
+    const cursors = new Map(input.sessions.map((item) => [item.sessionId, item.after]))
+    /** `oneReply`: the pages share one answer frame, so a page that would take it past the frame's room waits for the next ask (a pushed tail sends a frame per page). */
+    const collect = (oneReply = true) => {
+      const out: Array<{ sessionId: SessionId; from: number; events: SessionEvent[]; hasMore: boolean; lastSeq: number }> = []
+      let bytes = 0
+      for (const [sessionId, after] of cursors) {
+        const head = state.sessionHead(sessionId)
+        if (!head || head.parent_id || head.last_seq <= after) continue
+        const page = store.projectSync.sessionHistory(sessionId, after)!
+        if (!page.events.length) continue
+        if (oneReply) {
+          const size = Buffer.byteLength(JSON.stringify(page.events))
+          if (out.length && bytes + size > TAIL_REPLY_BYTES) continue
+          bytes += size
+        }
+        out.push({ sessionId, from: after, events: page.events, hasMore: page.hasMore, lastSeq: page.lastSeq })
+      }
+      return out
+    }
+    const wait = (onWake: (finish: (value: boolean) => void) => void) => new Promise<boolean>((resolve) => {
+      let done = false
+      const finish = (value: boolean) => { if (done) return; done = true; clearTimeout(timer); if (tails.get(holder) === entry) tails.delete(holder); resolve(value) }
+      const entry = { ids: new Set<string>(cursors.keys()), wake: () => onWake(finish), end: () => finish(false) }
+      const timer = setTimeout(() => finish(false), input.waitMs)
+      gone?.addEventListener("abort", () => finish(false), { once: true })
+      tails.get(holder)?.end()
+      tails.set(holder, entry)
+    })
+    if (input.push && frame) {
+      // Pushed: every batch of new events goes to the device as a frame of its own on this connection as soon as it is stored, until
+      // the wait ends (its time, the device gone, or a newer wait). `from` is where the batch starts, so the device sees a gap.
+      const flush = () => {
+        for (let pages = collect(false); pages.length; pages = pages.some((page) => page.hasMore) ? collect(false) : []) {
+          for (const page of pages) {
+            cursors.set(page.sessionId, page.events.at(-1)!.seq)
+            frame({ type: "sync.tail", ...page })
+          }
+        }
+      }
+      flush()
+      let pending: ReturnType<typeof setTimeout> | undefined
+      let sentAt = 0
+      await wait(() => { pending ??= setTimeout(() => { pending = undefined; sentAt = ports.now(); flush() }, Math.max(PUSH_COALESCE_MS, sentAt + PUSH_GAP_MS - ports.now())) })
+      clearTimeout(pending)
+      flush()
+      return { sessions: [], pushed: true }
+    }
+    let sessions = collect()
+    if (!sessions.length && input.waitMs > 0) {
+      const woken = await wait((finish) => finish(true))
+      if (woken) await new Promise((resolve) => setTimeout(resolve, TAIL_COALESCE_MS))
+      sessions = collect()
+    }
+    return { sessions: sessions.map(({ from: _from, ...page }) => page) }
+  }
+
+  /** `frame` sends a frame of its own to the asking device's connection (a pushed `tail`). */
+  async function handle(holder: string, input: SyncPeerInput, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
     switch (input.op) {
       case "hello": return { hub: true, leaseMs, now: ports.now() }
       case "changes": {
@@ -134,6 +210,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         const page = store.projectSync.sessionHistory(input.sessionId, input.after)!
         return { events: page.events, hasMore: page.hasMore, lastSeq: page.lastSeq }
       }
+      case "tail": return tail(holder, input, gone, frame)
       case "push": return push(holder, input)
       case "lease": return lease(holder, input)
       case "meta": {
@@ -145,6 +222,10 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         return { ok: true }
       }
       case "blob-put": return staging.put(input.input)
+      case "file-put": {
+        root(input.sessionId)
+        return (uploads ??= (await import("./uploads")).createUploads(ports.dir)).put(holder, input)
+      }
       case "blob-read": {
         const info = state.blobInfo(input.input.sha256)
         if (!info || !existsSync(store.blobPath(input.input.sha256))) throw new SyncRefusal("invalid", "no such blob on the hub")

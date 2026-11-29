@@ -116,6 +116,23 @@ return [a, b, c]`
     expect(nobody.seen).toEqual([])
   }, 60_000)
 
+  test("a model written as a literal that the catalog does not have is refused before the run, with the ids it was likely meant to be", async () => {
+    const h = await boot({ tier: "full" })
+    const refused = await h.start(`export const meta = { name: "typo" }\nconst all = await parallel([1, 2].map((n) => () => agent("x" + n, { model: "native:native-a" })), { settled: true })\nreturn all.length`)
+    expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining("unknown model native:native-a; ids in the catalog: native-a") } })
+    expect(h.seen).toEqual([])
+  }, 60_000)
+
+  test("a model named in a comment, built by an expression or kept in data that is not an agent call does not refuse the script", async () => {
+    const h = await boot({ tier: "full" })
+    const commented = await h.start(`export const meta = { name: "commented" }\n// model: "retired-model"\nawait agent("x", { model: "native-a" })`)
+    expect(commented).toMatchObject({ ok: true })
+    const computed = await h.start(`export const meta = { name: "computed" }\nawait agent("y", { model: "native-" + "a" })`)
+    expect(computed).toMatchObject({ ok: true })
+    const data = await h.start(`export const meta = { name: "data" }\nconst note = { model: "not-in-the-catalog" }\nawait agent("z")\nreturn note`)
+    expect(data).toMatchObject({ ok: true })
+  }, 60_000)
+
   test("another engine needs the full tier", async () => {
     const h = await boot()
     const started = await h.start(`export const meta = { name: "tier" }\nawait agent("x", { engine: ["claude"][0], model: "claude-x" })`)

@@ -1,6 +1,7 @@
 import { ConsoleUrl } from "./console"
 import { ProjectRestInput } from "./project-rest"
 import { SyncControlInput, SyncPeerInput } from "./sync-peer"
+import { ConfigParityInput } from "./config-parity"
 import { ProjectControlInput } from "./project"
 import { ProviderOptions } from "./model-config"
 import { BudgetPolicy, SetupPreset } from "./setup"
@@ -31,7 +32,7 @@ import { LoopBudget, LoopTrigger, LoopCostBudget, LoopRubric, LoopApprovalPolicy
 import { ProviderBaseUrl, ProviderId, ProviderModel, ProviderType, ProviderSdkModule } from "./providers"
 import { BotActivity, BotCreate, BotDelete, BotDraft, BotDuplicate, BotFile, BotList, BotMemory, BotSave, MemoryLinkKind, MemoryScope, MemoryStatus, ModelChoice } from "./queries"
 import { JobType, MAX_INLINE_TEXT, PermissionMode, PROTOCOL_VERSION, QueueDelivery, ResourceMode, TurnOptions } from "./states"
-import { WORKFLOW_SCRIPT_MAX_BYTES, WorkflowDefinition, WorkflowDefinitionId, WorkflowPlanInput, WorkflowRevisionId, WorkflowScriptBudget, WorkflowSlug } from "./workflows"
+import { WORKFLOW_SCRIPT_MAX_BYTES, WorkflowDefinition, WorkflowDefinitionId, WorkflowPlanInput, WorkflowRevisionId, WorkflowName, WorkflowScriptBudget, WorkflowSlug } from "./workflows"
 import { RestWorkflowPlan } from "./workflow-http"
 import { LedgerQuery } from "./automation-ledger"
 import { CompactionOverrideInput } from "./compaction"
@@ -1078,6 +1079,30 @@ export const AttachmentPaste = lazySchema(() => z.strictObject({
   allowDirectory: z.boolean().optional(),
 }))
 
+/**
+ * Makes a file attached as `{ kind: "file" }` readable where the chat runs, before its prompt is sent. A local chat: the file stays
+ * where it is. A chat a sync hub owns: the file is copied to the hub's `uploads/<session>/` folder (at most 100 MiB). Ack:
+ * `{ path, size, copied }`, the path the model is told. Local clients only.
+ */
+export const AttachmentUpload = lazySchema(() => z.strictObject({
+  ...base,
+  type: z.literal("attachment.upload"),
+  sessionId: SessionId,
+  path: z.string().min(1).max(4096),
+}))
+
+/**
+ * Starts copying an attachment of a prompt that is being written to the hub that owns the chat, so it is already there when the prompt
+ * is sent. Best effort and local clients only. Ack: `{ staged }` (false for a chat this machine runs, or when the hub is away: the
+ * prompt then copies it as it goes).
+ */
+export const AttachmentStage = lazySchema(() => z.strictObject({
+  ...base,
+  type: z.literal("attachment.stage"),
+  sessionId: SessionId,
+  attachment: BlobRef,
+}))
+
 /** Ack: `{ commands: Array<{ name, description, argumentHint, source }> }` from .mendcode/commands and the user folder. */
 export const CustomCommandsList = lazySchema(() => z.strictObject({
   ...base,
@@ -1592,6 +1617,8 @@ export const WorkflowSave = lazySchema(() => z.strictObject({
 }))
 /** Metadata only; revision plans travel through workflow.revision.get. */
 export const WorkflowDefinitions = lazySchema(() => z.strictObject({ ...base, type: z.literal("workflow.definitions"), directory: z.string().min(1).max(4096), limit: z.number().int().min(1).max(100).default(50) }))
+/** Read-only. Ack: `{ saved: [{ name, kind: "script" | "plan", source, pkg?, description?, problem? }] }`: the saved workflows of this project's layers (user, packages, project), newest layer winning a name. */
+export const WorkflowSaved = lazySchema(() => z.strictObject({ ...base, type: z.literal("workflow.saved"), directory: z.string().min(1).max(4096) }))
 export const WorkflowRevisionGet = lazySchema(() => z.strictObject({ ...base, type: z.literal("workflow.revision.get"), directory: z.string().min(1).max(4096), revisionId: WorkflowRevisionId }))
 
 /** Read-only. Ack: `{ tasks: BackgroundTaskEntry[] }`, running first then the latest finished; one session's or all. */
@@ -1769,6 +1796,13 @@ export const SetupImport = lazySchema(() => z.strictObject({
  */
 export const SessionCd = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.cd"), sessionId: SessionId, path: z.string().min(1).max(4096) }))
 
+/**
+ * `/cd` completion: the subfolders of a directory (read only, names only, no file contents), for a session that runs on a sync hub.
+ * A relative `path` resolves against the session's directory and `~` against the home directory of the machine that answers.
+ * Ack: `{ directory, names, truncated }`.
+ */
+export const SessionDirs = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.dirs"), sessionId: SessionId, path: z.string().min(1).max(4096) }))
+
 export const SessionRecallSearch =z.strictObject({ ...base, type: z.literal("session.recall.search"), sessionId: SessionId, input: SessionRecallSearchInput })
 export const SessionRecallRead = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.recall.read"), sessionId: SessionId, input: SessionRecallReadInput }))
 export const SessionNotes = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.notes"), sessionId: SessionId, input: SessionNotesInput }))
@@ -1850,9 +1884,10 @@ export const SessionRecap = lazySchema(() => z.strictObject({ ...base, type: z.l
  * sends with this machine's memories, effective settings and recent session titles of `directory`, and answers which of them fit
  * the user. Local terminals only. `dryRun` builds the request and returns its model and estimated tokens without calling it.
  * Ack: `{ model, estimate, suggestions?, usage? }`; a suggestion's `patch` was validated as `settings.set` would and comes with its `diff`.
+ * `cacheKey` (the version plus a hash of the section it summarizes) lets the daemon reuse the saved answer instead of calling the model again; the ack then says `cached`.
  * `changes` is at most `WHATS_NEW_MAX_CHANGES` (changelog.ts; written out here so the protocol does not load that module).
  */
-export const WhatsNewAsk = lazySchema(() => z.strictObject({ ...base, type: z.literal("whatsnew.ask"), directory: z.string().min(1).max(4096), sessionId: SessionId.optional(), version: z.string().min(1).max(80), changes: z.string().min(1).max(16_000), dryRun: z.boolean().optional() }))
+export const WhatsNewAsk = lazySchema(() => z.strictObject({ ...base, type: z.literal("whatsnew.ask"), directory: z.string().min(1).max(4096), sessionId: SessionId.optional(), version: z.string().min(1).max(80), changes: z.string().min(1).max(16_000), cacheKey: z.string().min(1).max(200).optional(), dryRun: z.boolean().optional() }))
 
 export const SessionChildren = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.children"), sessionId: SessionId }))
 export const SessionBackgroundList = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.background.list"), directory: z.string().max(4096).optional() }))
@@ -1937,7 +1972,7 @@ export const ProvidersAuthMethods = lazySchema(() => z.strictObject({ ...base, t
 export const ProvidersAuthStatus = lazySchema(() => z.strictObject({ ...base, type: z.literal("providers.auth.status"), provider: CatalogProvider.optional() }))
 export const ProvidersAuthPlan = lazySchema(() => z.strictObject({ ...base, type: z.literal("providers.auth.plan"), provider: CatalogProvider, method: ProviderAuthMethod.shape.id.optional() }))
 export const ProvidersAuthAuthorize = lazySchema(() => z.strictObject({ ...base, type: z.literal("providers.auth.authorize"), provider: CatalogProvider, method: ProviderAuthMethod.shape.id.optional(), open: z.boolean().optional() }))
-export const ProvidersAuthAction = lazySchema(() => z.strictObject({ ...base, type: z.literal("providers.auth.action"), provider: CatalogProvider, action: z.enum(["cancel", "refresh", "logout"]) }))
+export const ProvidersAuthAction = lazySchema(() => z.strictObject({ ...base, type: z.literal("providers.auth.action"), provider: CatalogProvider, action: z.enum(["cancel", "refresh", "logout", "complete"]), input: z.string().min(1).max(4096).optional() }))
 export const ProvidersAuthMetadata = lazySchema(() => z.strictObject({ ...base, type: z.literal("providers.auth.metadata"), url: z.string().url().max(2048), execute: z.boolean().optional() }))
 
 export const BudgetStatus = lazySchema(() => z.strictObject({ ...base, type: z.literal("budget.status"), directory: z.string().min(1).max(4096) }))
@@ -2023,6 +2058,8 @@ export const ProjectRest = lazySchema(() => z.strictObject({ ...base, type: z.li
 export const SyncPeer = lazySchema(() => z.strictObject({ ...base, type: z.literal("sync.peer"), input: SyncPeerInput }))
 /** This machine's own sync: local clients only. */
 export const SyncControl = lazySchema(() => z.strictObject({ ...base, type: z.literal("sync.control"), input: SyncControlInput }))
+/** Configuration parity with a hub: the hub side (a full token or a local client) and this machine's own `run` (local only). */
+export const ConfigParity = lazySchema(() => z.strictObject({ ...base, type: z.literal("config.parity"), input: ConfigParityInput }))
 
 export const WorkflowPermissions = lazySchema(() => z.strictObject({ ...base, type: z.literal("workflow.permissions"), workflowId: WorkflowId, mode: z.enum(["report-only", "normal", "custom"]).optional(), sessionPermission: z.enum(["ask", "edits", "full"]).nullable().optional(), reason: z.string().max(500).optional() }))
 export const WorkflowRetryPhase = lazySchema(() => z.strictObject({ ...base, type: z.literal("workflow.retry-phase"), workflowId: WorkflowId, phaseId: WorkflowSlug, reason: z.string().max(500).optional() }))
@@ -2035,7 +2072,9 @@ export const WorkflowScriptCommand = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("workflow.script"),
   workflowId: WorkflowId,
-  action: z.enum(["budget", "update"]),
+  action: z.enum(["budget", "update", "save"]),
+  /** `save`: the run's script (or plan) becomes the saved workflow `workflows/<name>.js` of the user layer, runnable as `/<name>`. */
+  name: WorkflowName.optional(),
   budget: WorkflowScriptBudget.optional(),
   script: z.string().min(1).max(WORKFLOW_SCRIPT_MAX_BYTES).optional(),
   args: z.record(z.string(), z.unknown()).optional(),
@@ -2176,6 +2215,8 @@ export const COMMAND_SCHEMAS = {
   "attachment.clipboard": AttachmentClipboard,
   "attachment.read": AttachmentRead,
   "attachment.paste": AttachmentPaste,
+  "attachment.upload": AttachmentUpload,
+  "attachment.stage": AttachmentStage,
   "commands.list": CustomCommandsList,
   "commands.expand": CustomCommandExpand,
   "scratchpad.get": ScratchpadGet,
@@ -2334,6 +2375,7 @@ export const COMMAND_SCHEMAS = {
   "workflow.save": WorkflowSave,
   "workflow.definitions": WorkflowDefinitions,
   "workflow.revision.get": WorkflowRevisionGet,
+  "workflow.saved": WorkflowSaved,
   "loop.review": LoopReview,
   "workflow.events": WorkflowEvents,
   "workflow.artifacts": WorkflowArtifacts,
@@ -2456,6 +2498,7 @@ export const COMMAND_SCHEMAS = {
   "session.unshare": SessionUnshare,
   "session.share.static": SessionShareStatic,
   "session.cd": SessionCd,
+  "session.dirs": SessionDirs,
   "catalog.rest": CatalogRest,
   "tui.control.register": TuiControlRegister,
   "tui.control.send": TuiControlSend,
@@ -2464,6 +2507,7 @@ export const COMMAND_SCHEMAS = {
   "project.rest": ProjectRest,
   "sync.peer": SyncPeer,
   "sync.control": SyncControl,
+  "config.parity": ConfigParity,
   "workflow.permissions": WorkflowPermissions,
   "workflow.retry-phase": WorkflowRetryPhase,
   "workflow.script": WorkflowScriptCommand,

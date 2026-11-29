@@ -34,7 +34,7 @@ export const AGENT_OPEN_COMMANDS = [
   "memory.list", "memory.search", "memory.graph", "memory.categories", "memory.workspaces", "memory.browse", "memory.sharing.status",
   "memory.assistant.get", "memory.extraction.list", "evolution.list", "dream.list",
   "loop.list", "loop.templates", "loop.snapshot", "loop.events", "loop.artifacts", "loop.receipt", "loop.export",
-  "workflow.list", "workflow.get", "workflow.preview", "workflow.definitions", "workflow.revision.get", "workflow.events", "workflow.artifacts",
+  "workflow.list", "workflow.get", "workflow.preview", "workflow.definitions", "workflow.saved", "workflow.revision.get", "workflow.events", "workflow.artifacts",
   "workflow.receipt", "workflow.export",
   // the project and the machine
   "git.status", "git.branch", "git.pr.view", "codegraph.overview", "files.search", "files.query", "file.view", "file.rest.read", "changes.query",
@@ -48,7 +48,7 @@ export const AGENT_CAPPED_COMMANDS = [
   "session.create", "session.fork", "user.submit", "commands.execute", "turn.cancel", "request.resolve",
   "queue.promote", "queue.remove", "queue.reorder", "queue.edit", "queue.steer",
   "session.permission.set", "session.run.configure", "session.model.set", "session.agent.set",
-  "attachment.add", "attachment.put", "attachment.paste",
+  "attachment.add", "attachment.put", "attachment.paste", "attachment.upload", "attachment.stage",
   "session.delete", "session.archive", "session.rename",
 ] as const satisfies readonly CommandType[]
 

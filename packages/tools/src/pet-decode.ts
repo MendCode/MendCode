@@ -9,9 +9,14 @@ export const MAX_SHEET_SIDE = 4096
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10]
 
-function checkSize(format: string, width: number, height: number) {
+/** What a caller that reads a picture bigger than a pet sheet allows: the longest side, and the pixels in all. */
+export type DecodeLimits = { maxSide: number; maxPixels: number }
+
+function checkSize(format: string, width: number, height: number, limits?: DecodeLimits) {
   if (width < 1 || height < 1) throw new RangeError(`[PETS]: ${format} has an empty image`)
-  if (width > MAX_SHEET_SIDE || height > MAX_SHEET_SIDE) throw new RangeError(`[PETS]: ${format} ${width}x${height} exceeds ${MAX_SHEET_SIDE}px`)
+  const side = limits?.maxSide ?? MAX_SHEET_SIDE
+  if (width > side || height > side) throw new RangeError(`[PETS]: ${format} ${width}x${height} exceeds ${side}px`)
+  if (limits && width * height > limits.maxPixels) throw new RangeError(`[PETS]: ${format} ${width}x${height} exceeds ${limits.maxPixels} pixels`)
 }
 
 function isPng(data: Uint8Array) {
@@ -22,7 +27,16 @@ type PngHeader = { width: number; height: number; depth: number; color: number; 
 
 const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }
 
-export function decodePng(data: Uint8Array): PetImage {
+export function decodePng(data: Uint8Array, limits?: DecodeLimits): PetImage {
+  const steps = decodePngSteps(data, limits)
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+  }
+}
+
+/** `decodePng` as steps (one yield per row of pixels), so a caller on the event loop can give it turns between rows. */
+export function* decodePngSteps(data: Uint8Array, limits?: DecodeLimits): Generator<void, PetImage, void> {
   if (!isPng(data)) throw new TypeError("[PETS]: bad PNG signature")
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
   let header: PngHeader | undefined
@@ -47,7 +61,7 @@ export function decodePng(data: Uint8Array): PetImage {
   }
   if (!header || compressed === 0) throw new TypeError("[PETS]: PNG is missing IHDR or IDAT")
   const { width, height, depth, color, interlace } = header
-  checkSize("PNG", width, height)
+  checkSize("PNG", width, height, limits)
   if (depth !== 8) throw new RangeError(`[PETS]: PNG bit depth ${depth} is not supported (8-bit only)`)
   if (interlace !== 0) throw new RangeError("[PETS]: interlaced PNG is not supported")
   const channels = CHANNELS[color]
@@ -74,43 +88,46 @@ export function decodePng(data: Uint8Array): PetImage {
     const swap = previous
     previous = current
     current = swap
+    yield
   }
   return { width, height, rgba }
 }
 
 function unfilter({ filter, raw, base, current, previous, channels }: { filter: number; raw: Uint8Array; base: number; current: Uint8Array; previous: Uint8Array; channels: number }) {
   const stride = current.length
-  for (let i = 0; i < stride; i++) {
-    const x = raw[base + i]!
-    const left = i >= channels ? current[i - channels]! : 0
-    const up = previous[i]!
-    let value: number
-    switch (filter) {
-      case 0:
-        value = x
-        break
-      case 1:
-        value = x + left
-        break
-      case 2:
-        value = x + up
-        break
-      case 3:
-        value = x + ((left + up) >> 1)
-        break
-      case 4: {
-        const upLeft = i >= channels ? previous[i - channels]! : 0
+  // One tight loop per filter (the first pixel has no left or up-left neighbor); a Uint8Array store wraps modulo 256 by itself.
+  const lead = Math.min(channels, stride)
+  switch (filter) {
+    case 0:
+      current.set(raw.subarray(base, base + stride))
+      return
+    case 1:
+      for (let i = 0; i < lead; i++) current[i] = raw[base + i]!
+      for (let i = lead; i < stride; i++) current[i] = raw[base + i]! + current[i - channels]!
+      return
+    case 2:
+      for (let i = 0; i < stride; i++) current[i] = raw[base + i]! + previous[i]!
+      return
+    case 3:
+      for (let i = 0; i < lead; i++) current[i] = raw[base + i]! + (previous[i]! >> 1)
+      for (let i = lead; i < stride; i++) current[i] = raw[base + i]! + ((current[i - channels]! + previous[i]!) >> 1)
+      return
+    case 4:
+      // With no left or up-left neighbor the predictor is the byte above.
+      for (let i = 0; i < lead; i++) current[i] = raw[base + i]! + previous[i]!
+      for (let i = lead; i < stride; i++) {
+        const left = current[i - channels]!
+        const up = previous[i]!
+        const upLeft = previous[i - channels]!
         const estimate = left + up - upLeft
         const dLeft = Math.abs(estimate - left)
         const dUp = Math.abs(estimate - up)
         const dUpLeft = Math.abs(estimate - upLeft)
-        value = x + (dLeft <= dUp && dLeft <= dUpLeft ? left : dUp <= dUpLeft ? up : upLeft)
-        break
+        current[i] = raw[base + i]! + (dLeft <= dUp && dLeft <= dUpLeft ? left : dUp <= dUpLeft ? up : upLeft)
       }
-      default:
-        throw new RangeError(`[PETS]: PNG filter ${filter} is invalid`)
-    }
-    current[i] = value & 255
+      return
+    default:
+      throw new RangeError(`[PETS]: PNG filter ${filter} is invalid`)
   }
 }
 

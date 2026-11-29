@@ -23,6 +23,20 @@ export function validRemoteArgs(value: unknown): value is string[] {
   }
   return true
 }
+/** The listener flags an installed definition passes (systemd `ExecStart=` or a launchd plist), for a binding that does not record them. */
+export function remoteArgsFromDefinition(text: string): string[] | undefined {
+  const unescape = (value: string) => value.replace(/\\(.)/g, "$1").replaceAll("%%", "%").replaceAll("$$", "$")
+  const tokens = text.includes("<key>ProgramArguments</key>")
+    ? [...text.matchAll(/<string>([^<]*)<\/string>/g)].map((match) => match[1]!.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&"))
+    // systemd splits an `ExecStart=` line on blanks and lets a word be quoted: the definition this daemon writes quotes every word, a hand-edited one may not.
+    : [...(text.split("\n").find((line) => line.startsWith("ExecStart="))?.slice(10) ?? "").matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map((match) => match[1] !== undefined ? unescape(match[1]) : match[2] ?? match[3]!)
+  const found: string[] = []
+  for (const flag of ["--listen", "--tls-cert", "--tls-key"]) {
+    const at = tokens.indexOf(flag)
+    if (at >= 0 && tokens[at + 1]) found.push(flag, tokens[at + 1]!)
+  }
+  return found.length && validRemoteArgs(found) ? found : undefined
+}
 export type ServicePlan = {
   label: string
   backend: "launchd" | "systemd-user" | "unsupported"
@@ -54,6 +68,12 @@ export function runsAsUserService(env: NodeJS.ProcessEnv) {
 }
 const xml = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
 const unitQuote = (text: string) => '"' + text.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%").replaceAll("$", () => "$$") + '"'
+
+/** Path-valued directives (WorkingDirectory=, StandardOutput=append:) take the rest of the line literally: quotes are not parsed there, spaces need no escape, only `%` is a specifier. A line break would start another directive, so it is refused. */
+function unitPath(text: string) {
+  if (!text.startsWith("/") || /[\u0000-\u001f\u007f]/.test(text)) throw new Error("[SERVICE]: systemd needs an absolute path without control characters")
+  return text.replaceAll("%", "%%")
+}
 
 export function daemonServicePlan(options: ServiceOptions): ServicePlan {
   const platform = options.platform ?? process.platform
@@ -103,14 +123,14 @@ Description=MendCode user daemon (loops and Dream)
 
 [Service]
 Type=simple
-WorkingDirectory=${unitQuote(plan.cwd).replaceAll("$$", "$")}
+WorkingDirectory=${unitPath(plan.cwd)}
 ExecStart=${plan.programArguments.map(unitQuote).join(" ")}
 Environment=MENDCODE_V2_SERVICE=1
 Restart=always
 RestartSec=5
 UMask=0077
-StandardOutput=append:${plan.stdoutPath.replaceAll("%", "%%")}
-StandardError=append:${plan.stderrPath.replaceAll("%", "%%")}
+StandardOutput=append:${unitPath(plan.stdoutPath)}
+StandardError=append:${unitPath(plan.stderrPath)}
 
 [Install]
 WantedBy=default.target
@@ -188,7 +208,13 @@ export function createUserService(options: ServiceOptions, execute: ServiceExecu
     }
     return status()
   }
-  return { plan: requested, control, status, logs: (lines = 100) => daemonLogs(requested.dataDir, lines) }
+  /** Stops a loaded service whatever its definition says: a definition that differs from today's template is stopped by the same command. */
+  async function stopLoaded() {
+    const existing = await status()
+    if (existing.loaded) run(existing.stopCommand)
+    return existing
+  }
+  return { plan: requested, control, status, stopLoaded, logs: (lines = 100) => daemonLogs(requested.dataDir, lines) }
 }
 
 /** Detached startup owns file descriptors only until spawn; the daemon owns its existing writer lock. */

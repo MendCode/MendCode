@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { SessionId } from "./ids"
 import { lazySchema } from "./lazy"
-import { SyncBlobPutInput, SyncBlobReadInput } from "./project-rest"
+import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, SyncBlobPutInput, SyncBlobReadInput } from "./project-rest"
 
 /**
  * Daemon-to-daemon session sync (docs/sync.md). The hub (an always-on daemon) owns its sessions; a device daemon mirrors them
@@ -11,6 +11,9 @@ import { SyncBlobPutInput, SyncBlobReadInput } from "./project-rest"
 /** Events in one history page or one push, and the bytes of one page (well inside a 256 KiB frame). */
 export const SYNC_PAGE_EVENTS = 2000
 export const SYNC_PAGE_BYTES = 160_000
+/** Sessions one `tail` may follow, and the longest it waits for news. */
+export const SYNC_TAIL_SESSIONS = 16
+export const SYNC_TAIL_MAX_WAIT_MS = 25_000
 /** Session changes listed per `changes` page. */
 export const SYNC_CHANGES_PAGE = 200
 /** Memory rows per `memories` page and per `memories-put`. */
@@ -50,6 +53,14 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
   /** One session's stored events after native seq `after`. */
   z.strictObject({ op: z.literal("history"), sessionId: SessionId, after: seq }),
   /**
+   * Long poll for live chats: answers as soon as any listed session has events after its `after` (or empty after `waitMs`), so a
+   * device follows a chat running on the hub at the hub's own pace. Each session's events come as in `history`. `push`: the hub
+   * instead sends each batch of new events as it is stored, as a `sync.tail` frame on the same connection (`sessionId`, `from`,
+   * `events`, `hasMore`, `lastSeq`), until `waitMs` ends or a newer wait replaces this one, then answers `{ sessions: [], pushed: true }`.
+   * A hub built before `push` refuses the field; the device asks again without it.
+   */
+  z.strictObject({ op: z.literal("tail"), sessions: z.array(z.strictObject({ sessionId: SessionId, after: seq })).min(1).max(SYNC_TAIL_SESSIONS), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS), push: z.literal(true).optional() }),
+  /**
    * New settled events of a session this device holds the lease of (`epoch`), or of a new session it hands to the hub
    * (`create`). `base` is the hub's last seq as the device last saw it; anything else is a conflict.
    */
@@ -62,6 +73,11 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("meta"), sessionId: SessionId, title: text(500).optional(), archived: z.boolean().optional(), pinned: z.boolean().optional() }),
   z.strictObject({ op: z.literal("blob-put"), input: SyncBlobPutInput }),
   z.strictObject({ op: z.literal("blob-read"), input: SyncBlobReadInput }),
+  /**
+   * One chunk (base64, at most 128 KiB raw) of a file a device copies into the uploads folder of a chat the hub owns, in order from
+   * offset 0; the last chunk stores it. Needs a run or full token. Answers `{ received, stored, path? }` (`path` on the hub, once stored).
+   */
+  z.strictObject({ op: z.literal("file-put"), sessionId: SessionId, name: text(255).min(1), size: z.number().int().positive().max(MAX_SYNC_UPLOAD_FILE_BYTES), offset: seq, data: text(Math.ceil(MAX_SYNC_BLOB_CHUNK_BYTES / 3) * 4).min(1) }),
   z.strictObject({ op: z.literal("memories"), after: seq }),
   z.strictObject({ op: z.literal("memories-put"), rows: z.array(SyncMemoryRow).min(1).max(SYNC_MEMORY_PAGE) }),
   z.strictObject({ op: z.literal("settings") }),

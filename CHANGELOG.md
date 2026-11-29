@@ -9,6 +9,116 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+## v0.0.21-beta.3 - 2026-11-29
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+
+### Fixed
+
+- On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
+- A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
+- Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.
+- A daemon service definition edited by hand with unquoted `--listen`, `--tls-cert` and `--tls-key` words keeps its remote listener when the service is reinstalled.
+- `mendcode storage --move-dir` also moves the folder stored in saved workflow definitions.
+
+### Known limitations
+
+- A message written while the previous one is still uploading a file can take that file.
+
+## v0.0.21-beta.2 - 2026-11-29
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+
+### Fixed
+
+- `remote setup HOST --sync --run` replaces a sync token left by an earlier setup without `--run`, instead of reporting it as already there.
+- A saved workflow typed as `/name` in a fresh terminal starts, and it no longer erases a draft you wrote or opened while it started.
+- `/workflows save` and `workflow save-run` only accept names that can run as `/<name>` (no dots).
+
+## v0.0.21 - 2026-11-27
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+
+### Upgrade notes
+
+- Same code as v0.0.21-beta.3.
+
+## v0.0.21-beta.1 - 2026-11-27
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+
+
+### New
+
+- Say `fanout` (or `ultracode`) in a prompt and the model can write and run a workflow for it, with no approval prompt; `--no-fanout` skips it for one prompt, `/autoflow on|off` does it for every prompt and `/autoflow small|medium|large|unrestricted` sets the size guideline the model follows.
+- Workflows show what they are expected to use (agents, tokens, cost, time) before they start, with a large-run notice that informs and never blocks.
+- On `/workflows`, `r` runs one agent again, `s` saves a run as a workflow you start with `/<name>`, `f` filters the runs, and a Saved tab lists your workflows and those your packages ship.
+- Live workflows animate their agents with a spinner, a bar per phase, tokens and cost so far; finished phases fold into their results and a finished run opens on a summary.
+- `mendcode workflow saved`, `workflow save-run` and `workflow restart`.
+- `mendcode sync parity [REMOTE]` (also `remote parity`) shows how a hub's portable setup differs from this machine's: profiles and whether they are on, skills, agents, themes, prompt files, MCP servers, and whether graft is installed there. `--apply` brings the hub level through an import with backups (`config-bundle rollback` undoes it); MCP servers arrive pending and sign in on the hub, and credentials, settings and the terminal look never travel. Code that runs on its own (extensions, profiles with tools or hooks) is listed and sent only with `--code`; a folder the credential scan held back is sent only when named with `--allow-flagged`. It uses the saved remote's full token; a sync, run, bot or read-only token cannot reach it.
+- `mendcode sync enable REMOTE --follow` (or `sync follow on|off`) keeps the hub level on its own: while sync runs, the device compares with the hub every 10 minutes and on `sync now`, and sends what differs except code. Off by default; `sync status` shows the last check.
+- The "New chat in…" picker browses folders: type `~/`, `/`, `./` or any path (or pick `Browse folders…`) to list the subfolders as you type, with `Tab` to complete, `→` to go in, `←` or Backspace to go up and git repositories marked; a path that does not exist offers `create folder`, made only after a second Enter. Projects that live on the sync hub show its name, and a chat started in one runs there.
+- Work on a sync hub (a VPS) from this machine: with a sync token made by `remote setup HOST --sync --run` (or `remote token create --sync --run`), a new chat in the hub's project folder, a prompt to a mirrored chat, a cancel and an approval answer run on the hub and stream back into this machine's copy. A chat started this way begins in the hub's `syncRunPermission` mode (default `edits`). The token may do only those four things; without `--run`, or with the hub unreachable, they are refused with a short message naming the hub instead of starting a chat here that fails on the missing folder.
+- `mendcode storage --move-dir OLD=NEW --offline --dir DATA` moves every stored folder at or under OLD (sessions, prompt history, workflows, memories) to NEW while the daemon is stopped; it keeps a backup and `--dry-run` counts what would move.
+- `remote token create --bot FOLDER` makes a token for a chat bot on another machine: it can start sessions and run turns only inside that folder, answer their approvals and cancel, and it never hears the daemon's other activity or reaches settings, secrets or other projects.
+
+### Changed
+
+- In a chat that runs on the sync hub, `/cd` completion lists the hub's folders and `/cd PATH` moves the hub's chat there (the folder must exist on the hub, inside its project folders), instead of looking for the hub's folder on this machine; the existing `--run` token covers it, and a hub without it says to update the hub.
+- A chat running on a sync hub streams into this machine as the hub writes it, a few words at a time, instead of in bursts; an older hub is still followed by polling.
+- In a chat running on a sync hub, Esc, send now, steer, drop, edit and move of queued messages and approvals work from this machine as in a local chat, and an action given while the hub is away waits ("sending when reconnected") and is sent when it is back.
+- On the Claude engine, background commands are no longer stopped after 2 hours ("stopped after reaching its background time limit"): MendCode starts Claude Code with its background cap at the maximum, or at `processLimits.lifetimeMinutes` when you set one, unless you set `BASH_MAX_TIMEOUT_MS` yourself.
+- The `shell_session` tool description no longer tells the model its terminals stop after 15 minutes idle or 2 hours: they have no time cap unless `processLimits` sets one, as for background commands.
+- `/whatsnew` asks the model once per version and changelog content and reuses the saved answer after that, and its page is shorter: at most 8 changes grouped New, Fixed and Changed, with `/whatsnew all` for the rest.
+- `/connect` lists the subscription sign-ins (ChatGPT, Claude Code, GitHub Copilot) first and API keys after, shows each one as signed in, expired or not signed in, and puts the cursor on an expired sign-in.
+- Docs: the sync pages say how to stop copying (`sync follow off`, `sync disable`, revoking the device token), and the storage page covers `--move-dir`.
+- Docs: the automation page indexes every top-level command with its page, the `ps`, `logs` and `kill` shorthands and the missing subcommands, and the what's-new page lists the latest versions.
+- MendCode now runs on Bun 1.4.5: it uses less CPU and memory while working and at rest, and starts faster. The download is larger.
+- Docs: the bots, loops, workflows, goals and extensions pages gain shell how-tos and the commands for `bot list`, `loop fire` and the workflow subcommands, and say how a goal waits for background commands.
+- A chat that runs on your sync hub now looks like it: its sidebar row carries the hub's name, its project group says it holds hub chats, and the footer and top bar show the hub's own folder (`hub:~/projects/app`) instead of the mapped local one.
+- Chats on a sync hub feel closer to local ones: streamed text arrives as the hub writes it, sending a message is answered sooner, and the sidebar shows a hub chat as running or idle within a moment, also when it is not open and the turn started elsewhere. The full gain needs the hub updated too; an older hub keeps working at its old pace.
+- A picture the hub already has is not uploaded again when it is attached to another hub chat, also after a restart.
+- Opening a chat that runs on a hub shows what the hub has of it at once and follows it live while it stays open, instead of showing the old copy for a few seconds.
+- A message sent while a turn runs shows as queued the moment you press Enter, also in chats on a hub.
+- Several pictures in the transcript appear much faster, and an image pasted into a chat that runs on a sync hub starts copying to the hub right away, with several pieces on the way at once, so sending the message no longer waits for the whole upload. A PNG wider or taller than 2048 pixels is sent to the hub as a smaller copy (a photograph as a JPEG on a Mac); the original stays on this machine.
+
+### Fixed
+
+- A Hermes bot now lists the chats it has in its own app, not only the running ones: the newest three under the bot in the sidebar and the recent list on its page (`o`), each titled and readable. Empty chats started with a Hermes bot and never used no longer show as `Untitled session`.
+- A session in the home folder no longer lists every profile a second time as a project profile, and two profiles that ship the identical extension file load it once instead of warning that it is skipped.
+- `sync status` no longer shows the hub as not connected between rounds that succeed.
+- An expired ChatGPT sign-in now says so in the chat and points to `/connect chatgpt` instead of another tool, and a ChatGPT browser sign-in on a remote server can be finished by pasting the address the browser ended on.
+- `/pet` lists only MendAscii and MendGirl out of the box: an imported pet that repeats MendGirl's name is no longer listed twice, and in a terminal that cannot draw images MendGirl shows as unavailable and MendAscii takes her place.
+- A streaming reply in a long chat uses less CPU again: each frame works out the transcript's length once instead of several times.
+- Moving `~/.mendcode-v2` to `~/.mendcode` works with an installed Linux or macOS user service whose definition differs from the current one: it is rewritten for the new directory with its listener and TLS flags kept (unit drop-ins are untouched). The move never interrupts work: it waits for a start where the daemon has no turns, jobs or running loops (or none runs), and when it cannot happen MendCode says why once instead of on every command.
+- The Breakout mini-game no longer lets the ball loop forever: the paddle sends it off at an angle that depends on where it lands, it is never exactly vertical or flat, and a ball that keeps bouncing without breaking a brick has its heading turned.
+- The plan review stays beside the session list instead of covering the whole screen, like every other page.
+- The terminal no longer freezes while a turn reads or attaches several images: they are decoded and scaled in short slices, one at a time, and keys and frames are served in between.
+- A workflow call, message or completion written while a reply is streaming is saved before it is reported, so a crash right after no longer runs finished workflow calls again.
+- `remote setup` no longer stops when the tailnet has no HTTPS certificates: it makes a private CA on the host with openssl, saves its certificate for the remote and says when the server certificate expires (running setup again renews it).
+- The Linux user service starts again: its systemd unit wrote `WorkingDirectory` in quotes, which systemd rejects as not absolute.
+- `remote setup` and `remote pair` work with Tailscale run without root in userspace networking: they find `tailscale` in `~/.local/bin` and the user's socket, take `--tailscale PATH` and `--tailscale-socket PATH`, and listen on 127.0.0.1 with TLS there.
+- The PR reviewer's performance findings no longer flag noise: it measures five alternating base/head sessions, flags only a rise outside the base's own range and above a minimum size, confirms it with a second measurement, and an incremental review measures only its own increment.
+- A hub chat's sidebar row shows what the hub is doing with it: running while its turn runs, waiting while it asks for approval, and a reply mark only once the turn has finished.
+- A hub chat copied before the hub's folder was kept now shows that folder in the footer too: the next sync round fills it in without copying the chat again.
+- Sub-agents launched in the background now look like any other sub-agent in the conversation: the same card, running with its tool count while it works, and its result lands in that card when it ends instead of repeating in a separate notice.
+- The sidebar no longer loses projects or bots when a refresh fails: it keeps what it showed, marks the heading `stale` and asks again within seconds.
+- Hermes bots stay listed and their chats open when the Hermes desktop app works against a server elsewhere: MendCode reads the profiles and their sessions from the Hermes folder on this machine, and bots it already knew stay, marked stale, while Hermes does not answer.
+- A long prompt scrolls inside its box: the mouse wheel over it scrolls it, a drag past its top or bottom edge keeps scrolling and selecting, and a selection can cover text that is scrolled out of view and copies all of it. `ctrl+c` copies selected prompt text, and `edit.select-all` selects the whole prompt (`cmd+a` in terminals that send it).
+- Sending or opening a message with many pictures shows the ones on screen almost at once: their rows are reserved right away, only the pictures you can see are decoded, and the decoding runs beside the terminal so typing never waits for it.
+- On a Mac with chats synced from a Linux hub, the daemon no longer stops answering for seconds or minutes: folders of those chats that are not on this machine are recognized at once instead of being looked up again and again.
+- The daemon's log names the commands that were running when its event loop was held for over a second.
+- On a Mac, pasting a screenshot from the clipboard is instant instead of taking seconds, and no longer fails with "no image in the clipboard" for a large one.
+- On a Mac, Cmd+V attaches an image that is alone on the clipboard, in terminals with the kitty keyboard protocol (Ghostty, for one); it used to do nothing.
+- Pasting or dropping files into the prompt attaches them when the name holds a narrow no-break space (macOS screenshots), when several files arrive on one line, and when a single path keeps plain spaces.
+- In a Claude Code session, background sub-agents keep using MendCode's tools (image generation and the rest) after the turn that started them ended, including several calls at once, instead of failing with "No turn is running".
+- In a Claude Code session whose process stays alive for background agents, the sub-agent tool (`delegate_task`) no longer stops working after an hour with an "Authorization header rejected" error: the token lasts as long as the session keeps having turns.
+- A workflow script that names a model the catalog does not have is refused when it starts, listing the closest model ids, instead of finishing with every agent failed.
+- An extension that throws in `onStart`, rejects a promise it started, or throws in a timer no longer takes the terminal down: that extension stops for the session, its slots go back to the defaults and a notice names it.
+- A prompt with pasted images, PDFs or long pasted text sent to a chat that lives on the sync hub runs on the hub like a text prompt, instead of being refused as owned by the hub.
+- Any file can be attached: a big text file, an `.excalidraw`, a large SVG, a binary or an oversized image shows as a `[File: name · size]` chip, and the model gets its path (copied to the hub's per-chat uploads folder, up to 100 MB, for a hub chat) and a short note instead of the bytes.
+- `mendcode daemon restart` keeps a daemon's remote listener: a hub started with `--listen` and TLS comes back listening on the same address instead of local-only.
+
 ## v0.0.20 - 2026-11-24
 
 Run MendCode on a server of your own and use it from anywhere: one command prepares a Linux VPS, saved remotes connect to it, sessions and code move between machines, and a domain mode serves several people with passkeys. Switching between chats, bots and sub-agents is faster and the daemon holds less memory. A Claude Code turn cut by a network failure resumes by itself, goals wait for background commands, ACP agents show their models in `/model`, `mendcode upgrade` works on Windows, and workflows tell the session that started them how they ended.
@@ -68,6 +178,7 @@ Run MendCode on a server of your own and use it from anywhere: one command prepa
 - When the daemon is slow to start, the terminal keeps waiting for it; when it cannot start, it prints one readable error and where its logs are instead of a code dump.
 
 - A chat deleted in one MendCode window now leaves the left list of every other window at once.
+- A background sub-agent that waits for an approval is now announced to its parent and to you like any other waiting child, is rejected as timed out after 10 minutes (`subagentApprovalTimeout`) instead of waiting for ever, and may use the folders outside the project its parent was already let into.
 - A chat reopened or reconnected (after a daemon restart, say) keeps the "took ... · ended ..." line under the last answer even when that turn was long enough to start before the first page of history.
 - `mendcode plugins ...` (and `plugin list|enable|disable ...`), `/plugins` and `/reload-plugins` now run the profile (package) command, profile page and `/reload`; `docs --search plugin` finds the profiles card.
 - When a session's shell is refused a profile change, the message now says to use the `profiles` tool (the user approves on a card) and that enabling or disabling needs no reload or restart.

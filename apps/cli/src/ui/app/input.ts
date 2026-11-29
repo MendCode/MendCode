@@ -3,15 +3,15 @@ import type { createGoal } from "./goal"
 import type { createPrompt } from "./prompt"
 import type { createMemory } from "./memory"
 import { createKeyTokenizer, type KeyToken } from "../keys"
-import { connectPaste } from "../lazy-pages"
+import { connectPaste, connectPasteAction } from "../lazy-pages"
 import { runningSubagents, stopSubagents as stopSessionSubagents } from "./subagent-stop"
-import { composeSubmission, liveAttachments, pastedPaths } from "../../view/attachments"
+import { composeSubmission, liveAttachments, pastedPaths, type PendingAttachment } from "../../view/attachments"
 import { livePastes } from "../../view/paste-placeholders"
 import { parseSlash, slashRefusal } from "../../view/commands"
 import { removedAliasHint } from "../../view/slash-aliases"
 import { hoistCommand } from "../../view/mentions"
 import type { AppContext } from "./context"
-import type { ItemId, TurnId } from "@mendcode/protocol"
+import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import { moveLongPastes } from "./paste-upload"
@@ -26,6 +26,7 @@ export function createInput(ctx: AppContext, actions: {
   recordSlash?: (name: string) => void
   rewind: ReturnType<typeof import("./session").createSession>["rewind"]
   findPaste(text: string): boolean
+  connectAction(action: import("../../view/connect-page").ConnectAction): Promise<void>
   composer: ReturnType<typeof import("./composer-recovery").createComposerRecovery>
   prepareIdeContext(): Promise<{ text: string; markSent(): void }>
   attachPasted: ReturnType<typeof createPrompt>["attachPasted"]
@@ -161,7 +162,10 @@ export function createInput(ctx: AppContext, actions: {
         await onKey(token.text.replace(/[\x00-\x1f\x7f]/g, ""))
       } else if (state.page === "connect") {
         // A pasted key goes into the masked field (or is ignored); it never reaches the prompt editor.
-        state.connectState = connectPaste(state.connectState, token.text)
+        // While a ChatGPT sign-in waits, a pasted callback address finishes it.
+        const finish = connectPasteAction(state.connectState, token.text)
+        if (finish) void actions.connectAction(finish)
+        else state.connectState = connectPaste(state.connectState, token.text)
         requestFrame()
       }
     }
@@ -172,6 +176,24 @@ export function createInput(ctx: AppContext, actions: {
 
   /** The message Esc Esc is taking back: a send waits for it so the resent text does not queue behind a turn that is still stopping. */
   let retracting: Promise<void> | undefined
+
+  /**
+   * The attachments of a prompt with each file's path made readable where the chat runs (the daemon copies it to the hub for a hub's
+   * chat, leaves it for a local one). Images, PDFs and text pass through. The first refusal stops the send with its message.
+   */
+  async function uploadFiles(pending: readonly PendingAttachment[], sessionId: SessionId): Promise<{ attachments: PendingAttachment[] } | { error: string }> {
+    const attachments: PendingAttachment[] = []
+    for (const item of pending) {
+      if (item.kind !== "file") { attachments.push(item); continue }
+      if (input.remote) return { error: "files cannot be attached while remote" }
+      const big = item.size >= 8 * 1024 * 1024
+      if (big) say(`copying ${item.name}…`, "info")
+      const reply = await input.send({ type: "attachment.upload", sessionId, path: item.path })
+      if (!reply.ok) return { error: reply.error.message }
+      attachments.push({ ...item, path: String(reply.result?.path ?? item.path) })
+    }
+    return { attachments }
+  }
 
   async function submit() {
     if (retracting) await retracting
@@ -294,6 +316,8 @@ export function createInput(ctx: AppContext, actions: {
     if (state.sessionId !== submissionSession || input.directory !== submissionDirectory || editor.text.trim() !== text) return
     // What still belongs to the prompt: a deleted token took its attachment with it.
     const live = liveAttachments(state.attachments, editor.text)
+    // What was attached when the message was sent; what is attached to the next one while this one uploads stays.
+    const attachedNow = state.attachments
     editor.clear()
     // A sent prompt is not an edit to undo: the next one starts with a clean history.
     editor.resetHistory()
@@ -323,18 +347,33 @@ export function createInput(ctx: AppContext, actions: {
       }
       if (state.pendingBot === botChat) state.pendingBot = undefined
     }
+    // A file attached as a path is made readable where this chat runs: a chat the hub owns gets it copied there first.
+    const uploaded = await uploadFiles(live, submissionSession)
+    if ("error" in uploaded) {
+      fail(uploaded.error)
+      if (state.sessionId === submissionSession && editor.isEmpty()) { state.attachments = live; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
+      return requestFrame()
+    }
     const sending = live
     // The bot assignment above is awaited: another chat may be open by now, and the message stays bound to the one it was written in.
     const stillHere = state.sessionId === submissionSession
-    if (stillHere) state.attachments = []
+    if (stillHere) state.attachments = state.attachments.filter((attachment) => !attachedNow.includes(attachment))
     const executable = expanded !== undefined && typeof expanded !== "string" ? expanded : undefined
-    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, sending, executable ? "" : ide.text)
+    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, uploaded.attachments, executable ? "" : ide.text)
     const contextText = composed.text
     composed.text = ide.text + composed.text
     // What the message was made of (its pastes, its images and files) is kept for this run, so it comes back into the prompt as it was composed.
     if (!executable) actions.rememberComposed({ texts: [text, composed.text], pastes: livePastes(typed.pastes, typed.text), attachments: sending })
     state.clearPending = stillHere && state.tuiProfile.submitScroll === "clear"
-    const reply = await input.send(executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+    // Sent while a turn runs, it is queued: the row shows now, and the daemon's own queue (or the reply) takes its place.
+    const optimistic = !executable && stillHere && state.transcript.foreground !== "idle" ? { sessionId: submissionSession as string, preview: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), delivery } : undefined
+    if (optimistic) { (state.optimisticQueue ??= []).push(optimistic); requestFrame() }
+    let reply: Awaited<ReturnType<typeof input.send>>
+    try {
+      reply = await input.send(executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+    } finally {
+      if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
+    }
     // A message that could not go comes back to the prompt it left, unless something newer is there now (another session,
     // text typed while it was sent): that stays, and the message is one ↑ away in the prompt history.
     const restorable = state.sessionId === submissionSession && editor.isEmpty() && state.attachments.length === 0

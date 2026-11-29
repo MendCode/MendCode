@@ -70,6 +70,7 @@ import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
 import { parseRemoteAddress } from "@mendcode/protocol/wire"
+import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
 import type { createHttpAdapter, HttpPeer } from "./http"
@@ -82,13 +83,14 @@ import { randomBytes, timingSafeEqual } from "node:crypto"
 import { defaultLocalTransport, localEndpointPath, removeLocalEndpoint, writeLocalEndpoint, type LocalTransport } from "@mendcode/client/local-endpoint"
 import { homedir } from "node:os"
 import path from "node:path"
+import { stat } from "node:fs/promises"
 import { remoteInstructions } from "./remote-instructions"
 import { ancestorLayers, BUILTIN_PACKAGE, claimLook, diagnosticLines, emptyDiagnostics, extensionLayers, foreignLayers, withForeignLayers, installPackage, listPackages, LookOwnedError, manifestCompatProblem, packageKey, PackageError, PackageNotInstalledError, readLayerFooterPacks, readLayerThemes, readLayerToolDesigns, releaseLook, removePackage, restorePackage, RESERVED_AGENTS, stageCapturedLook, type ExtensionLayer, type PackageHost, type ResourceDiagnostics } from "@mendcode/packages"
 import { EXTENSION_API_VERSION } from "@mendcode/extension-api"
 import { canonicalDir, createCustomToolRegistry, shell, type CustomToolRegistry, type SessionRecallPort } from "@mendcode/tools"
 import { createPackageCatalog } from "./package-catalog"
 import { createPackageAuthoring } from "./package-authoring"
-import { AttachmentError, decodeAttachment, imageDimensions, readAttachment, resolvePastedPath } from "./attachments"
+import { AttachmentError, decodeAttachment, imageDimensions, normalizeDroppedPath, readAttachment, resolvePastedPath } from "./attachments"
 import { createClipboardReader, type ClipboardReader } from "./clipboard"
 import { createTuiControl } from "./tui-control"
 import { createThemes } from "./themes"
@@ -147,6 +149,7 @@ import type { createRestSessions } from "./session-rest"
 import type { createRestMutations } from "./session-rest-mutate"
 import { readRestArchives } from "./session-rest-archives"
 import { createServerControl, processMemory } from "./server-control"
+import { residentBytes, residentMemoryUsage } from "./resident-memory"
 import { createServerConfigExtras } from "./server-config-extras"
 import { createSessionHistory } from "./session-history"
 import { sessionPanelSavings } from "./session-panel"
@@ -295,6 +298,7 @@ import { createReleaseControl, type ReleaseOptions } from "./release-control"
 import { createUsageWeather, type UsageWeatherService } from "./usage-weather"
 import { createIdeBridge, type IdeAdapter } from "./ide"
 import { createTuiRequests } from "./tui-requests"
+import { createLoopWatch, loopWatchThreshold } from "./loop-watch"
 import { DEV_VERSION } from "@mendcode/program"
 
 /** A client that cannot keep up is disconnected and resumes later with afterSeq (never unbounded buffering). */
@@ -303,6 +307,8 @@ const REPLAY_PAGE = 500
 const RECENT_COMMANDS = 1_000
 /** `storage.clean` without an age and without the retentionDays setting. */
 const DEFAULT_RETENTION_DAYS = 90
+/** Minutes a background sub-agent's approval waits for the user before it is rejected as timed out (`subagentApprovalTimeout`; 0 never). */
+const DEFAULT_SUBAGENT_APPROVAL_TIMEOUT_MINUTES = 10
 /** `storage.clean` with `compact`: sessions idle this long lose the streaming deltas of their finished messages. */
 const DEFAULT_DELTA_IDLE_DAYS = 3
 /** How long a settled session waits, with the daemon idle, before its superseded foreground and queue snapshots are deleted. */
@@ -327,7 +333,7 @@ type Connection = {
   directory?: string
   trace?: boolean
   remoteAddress?: string
-  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" }
+  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string }
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
@@ -390,7 +396,7 @@ export type EngineExtensions = DaemonExtensions & { hooks: EngineHooks; prompts:
 
 export type DaemonOptions = RemoteListenerOptions & {
   /** Session sync timings (tests shorten them): a device's round interval, a lease's length and how long an idle held session waits before it goes back to the hub. */
-  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number }
+  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number }
   /**
    * `descendants`: every local client that descends from this process is agent-origin unless the user opened its terminal
    * here. On for the real daemon; off by default so a host that starts its own clients (tests, embeddings) is not refused.
@@ -642,6 +648,8 @@ export async function startDaemon(options: DaemonOptions) {
   const logLine = daemonLogger(() => options.logLevel ?? store.settings.get().logLevel ?? "INFO", options.log ?? ((level: "info" | "warn" | "error", message: string) => void process.stderr.write(`${level.toUpperCase()} ${message}\n`)))
   warnStore = (message) => logLine("warn", message)
   for (const message of storeWarnings.splice(0)) warnStore(message)
+  /** A loop held past a second says so in the log, with the commands it happened under (docs/performance.md). */
+  const loopWatch = createLoopWatch({ log: (message) => logLine("warn", message), thresholdMs: loopWatchThreshold(process.env), facts: () => `rss ${Math.round(process.memoryUsage.rss() / 1048576)} MB` })
 
   /** Pasted secrets (K1): markers in everything stored or shown to the model, values only in the encrypted store and in tool runs. */
   const secrets = createSecretsService({ store, log: logLine })
@@ -714,7 +722,7 @@ export async function startDaemon(options: DaemonOptions) {
    */
   const resourceLayersFor = (directory: string) => {
     const layers = layersFor(directory)
-    const parents = ancestorLayers({ directory: path.resolve(directory), ...(options.foreignHome ? { home: options.foreignHome } : {}) })
+    const parents = ancestorLayers({ directory: path.resolve(directory), userDir: options.dir, ...(options.foreignHome ? { home: options.foreignHome } : {}) })
     const foreign = store.settings.get().foreignResources === false ? { user: [], project: [] } : foreignLayers({ directory: path.resolve(directory), home: options.foreignHome })
     return withForeignLayers(layers, { user: foreign.user, project: [...parents, ...foreign.project] }, options.dir)
   }
@@ -962,6 +970,7 @@ export async function startDaemon(options: DaemonOptions) {
         requestId: () => ids("request"),
         turnId: () => ids("turn"),
         queueId: () => ids("queue"),
+        timeoutMinutes: () => store.settings.get().subagentApprovalTimeout ?? DEFAULT_SUBAGENT_APPROVAL_TIMEOUT_MINUTES,
         emit: (draft) => void sessionSink.append(draft),
         mask: (sessionId, text) => secrets.mask(sessionId, text),
         notify: async (launcher, text, queueId) => actorFor(launcher)?.notify(text, queueId, false, "steer"),
@@ -1185,7 +1194,7 @@ export async function startDaemon(options: DaemonOptions) {
   })
 
   /** "Approve for this session" grants: the engine reads them, `permissions.list` and `permissions.revoke` manage them. */
-  const grants = createGrantStore(() => clock.now(), store.permissionRecords)
+  const grants = createGrantStore(() => clock.now(), store.permissionRecords, (id) => store.sessionInfo(id)?.parentId as SessionId | undefined)
   /** Per-session permission rules set through REST `permission`: the engine reads them, they die with the session. */
   const sessionPermissions = createSessionPermissionRules({ dir: options.dir, parentOf: (id) => store.sessionInfo(id)?.parentId as SessionId | undefined })
 
@@ -1779,6 +1788,8 @@ export async function startDaemon(options: DaemonOptions) {
   }
 
   function send(connection: Connection, frame: Frame) {
+    // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
+    if (connection.peer?.scope === "bot" && frame.kind === "global") return
     // The whole settings object (proxy URL credentials, provider parameters) is not for a read-only peer; `settings.get` is denied to it as well.
     if (connection.peer?.readOnly && frame.kind === "global" && frame.body.type === "settings.changed") return
     // A read-only token cannot read drafts (`draft.get`, `draft.list`), so it does not hear of one in an activity push either.
@@ -2190,12 +2201,14 @@ export async function startDaemon(options: DaemonOptions) {
     },
   })
   /** A running child with how full its context is, from the last model call its own session recorded (the Agents strip shows it). */
-  function withContext<T extends { taskId: SessionId; state: string }>(task: T): T & { context?: { tokens: number; limit?: number } } {
+  function withContext<T extends { taskId: SessionId; state: string }>(task: T): T & { context?: { tokens: number; limit?: number }; calls?: number } {
     if (task.state !== "running" && task.state !== "needs_input") return task
+    const calls = tasks.liveCalls(task.taskId)
+    const counted = calls ? { ...task, calls } : task
     const last = store.recentUsage(task.taskId, 1).at(-1)
-    if (last?.context === undefined) return task
+    if (last?.context === undefined) return counted
     const limit = last.contextWindow ?? last.compactAt
-    return { ...task, context: { tokens: last.context, ...(limit ? { limit } : {}) } }
+    return { ...counted, context: { tokens: last.context, ...(limit ? { limit } : {}) } }
   }
   /** Chats a terminal's "new chat" handed out that nothing was typed in yet: other terminals do not hear of them until they have something. */
   const quietEmpties = new Set<SessionId>()
@@ -2216,7 +2229,9 @@ export async function startDaemon(options: DaemonOptions) {
       quietEmpties.delete(sessionId)
     }
     const queued = actors.get(sessionId)?.snapshot().queue.length
-    activity.push({ sessionId, directory: info.directory, title: info.title, state, updatedAt: info.updatedAt, archivedAt: info.archivedAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...liveInfo(sessionId) }, { force })
+    // A chat the hub runs has no actor here: whoever asks, its state is what its copied events say.
+    if (syncHubOf?.(sessionId)) state = mirrorForeground(sessionId)
+    activity.push({ sessionId, directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId) }, { force })
   }
   const scheduler = createJobScheduler({ clock, scope: root.child("jobs"), sink: globalSink, ids })
 
@@ -2993,6 +3008,7 @@ export async function startDaemon(options: DaemonOptions) {
       return (store.settings.get().trustedToolDirs ?? []).some((trusted) => trusted === canonical || canonicalDir(trusted) === canonical)
     },
     defaultPermission: (directory) => defaultPermissionFor(store.settings.get(), directory),
+    size: () => store.settings.get().workflows?.size,
     sessionPermission: (sessionId) => store.hasSession(sessionId) ? livePermission(sessionId) : undefined,
     prepareTask: workflowRouter.prepare,
     routingProblems: workflowRouter.problems,
@@ -3729,6 +3745,8 @@ export async function startDaemon(options: DaemonOptions) {
     engine.forget?.(sessionId)
     options.onSessionRemoved?.(sessionId)
     store.deleteSession(sessionId)
+    // What this chat's prompts copied to this machine (a hub) goes with it.
+    if (existsSync(path.join(options.dir, "uploads", sessionId))) void import("./sync/uploads").then(({ dropUploads }) => dropUploads(options.dir, sessionId))
     // A blank chat no terminal heard of (`quietEmpties`) is not announced: no list holds it.
     if (!quietEmpties.has(sessionId)) globalSink.append({ type: "session.removed", sessionId })
     secrets.drop(sessionId)
@@ -3791,6 +3809,8 @@ export async function startDaemon(options: DaemonOptions) {
 
   /** A retry that arrives while the original is still running waits for it and gets the same answer. */
   const inflight = new Map<string, Promise<void>>()
+  /** The model answer being written for a `/whatsnew` cache key, shared by every terminal that asks the same key meanwhile. */
+  const whatsNewInflight = new Map<string, Promise<string>>()
   /** The running `user.submit` of each `clientRequestId` (by session), so a concurrent retry waits for it. */
   const submitsInflight = new Map<string, Promise<void>>()
   const cacheKey = (connection: Connection, id: string) => `${connection.peer?.hash ?? "unix"}:${connection.clientId ?? connection.id}:${connection.directory ?? ""}:${id}`
@@ -3862,14 +3882,28 @@ export async function startDaemon(options: DaemonOptions) {
   let sync: Promise<import("./sync").Sync> | undefined
   /** Set once sync has loaded: a prompt to a session another machine owns is refused before it is queued, with that machine's name. */
   let syncGuard: import("./sync").Sync["guard"] | undefined
+  let syncRoute: import("./sync").Sync["route"] | undefined
+  let syncFocus: import("./sync").Sync["focus"] | undefined
+  /** Set with `syncRoute`: the hub's name and folder of a chat the hub owns, which lists and the footer show. */
+  let syncHubOf: import("./sync").Sync["hubOf"] | undefined
+  /**
+   * What a chat the hub runs is doing, read from its copied events (this machine has no actor for it): an open approval or question
+   * waits, a turn without its end is running. The same states a local chat shows, so lists and the footer treat both alike.
+   */
+  const mirrorForeground = (id: SessionId): ForegroundState => store.pendingRequestsOf(id).length ? "waiting_approval" : store.lastTurnStatus(id) === "running" ? "generating" : "idle"
+  const foregroundOf = (id: SessionId): ForegroundState | undefined => syncHubOf?.(id) ? mirrorForeground(id) : actors.get(id)?.snapshot().foreground
   const syncService = () => sync ??= import("./sync").then(({ createSync }) => {
     const service = createSync(syncPorts())
     syncGuard = service.guard
+    syncHubOf = service.hubOf
+    syncRoute = service.route
+    syncFocus = service.focus
     return service
   })
   const syncPorts = (): import("./sync").SyncPorts => ({
     dir: options.dir, store, now: () => clock.now(), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
+    watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
     publish: (event) => {
       for (const connection of connections) {
         const cursor = connection.subscriptions.get(event.sessionId)
@@ -3878,7 +3912,8 @@ export async function startDaemon(options: DaemonOptions) {
         send(connection, { v: PROTOCOL_VERSION, kind: "event", body: event })
       }
     },
-    changed: (id) => publishActivity(id, "idle", true),
+    observe: (listener) => { sessionObservers.push(listener) },
+    changed: (id) => publishActivity(id, mirrorForeground(id), true),
     release: (id) => {
       if (actors.get(id)?.snapshot().turnId) return
       actors.delete(id)
@@ -3891,6 +3926,25 @@ export async function startDaemon(options: DaemonOptions) {
       await settingsSaved(before, store.settings.set(patch), patch)
     },
     log: (message) => logLine("warn", message),
+    followMs: options.sync?.followMs ?? 10 * 60_000,
+    parity: async ({ remote }) => {
+      const { paritySummary } = await import("./parity")
+      return { summary: paritySummary(await (await parityService()).run({ remote, apply: true })) }
+    },
+  })
+  /** Configuration parity with a hub (docs/sync.md): loaded by the first `config.parity` command or the first following round. */
+  let parity: Promise<import("./parity").Parity> | undefined
+  const parityService = () => parity ??= import("./parity").then(({ createParity }) => {
+    const directory = options.dir
+    return createParity({
+      dir: options.dir, now: () => clock.now(), version: options.runtimeInfo?.version ?? DEV_VERSION, buildId: options.buildId, log: (message) => logLine("warn", message),
+      settings: async () => store.settings.get() as Record<string, unknown>,
+      setSettings: async (patch) => { const before = store.settings.get(); await settingsSaved(before, store.settings.set(patch), patch) },
+      installPackage: async ({ dir, replace }) => { await managePackages({ type: "profiles.install", directory, source: dir, scope: "user", ...(replace ? { replace: true } : {}) } as ManagedCommand) },
+      enablePackage: async ({ key, enabled }) => { await managePackages({ type: "profiles.enable", directory, key, enabled } as ManagedCommand) },
+      removePackage: async ({ name }) => { await managePackages({ type: "profiles.remove", directory, name, scope: "user" } as ManagedCommand) },
+      setPackageResource: async ({ key, resource, enabled }) => { await packageCatalog({ type: "profiles.resource", directory, key, resource, enabled } as Parameters<typeof packageCatalog>[0]) },
+    })
   })
   /** A sync refusal as a reply: a conflict travels as `target_mismatch` (the protocol has no conflict code). */
   function syncFailure(error: unknown) {
@@ -3911,14 +3965,32 @@ export async function startDaemon(options: DaemonOptions) {
 
   const peerOrigin = createPeerOrigin({ descendants: options.agentOrigin?.descendants === true })
   const agentGate = createAgentGate({ modeOf: (sessionId) => (store.hasSession(sessionId) ? livePermission(sessionId) : undefined), launchers: store.launchers })
-  launcherOf = agentGate.launcherOf
+  // A sub-agent running in the background is "launched" by its parent: nobody watches it, so its approvals reach the parent and the user like a shell-started child's.
+  launcherOf = (child) => agentGate.launcherOf(child) ?? (tasks.get(child)?.background ? tasks.get(child)!.parentId : undefined)
 
+  /** Every command is noted while it runs, so a stall of the loop names the commands it happened under (loop-watch.ts). */
   async function handleOnce(connection: Connection, command: Command) {
+    const ended = loopWatch.begin(command.type)
+    try { return await admitted(connection, command) } finally { ended() }
+  }
+
+  async function admitted(connection: Connection, command: Command) {
     if (connection.rejected) return
     if (connection.remoteAddress && !activePeer(connection)) return rejectRemote(connection, "unauthorized", command.id)
     // A device daemon's sync token syncs sessions and nothing else (docs/sync.md).
-    if (connection.peer?.scope === "sync" && command.type !== "hello" && command.type !== "sync.peer") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a sync token only syncs sessions" })
-    if (syncGuard && command.type === "user.submit") {
+    // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
+      const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
+      const refusal = connection.peer.scope === "sync" ? SYNC_TOKEN_REFUSAL : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes })
+      if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
+    }
+    // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
+    if (connection.peer?.scope === "bot") {
+      const refusal = botPeerRefusal({ command, root: connection.peer.root ? canonicalDir(connection.peer.root) : "/nonexistent", sessionDirectory: (id) => store.sessionDirectory(id as SessionId), canonical: canonicalDir })
+      if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
+    }
+    // A prompt for a chat the hub runs is forwarded (see `handle`), so the guard that keeps a mirror from running turns here does not apply to it.
+    if (syncGuard && command.type === "user.submit" && !(syncRoute && !connection.peer && syncRoute(command))) {
       const refusal = syncGuard(command.sessionId, "queue.added")
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
@@ -3955,7 +4027,8 @@ export async function startDaemon(options: DaemonOptions) {
     const targetSessionId = "sessionId" in command ? command.sessionId : undefined
     const targetDirectory = "directory" in command ? command.directory : targetSessionId ? store.sessionDirectory(targetSessionId) : connection.directory
     if (targetDirectory && projectRest?.locked(targetDirectory) && command.type !== "project.rest" && !isReadOnlyCommand(command.type)) return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "busy", message: "Project mutation in progress" } })
-    if ((disposingGlobal || targetDirectory && disposingDirectories.has(canonicalDir(targetDirectory))) && !isReadOnlyCommand(command.type) && !inflight.has(cacheKey(connection, command.id))) return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "busy", message: "Instance disposal in progress" } })
+    // The folder is resolved only while some folder is being disposed: a resolve per command cost 10 ms for a hub session's folder.
+    if ((disposingGlobal || targetDirectory && disposingDirectories.size > 0 && disposingDirectories.has(canonicalDir(targetDirectory))) && !isReadOnlyCommand(command.type) && !inflight.has(cacheKey(connection, command.id))) return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "busy", message: "Instance disposal in progress" } })
     if (connection.directory && command.type !== "hello") {
       const directory = "directory" in command ? command.directory : undefined
       const sessionId = "sessionId" in command ? command.sessionId : undefined
@@ -4005,12 +4078,13 @@ export async function startDaemon(options: DaemonOptions) {
     }
   }
 
-  const sessionAutomation = createSessionAutomation({ store, foreground: (id) => actors.get(id)?.snapshot().foreground, held: (id) => { const snapshot = actors.get(id)?.snapshot(); /* No actor yet: a stored queue is restored held (createSessionActor), so it waits for the user. */ return snapshot === undefined || snapshot.held && !snapshot.paused && snapshot.turnId === undefined }, loops: () => loops.list(), tasks: (id) => tasks.list(id) })
+  const sessionAutomation = createSessionAutomation({ store, foreground: foregroundOf, held: (id) => { const snapshot = actors.get(id)?.snapshot(); /* No actor yet: a stored queue is restored held (createSessionActor), so it waits for the user. */ return snapshot === undefined || snapshot.held && !snapshot.paused && snapshot.turnId === undefined }, loops: () => loops.list(), tasks: (id) => tasks.list(id) })
   const loopControl = async (command: Parameters<ReturnType<typeof import("./loop-control").createLoopControl>>[0]) => {
     const { createLoopControl } = await import("./loop-control")
     return createLoopControl({ service: await lazyLoops.load(), create: createLoop, now: clock.now, children: (id) => tasks.list(id).map((task) => ({ sessionId: task.taskId, title: task.description, state: task.state })) })(command)
   }
   const restArchives = readRestArchives(options.dir)
+  let blobReads: import("./blob-reads").BlobReads | undefined
   let restSessions: ReturnType<typeof createRestSessions> | undefined
   async function restSessionService() {
     if (restSessions) return restSessions
@@ -4144,6 +4218,19 @@ export async function startDaemon(options: DaemonOptions) {
     const cached = recentCommands.get(cacheKey(connection, command.id))
     if (cached && command.type !== "trace.configure") return send(connection, cached)
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
+    // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
+    // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type.startsWith("queue."))) {
+      const forward = syncRoute(command)
+      if (forward) {
+        // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
+        if (connection.agent && command.type === "session.create") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a session's shell cannot start a chat on the hub; start it from a terminal" })
+        const done = await forward(command)
+        if (done.ok) return reply(connection, command.id, { ok: true, ...(done.result ? { result: done.result } : {}) })
+        const refused = command.type === "user.submit" && syncGuard?.(command.sessionId, "queue.added")
+        return reply(connection, command.id, { ok: false, code: "forbidden", message: refused ? `${refused} (${done.message.replace(/^\[SYNC\]: /, "")})` : done.message })
+      }
+    }
     if (command.type.startsWith("loop.") && command.type !== "loop.list") await lazyLoops.load()
     switch (command.type) {
       case "tui.control.register":
@@ -4261,7 +4348,7 @@ export async function startDaemon(options: DaemonOptions) {
         const actor = actorFor(id)
         publishActivity(id, "idle", true)
         // New sessions start in the user's default permission mode, recorded as a normal event.
-        const usual = selectedAgent === "plan" ? "plan" : defaultPermissionFor(store.settings.get(), command.directory)
+        const usual = connection.peer?.scope === "sync-run" ? (store.settings.get().syncRunPermission ?? "edits") : selectedAgent === "plan" ? "plan" : defaultPermissionFor(store.settings.get(), command.directory)
         // A session started from a session's shell never begins with more authority than the session that started it.
         const mode = connection.agent ? agentGate.cap(connection.agent, usual ?? "ask") : usual
         if (connection.agent) agentGate.started(connection.agent, id)
@@ -4466,7 +4553,7 @@ export async function startDaemon(options: DaemonOptions) {
         const saved = store.settings.get()
         if (!featureOn(saved, "whats_new", { safeMode: options.safeMode })) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: /whatsnew is off in this tier (/tier whats_new on)" })
         if (!completeBudgeted) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: /whatsnew needs the native engine; /whatsnew all lists the changes" })
-        const { checkSuggestions, parseWhatsNew, whatsNewContext, whatsNewRequest, WHATS_NEW_TIMEOUT_MS } = await import("./whats-new")
+        const { checkSuggestions, parseWhatsNew, readWhatsNewCache, whatsNewContext, whatsNewRequest, writeWhatsNewCache, WHATS_NEW_TIMEOUT_MS } = await import("./whats-new")
         const directory = command.directory
         const memoryOn = memorySettings(saved, directory).memoryEnabled !== false
         const context = whatsNewContext({
@@ -4478,11 +4565,27 @@ export async function startDaemon(options: DaemonOptions) {
         const roles = rolesFor(saved, directory)
         const session = command.sessionId && store.hasSession(command.sessionId) ? store.sessionModel(command.sessionId) : undefined
         const model = resolveModel({ role: "aside", session, roles, catalog })
-        const shown = { model: model.model, estimate: request.estimate, memories: context.memories.length, sessions: context.sessions.length }
+        const savedAnswer = command.cacheKey ? readWhatsNewCache(options.dir, command.cacheKey) : undefined
+        const shown = { model: savedAnswer?.model ?? model.model, estimate: request.estimate, memories: context.memories.length, sessions: context.sessions.length, ...(savedAnswer ? { cached: true } : {}) }
         if (command.dryRun) return reply(connection, command.id, { ok: true, result: shown })
+        // The same version and changelog content were summarized before: no model call (docs/whats-new.md).
+        if (savedAnswer) return reply(connection, command.id, { ok: true, result: { ...shown, suggestions: checkSuggestions(parseWhatsNew(savedAnswer.text), { settings: saved, check: (patch) => store.settings.check(patch) }) } })
         let usage: BudgetUsage | undefined
         try {
-          const text = redactSecrets(await completeBudgeted({ system: request.system, prompt: request.prompt, signal: AbortSignal.timeout(WHATS_NEW_TIMEOUT_MS), ...(options.models?.selectable ? { model } : {}), auxiliary: { role: "whatsNew", directory, ...(command.sessionId ? { sessionId: command.sessionId } : {}) }, onUsage: (value) => { usage = value } })).text
+          // A second terminal asking the same version and content while the first answer is being written waits for it: one model call per key.
+          const waiting = command.cacheKey ? whatsNewInflight.get(command.cacheKey) : undefined
+          const answer = waiting ?? (async () => {
+            const text = redactSecrets(await completeBudgeted({ system: request.system, prompt: request.prompt, signal: AbortSignal.timeout(WHATS_NEW_TIMEOUT_MS), ...(options.models?.selectable ? { model } : {}), auxiliary: { role: "whatsNew", directory, ...(command.sessionId ? { sessionId: command.sessionId } : {}) }, onUsage: (value) => { usage = value } })).text
+            if (command.cacheKey && text.trim()) writeWhatsNewCache(options.dir, { key: command.cacheKey, model: model.model, text })
+            return text
+          })()
+          if (!waiting && command.cacheKey) {
+            const key = command.cacheKey
+            whatsNewInflight.set(key, answer)
+            const clear = () => { whatsNewInflight.delete(key) }
+            answer.then(clear, clear)
+          }
+          const text = await answer
           const suggestions = checkSuggestions(parseWhatsNew(text), { settings: saved, check: (patch) => store.settings.check(patch) })
           const cost = usage ? usage.costMicros ?? budgets.price(usage) : undefined
           return reply(connection, command.id, { ok: true, result: { ...shown, suggestions, ...(usage ? { usage: { input: usage.input, output: usage.output, ...(cost !== undefined ? { costMicros: cost } : {}) } } : {}) } })
@@ -4522,8 +4625,28 @@ export async function startDaemon(options: DaemonOptions) {
         try { return reply(connection, command.id, { ok: true, result: await staticShare.handle(command) as Record<string, unknown> }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[SHARE]: ${redactSecrets(error instanceof Error ? error.message : "Share operation failed").text.slice(0, 500)}` }) }
       }
+      case "session.dirs": {
+        // Subfolder names of a folder, for `/cd` completion of a chat a device runs here (docs/sync.md): local clients and run tokens only, and a run token only inside the folders this machine already works in.
+        const run = connection.peer?.scope === "sync-run"
+        if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: listing folders is local only" })
+        const base = store.sessionDirectory(command.sessionId)
+        if (!base) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        const listed = await (await import("./sync/run-folders")).listFolders({ base, requested: command.path, allowed: (directory) => !run || knownProjectDirectory(directory) })
+        if ("refusal" in listed) return reply(connection, command.id, { ok: false, code: run ? "forbidden" : "invalid_command", message: listed.refusal })
+        return reply(connection, command.id, { ok: true, result: listed })
+      }
       case "session.cd": {
-        if (connection.remoteAddress) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: changing a session directory is local only" })
+        const run = connection.peer?.scope === "sync-run"
+        if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: changing a session directory is local only" })
+        if (run) {
+          // A device moves a chat of this machine only inside the folders it already works in, and not while another machine writes it.
+          const folders = await import("./sync/run-folders")
+          const target = await folders.resolveFolder({ base: store.sessionDirectory(command.sessionId) ?? "/", requested: command.path })
+          if (!target) return reply(connection, command.id, { ok: false, code: "invalid_command", message: folders.FOLDER_MISSING })
+          if (!knownProjectDirectory(target)) return reply(connection, command.id, { ok: false, code: "forbidden", message: folders.FOLDER_OUTSIDE })
+          const held = syncGuard?.(command.sessionId, "session.workspace.changed")
+          if (held) return reply(connection, command.id, { ok: false, code: "forbidden", message: held })
+        }
         try { return reply(connection, command.id, { ok: true, result: (await projectRestService()).cd(command.sessionId, command.path) }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: error instanceof ProjectRestError ? error.code : "invalid_command", message: error instanceof ProjectRestError ? `[DAEMON]: ${error.message}` : "[DAEMON]: directory change failed" }) }
       }
@@ -4553,6 +4676,7 @@ export async function startDaemon(options: DaemonOptions) {
         reply(connection, command.id, { ok: true, result: { lastSeq: store.lastSeq(command.sessionId) ?? 0 } })
         // A goal that was active when the daemon stopped goes on once someone opens its session.
         goals.opened(command.sessionId)
+        syncFocus?.(command.sessionId)
         return
       }
       case "client.unsubscribe":
@@ -4573,7 +4697,8 @@ export async function startDaemon(options: DaemonOptions) {
       case "session.compaction.set":
       case "session.compact": {
         const peer = Boolean(connection.remoteAddress || connection.peer)
-        if (peer && ["queue.list", "queue.edit", "queue.reorder", "queue.steer"].includes(command.type)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: queue inspection and editing are local only" })
+        // A device with a run token acts on the queue of the hub chats it runs (docs/sync.md); any other remote peer may not.
+        if (peer && connection.peer?.scope !== "sync-run" && ["queue.list", "queue.edit", "queue.reorder", "queue.steer"].includes(command.type)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: queue inspection and editing are local only" })
         if (peer && (command.type === "user.submit" || command.type === "session.compact")) {
           const model = command.type === "user.submit" ? command.selection?.model : command.model
           const selected = model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(command.sessionId)), catalog })
@@ -5646,13 +5771,20 @@ export async function startDaemon(options: DaemonOptions) {
       case "providers.auth.action":
       case "providers.auth.metadata": {
         try {
-          if (connection.remoteAddress && ["providers.auth.authorize", "providers.auth.action", "providers.auth.metadata"].includes(command.type)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "Provider credential changes are local only" })
+          // A client paired with a full remote token already saves provider keys (`providers.set`) and runs sessions here, so it may also
+          // sign this daemon in to a subscription (a ChatGPT login that has to finish on the machine the daemon runs on). Every other
+          // remote connection, a read-only or sync token, and `providers.auth.metadata` (which fetches and runs a login command) stay local.
+          if (connection.remoteAddress && ["providers.auth.authorize", "providers.auth.action", "providers.auth.metadata"].includes(command.type)) {
+            const paired = command.type !== "providers.auth.metadata" && connection.remoteAddress !== "http" && connection.peer !== undefined && !connection.peer.readOnly && connection.peer.scope === undefined && activePeer(connection)
+            if (!paired) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "Provider credential changes need the machine that runs MendCode or a paired remote with a full token" })
+            logLine("info", `[AUTH]: ${command.type}${"action" in command ? ` ${command.action}` : ""} ${"provider" in command ? command.provider : ""} by remote token ${connection.peer!.name} from ${connection.remoteAddress}`)
+          }
           const result = command.type === "providers.auth.methods" ? { methods: providerAuth.methods(command.provider) }
             : command.type === "providers.auth.status" ? { statuses: providerAuth.status(command.provider) }
             : command.type === "providers.auth.plan" ? { plan: providerAuth.plan(command.provider, command.method) }
             : command.type === "providers.auth.authorize" ? { authorization: await providerAuth.authorize(command.provider, command.method, command.open) }
             : command.type === "providers.auth.metadata" ? { metadata: await providerAuth.metadata.login(command) }
-            : { status: await providerAuth.action(command.provider, command.action) }
+            : { status: await providerAuth.action(command.provider, command.action, command.input) }
           return reply(connection, command.id, { ok: true, result })
         } catch (error) {
           return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[DAEMON]: ${error instanceof Error ? error.message : "Provider authentication failed"}` })
@@ -6008,7 +6140,8 @@ export async function startDaemon(options: DaemonOptions) {
         const offset = command.offset ?? 0
         if (offset > info.bytes) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: offset is past the end of the attachment" })
         const length = Math.min(ATTACHMENT_READ_CHUNK, info.bytes - offset)
-        const chunk = store.readBlob(command.sha256).subarray(offset, offset + length)
+        blobReads ??= (await import("./blob-reads")).createBlobReads({ read: (sha256) => store.readBlob(sha256) })
+        const chunk = blobReads.chunk(command.sha256, offset, length)
         return reply(connection, command.id, { ok: true, result: { sha256: command.sha256, mime: info.mime, bytes: info.bytes, offset, data: chunk.toString("base64"), done: offset + length >= info.bytes } })
       }
       case "attachment.paste":
@@ -6016,11 +6149,31 @@ export async function startDaemon(options: DaemonOptions) {
           const resolved = await resolvePastedPath(command.path, { home: homedir(), ...(command.directory ? { directory: command.directory } : {}), ...(command.allowDirectory ? { allowDirectory: true } : {}) })
           if (resolved.kind === "image" || resolved.kind === "document") return reply(connection, command.id, { ok: true, result: { kind: resolved.kind, attachment: store.putBlob(resolved.bytes, resolved.mime), name: resolved.name, ...(resolved.kind === "image" ? imageDimensions(resolved.bytes) : {}) } })
           if (resolved.kind === "mention") return reply(connection, command.id, { ok: true, result: { kind: "mention", path: resolved.path } })
+          if (resolved.kind === "file") return reply(connection, command.id, { ok: true, result: { kind: "file", path: resolved.path, name: resolved.name, size: resolved.size, type: resolved.type } })
           return reply(connection, command.id, { ok: true, result: { kind: "text", name: resolved.name, content: resolved.content, ...(resolved.directory ? { directory: true } : {}) } })
         } catch (error) {
           if (error instanceof AttachmentError) return reply(connection, command.id, { ok: false, code: "invalid_command", message: error.message })
           throw error
         }
+      case "attachment.upload": {
+        // A file attached to a prompt becomes readable where its chat runs: here it stays put, on a hub it is copied into the chat's uploads folder.
+        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[ATTACHMENT]: files are attached from this machine only" })
+        const file = normalizeDroppedPath(command.path, homedir())
+        const info = await stat(file).catch(() => undefined)
+        if (!path.isAbsolute(file) || !info?.isFile()) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[ATTACHMENT]: not a file: ${file}` })
+        if (!syncHubOf?.(command.sessionId)) return reply(connection, command.id, { ok: true, result: { path: file, size: info.size, copied: false } })
+        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).upload(command.sessionId, file) }) }
+        catch (error) { return reply(connection, command.id, syncFailure(error)) }
+      }
+      case "attachment.stage": {
+        // Best effort: the prompt copies whatever is still missing when it goes. Only blobs this machine holds, whole, are sent.
+        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[ATTACHMENT]: files are attached from this machine only" })
+        if (!syncHubOf?.(command.sessionId)) return reply(connection, command.id, { ok: true, result: { staged: false } })
+        const held = existsSync(store.blobPath(command.attachment.sha256)) && store.readBlob(command.attachment.sha256).length === command.attachment.bytes
+        if (!held) return reply(connection, command.id, { ok: true, result: { staged: false } })
+        const staged = await (await syncService()).stage(command.sessionId, command.attachment)
+        return reply(connection, command.id, { ok: true, result: { staged } })
+      }
       case "review.query":
       case "review.update":
         if (!store.sessionDirectory(command.sessionId)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[REVIEW]: session not found" })
@@ -6183,7 +6336,7 @@ export async function startDaemon(options: DaemonOptions) {
         Bun.gc(true)
         return reply(connection, command.id, {
           ok: true,
-          result: { ...registry.snapshot(), connections: connections.size, actors: actors.size, jobs: scheduler.snapshot().length, rssBytes: process.memoryUsage().rss, memory: process.memoryUsage(), pid: process.pid, uptime: process.uptime() },
+          result: { ...registry.snapshot(), connections: connections.size, actors: actors.size, jobs: scheduler.snapshot().length, rssBytes: residentBytes(), memory: residentMemoryUsage(), pid: process.pid, uptime: process.uptime() },
         })
       case "diagnostics.snapshot":
         return reply(connection, command.id, { ok: true, result: { path: await (await import("./diagnostics")).writeDiagnosticsSnapshot(options.dir) } })
@@ -6197,7 +6350,7 @@ export async function startDaemon(options: DaemonOptions) {
         const listed = sessionAutomation.list(command)
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
         const heads = connection.peer?.readOnly ? new Map() : store.drafts.heads(listed.map((summary) => summary.sessionId))
-        const sessions = listed.map((summary) => ({ ...summary, ...liveInfo(summary.sessionId), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
+        const sessions = listed.map((summary) => ({ ...summary, ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
         return reply(connection, command.id, { ok: true, result: { sessions } })
       }
       case "session.get":
@@ -6390,6 +6543,7 @@ export async function startDaemon(options: DaemonOptions) {
       case "workflow.preview":
       case "workflow.save":
       case "workflow.definitions":
+      case "workflow.saved":
       case "workflow.revision.get":
       case "workflow.permissions":
       case "workflow.retry-phase":
@@ -6524,7 +6678,8 @@ export async function startDaemon(options: DaemonOptions) {
           dir: options.dir,
           agents: () => agents.report({ directory: options.dir }),
           sessions: (name) => sessionAutomation.list({ agent: name, roots: true, limit: 100 }),
-          sessionsOfModel: (model) => sessionAutomation.list({ model, roots: true, limit: 100 }),
+          sessionsOfModel: (model) => sessionAutomation.list({ model, roots: true, limit: 100, hideEmpty: true }),
+          unusedChat: (sessionId) => store.emptySessions.has(sessionId as SessionId, { anyModel: true }),
           connectors: () => options.botConnectors ?? [],
           // Schedules are loops the bot owns; read only when loops already exist (nothing is loaded for this).
           schedules: (name) => loops.list().filter((loop) => loop.agent === name && loop.state !== "stopped" && loop.state !== "completed").map((loop) => ({ loopId: loop.loopId, name: loop.name, trigger: describeTrigger(loop.trigger), directory: loop.directory, state: loop.state, runs: loop.runs, ...(loop.nextWakeAt !== undefined ? { nextWakeAt: loop.nextWakeAt } : {}) })),
@@ -6790,6 +6945,7 @@ export async function startDaemon(options: DaemonOptions) {
           dream: { configured: Boolean(options.dream), enabled: Boolean(at), at: at ?? null, handled: store.meta.get(DREAM_WINDOW_KEY) ?? null },
           /** What a process hosting this daemon must not drop when its terminal closes (apps/cli/src/solo.ts). `standing` features restart from durable state in a separate daemon; `running` work would lose its in-flight step. */
           keepAlive: keepAliveReport(),
+          ...(options.listen && !connection.remoteAddress ? { listener: { listen: options.listen, ...(options.tlsCert ? { tlsCert: path.resolve(options.tlsCert) } : {}), ...(options.tlsKey ? { tlsKey: path.resolve(options.tlsKey) } : {}) } } : {}),
           ...(restartWhenIdle ? { restartPending: true } : {}),
           ...(restartDrain?.status() ? { drain: restartDrain.status()! } : {}),
         } })
@@ -6898,13 +7054,30 @@ export async function startDaemon(options: DaemonOptions) {
       case "sync.peer": {
         // Another daemon syncing with this one: only over the remote listener, with a sync or full token, never read-only.
         if (!connection.peer || connection.peer.readOnly || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: session sync needs a remote sync or full token" })
-        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input) }) }
+        // Writing a file into this machine's folders is more than syncing sessions: it takes a run or full token.
+        if (command.input.op === "file-put" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: copying a file to this machine needs a token made with `remote token create --sync --run`" })
+        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent })) }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
       }
       case "sync.control": {
         if (connection.remoteAddress || connection.peer || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: sync is managed on this machine only" })
         try { return reply(connection, command.id, { ok: true, result: await (await syncService()).control(command.input) }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
+      }
+      case "config.parity": {
+        // The hub side takes a bundle from a full token (never a sync, run, bot or read-only one: those are refused before this point) or a local client; `run` is this machine's own.
+        const input = command.input
+        const local = !connection.remoteAddress && !connection.peer
+        if (connection.agent && input.op !== "manifest") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[PARITY]: a session cannot change configuration: run it yourself in a terminal" })
+        if (input.op === "run" ? !local : !local && (!connection.peer || connection.peer.readOnly || connection.peer.scope !== undefined)) return reply(connection, command.id, { ok: false, code: "forbidden", message: input.op === "run" ? "[PARITY]: parity is run on the machine whose configuration is the reference" : "[PARITY]: configuration parity needs a full token" })
+        try {
+          const service = await parityService()
+          const result = input.op === "manifest" ? { manifest: await service.manifest(input.tools === true) }
+            : input.op === "stage" ? service.stage(input)
+              : input.op === "apply" ? await service.apply(input)
+                : { ...await service.run({ ...(input.remote ? { remote: input.remote } : {}), apply: input.apply === true, allowFlagged: input.allowFlagged ?? [], allowCode: input.allowCode === true }) }
+          return reply(connection, command.id, { ok: true, result })
+        } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 1000) }) }
       }
       case "project.rest": {
         try { return reply(connection, command.id, { ok: true, result: await (await projectRestService()).run(command.directory, command.input, connection.signal ?? new AbortController().signal) }) }
@@ -7417,7 +7590,7 @@ export async function startDaemon(options: DaemonOptions) {
     if (options.mflowListen) {
       const address = mflowListenerAddress(options.mflowListen)
       const backoff = remoteBackoff()
-      const handle = createMflowHttp({ service: mflow, directory: options.defaultDirectory ?? process.cwd(), authenticate: (token) => tokens.authenticate(token), allowed: () => !backoff.blocked("loopback"), failed: () => backoff.fail("loopback") })
+      const handle = createMflowHttp({ service: mflow, directory: options.defaultDirectory ?? process.cwd(), authenticate: (token) => { const peer = tokens.authenticate(token); return peer?.scope === "bot" ? undefined : peer }, allowed: () => !backoff.blocked("loopback"), failed: () => backoff.fail("loopback") })
       mflowListener = Bun.serve({ ...address, maxRequestBodySize: 32_768, fetch: handle })
     }
   } catch (error) {
@@ -7552,6 +7725,7 @@ export async function startDaemon(options: DaemonOptions) {
     clearInterval(remoteWatch)
     tlsWatch?.close()
     clearInterval(idleWatch)
+    loopWatch.stop()
     httpAdapter?.close()
     pty.dispose()
     serverEventObservers.clear()

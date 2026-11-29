@@ -47,12 +47,14 @@ import type { ImagePlacement } from "../image-layer"
 import { activeTheme, type ColorName, type Line } from "../theme"
 import { subagentColor } from "../../view/agent-color"
 import { mendBeat, mendChatLines } from "../../view/mend-sprite"
+import { usablePetRef } from "../../pets/image-gate"
 import { promptPetKind, type PromptPetKind } from "./pet-fallback"
 import type { ViewLine } from "../../view/transcript"
 import { CHART_KEY } from "../../view/chart-picture"
 import type { StripTask } from "../../view/agents-strip"
 import type { ItemId } from "@mendcode/protocol"
-import { bodyHighlight, footerHighlight, bodyPoint, highlightLine, promptRange, type BodyLine, type SelectionMap } from "../selection"
+import { promptWindow } from "../../view/prompt-window"
+import { bodyHighlight,footerHighlight, bodyPoint, highlightLine, promptRange, type BodyLine, type SelectionMap } from "../selection"
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
 import { overlayRule, ruleRight } from "../../view/status-line"
@@ -203,7 +205,9 @@ export function createChatRows(ctx: AppContext, actions: {
     /** Rows the question card takes in the prompt's place, besides the one prompt row the room sums below already count. */
     const cardRows = asking ? Math.max(0, request!.rows.length - 1) : 0
     const shellQueued = new Set(state.transcript.queue.flatMap((entry, index) => (state.turnState.isShellQueued(entry.queueId) ? [index] : [])))
-    const queueDrawn = ctx.views.draw("notice", { kind: "queue", previews: state.transcript.queue.map((entry) => entry.preview), delivery: state.transcript.queue.map((entry) => entry.delivery), held: state.transcript.foreground === "queued", ...(state.transcript.lastStop ? { heldBy: state.transcript.lastStop } : {}), ...(state.transcript.lastStopBy !== undefined ? { heldBySession: state.transcript.lastStopBy } : {}), paused: (state.agentSessions.get(state.sessionId)?.paused ?? state.sessions.find((session) => session.sessionId === state.sessionId)?.paused) === true, shell: [...shellQueued], notices: state.transcript.queue.flatMap((entry, index) => (entry.notice && BACKGROUND_NOTICE.test(entry.preview) ? [index] : [])), internal: state.transcript.queue.flatMap((entry, index) => (internalQueued(entry) ? [index] : [])), handed: state.transcript.queue.flatMap((entry, index) => (entry.handed ? [index] : [])), mode: queuePolicy(state) }, { width, height: 12 })
+    // Messages whose reply has not come back yet follow the daemon's queue, so no row jumps when the real ones arrive.
+    const waiting = (state.optimisticQueue ?? []).filter((entry) => entry.sessionId === state.sessionId)
+    const queueDrawn = ctx.views.draw("notice", { kind: "queue", previews: [...state.transcript.queue.map((entry) => entry.preview), ...waiting.map((entry) => entry.preview)], delivery: [...state.transcript.queue.map((entry) => entry.delivery), ...waiting.map((entry) => entry.delivery)], held: state.transcript.foreground === "queued", ...(state.transcript.lastStop ? { heldBy: state.transcript.lastStop } : {}), ...(state.transcript.lastStopBy !== undefined ? { heldBySession: state.transcript.lastStopBy } : {}), paused: (state.agentSessions.get(state.sessionId)?.paused ?? state.sessions.find((session) => session.sessionId === state.sessionId)?.paused) === true, shell: [...shellQueued], notices: state.transcript.queue.flatMap((entry, index) => (entry.notice && BACKGROUND_NOTICE.test(entry.preview) ? [index] : [])), internal: state.transcript.queue.flatMap((entry, index) => (internalQueued(entry) ? [index] : [])), handed: state.transcript.queue.flatMap((entry, index) => (entry.handed ? [index] : [])), mode: queuePolicy(state) }, { width, height: 12 })
     const sendHit = queueDrawn.hits.find((hit) => hit.action === "send")
     const queue = { rows: queueDrawn.lines, sendChip: sendHit ? { row: sendHit.row, from: sendHit.from, to: sendHit.to } : undefined }
     // A turn paused by the provider's usage limit: the bar offers Resume at reset and Snooze until reset (docs/usage-limit.md).
@@ -302,7 +306,8 @@ export function createChatRows(ctx: AppContext, actions: {
     const above: Line[] = [...fixedAbove, ...dock, ...(live?.rows ?? []), ...(working ? [working] : []), ...agentRows, ...extAbove, ...commentRows.above, ...(findRow ? [findRow.row] : [])]
     // Reserve chrome first: a multiline prompt must not push the tray or footer off a short terminal.
     const editorRows = Math.max(1, Math.min(MAX_EDITOR_ROWS, height - topbar.length - above.length - popup.length - promptTop.length - frameBottom.length - below.length - cardRows - 1))
-    const firstRow = Math.max(0, cursorAt - editorRows + 1)
+    state.promptView = promptWindow({ previous: state.promptView, cursorAt, cursor: editor.cursorOffset, rows: editorRows, total: visual.length })
+    const firstRow = state.promptView.top
     const shown = visual.slice(firstRow, firstRow + editorRows)
     const cursorText = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(visual[cursorAt]!.text)].slice(0, editor.cursorOffset - visual[cursorAt]!.start).map((cell) => cell.segment).join("")
     const replacement = !asking && !state.shellMode ? state.ext?.prompt({ ...slotContext(width, editorRows), text: editor.text, lines: shown.map((line) => line.text), cursor: { row: cursorAt - firstRow, col: textWidth(cursorText) } }) : undefined
@@ -400,7 +405,7 @@ export function createChatRows(ctx: AppContext, actions: {
     while (body.length < bodyHeight) home || cleared || topAnchored ? body.push([]) : body.unshift([])
     /** Blank rows above the transcript's first shown row. */
     const padTop = topAnchored ? blankAbove : body.length - visible.length
-    const shownFrom = topAnchored ? 0 : state.transcript.totalLines(tw) - localState.offset - visible.length
+    const shownFrom = topAnchored ? 0 : total - localState.offset - visible.length
     let jump: { row: number; from: number; to: number } | undefined
     if (pill) {
       const from = pillFrom
@@ -424,10 +429,10 @@ export function createChatRows(ctx: AppContext, actions: {
     if (!inlineBody && !home && !cleared) comments.decorate({ body, visible, padTop, top: topbar.length, width: tw })
     // At the top of the laid-out window with older blocks waiting: scrolling up lays out the next slice of them.
     const topBefore = body[0]
-    if (!inlineBody && !home && state.transcript.olderBlocks > 0 && localState.offset >= Math.max(0, state.transcript.totalLines(tw) - bodyHeight)) body[0] = withRightLabel(body[0] ?? [], tw, `↑ ${state.transcript.olderBlocks} earlier · scroll up`)
+    if (!inlineBody && !home && state.transcript.olderBlocks > 0 && localState.offset >= farthest) body[0] = withRightLabel(body[0] ?? [], tw, `↑ ${state.transcript.olderBlocks} earlier · scroll up`)
     // A sub-agent's thread whose start is loaded has nothing earlier: the session's paging is not about it, and its label would
     // cover the right end of the thread's first row (the message the sub-agent was sent).
-    else if (!inlineBody && !home && state.paging && !(state.agentView !== undefined && state.agentRoot?.agentThreadLoaded(state.agentView)) && !localState.follow && state.transcript.totalLines(tw) > bodyHeight && localState.offset >= Math.max(0, state.transcript.totalLines(tw) - bodyHeight)) {
+    else if (!inlineBody && !home && state.paging && !(state.agentView !== undefined && state.agentRoot?.agentThreadLoaded(state.agentView)) && !localState.follow && total > bodyHeight && localState.offset >= farthest) {
       const label = state.paging.loading ? "loading earlier…" : !state.paging.ready ? "history unavailable" : state.paging.more ? "↑ earlier · scroll up" : state.paging.loadedEarlier ? "start of session" : ""
       if (label) body[0] = withRightLabel(body[0] ?? [], tw, label)
     }
@@ -437,12 +442,12 @@ export function createChatRows(ctx: AppContext, actions: {
     // the view is off the bottom or was scrolled a moment ago; the column is reserved either way.
     let scrollbar: SelectionMap["scrollbar"]
     if (gutter && !inlineBody && !home) {
-      const total = cleared ? 0 : state.transcript.totalLines(tw)
-      const thumb = scrollThumb({ rows: body.length, total, viewport: bodyHeight, offset: localState.offset })
+      const thumbTotal = cleared ? 0 : total
+      const thumb = scrollThumb({ rows: body.length, total: thumbTotal, viewport: bodyHeight, offset: localState.offset })
       const lingering = state.scrollbarAt !== undefined && now() - state.scrollbarAt < SCROLLBAR_LINGER_MS
       const shown = !!thumb && scrollbarShown({ mode: state.tuiProfile.scrollbar, offset: localState.offset, lingering })
       body.splice(0, body.length, ...withScrollbar({ rows: body, width, thumb, glyphs: scrollbarGlyphs(state.tuiProfile.scrollbarGlyphs, g), shown }))
-      if (shown && thumb) scrollbar = { col: width - 1, top: topbar.length, rows: body.length, thumb, total, viewport: bodyHeight }
+      if (shown && thumb) scrollbar = { col: width - 1, top: topbar.length, rows: body.length, thumb, total: thumbTotal, viewport: bodyHeight }
     }
     if (boxed) body.push(frameBottomEdge({ width, color: boxColor, ascii: !rich || asciiGlyphs() }))
     // Minimal keeps the last row empty: the prompt's closing rule stays full width (the screen never draws the bottom-right cell).
@@ -468,7 +473,7 @@ export function createChatRows(ctx: AppContext, actions: {
       let rows: BodyLine[] | undefined
       return {
         base: shownFrom - padTop,
-        count: state.transcript.totalLines(tw),
+        count: total,
         at: (row: number) => (rows ??= state.transcript.blocks().slice(state.transcript.olderBlocks).flatMap((block) => state.transcript.blockLines(block.itemId, tw)).map(bodyLine))[row],
       }
     })() : undefined
@@ -490,7 +495,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const popupTop = bodyEnd + above.length
     state.popupArea = menu ? { top: popupTop, first: 0, count: popup.length } : undefined
     state.mentionPopupArea = mentionActive ? { top: popupTop, first: popupWindowStart(state.mentionResults.length, mentionSelected, popupRowsMax), count: popup.length } : undefined
-    const cursorRow = bodyEnd + above.length + popup.length + promptTop.length + (cursorAt - firstRow)
+    const cursorRow = bodyEnd + above.length + popup.length + promptTop.length + Math.max(0, Math.min(shown.length - 1, cursorAt - firstRow))
     const current = visual[cursorAt]!
     const before = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, editor.cursorOffset - current.start).map((s) => s.segment).join("")
     const placements = drawPet({ rows, bottom: topbar.length + body.length, floor: sheet.length === 0 && above.length === (working ? 1 : 0) + agentRows.length ? bodyEnd + above.length : topbar.length + body.length, top: topbar.length, width, shown: petShown && !lifted && !(home && homeMascot.drawn) })
@@ -699,7 +704,7 @@ export function createChatRows(ctx: AppContext, actions: {
   /** Mend stands beside the prompt when chosen, and in place of a pet that half blocks would draw as noise (no pictures here). */
   function promptPet(): PromptPetKind {
     const graphics = input.screen.imageProtocol === undefined ? input.pets?.images === true : input.screen.imageProtocol !== "off"
-    return promptPetKind({ chosen: state.tuiProfile.pet || state.settingsNow.pet || "", graphics, loaded: state.pet !== undefined, halfBlockLegible: state.pet?.halfBlockLegible(state.tuiProfile.petSize) ?? true })
+    return promptPetKind({ chosen: usablePetRef(state.tuiProfile.pet || state.settingsNow.pet || "", graphics), graphics, loaded: state.pet !== undefined, halfBlockLegible: state.pet?.halfBlockLegible(state.tuiProfile.petSize) ?? true })
   }
   const drawsMend = () => promptPet() === "mend"
 
@@ -874,7 +879,7 @@ export function createChatRows(ctx: AppContext, actions: {
       ...activityLook(),
       stats: ctx.stats.read(),
       ...(overlay ? { separator: g.sep } : {}),
-      ...(state.transcript.queue.length ? { queued: state.transcript.queue.length } : {}),
+      ...(state.transcript.queue.length + (state.optimisticQueue?.filter((entry) => entry.sessionId === state.sessionId).length ?? 0) ? { queued: state.transcript.queue.length + (state.optimisticQueue?.filter((entry) => entry.sessionId === state.sessionId).length ?? 0) } : {}),
       ...(elapsedMs !== undefined && elapsedMs >= 2_000 && state.turnState.outputLive > 0 ? { tokensPerSecond: Math.round(state.turnState.outputLive / (elapsedMs / 1000)) } : {}),
       spinner: state.reducedMotion ? "⋯" : SPINNER_FRAMES[state.spinFrame % SPINNER_FRAMES.length]!,
       phase: (state.tuiProfile.activityMessages ? JSON.parse(state.tuiProfile.activityMessages)[mascotPhase({ state: localState, connected: state.connection === "connected", retry: retry !== undefined, ...(current ? { current } : {}) })] : undefined) ?? (awaited ? `Waiting on ${backgroundName(awaited.command, 48)}...` : thinkingQuietly ? "Thinking..." : phaseOf({ state: localState, ...(current ? { current } : {}), ...(waiting ? { waiting } : {}), steps: state.turnState.steps })),

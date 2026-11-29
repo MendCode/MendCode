@@ -15,7 +15,7 @@ import { worthKeeping, type RecallEntry, type RecallKind } from "../../view/prom
 import type { AppContext } from "./context"
 import { preload } from "../lazy-pages"
 
-export function createPrompt(ctx: AppContext, actions: { extOn(): boolean }) {
+export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A saved workflow typed as `/name args`: started by the terminal, no model turn. */ runWorkflow(command: { name: string; args: string; kind: "script" | "plan" }): Promise<void> }) {
   const { input, state, drafts, editor, requestFrame, fail, say, stash, env } = ctx
   const { extOn } = actions
 
@@ -86,6 +86,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean }) {
    * cursor, where the model will read it; with the chip row only (`above`) it waits after the text.
    */
   function addAttachment(item: PendingAttachment) {
+    // A chat a hub owns gets the file while the prompt is still being written; the daemon ignores any other chat.
+    if ((item.kind === "image" || item.kind === "document") && !input.remote) void input.send({ type: "attachment.stage", sessionId: state.sessionId, attachment: item.ref }).catch(() => {})
     if (state.tuiProfile.attachmentChips === "above") {
       state.attachments = [...state.attachments, item]
       return
@@ -216,6 +218,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean }) {
     const result = reply.result as AttachmentPasteResult
     if (result.kind === "image" || result.kind === "document") addAttachment(result.kind === "image" ? { kind: "image", ref: result.attachment, name: result.name, ...(result.width && result.height ? { width: result.width, height: result.height } : {}) } : { kind: "document", ref: result.attachment, name: result.name })
     else if (result.kind === "mention") editor.insert(`@${/\s/.test(result.path) ? JSON.stringify(result.path) : result.path} `)
+    else if (result.kind === "file") addAttachment({ kind: "file", name: result.name, path: result.path, size: result.size, type: result.type })
     else addAttachment({ kind: "text", name: result.name, content: result.content, ...(result.directory ? { directory: true } : {}) })
     state.notice = ""
     requestFrame()
@@ -494,8 +497,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean }) {
     customLoad ??= (async () => {
       if (!input.directory) return
       const reply = await input.send({ type: "commands.list", directory: input.directory })
-      const list = reply.ok ? ((reply.result?.commands as Array<{ name: string; description: string; argumentHint: string; source?: string }>) ?? []) : []
-      customCommands = list.filter((c) => !(c.source === "builtin" && COMMIT_TEMPLATES.has(c.name))).map((c) => ({ name: c.name, group: "more", aliases: [], summary: [c.argumentHint, c.description].filter(Boolean).join("  "), custom: true as const, ...(c.source === "mcp" ? { mcp: true as const } : {}) }))
+      const list = reply.ok ? ((reply.result?.commands as Array<{ name: string; description: string; argumentHint: string; source?: string; workflow?: "script" | "plan" }>) ?? []) : []
+      customCommands = list.filter((c) => !(c.source === "builtin" && COMMIT_TEMPLATES.has(c.name))).map((c) => ({ name: c.name, group: "more", aliases: [], summary: [c.argumentHint, c.description].filter(Boolean).join("  "), custom: true as const, ...(c.workflow ? { workflow: c.workflow } : {}), ...(c.source === "mcp" ? { mcp: true as const } : {}) }))
       requestFrame()
       if (!input.remote?.readOnly) void input.send({ type: "commands.discover", directory: input.directory }).then((discovered) => {
         if (!discovered.ok) return
@@ -583,6 +586,19 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean }) {
       const reply = await input.send({ type: "commands.expand", directory: input.directory, name: match[1]!.toLowerCase(), args: match[2] ?? "" })
       if (reply.ok) return String(reply.result?.prompt ?? "")
       state.notice = reply.error.message
+      return null
+    }
+    const saved = customCommands.find((command) => command.name === match[1]!.toLowerCase())?.workflow
+    if (saved) {
+      // The prompt is cleared only if it is still this invocation in this chat when the workflow has started: a draft written or opened meanwhile is not ours to erase.
+      const startedIn = state.sessionId
+      const typed = editor.text
+      await actions.runWorkflow({ name: match[1]!.toLowerCase(), args: (match[2] ?? "").trim(), kind: saved })
+      if (state.sessionId === startedIn && editor.text === typed) {
+        editor.clear()
+        editor.resetHistory()
+      }
+      requestFrame()
       return null
     }
     return { name: match[1]!.toLowerCase(), args: match[2] ?? "" }

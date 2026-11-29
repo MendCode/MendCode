@@ -221,11 +221,15 @@ export type AppState = {
   queueState?: import("../../view/queue-page").QueuePageState | undefined
   /** The mode this session was in when it entered plan mode, so leaving plan with the cycle key or `/plan` goes back to it (memory only; unknown after a restart). */
   modeBeforePlan?: { sessionId: string; mode: import("@mendcode/protocol").PermissionMode } | undefined
+  /** Messages sent while a turn runs whose answer from the daemon is still on its way (a chat on a hub takes a few round trips): shown as queued from the keypress, dropped when the reply arrives, which follows the real queue. */
+  optimisticQueue?: Array<{ sessionId: string; preview: string; delivery?: import("@mendcode/protocol").QueueDelivery | undefined }> | undefined
   /** Set by the flip-send key for the next `user.submit` only: how that one message meets a running turn. */
   nextDelivery?: import("@mendcode/protocol").QueueDelivery | undefined
   /** The mouse selection in the transcript or the prompt, while it is dragged (or kept, with `copyOnSelect` off); and where the last frame put them. */
   selection?: import("../selection").Selection | undefined
   selectionMap?: import("../selection").SelectionMap | undefined
+  /** The rows of a long prompt that are on screen: the wheel and a drag past its edge move it, the cursor pulls it back into view (view/prompt-window.ts). */
+  promptView?: import("../../view/prompt-window").PromptView | undefined
   /** Unsent drafts of this project's other sessions, newest first: found at start, restored with ctrl+r or /drafts. */
   unsent: import("../drafts").UnsentDraft[]
   /** Large pastes the prompt shows as `[Pasted Content N chars]` labels; the message gets their text (view/paste-placeholders.ts). */
@@ -494,6 +498,8 @@ export type AppState = {
   workflowsError: string
   /** The last list the daemon sent per scope: drawn at once when the page opens again while a fresh one is asked for. */
   workflowsSeen: { project?: WorkflowSummary[]; all?: WorkflowSummary[] }
+  /** The Saved tab's workflows, asked for when the tab opens. */
+  workflowSaved: import("../../view/workflows-page").SavedWorkflow[]
   /** Live workflows of this project (id → waits for the user), from `workflow.list` and `workflow.changed`. */
   liveWorkflows: Map<string, boolean>
   permissionGrants: PermissionGrant[] | undefined

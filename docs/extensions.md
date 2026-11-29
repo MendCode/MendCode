@@ -91,6 +91,19 @@ export default { name: "habits", daemon(api) {
 
 `--self-test` proves every check fails on an empty install and passes on a reference solution, with no model.
 
+## Install and switch on from the shell
+
+```sh
+mendcode plugin <module-name>                   # install an extension module from npm (pinned, scripts skipped)
+mendcode plugin file:///path/to/module          # or from a local path
+mendcode profile list                           # installed profiles: what each adds, and whether it is on
+mendcode profile install <source>               # folder, npm:name@x.y.z, github:owner/repo#ref or git:URL
+mendcode profile enable|disable <name>          # applies at once: no /reload and no restart
+mendcode plugin-auth                            # sign-in methods an extension registered
+```
+
+`profile list` includes the user profiles and this directory's project profiles (`.mendcode/packages`); `--project` does not filter the listing. Extension code from a project is not loaded until the project is trusted. The full command list is in [automation](automation.md#commands).
+
 ## Where they are found
 
 Put modules in `<layer>/extensions/*.ts|js` or `<layer>/extensions/<name>/index.ts|js` in any extension layer. Discovery and hooks follow this order:
@@ -102,6 +115,8 @@ Put modules in `<layer>/extensions/*.ts|js` or `<layer>/extensions/<name>/index.
 5. The project's `.mendcode/`.
 
 Files ending `.d.ts`, dotfiles and folders without an index are ignored. Each layer allows at most 64 modules.
+
+The data directory (`~/.mendcode`, and `~/.mendcode-v2` when it links to it) is always the user layer, never a project layer too: a session in the home folder lists each profile once as `user:<name>`. Parent folders are inherited only up to the repository root, never from the home folder. When two enabled profiles ship the very same extension file (same content), it loads once without a warning; two different files with one name keep the first and warn once.
 
 ### Loading and trust
 

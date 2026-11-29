@@ -34,7 +34,7 @@ import { parseTransferExport, parseTransferImport, TRANSFER_EXPORT_USAGE, TRANSF
 import { parseSyncAutomation } from "./sync-automation"
 import { jobAliases } from "./job-aliases"
 import { indexText, tidyHelp } from "./help-index"
-import { BACKLOG_HELP, CONTEXT_HELP, CONTROL_PLANE_HELP, GENERATE_HELP, PLUGIN_HELP, AREA_HELP, CUSTOMIZE_HELP, PROMPT_HELP, RECIPE_HELP, STATS_HELP, STORAGE_HELP, USAGE_HELP } from "./help-text"
+import { SYNC_HELP, BACKLOG_HELP, CONTEXT_HELP, CONTROL_PLANE_HELP, GENERATE_HELP, PLUGIN_HELP, AREA_HELP, CUSTOMIZE_HELP, PROMPT_HELP, RECIPE_HELP, STATS_HELP, STORAGE_HELP, USAGE_HELP } from "./help-text"
 import { DOCS_USAGE } from "./docs-args"
 import { loopAliases, parseLoopAutomation, isLoopAutomation, runLoopAutomation, type LoopAutomation } from "./loop-automation"
 import { WORKTREE_USAGE, parseWorktree, type WorktreeAutomation } from "./worktree-args"
@@ -58,12 +58,12 @@ export const SCHEMA = "mendcode.cli"
 export const EXIT = { ok: 0, failed: 1, stopped: 2, timeout: 3, needsInput: 4, denied: 5, usage: 64 } as const
 
 export const NAMES = ["backlog", "session", "memory", "loop", "workflow", "usage", "storage", "profile", "package", "recipe", "area", "customize", "control-plane", "tui", "help", "stats", "prompt", "context", "status", "doctor", "debug", "generate", "completion", "export", "import", "worktree", "workflows", "packages", "profiles", "marketplace", "runtime", "plugin", "plugins", "plug", "plugin-auth", "db", "tsm", "github", "pr", "mflow", "console", "share", "login", "logout", "switch", "orgs", "open", "sync"] as const
-const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings"])
+const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code"])
 /** `workflow list` shows the newest this many runs unless `--limit` says otherwise. */
 const WORKFLOW_LIST_LIMIT = 50
-const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file"])
+const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir"])
 /** Flags that may be given several times; their values are collected in order. */
-const REPEAT_FLAGS = new Set(["check", "file", "glob", "include", "exclude", "path-map"])
+const REPEAT_FLAGS = new Set(["check", "file", "glob", "include", "exclude", "path-map", "allow-flagged"])
 const DEFAULT_LIST_LIMIT = 50
 const DEFAULT_USAGE_DAYS = 30
 const NAME_CHARS = 60
@@ -103,12 +103,14 @@ export type Automation = Common &
     | { kind: "workflow.save"; target: string; definitionId?: string; name?: string; description?: string; source?: import("@mendcode/protocol").WorkflowDefinition["source"] }
     | { kind: "workflow.definitions"; limit: number }
     | { kind: "workflow.revision"; revisionId: string }
+    | { kind: "workflow.saved" }
+    | { kind: "workflow.save-run"; id: string; name: string }
     | { kind: "workflow.start"; target: string; permission?: WorkflowPermission; yes: boolean; wait: boolean; timeoutMs?: number; script?: ScriptRun }
     | { kind: "workflow.show"; id: string }
     | { kind: "workflow.control"; id: string; action: "pause" | "resume" | "stop" | "verify" | "delete" | "retry" | "accept" | "approve" | "reject"; taskId?: string; reason?: string; wait?: true; timeoutMs?: number }
     | { kind: "usage" | "stats"; days?: number; tools?: number; models?: true | number; scope?: "global" | "project" | "directory"; project?: string; waste?: true }
     | { kind: "usage.recover"; session: string; engine: "claude" | "codex" | "pi"; action: "preview" | "apply" | "undo"; file?: string; fingerprint?: string }
-    | { kind: "storage"; clean: boolean; olderThanDays?: number; dryRun: boolean; vacuum: boolean; compact: boolean; offline?: boolean; deltaIdleDays?: number; worktrees: boolean; worktreeIdleDays?: number }
+    | { kind: "storage"; clean: boolean; olderThanDays?: number; dryRun: boolean; vacuum: boolean; compact: boolean; offline?: boolean; moveDir?: { from: string; to: string }; deltaIdleDays?: number; worktrees: boolean; worktreeIdleDays?: number }
     | { kind: "profile.list" }
     | { kind: "recipe.list" }
     | { kind: "area.list" }
@@ -281,8 +283,13 @@ export const USAGE: Record<string, string> = {
     "  update <id> <file.js>   swap in an edited script (paused or failed run)",
     "  show <id>               tasks, contract, last verification",
     "  pause|resume|stop|verify|delete <id>",
-    "  retry <id> --task <taskId>      run one task and what depends on it again",
+    "  retry <id> --task <taskId>      run one task again, and what depends on it;",
+    "                          also restarts an agent that runs or has finished",
+    "  restart <id> --task <taskId>    same as retry",
     "  retry-task <id> --task-id <taskId> [--reason TEXT]",
+    "  saved                   saved workflows: yours, packages' and the project's",
+    "  save-run <id> <name>    keep a run's script as a saved workflow, runnable",
+    "                          as `workflow run <name>` and /<name>",
     "  approve|reject <id> --task <taskId> [--reason TEXT]   answer a human gate",
     '  accept <id> --reason "..."      declare it done despite the contract',
     "  events|artifacts|receipt|export <id>",
@@ -336,6 +343,7 @@ export const USAGE: Record<string, string> = {
   ...CATALOG_USAGE,
   theme: THEME_USAGE,
   "config-bundle": CONFIG_BUNDLE_USAGE,
+  sync: SYNC_HELP,
   agent: AGENT_USAGE,
   bot: BOT_USAGE,
   export: TRANSFER_EXPORT_USAGE,
@@ -483,6 +491,12 @@ export function parseAutomation(argv: string[]): ParseResult {
   }
   if (flags.get("version") === true && !(name === "control-plane" && sub === "project" && rest[0] === "package-set")) return { ok: true, command: { kind: "version", json: false } }
   if (name === "help" || (!name && flags.has("help"))) return { ok: true, command: { kind: "help", ...(sub ? { topic: sub } : {}), json: false } }
+  // `remote parity` is the same command as `sync parity`: the hub is a remote, and the comparison is session sync's neighbour.
+  if (name === "remote" && sub === "parity") {
+    if (flags.has("help")) return { ok: true, command: { kind: "help", topic: "sync", json: false } }
+    const parsed = parseSyncAutomation(["parity", ...rest], flags, repeated)
+    return "error" in parsed ? { ok: false, message: parsed.error, topic: "sync" } : { ok: true, command: { json: flags.has("json"), ...(typeof flags.get("dir") === "string" ? { dir: String(flags.get("dir")) } : {}), ...parsed } as Automation }
+  }
   if (!name || !NAMES.includes(name as never)) return { ok: "none" }
   if (flags.has("help")) return { ok: true, command: { kind: "help", topic: name === "control-plane" && (sub === "memory" || sub === "prompt" || sub === "project") ? sub : name, json: false } }
 
@@ -662,7 +676,12 @@ export function parseAutomation(argv: string[]): ParseResult {
     const clean = flags.has("clean")
     const compactData = flags.has("compact")
     const offline = offlineOption
-    if (offline && (!compactData || clean || flags.has("worktrees") || flags.has("vacuum") || str("delta-idle") !== undefined || !str("dir"))) return bad("--offline requires --compact and --dir; cannot combine with cleanup options")
+    const moveText = str("move-dir")
+    const moveAt = moveText?.indexOf("=") ?? -1
+    if (flags.has("move-dir") && (moveAt < 1 || moveAt === moveText!.length - 1)) return bad("--move-dir needs OLD=NEW (absolute folders)")
+    const moveDir = moveText === undefined ? undefined : { from: moveText.slice(0, moveAt), to: moveText.slice(moveAt + 1) }
+    if (moveDir && (!offline || !str("dir") || compactData || clean || flags.has("worktrees") || flags.has("vacuum") || str("delta-idle") !== undefined)) return bad("--move-dir needs --offline and --dir DATA; cannot combine with cleanup options")
+    if (!moveDir && offline && (!compactData || clean || flags.has("worktrees") || flags.has("vacuum") || str("delta-idle") !== undefined || !str("dir"))) return bad("--offline requires --compact and --dir; cannot combine with cleanup options")
     const worktrees = flags.has("worktrees")
     const idle = (flag: string) => {
       const value = str(flag)
@@ -674,7 +693,7 @@ export function parseAutomation(argv: string[]): ParseResult {
     if ("error" in deltaIdle) return bad(deltaIdle.error)
     if ("error" in worktreeIdle) return bad(worktreeIdle.error)
     if (!clean && olderThan !== undefined) return bad("--older-than and --dry-run need --clean")
-    if (!clean && !compactData && flags.has("dry-run")) return bad("--older-than and --dry-run need --clean or --compact")
+    if (!clean && !compactData && !moveDir && flags.has("dry-run")) return bad("--older-than and --dry-run need --clean or --compact")
     if (!compactData && deltaIdle.days !== undefined) return bad("--delta-idle needs --compact")
     if (!worktrees && worktreeIdle.days !== undefined) return bad("--worktree-idle needs --worktrees")
     if (flags.has("dry-run") && flags.has("vacuum")) return bad("--dry-run cannot vacuum")
@@ -686,6 +705,7 @@ export function parseAutomation(argv: string[]): ParseResult {
       vacuum: flags.has("vacuum"),
       compact: compactData,
       ...(offline ? { offline: true } : {}),
+      ...(moveDir ? { moveDir } : {}),
       ...(deltaIdle.days === undefined ? {} : { deltaIdleDays: deltaIdle.days }),
       worktrees,
       ...(worktreeIdle.days === undefined ? {} : { worktreeIdleDays: worktreeIdle.days }),
@@ -828,6 +848,13 @@ export function parseAutomation(argv: string[]): ParseResult {
         if (isError(limit) || (limit ?? 50) > 100) return bad("--limit must be 1–100")
         return ok({ kind: "workflow.definitions", limit: limit ?? 50 })
       }
+      case "saved":
+        return rest.length ? bad("workflow saved takes no arguments") : ok({ kind: "workflow.saved" })
+      case "save-run": {
+        const name = rest[1]
+        if (!id || !name || rest.length > 2 || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return bad("workflow save-run needs <id> <name> (a-z 0-9 _ -; it runs as /<name>)")
+        return ok({ kind: "workflow.save-run", id, name })
+      }
       case "revision":
         return id && /^wfr_[a-zA-Z0-9_-]{1,80}$/.test(id) ? ok({ kind: "workflow.revision", revisionId: id }) : bad("workflow revision needs a revision id")
       case "save": {
@@ -871,6 +898,7 @@ export function parseAutomation(argv: string[]): ParseResult {
       case "delete":
         return id ? ok({ kind: "workflow.control", id, action: sub }) : bad(`workflow ${sub} needs <id>`)
       case "retry":
+      case "restart":
       case "retry-task": {
         if (!id) return bad("workflow retry needs <id>")
         const task = str("task") ?? str("task-id")
@@ -1149,6 +1177,7 @@ export function previewText({ target, plan, summary, granted }: { target: string
     for (const command of checkNames) lines.push(`  check: ${String(command)}`)
     const applied = permissionOf(info?.permission) ?? granted
     lines.push(`permission: ${applied ?? "set by the daemon at start"}`)
+    lines.push(...estimateLines(info?.estimate))
     return `${lines.join("\n")}\n`
   }
   const taskList = (inline?.tasks ?? info?.tasks) as unknown
@@ -1167,7 +1196,15 @@ export function previewText({ target, plan, summary, granted }: { target: string
   for (const check of checks) lines.push(`  check${word(check.id) ? ` ${word(check.id)}` : ""}: ${word(check.command) ?? "?"}`)
   const applied = permissionOf(info?.permission) ?? granted
   lines.push(applied ? `permission: ${applied}` : "permission: set by the daemon at start")
+  lines.push(...estimateLines(info?.estimate))
   return `${lines.join("\n")}\n`
+}
+
+/** `expected: up to 12 agents · ~480k tokens · ~$2.40 · ~6 min`, and the large-run notice when the daemon sent one. */
+function estimateLines(estimate: unknown): string[] {
+  const info = record(estimate)
+  const line = word(info?.line)
+  return line ? [`expected: ${line}`, ...(word(info?.notice) ? [word(info?.notice)!] : [])] : []
 }
 
 export function usageText(report: UsageReport, days: number) {
@@ -1840,6 +1877,18 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       if (!reply.ok) return fail(reply.message, EXIT.failed, reply.code)
       const definitions = (reply.result.definitions ?? []) as import("@mendcode/protocol").WorkflowDefinition[]
       return result({ definitions }, definitions.length ? definitions.map((d) => `${d.definitionId}  #${d.currentRevision}  ${d.currentRevisionId}  ${d.saved ? "saved" : "session"}  ${oneLine(d.name)}\n`).join("") : "No workflow definitions\n")
+    }
+    case "workflow.saved": {
+      const reply = await daemon({ type: "workflow.saved", directory: dir })
+      if (!reply.ok) return fail(reply.message, EXIT.failed, reply.code)
+      const saved = (reply.result.saved ?? []) as Array<{ name: string; kind: string; source: string; pkg?: string; description?: string; problem?: string }>
+      const rows = saved.map((entry) => `${entry.name.padEnd(24)} ${entry.kind.padEnd(7)} ${(entry.pkg ? `package ${entry.pkg}` : entry.source).padEnd(18)} ${oneLine(entry.problem ? `problem: ${entry.problem}` : entry.description ?? "")}`.trimEnd())
+      return result({ saved }, saved.length ? `${rows.join("\n")}\nRun one with: workflow run <name> --yes   (or /<name> in the terminal)\n` : "No saved workflows (workflow save-run <id> <name> saves a run)\n")
+    }
+    case "workflow.save-run": {
+      const reply = await daemon({ type: "workflow.script", workflowId: command.id as never, action: "save", name: command.name })
+      if (!reply.ok) return fail(reply.message, EXIT.failed, reply.code)
+      return result({ saved: reply.result }, `Saved ${command.id} as ${command.name}: run it with workflow run ${command.name} --yes, or /${command.name} in the terminal\n`)
     }
     case "workflow.revision": {
       const reply = await daemon({ type: "workflow.revision.get", directory: dir, revisionId: command.revisionId })

@@ -1,7 +1,11 @@
-import { createHash } from "node:crypto"
-import { MAX_SYNC_BLOB_CHUNK_BYTES, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, type SessionEvent, type SessionId, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
+import { createHash, randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
+import { stat } from "node:fs/promises"
+import path from "node:path"
+import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
+import { hubLacksFolders } from "./run-peer"
 import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex } from "./projects"
@@ -16,10 +20,31 @@ const MAX_CARRY_BYTES = 16 * 1024 * 1024
 /** Sessions untouched on the hub for longer are not copied here (they are still listed by `mendcode sync status`). */
 const MIRROR_DAYS = 30
 const MAX_BACKOFF_MS = 60_000
+/** The longest wait between tries to reach the hub while a command is held or a chat runs there. */
+const RECONNECT_MAX_MS = 2_000
+/** Longest a following device waits before comparing its configuration with the hub again. */
+const FOLLOW_SUMMARY_MAX = 300
 /** Blobs whose download a round left unfinished keep their chunks for the next one (at most this many, 8 MiB each). */
 const MAX_PARTIAL_BLOBS = 2
+/** Chunks of one attachment sent to the hub before the first is answered. */
+const PUT_WINDOW = 6
+/** A PNG smaller than this is sent as it is, without looking at its size in pixels. */
+const MIN_SHRINK_BYTES = 256 * 1024
 
 type Summary = { sessionId: SessionId; cseq: number; deleted?: true; title?: string; directory?: string; project?: SyncProjectRef; lastSeq?: number; createdAt?: number; updatedAt?: number; archived?: boolean; pinned?: boolean; busy?: boolean; lease?: { holder: string; epoch: number; until: number } }
+/** Commands of a chat the hub owns that run there: the prompt, the cancel, an approval, and the queue's actions (send now, steer, drop, edit, move). */
+export const HUB_COMMANDS: ReadonlySet<string> = new Set(["user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder"])
+/** What the hub's `tail` answers: new events per session. */
+type TailPage = { sessionId: SessionId; events: SessionEvent[]; hasMore: boolean; lastSeq: number }
+/** Commands a device could not send because the hub was not reachable wait (bounded, for a limited time) and go out when it is back. */
+const MAX_HELD = 32
+const HELD_MAX_AGE_MS = 10 * 60_000
+/** How long one `tail` waits on the hub for news, and how long a failed one waits before trying again (doubling). */
+const TAIL_WAIT_MS = 20_000
+const TAIL_RETRY_MS = 250
+const TAIL_RETRY_MAX_MS = 5_000
+/** A hub that does not know `tail` (an older build) is asked again after this long. */
+const TAIL_UNSUPPORTED_MS = 10 * 60_000
 type Meta = { title: string; archived: boolean; pinned: boolean }
 class RoundDone extends Error {}
 /** The hub could not be reached or did not answer: the round stops and backs off; nothing is marked. */
@@ -44,9 +69,33 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   let budget = 0
   let rounds = 0
   const status = { connected: false, lastOkAt: 0, lastError: "" }
+  const following = { at: 0, ok: true, summary: "", running: undefined as Promise<void> | undefined }
+  /** Chats this machine started or prompted on the hub: their running turn is copied as it happens (not only once settled) until it ends. */
+  const live = new Map<string, { directory: string; since: number; run?: true; watch?: true }>()
+  const LIVE_TICK_MS = 300
+  /** While the hub pushes a live chat's events, the polling round is only a safety net. */
+  const LIVE_PUSHED_TICK_MS = 1_500
+  const LIVE_FULL_ROUND_MS = 3_000
+  let lastFull = 0
+  let tailing: Promise<void> | undefined
+  let tailClient: typeof client
+  let tailHealthy = false
+  let tailRetryAt = 0
+  /** Ends the wait of the long poll in flight (the chat ended, or this daemon is stopping); the hub's side times out on its own. */
+  let abortTail: (() => void) | undefined
+  /** Asks the wait in flight again with the chats followed now; `tailKey` names the chats it waits on. */
+  let retargetTail: (() => void) | undefined
+  let tailKey = ""
+  /** Copies whose chat runs a turn on the hub (its change feed says `busy`), and the copies it changed last (newest first). */
+  const busyOnHub = new Set<string>()
+  let recent: string[] | undefined
+  const held: Array<{ command: Command; at: number }> = []
   const uploaded = new Set<string>()
   const partials = new Map<string, Buffer[]>()
 
+  /** A chat this machine runs on the hub (its turn is copied as it happens) is "hot"; one only on screen ("watch") rests between the hub's pushes. */
+  const hot = () => { for (const entry of live.values()) if (entry.run) return true; return false }
+  const liveTick = () => (tailHealthy && hot() ? LIVE_PUSHED_TICK_MS : hot() ? LIVE_TICK_MS : tailHealthy ? ports.tickMs : LIVE_PUSHED_TICK_MS)
   const save = (row: SyncSessionRow) => { rows.set(row.sessionId, row); state.sessions.put(row) }
   const drop = (sessionId: string) => { rows.delete(sessionId); state.sessions.delete(sessionId) }
 
@@ -59,14 +108,32 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return undefined
   }
 
-  async function connect() {
-    if (client) return
-    const target = syncTarget(ports.dir, config)
-    const { createClient } = await import("@mendcode/client")
-    const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onConnection: (value) => { if (value === "closed") { status.connected = false; if (client === next) client = undefined } } })
-    await next.connect()
-    client = next as unknown as typeof client
-    status.connected = true
+  /** The folder is a project of the hub (missing here, known from the hub's mirrored chats): a chat started in it runs on the hub. */
+  function remoteFolder(directory: string): boolean {
+    if (existsSync(directory)) return false
+    return ports.store.listSessions({ directory, limit: 50, roots: false, archived: true }).some((session) => rows.get(session.sessionId)?.role === "mirror")
+  }
+  /** Whether a command of a local client runs on the hub instead of here: a new chat in the hub's folder, or a prompt, cancel or approval for a chat the hub owns. */
+  function routes(command: Command): boolean {
+    if (command.type === "session.create") return !command.parentId && remoteFolder(command.directory)
+    if (HUB_COMMANDS.has(command.type) || command.type === "session.cd" || command.type === "session.dirs") { const row = rows.get((command as { sessionId: SessionId }).sessionId); return row?.role === "mirror" && row.state === "ok" }
+    return false
+  }
+  const folderRefusal = (name: string, what: string, error: { code: string; message: string }) => hubLacksFolders(error) ? `[SYNC]: ${name} refused ${what}: either this device's token was not made with \`remote token create --sync --run\`, or ${name} runs an older MendCode that does not know it yet (update ${name})` : error.message
+  const unreachable = (what: string) => `[SYNC]: ${hub} is not connected, so ${what} cannot run there now; try again when it is back, or clone the project here`
+
+  /** One connection to the hub, shared by the rounds, the commands and the copies of open chats; callers that meet while it opens wait for the same one. */
+  let connecting: Promise<void> | undefined
+  function connect(): Promise<void> {
+    if (client) return Promise.resolve()
+    return connecting ??= (async () => {
+      const target = syncTarget(ports.dir, config)
+      const { createClient } = await import("@mendcode/client")
+      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onConnection: (value) => { if (value === "closed" && client === next) client = undefined } })
+      await next.connect()
+      client = next as unknown as typeof client
+      status.connected = true
+    })().finally(() => { connecting = undefined })
   }
   async function call(input: SyncPeerInput, counted = true): Promise<Record<string, unknown>> {
     if (counted && budget-- <= 0) throw new RoundDone()
@@ -87,39 +154,134 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
 
   async function uploadBlobs(events: readonly SessionEvent[]) {
-    for (const ref of blobRefs(events).copied) {
-      if (uploaded.has(ref.sha256)) continue
-      const bytes = ports.store.readBlob(ref.sha256)
-      for (let offset = 0; offset < bytes.length; offset += MAX_SYNC_BLOB_CHUNK_BYTES) {
-        const result = await call({ op: "blob-put", input: { sha256: ref.sha256, bytes: ref.bytes, mime: ref.mime, offset, data: Buffer.from(bytes.subarray(offset, offset + MAX_SYNC_BLOB_CHUNK_BYTES)).toString("base64") } })
-        if (result.stored) break
-      }
-      uploaded.add(ref.sha256)
-      if (uploaded.size > 4096) uploaded.delete(uploaded.values().next().value!)
+    for (const ref of blobRefs(events).copied) await putBlob(ref, true)
+  }
+  /** Sends one blob to the hub in chunks (the hub keeps it once whole and checked). A prompt's attachments are not counted against the round's requests. */
+  async function putBlob(ref: { sha256: string; bytes: number; mime: string }, counted: boolean) {
+    if (uploaded.has(ref.sha256)) return
+    const bytes = shrunk.get(ref.sha256) ?? ports.store.readBlob(ref.sha256)
+    const put = (offset: number) => call({ op: "blob-put", input: { sha256: ref.sha256, bytes: ref.bytes, mime: ref.mime, offset, data: Buffer.from(bytes.subarray(offset, offset + MAX_SYNC_BLOB_CHUNK_BYTES)).toString("base64") } }, counted)
+    const offsets = Array.from({ length: Math.ceil(bytes.length / MAX_SYNC_BLOB_CHUNK_BYTES) }, (_, at) => at * MAX_SYNC_BLOB_CHUNK_BYTES)
+    // A picture the hub already holds (sent before, to this chat or another) is not sent again: one small question instead of its bytes.
+    if (!counted && offsets.length > 1 && await hubHolds(ref)) return remember(ref.sha256)
+    // A prompt's attachment keeps several chunks on the way (the hub takes a connection's requests in order); a round's blobs go one by one, counted.
+    if (counted || !(await putWindowed(offsets, put))) {
+      for (const offset of offsets) if ((await put(offset)).stored) break
+    }
+    remember(ref.sha256)
+  }
+  function remember(sha256: string) {
+    uploaded.add(sha256)
+    shrunk.delete(sha256)
+    if (uploaded.size > 4096) uploaded.delete(uploaded.values().next().value!)
+  }
+  /** Whether the hub holds the blob whole already: a read at its end answers its size without any of its bytes (a refusal means no). */
+  async function hubHolds(ref: { sha256: string; bytes: number }): Promise<boolean> {
+    try { return (await call({ op: "blob-read", input: { sha256: ref.sha256, offset: ref.bytes } }, false)).bytes === ref.bytes }
+    catch (error) { if (error instanceof SyncRefusal) return false; throw error }
+  }
+  /** Sends the chunks with at most `PUT_WINDOW` unanswered; false when the hub refused them (taken out of order by an older hub), so the caller sends them again one by one. */
+  async function putWindowed(offsets: readonly number[], put: (offset: number) => Promise<Record<string, unknown>>): Promise<boolean> {
+    const flying = new Set<Promise<void>>()
+    let failure: unknown
+    let stored = false
+    for (const offset of offsets) {
+      if (failure !== undefined || stored) break
+      if (flying.size >= PUT_WINDOW) await Promise.race(flying)
+      const sent: Promise<void> = put(offset).then((result) => { if (result.stored) stored = true }, (error: unknown) => { failure ??= error }).finally(() => flying.delete(sent))
+      flying.add(sent)
+    }
+    await Promise.all(flying)
+    if (failure === undefined) return true
+    if (failure instanceof SyncRefusal) return false
+    throw failure
+  }
+  /** Starts copying an attachment of a prompt being written, so the prompt finds it on the hub already; false for a chat this machine runs or a hub that is away. */
+  async function stage(sessionId: SessionId, ref: { sha256: string; bytes: number; mime: string }): Promise<boolean> {
+    const row = rows.get(sessionId)
+    if (row?.role !== "mirror" || row.state !== "ok" || ref.bytes > MAX_SYNC_UPLOAD_BLOB_BYTES) return false
+    try {
+      await exclusive(async () => { await connect(); await putBlob(await hubRef(ref), false) })
+      return true
+    } catch {
+      return false
     }
   }
-  async function downloadBlobs(events: readonly SessionEvent[]) {
+  /** The attachments of a prompt for a chat the hub runs: its images, PDFs and pasted text go to the hub first, so the prompt can name them there. */
+  async function putAttachments<T extends { type: string }>(command: T): Promise<T> {
+    if (command.type !== "user.submit") return command
+    const sent = []
+    for (const original of (command as unknown as { attachments: Array<{ sha256: string; bytes: number; mime: string }> }).attachments) {
+      const ref = await hubRef(original)
+      await putBlob(ref, false)
+      sent.push(ref)
+    }
+    return { ...command, attachments: sent }
+  }
+  /** Pictures copied for the hub, by the hash of the picture they were made from: the file this machine holds stays whole, only the copy sent is smaller. */
+  const hubRefs = new Map<string, Promise<{ sha256: string; bytes: number; mime: string } | undefined>>()
+  /** The bytes of those smaller copies, until they have been sent (a few at most). */
+  const shrunk = new Map<string, Buffer | Uint8Array>()
+  /**
+   * What the hub is sent for an attachment: a PNG over 2048 pixels on its longest side goes as a smaller PNG (the models shrink it
+   * to that or less themselves), when that is smaller in bytes; anything else goes as it is. Only the picture's hash, size and type
+   * are remembered per original: the name, label and place of each submission stay the caller's own.
+   */
+  function hubRef<R extends { sha256: string; bytes: number; mime: string }>(ref: R): Promise<R> {
+    if (ref.mime !== "image/png" || ref.bytes < MIN_SHRINK_BYTES) return Promise.resolve(ref)
+    let known = hubRefs.get(ref.sha256)
+    if (!known) {
+      known = import("@mendcode/tools/image-downscale").then(async ({ shrinkForHub }) => {
+        const smaller = await shrinkForHub(ports.store.readBlob(ref.sha256))
+        if (!smaller) return undefined
+        const sha256 = createHash("sha256").update(smaller.bytes).digest("hex")
+        shrunk.set(sha256, smaller.bytes)
+        if (shrunk.size > 32) shrunk.delete(shrunk.keys().next().value!)
+        return { sha256, bytes: smaller.bytes.length, mime: smaller.mime }
+      }).catch(() => undefined)
+      hubRefs.set(ref.sha256, known)
+      if (hubRefs.size > 16) hubRefs.delete(hubRefs.keys().next().value!)
+    }
+    return known.then((smaller) => {
+      if (!smaller) return ref
+      const name = (ref as { name?: string }).name
+      return { ...ref, ...smaller, ...(name && smaller.mime === "image/jpeg" ? { name: name.replace(/\.png$/i, ".jpg") } : {}) }
+    })
+  }
+  async function downloadBlobs(events: readonly SessionEvent[], counted = true) {
     const refs = blobRefs(events)
     for (const ref of refs.copied) {
-      try { if (ports.store.readBlob(ref.sha256).length === ref.bytes) continue } catch {}
-      // A blob of the size limit takes more requests than a round has left: what arrived stays, and the next round goes on from it.
-      const chunks = partials.get(ref.sha256) ?? []
-      partials.delete(ref.sha256)
-      partials.set(ref.sha256, chunks)
-      if (partials.size > MAX_PARTIAL_BLOBS) partials.delete(partials.keys().next().value!)
-      for (let offset = chunks.reduce((sum, chunk) => sum + chunk.length, 0); ;) {
-        const part = await call({ op: "blob-read", input: { sha256: ref.sha256, offset } }) as { data: string; done: boolean; mime: string }
-        const chunk = Buffer.from(part.data, "base64")
-        chunks.push(chunk)
-        offset += chunk.length
-        if (part.done || !chunk.length) break
+      for (;;) {
+        try { if (ports.store.readBlob(ref.sha256).length === ref.bytes) break } catch {}
+        // Pulls overlap (the round, the pushed tail, an opened chat): one blob is fetched by one of them; the others wait for it and look again.
+        const running = downloading.get(ref.sha256)
+        if (running) { await running; continue }
+        const fetching = downloadBlob(ref, counted)
+        downloading.set(ref.sha256, fetching.catch(() => {}))
+        try { await fetching } finally { downloading.delete(ref.sha256) }
+        break
       }
-      partials.delete(ref.sha256)
-      const bytes = Buffer.concat(chunks)
-      if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} arrived damaged`)
-      ports.store.putBlob(bytes, ref.mime)
     }
     return refs.skipped
+  }
+  const downloading = new Map<string, Promise<void>>()
+  async function downloadBlob(ref: { sha256: string; bytes: number; mime: string }, counted: boolean) {
+    // A blob of the size limit takes more requests than a round has left: what arrived stays, and the next round goes on from it.
+    const chunks = partials.get(ref.sha256) ?? []
+    partials.delete(ref.sha256)
+    partials.set(ref.sha256, chunks)
+    if (partials.size > MAX_PARTIAL_BLOBS) partials.delete(partials.keys().next().value!)
+    for (let offset = chunks.reduce((sum, chunk) => sum + chunk.length, 0); ;) {
+      const part = await call({ op: "blob-read", input: { sha256: ref.sha256, offset } }, counted) as { data: string; done: boolean; mime: string }
+      const chunk = Buffer.from(part.data, "base64")
+      chunks.push(chunk)
+      offset += chunk.length
+      if (part.done || !chunk.length) break
+    }
+    partials.delete(ref.sha256)
+    const bytes = Buffer.concat(chunks)
+    if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} arrived damaged`)
+    ports.store.putBlob(bytes, ref.mime)
   }
 
   /**
@@ -214,7 +376,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       else ports.store.setSessionPinned(row.sessionId, remote.pinned)
     }
     if (Object.keys(ours).length) await call({ op: "meta", sessionId: row.sessionId, ...ours })
-    const next = { ...row, meta: JSON.stringify({ ...remote, ...ours }) }
+    // A live copy of the chat may have stored more meanwhile: only the metadata changes here.
+    const next = { ...(rows.get(row.sessionId) ?? row), meta: JSON.stringify({ ...remote, ...ours }) }
     save(next)
     return next
   }
@@ -233,7 +396,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       if (!Object.keys(ours).length) continue
       try {
         await call({ op: "meta", sessionId: row.sessionId, ...ours })
-        save({ ...row, meta: JSON.stringify({ ...seen, ...ours }) })
+        // A pull may have stored more events while the request was out: only the metadata changes here.
+        save({ ...(rows.get(row.sessionId) ?? row), meta: JSON.stringify({ ...seen, ...ours }) })
       } catch (error) {
         if (roundError(error)) throw error
         ports.log(`[SYNC]: session ${row.sessionId} title, archive or pin not sent: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
@@ -241,23 +405,40 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     }
   }
 
-  /** Copies the hub's settled new events of one session here. Returns false when the round's budget ran out before its end. */
-  async function pull(summary: Summary) {
+  /**
+   * Copies the hub's new events of one session here: settled turns, and also the running one when `tail` (a live chat) or the hub
+   * says a turn runs (`busy`), so a running chat is copied once as it goes instead of fetched whole again every round until it ends.
+   * Several pulls of one session may overlap (the round, the push of the live tail, an opened chat): each takes only the events
+   * after what is stored when it writes. `counted`: the request counts against the round's budget.
+   */
+  async function pull(summary: Summary, tail = false, pushed?: TailPage, counted = true): Promise<number> {
     let row = rows.get(summary.sessionId)
     const exists = ports.store.hasSession(summary.sessionId)
-    if (row && (row.role === "owned" || row.state !== "ok")) return
+    if (row && (row.role === "owned" || row.state !== "ok")) return 0
     // A session made on this machine is never overwritten by a copy.
-    if (!row && exists) return
-    if (!row && (summary.updatedAt ?? 0) < ports.now() - MIRROR_DAYS * 86_400_000) return
+    if (!row && exists) return 0
+    if (!row && !tail && (summary.updatedAt ?? 0) < ports.now() - MIRROR_DAYS * 86_400_000) return 0
+    // The hub's change feed says where the chat is on the hub, even when no event is new: the copy keeps that folder and the lists and the footer follow it.
+    // (A live pull names the folder it guesses from this machine's side, so only the feed is authoritative.)
+    if (row && row.role === "mirror" && !tail && summary.directory && row.hubDir !== summary.directory) {
+      row = { ...row, hubDir: summary.directory }
+      save(row)
+      ports.changed(summary.sessionId)
+    }
+    let stored = 0
     let after = row?.remoteSeq ?? 0
     let carry: SessionEvent[] = []
     let carryBytes = 0
     let skippedBlobs = 0
+    // The hub's push is the first page; what the polling round already copied meanwhile is not taken twice.
+    let first = pushed ? { events: pushed.events.filter((event) => event.seq > after), hasMore: pushed.hasMore, lastSeq: pushed.lastSeq } : undefined
     for (;;) {
       if (after >= summary.lastSeq! && !carry.length) break
-      const page = await call({ op: "history", sessionId: summary.sessionId, after: carry.at(-1)?.seq ?? after }) as { events: SessionEvent[]; hasMore: boolean; lastSeq: number }
+      const page = first ?? await call({ op: "history", sessionId: summary.sessionId, after: carry.at(-1)?.seq ?? after }, counted) as { events: SessionEvent[]; hasMore: boolean; lastSeq: number }
+      first = undefined
       for (const event of page.events) { carry.push(event); carryBytes += JSON.stringify(event).length }
-      const count = settledPrefix(carry)
+      // `tail`: a chat running on the hub for this machine is copied as it runs, so its approvals and output show here at once.
+      const count = tail || summary.busy ? carry.length : settledPrefix(carry)
       const complete = !page.hasMore && count === carry.length
       if (count) {
         const ready = carry.slice(0, count)
@@ -265,30 +446,225 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         for (const directory of new Set(ready.flatMap((event) => event.type === "session.created" || event.type === "session.workspace.changed" ? [event.directory] : []))) {
           localDirs.set(directory, (await projects.resolve({ directory, ...(directory === summary.directory && summary.project ? { project: summary.project } : {}) })).directory)
         }
-        const events = withDirectory(ready, (directory) => localDirs.get(directory) ?? directory)
-        skippedBlobs += await downloadBlobs(events)
-        const first = events[0]!
-        const create = ports.store.hasSession(summary.sessionId) ? undefined : first.type === "session.created" ? { directory: first.directory, title: summary.title ?? first.title, createdAt: first.at } : undefined
-        if (!create && !ports.store.hasSession(summary.sessionId)) throw new SyncRefusal("invalid", "the hub's history of this session does not start with its creation")
-        const lastSeq = complete ? Math.max(page.lastSeq, events.at(-1)!.seq) : events.at(-1)!.seq
-        const added = ports.store.projectSync.ingest({ sessionId: summary.sessionId, events, messages: syncedMessages(events), lastSeq, ...(create ? { create } : {}) })
-        for (const event of added) ports.publish(event as SessionEvent)
-        ports.release(summary.sessionId)
-        ports.changed(summary.sessionId)
-        row = { ...(row ?? { sessionId: summary.sessionId, role: "mirror", epoch: 0, leaseUntil: 0, state: "ok", note: "", meta: "", activeAt: 0 }), remoteSeq: lastSeq }
+        const mapped = withDirectory(ready, (directory) => localDirs.get(directory) ?? directory)
+        skippedBlobs += await downloadBlobs(mapped, counted)
+        // From here to the save nothing waits: another pull of this session that stored meanwhile is not stored twice.
+        const current = rows.get(summary.sessionId)
+        if (current && (current.role !== "mirror" || current.state !== "ok")) return stored
+        const storedSeq = current?.remoteSeq ?? 0
+        const events = mapped.filter((event) => event.seq > storedSeq)
+        const lastSeq = Math.max(storedSeq, complete ? Math.max(page.lastSeq, ready.at(-1)!.seq) : ready.at(-1)!.seq)
+        if (events.length) {
+          const first = events[0]!
+          const create = ports.store.hasSession(summary.sessionId) ? undefined : first.type === "session.created" ? { directory: first.directory, title: summary.title ?? first.title, createdAt: first.at } : undefined
+          if (!create && !ports.store.hasSession(summary.sessionId)) throw new SyncRefusal("invalid", "the hub's history of this session does not start with its creation")
+          const added = ports.store.projectSync.ingest({ sessionId: summary.sessionId, events, messages: syncedMessages(events), lastSeq, ...(create ? { create } : {}) })
+          stored += added.length
+          for (const event of added) ports.publish(event as SessionEvent)
+          // A batch of streamed text changes nothing about the session's state: only other events refresh it.
+          if (added.some((event) => event.type !== "item.delta")) {
+            ports.release(summary.sessionId)
+            ports.changed(summary.sessionId)
+          }
+        }
+        row = { ...(current ?? { sessionId: summary.sessionId, role: "mirror", epoch: 0, leaseUntil: 0, state: "ok", note: "", meta: "", activeAt: 0 }), remoteSeq: lastSeq, ...(!tail && summary.directory ? { hubDir: summary.directory } : {}) }
         if (skippedBlobs) row.note = `${skippedBlobs} attachment${skippedBlobs === 1 ? "" : "s"} over 8 MiB stay on ${hub}`
-        save(row)
+        if (events.length || lastSeq !== current?.remoteSeq || row.hubDir !== current?.hubDir || row.note !== current?.note) save(row)
         after = lastSeq
         carry = carry.slice(count)
         carryBytes = carry.reduce((sum, event) => sum + JSON.stringify(event).length, 0)
       }
       if (carry.length > MAX_CARRY_EVENTS || carryBytes > MAX_CARRY_BYTES) {
         save({ ...(row ?? { sessionId: summary.sessionId, role: "mirror", remoteSeq: after, epoch: 0, leaseUntil: 0, meta: "", activeAt: 0 }), state: "unsyncable", note: "one of its turns is too large to copy" } as SyncSessionRow)
-        return
+        return stored
       }
       if (!page.hasMore) break
     }
     if (row && summary.title !== undefined) await mergeMeta(row, { title: summary.title, archived: summary.archived === true, pinned: summary.pinned === true })
+    return stored
+  }
+
+  /** Copies what the hub has written of the chats this machine runs there; a chat leaves the list once its turn has ended here. */
+  async function pullLive() {
+    for (const [sessionId, entry] of [...live]) {
+      // A chat on a terminal's screen is followed while it is there; once no terminal holds it, it is followed like any other.
+      if (entry.watch && !ports.watched?.(sessionId as SessionId)) {
+        delete entry.watch
+        if (!entry.run) { live.delete(sessionId); continue }
+        entry.since = ports.now()
+      }
+      const stored = await pull({ sessionId: sessionId as SessionId, cseq: 0, directory: entry.directory, lastSeq: Number.MAX_SAFE_INTEGER }, true)
+      const running = ports.store.hasSession(sessionId as SessionId) && (ports.store.lastTurnStatus(sessionId as SessionId) === "running" || ports.store.queueOf(sessionId as SessionId).length > 0)
+      if (!stored && !running && ports.now() - entry.since > 2 * LIVE_TICK_MS) { if (entry.watch) delete entry.run; else live.delete(sessionId) }
+    }
+    tailChanged()
+  }
+
+  /**
+   * The chats the live tail waits on, at most `SYNC_TAIL_SESSIONS`: the live ones first, then those the hub says run a turn, then
+   * the copies the hub changed most recently. A turn that starts, streams or ends in any of them reaches this machine one round trip
+   * after the hub stored it, so the lists show it and opening the chat finds it already copied.
+   */
+  function followed(): SessionId[] {
+    const ids = new Set<string>(live.keys())
+    const add = (id: string) => { if (ids.size < SYNC_TAIL_SESSIONS) { const row = rows.get(id); if (row?.role === "mirror" && row.state === "ok") ids.add(id) } }
+    for (const id of busyOnHub) add(id)
+    for (const id of recentCopies()) add(id)
+    return [...ids].slice(0, SYNC_TAIL_SESSIONS) as SessionId[]
+  }
+  /** Copies most recently changed on the hub, newest first: read once from the store, then kept by the change feed. */
+  function recentCopies(): string[] {
+    if (recent) return recent
+    const mirrors = [...rows.values()].filter((row) => row.role === "mirror" && row.state === "ok").map((row) => ({ id: row.sessionId, at: state.sessionHead(row.sessionId)?.updated_at ?? 0 }))
+    return recent = mirrors.sort((a, b) => b.at - a.at).slice(0, SYNC_TAIL_SESSIONS).map((entry) => entry.id)
+  }
+  function noteChange(change: Summary) {
+    if (change.deleted || rows.get(change.sessionId)?.role !== "mirror") { busyOnHub.delete(change.sessionId); if (recent) recent = recent.filter((id) => id !== change.sessionId); return }
+    if (change.busy) busyOnHub.add(change.sessionId)
+    else busyOnHub.delete(change.sessionId)
+    recent = [change.sessionId, ...recentCopies().filter((id) => id !== change.sessionId)].slice(0, SYNC_TAIL_SESSIONS)
+  }
+  /** The set of followed chats may have changed: the wait in flight is asked again with the new set (on the same connection), or the tail starts. */
+  function tailChanged() {
+    if (!tailing) return startTail()
+    const key = followed().join(",")
+    if (key !== tailKey) retargetTail?.()
+  }
+
+  /** The hub's connection for the live tail: its own, so a wait for news never holds up a round or a command. */
+  async function openTail() {
+    const target = syncTarget(ports.dir, config)
+    const { createClient } = await import("@mendcode/client")
+    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => pushedPage(body as unknown as Record<string, unknown>), onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
+    await next.connect()
+    tailClient = next as unknown as typeof client
+    return tailClient!
+  }
+  /**
+   * A wait on its own connection hands over the hub's new events of the followed chats as they are stored: pushed as frames by a
+   * current hub, as the answer of a long poll by an older one. A hub that does not know `tail` (an older build still) or a failing
+   * connection leaves the polling round to do the work.
+   */
+  function startTail() {
+    if (tailing || stopped || ports.now() < tailRetryAt || !followed().length) return
+    tailing = runTail().catch(() => {}).finally(() => {
+      tailing = undefined
+      tailHealthy = false
+      tailKey = ""
+      try { tailClient?.close() } catch {}
+      tailClient = undefined
+    })
+  }
+  /** A hub built before pushed tails refused `push` once: it is asked with plain long polls from then on. */
+  let pushUnsupported = false
+  /** Pushed batches are copied one after another, in the order the hub sent them (the hub already gathers a steady stream into few frames). */
+  let pushChain: Promise<void> = Promise.resolve()
+  function pushedPage(body: Record<string, unknown>) {
+    if (body.type !== "sync.tail" || typeof body.sessionId !== "string" || !Array.isArray(body.events)) return
+    const page = body as unknown as TailPage & { from: number }
+    pushChain = pushChain.then(async () => {
+      if (stopped) return
+      // A batch that starts after what is stored here would leave a gap (an earlier one was not stored): the wait is asked again from here.
+      if (page.from > (rows.get(page.sessionId)?.remoteSeq ?? 0)) { retargetTail?.(); return }
+      const directory = live.get(page.sessionId)?.directory ?? ports.store.sessionDirectory(page.sessionId) ?? ""
+      await pull({ sessionId: page.sessionId, cseq: 0, directory, lastSeq: Number.MAX_SAFE_INTEGER }, true, page, false)
+    }).catch((error: unknown) => {
+      if (!roundError(error)) ports.log(`[SYNC]: a live chat was not copied: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
+      retargetTail?.()
+    })
+  }
+  type TailReply = Awaited<ReturnType<NonNullable<typeof client>["send"]>>
+  async function runTail() {
+    let waiting: Promise<TailReply> | undefined
+    let asked: "push" | "poll" = "push"
+    /** Asks the hub for the followed chats' news after what is stored here. */
+    const ask = (connection: NonNullable<typeof client>) => {
+      const ids = followed()
+      tailKey = ids.join(",")
+      const sessions = ids.map((sessionId) => ({ sessionId, after: rows.get(sessionId)?.remoteSeq ?? 0 }))
+      asked = pushUnsupported ? "poll" : "push"
+      const sent = connection.send({ type: "sync.peer", input: { op: "tail", sessions, waitMs: TAIL_WAIT_MS, ...(pushUnsupported ? {} : { push: true as const }) } })
+      // An answer the loop no longer waits for (the set changed) is dropped; the newer wait gets the same news.
+      sent.catch(() => {})
+      return sent
+    }
+    for (let failures = 0; !stopped && followed().length;) {
+      let result: { sessions?: TailPage[]; pushed?: boolean } | undefined
+      let connection: NonNullable<typeof client>
+      try {
+        connection = tailClient ?? await openTail()
+        // Connecting took long enough for every followed chat to go or this daemon to stop: no wait is started.
+        if (stopped || !followed().length) { connection.close(); return }
+        tailHealthy = true
+        waiting ??= ask(connection)
+        const reply = await Promise.race([
+          waiting,
+          new Promise<"retarget">((resolve, reject) => {
+            retargetTail = () => { retargetTail = undefined; resolve("retarget") }
+            abortTail = () => { abortTail = undefined; retargetTail = undefined; try { connection.close() } catch {} ; reject(new Error("stopped")) }
+          }),
+        ])
+        retargetTail = undefined
+        // The followed chats changed: the hub is asked again on the same connection (its older wait ends there).
+        if (reply === "retarget") { waiting = undefined; continue }
+        waiting = undefined
+        // An older hub refuses the `push` field: plain long polls from now on. One that refuses `tail` itself is polled by the rounds.
+        if (!reply.ok && reply.error.code === "invalid_command" && asked === "push") { pushUnsupported = true; continue }
+        if (!reply.ok && reply.error.code === "invalid_command") { tailHealthy = false; tailRetryAt = ports.now() + TAIL_UNSUPPORTED_MS; return }
+        if (!reply.ok) throw new Error(reply.error.message)
+        result = reply.result as { sessions?: TailPage[]; pushed?: boolean }
+        // Pushed batches came as frames before this answer: they are copied before the next wait names where it starts.
+        if (result.pushed) await pushChain
+      } catch {
+        tailHealthy = false
+        waiting = undefined
+        retargetTail = undefined
+        try { tailClient?.close() } catch {}
+        tailClient = undefined
+        if (stopped || !followed().length) return
+        await Bun.sleep(Math.min(TAIL_RETRY_MS * 2 ** failures++, live.size ? TAIL_RETRY_MAX_MS : MAX_BACKOFF_MS))
+        continue
+      }
+      failures = 0
+      const pages = result.sessions ?? []
+      const before = pages.reduce((sum, page) => sum + (rows.get(page.sessionId)?.remoteSeq ?? 0), 0)
+      try {
+        for (const page of pages) {
+          const directory = live.get(page.sessionId)?.directory ?? ports.store.sessionDirectory(page.sessionId) ?? ""
+          await pull({ sessionId: page.sessionId, cseq: 0, directory, lastSeq: Number.MAX_SAFE_INTEGER }, true, page, false)
+        }
+      } catch (error) {
+        if (!roundError(error)) ports.log(`[SYNC]: a live chat was not copied: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
+        failures++
+        await Bun.sleep(Math.min(TAIL_RETRY_MS * 2 ** failures, TAIL_RETRY_MAX_MS))
+        continue
+      }
+      // Events the copy would not take (a chat kept apart) must not turn the wait into a busy loop.
+      if (pages.length && pages.reduce((sum, page) => sum + (rows.get(page.sessionId)?.remoteSeq ?? 0), 0) === before) await Bun.sleep(LIVE_TICK_MS)
+    }
+  }
+
+  /** Where the one-time look for the hub's folder of copies made before it was kept has reached; undefined once nothing is missing. */
+  let hubDirCursor: number | undefined = 0
+  /**
+   * A copy made before the hub's own folder was kept has none: the hub's change feed is read once from its start, only for the
+   * folders, so the lists and the footer show it without the events being copied again.
+   */
+  async function backfillHubDirs() {
+    while (hubDirCursor !== undefined) {
+      if (![...rows.values()].some((row) => row.role === "mirror" && !row.hubDir)) { hubDirCursor = undefined; return }
+      const page = await call({ op: "changes", after: hubDirCursor }) as { changes: Summary[]; cursor: number; hasMore: boolean }
+      for (const change of page.changes) {
+        const row = rows.get(change.sessionId)
+        if (!change.deleted && change.directory && row?.role === "mirror" && !row.hubDir) {
+          save({ ...row, hubDir: change.directory })
+          // A terminal that listed the copy before this round shows the hub's folder at once.
+          ports.changed(change.sessionId)
+        }
+      }
+      if (!page.hasMore) { hubDirCursor = undefined; return }
+      hubDirCursor = page.cursor
+    }
   }
 
   async function pullChanges() {
@@ -311,8 +687,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
             save({ ...(row ?? { sessionId: change.sessionId, role: "mirror", remoteSeq: 0, epoch: 0, leaseUntil: 0, meta: "", activeAt: 0 }), state: "unsyncable", note: why } as SyncSessionRow)
           }
         }
+        noteChange(change)
         state.meta.set("session-cursor", String(change.cseq))
       }
+      if (page.changes.length) tailChanged()
       if (!page.hasMore) return
     }
   }
@@ -361,22 +739,44 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     budget = ROUND_REQUESTS
     rounds++
     try {
+      await pullLive()
+      // While a chat runs on the hub for this machine, rounds are quick and carry only that chat; the full round comes every few.
+      await sendHeld()
+      if (hot() && ports.now() - lastFull < LIVE_FULL_ROUND_MS) { delay = liveTick(); status.connected = true; status.lastOkAt = ports.now(); status.lastError = ""; return }
+      lastFull = ports.now()
       await syncOwned()
       await pullChanges()
+      await backfillHubDirs()
       await pushLocalMeta()
       if (config.memories) await syncMemories()
       if (config.settings && rounds % 6 === 1) await syncSettings()
-      delay = ports.tickMs
+      delay = live.size ? liveTick() : ports.tickMs
     } catch (error) {
       if (!(error instanceof RoundDone)) throw error
       delay = Math.min(ports.tickMs, 250)
     }
+    status.connected = true
     status.lastOkAt = ports.now()
     status.lastError = ""
+    void follow(false)
+  }
+  /**
+   * With `follow` on, the hub is compared with this machine's portable configuration every `followMs` (and by `sync now`) and brought
+   * level with what the owner's full token for the saved remote may do; never with the sync token. Off, this costs one boolean read per round.
+   */
+  function follow(force: boolean): Promise<void> {
+    if (!config.follow || stopped) return Promise.resolve()
+    if (following.running) return following.running
+    if (!force && ports.now() - following.at < ports.followMs) return Promise.resolve()
+    following.at = ports.now()
+    following.running = ports.parity({ remote: hub }).then((outcome) => { following.ok = true; following.summary = outcome.summary.slice(0, FOLLOW_SUMMARY_MAX) }, (error) => { following.ok = false; following.summary = (error instanceof Error ? error.message : String(error)).slice(0, FOLLOW_SUMMARY_MAX) }).finally(() => { following.running = undefined })
+    return following.running
   }
   function schedule() {
     if (stopped) return
-    timer = setTimeout(() => void now().catch(() => {}), delay)
+    startTail()
+    // A live chat quickens the rounds while the hub answers; while it does not, the round waits its back-off (it doubles up to RECONNECT_MAX_MS) instead of reconnecting three times a second.
+    timer = setTimeout(() => void now().catch(() => {}), live.size ? Math.min(delay, status.connected ? liveTick() : RECONNECT_MAX_MS) : delay)
     ;(timer as { unref?(): void }).unref?.()
   }
   /** One round now (or the one already running); a failure backs off. */
@@ -388,10 +788,149 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       status.connected = false
       try { client?.close() } catch {}
       client = undefined
-      delay = Math.min(Math.max(delay * 2, ports.tickMs), MAX_BACKOFF_MS)
+      // Something is waiting on the link (a held command, a chat running on the hub): look for the hub again soon, not after a long back-off.
+      delay = held.length || live.size ? Math.min(Math.max(delay * 2, LIVE_TICK_MS), RECONNECT_MAX_MS) : Math.min(Math.max(delay * 2, ports.tickMs), MAX_BACKOFF_MS)
       throw error
     }).finally(() => { round = undefined; schedule() })
     return round
+  }
+
+  /** Work that talks to the hub on its own, after the round running now and before the next. */
+  async function exclusive<T>(work: () => Promise<T>): Promise<T> {
+    while (round) await round.catch(() => {})
+    clearTimeout(timer)
+    budget = Number.MAX_SAFE_INTEGER
+    const running = work()
+    round = running.then(() => {}, () => {}).finally(() => { round = undefined; schedule() })
+    return running
+  }
+
+  /**
+   * Sends a local client's command to the hub, which runs it there (a chat, a prompt, a cancel, an approval); the result comes back
+   * through the mirror. Only what the hub's `sync-run` token allows goes through; the hub's own refusal is passed on as it is.
+   */
+  async function forward(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
+    const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
+    // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
+    if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
+    const what = command.type === "session.create" ? "a new chat" : command.type === "user.submit" ? "this prompt" : command.type === "turn.cancel" ? "a cancel" : command.type === "session.cd" ? "a directory change" : command.type === "session.dirs" ? "the folder list" : command.type === "request.resolve" ? "an answer" : "this change to the queue"
+    return inOrder(async () => {
+      let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
+      // The model of a hub chat is the hub's: the one this device picked is not sent, and the hub refuses a prompt that names one.
+      const outgoing = bare.type === "session.create" ? { ...bare, directory: projects.toRemote(bare.directory), reuseEmpty: undefined } : bare.type === "session.cd" || bare.type === "session.dirs" ? { ...bare, path: projects.toRemote(bare.path) } : bare.type === "user.submit" && bare.selection?.model ? { ...bare, selection: bare.selection.agent ? { agent: bare.selection.agent } : undefined } : bare
+      // A connection the hub's restart ended is found out by this send: it reconnects once before the hub counts as away.
+      for (let attempt = 0; ; attempt++) {
+        // Commands held while the hub was away go first, so this one never overtakes them.
+        if (held.length && HUB_COMMANDS.has(bare.type) && held.length < MAX_HELD) {
+          held.push({ command: (bare.type === "user.submit" ? outgoing : bare) as Command, at: ports.now() })
+          void now().catch(() => {})
+          return { ok: true as const, result: { held: true } }
+        }
+        try {
+          await connect()
+          const toSend = await putAttachments(outgoing)
+          reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
+          // A connection the hub's restart or a dropped network ended answers with this error instead of throwing.
+          if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
+          break
+        } catch (error) {
+          // The hub refused an attachment (too large, not accepted): that is its answer, not a lost link.
+          if (error instanceof SyncRefusal) return { ok: false as const, code: "forbidden", message: error.message }
+          status.connected = false; try { client?.close() } catch {} ; client = undefined
+          if (attempt === 0 && bare.type !== "session.create") continue
+          // What belongs to an existing chat waits and goes out, in order, when the link is back.
+          if (HUB_COMMANDS.has(bare.type) && held.length < MAX_HELD) {
+            held.push({ command: (bare.type === "user.submit" ? outgoing : bare) as Command, at: ports.now() })
+            return { ok: true as const, result: { held: true } }
+          }
+          return { ok: false as const, code: "forbidden", message: unreachable(what) }
+        }
+      }
+      if (!reply.ok) return { ok: false as const, code: reply.error.code, message: bare.type === "session.cd" || bare.type === "session.dirs" ? folderRefusal(hub, what, reply.error) : reply.error.message }
+      // Listing folders changes nothing the mirror shows; a directory change comes back as the hub's workspace event.
+      if (bare.type === "session.dirs") return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
+      const sessionId = (bare.type === "session.create" ? reply.result?.sessionId : (bare as { sessionId: string }).sessionId) as SessionId | undefined
+      if (typeof sessionId === "string") {
+        const directory = bare.type === "session.create" ? projects.toRemote(bare.directory) : live.get(sessionId)?.directory ?? ports.store.sessionDirectory(sessionId) ?? ""
+        live.set(sessionId, { directory, since: ports.now(), run: true, ...(live.get(sessionId)?.watch ? { watch: true as const } : {}) })
+        // A new chat is copied before the answer, so the terminal opens it here at once. Otherwise the answer goes back now and the
+        // turn's events follow by the live tail, which already waits on an open chat; without the tail (an older hub) they are copied
+        // at once beside it.
+        tailChanged()
+        const copy = () => pull({ sessionId, cseq: 0, directory, lastSeq: Number.MAX_SAFE_INTEGER }, true, undefined, false)
+        if (bare.type === "session.create") { try { await copy() } catch (error) { if (!roundError(error)) throw error } }
+        else if (!tailHealthy) void copy().catch(() => {})
+        soon()
+      }
+      return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
+    })
+  }
+  /** Commands to the hub go out one at a time in the order given, beside the background rounds (they share the connection). */
+  let commandChain: Promise<unknown> = Promise.resolve()
+  function inOrder<T>(work: () => Promise<T>): Promise<T> {
+    const run = commandChain.then(work, work)
+    commandChain = run.catch(() => {})
+    return run
+  }
+  /** A live chat changed the pace: the next round comes at the live pace instead of waiting out the quiet one. */
+  function soon() {
+    if (round || stopped) return
+    clearTimeout(timer)
+    schedule()
+  }
+
+  /** Sends what waited for the link, oldest first, in the order it was given; one that is too old is dropped, and a failed link keeps the rest. */
+  async function sendHeld() {
+    while (held.length) {
+      const next = held[0]!
+      if (ports.now() - next.at > HELD_MAX_AGE_MS) { held.shift(); ports.log(`[SYNC]: ${next.command.type} waited more than ${HELD_MAX_AGE_MS / 60_000} minutes for ${hub} and was dropped`); continue }
+      let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
+      try {
+        await connect()
+        // The prompt goes with the references the hub was sent (a smaller copy of a large picture has another hash).
+        const toSend = await putAttachments(next.command)
+        reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
+        // A link that ended while the command was on its way answers with this error instead of throwing: the command stays held.
+        if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
+      } catch (error) {
+        if (error instanceof SyncRefusal) { held.shift(); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
+        throw new TransportError(error instanceof Error ? error.message : String(error)) }
+      held.shift()
+      if (!reply.ok) ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${reply.error.message.slice(0, 300)}`)
+      const sessionId = (next.command as { sessionId?: SessionId }).sessionId
+      if (sessionId && live.has(sessionId)) { const entry = live.get(sessionId)!; entry.since = ports.now(); entry.run = true }
+      else if (sessionId && next.command.type === "user.submit") live.set(sessionId, { directory: live.get(sessionId)?.directory ?? ports.store.sessionDirectory(sessionId) ?? "", since: ports.now(), run: true, ...(live.get(sessionId)?.watch ? { watch: true as const } : {}) })
+    }
+  }
+
+  /**
+   * Copies a file attached to a prompt for a chat the hub owns into that chat's uploads folder on the hub, in chunks, and answers the
+   * path there. Nothing is read whole: a file of the size limit passes through in pieces.
+   */
+  async function upload(sessionId: SessionId, file: string): Promise<{ path: string; size: number; copied: true }> {
+    const row = rows.get(sessionId)
+    if (row?.role !== "mirror" || row.state !== "ok") throw new SyncRefusal("invalid", "this chat is not one the hub runs")
+    const info = await stat(file).catch(() => undefined)
+    if (!info?.isFile()) throw new SyncRefusal("invalid", `not a file: ${file}`)
+    const name = path.basename(file)
+    if (info.size > MAX_SYNC_UPLOAD_FILE_BYTES) throw new SyncRefusal("invalid", `${name} is ${(info.size / 1_048_576).toFixed(1)} MB; the largest file copied to ${hub} is ${MAX_SYNC_UPLOAD_FILE_BYTES / 1_048_576} MB`)
+    if (info.size === 0) throw new SyncRefusal("invalid", `${name} is empty`)
+    return exclusive(async () => {
+      const source = Bun.file(file)
+      let stored: { path: string } | undefined
+      try {
+        for (let offset = 0; offset < info.size && !stored; offset += MAX_SYNC_BLOB_CHUNK_BYTES) {
+          const data = Buffer.from(await source.slice(offset, Math.min(offset + MAX_SYNC_BLOB_CHUNK_BYTES, info.size)).arrayBuffer()).toString("base64")
+          const result = await call({ op: "file-put", sessionId, name, size: info.size, offset, data }, false) as { stored: boolean; path?: string }
+          if (result.stored && result.path) stored = { path: result.path }
+        }
+      } catch (error) {
+        if (error instanceof TransportError) { status.connected = false; try { client?.close() } catch {} ; client = undefined; throw new SyncRefusal("forbidden", `${hub} is not connected, so ${name} cannot be copied there now; try again when it is back`) }
+        throw error
+      }
+      if (!stored) throw new SyncRefusal("invalid", `${hub} did not keep ${name} (it changed while it was copied)`)
+      return { path: stored.path, size: info.size, copied: true as const }
+    })
   }
 
   /** Moves a session's writer, holding off the background rounds meanwhile (one exchange with the hub at a time). */
@@ -432,29 +971,63 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (state.sessionHead(sessionId)!.last_seq > current.remoteSeq) throw new SyncRefusal("busy", "not every turn could be copied yet; try again")
     await call({ op: "lease", action: "release", sessionId, epoch: current.epoch }, false)
     const head = state.sessionHead(sessionId)!
-    save({ ...current, role: "mirror", epoch: 0, leaseUntil: 0, meta: JSON.stringify(metaOf(head)) })
+    save({ ...current, role: "mirror", epoch: 0, leaseUntil: 0, hubDir: projects.toRemote(head.directory), meta: JSON.stringify(metaOf(head)) })
+    ports.changed(sessionId)
     return { sessionId, owner: hub }
+  }
+
+  /**
+   * A terminal opened a chat this machine holds a copy of: what the hub has of it is copied at once, and its new events come as the hub
+   * stores them while a terminal keeps it open, instead of at the next polling round. A chat of this machine's own is nothing to copy.
+   */
+  function focus(sessionId: SessionId) {
+    const row = rows.get(sessionId)
+    if (stopped || row?.role !== "mirror" || row.state !== "ok") return
+    const known = live.get(sessionId)
+    if (known) known.watch = true
+    else live.set(sessionId, { directory: ports.store.sessionDirectory(sessionId) ?? "", since: ports.now(), watch: true })
+    // The long poll in flight names the chats it waits for: it is asked again with this one among them.
+    tailChanged()
+    // Copied at once, beside a round that may be running: overlapping copies store each event once.
+    const directory = live.get(sessionId)!.directory
+    void pull({ sessionId, cseq: 0, directory, lastSeq: Number.MAX_SAFE_INTEGER }, true, undefined, false).catch(() => {})
   }
 
   return {
     guard,
+    focus,
+    /** A chat the hub owns (this machine holds only its copy): the hub's name and the hub's own folder, for the lists and the footer. */
+    hubOf(sessionId: string): { hub: string; hubDirectory?: string } | undefined {
+      const row = rows.get(sessionId)
+      return row?.role === "mirror" ? { hub, ...(row.hubDir ? { hubDirectory: row.hubDir } : {}) } : undefined
+    },
+    routes,
+    forward,
+    upload,
+    stage,
     /** A round that starts now, after any one already running (`mendcode sync now`). */
     async fresh() {
       while (round) await round.catch(() => {})
       await now()
     },
     control,
+    follow,
     start() { delay = Math.min(ports.tickMs, 1000); schedule() },
+    liveCount: () => live.size,
     async stop() {
       stopped = true
       clearTimeout(timer)
+      abortTail?.()
       await round?.catch(() => {})
+      await following.running
+      await tailing
       try { client?.close() } catch {}
       client = undefined
     },
     status() {
       return {
-        remote: hub, connected: status.connected, lastOkAt: status.lastOkAt, ...(status.lastError ? { lastError: status.lastError } : {}),
+        remote: hub, connected: status.connected, ...(held.length ? { held: held.length } : {}), ...(tailHealthy ? { live: "pushed" } : {}), lastOkAt: status.lastOkAt, ...(status.lastError ? { lastError: status.lastError } : {}),
+        ...(config.follow ? { follow: { at: following.at, ok: following.ok, summary: following.summary } } : {}),
         sessions: [...rows.values()].map((row) => ({ sessionId: row.sessionId, title: state.sessionHead(row.sessionId)?.title ?? "", owner: row.state !== "ok" ? "this machine only" : row.role === "owned" ? "this machine" : hub, role: row.role, state: row.state, ...(row.note ? { note: row.note } : {}), ...(row.role === "owned" ? { leaseUntil: row.leaseUntil } : {}) })),
       }
     },

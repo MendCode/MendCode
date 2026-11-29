@@ -12,7 +12,7 @@ import { PackageAuthorManifest } from "./package-authoring"
 import { z } from "zod"
 import { CompoundPricing } from "./compound"
 import { QuotaSnapshot, SessionEvent } from "./events"
-import { ADVISOR_CHECKPOINTS, AGENT_MODES, BOT_COLORS, BOT_SHAPES,EVOLUTION_MODES, FOOTER_SEGMENTS, MAX_FRAME_BYTES, MEMORY_CATEGORY_IDS, MEMORY_POLICIES, MODEL_ROLES, OUTPUT_STYLES, PROMPT_CACHE_MODES, REASONING_EFFORTS, SERVICE_TIERS, SESSION_COLORS, TIMELINE_PREVIEW_CHARS } from "./constants"
+import { ADVISOR_CHECKPOINTS, AGENT_MODES, BOT_COLORS, BOT_SHAPES,EVOLUTION_MODES, FOOTER_SEGMENTS, MAX_FRAME_BYTES, MEMORY_CATEGORY_IDS, MEMORY_POLICIES, MODEL_ROLES, OUTPUT_STYLES, PROMPT_CACHE_MODES, REASONING_EFFORTS, SERVICE_TIERS, SESSION_COLORS, TIMELINE_PREVIEW_CHARS, WORKFLOW_SIZES } from "./constants"
 import { FEATURE_IDS, TIERS } from "./tier-data"
 import { CACHE_LIFETIME_MINUTES_RANGE, CACHE_TTLS } from "./idle-compaction-data"
 import { MODEL_CONTEXT_LIMIT, MODEL_CONTEXT_RANGE } from "./model-context"
@@ -71,6 +71,9 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   tags: z.array(z.string().max(40)).max(20).optional(),
   /** The user's color mark of the session (the same metadata); a name, so every theme draws it. */
   color: z.enum(SESSION_COLORS).optional(),
+  /** Set on a copy of a chat the sync hub owns and runs (docs/sync.md): the hub's name, and the folder it has there (`directory` is the mapped local one). */
+  hub: z.string().max(64).optional(),
+  hubDirectory: z.string().max(4096).optional(),
   /** True when the user gave the session its title (`session.rename`), not the first message. */
   named: z.boolean().optional(),
   /** The session's unsent draft; only `session.list` fills it, and not for a read-only token (which cannot call `draft.get` either). A list labels an untitled session with it. */
@@ -547,6 +550,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   view: z.enum(["minimal", "balanced", "full"]).optional(),
   /** Permission mode for new sessions. */
   defaultPermission: z.enum(["ask", "edits", "full", "smart", "plan"]).optional(),
+  /** Permission mode of a chat a device starts here through a `sync-run` token (default `edits`: file edits run, commands ask the device). */
+  syncRunPermission: z.enum(["ask", "edits", "full"]).optional(),
   /** `smart` mode: command prefixes (e.g. "bun test", "git status") that run without asking, on top of the built-in read-only list. Risky patterns still ask. */
   permissionAllow: z.array(z.string().min(1).max(200)).max(100).optional(),
   /** `smart` mode: with the OS `sandbox` on and its network off, shell commands smart mode merely does not know run without asking (rules that flag a risk still ask). Off by default; local clients only. */
@@ -626,6 +631,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   subagentMaxChildren: intIn(1, 64).optional(),
   subagentMaxDescendants: intIn(1, 256).optional(),
   subagentOwnerWake: z.boolean().optional(),
+  /** Minutes an approval of a background sub-agent waits before it is rejected as timed out and its parent is told (10 when unset; 0 waits for ever). */
+  subagentApprovalTimeout: intIn(0, 1440).optional(),
   /** A turn an orderly daemon stop interrupted continues when the daemon starts again; `false` leaves it interrupted (default on). */
   resumeAfterRestart: z.boolean().optional(),
   /** Sub-agents the `task` tool's description names (built-ins first, 6 when unset); the rest are listed on demand (`agent: "?"`). */
@@ -681,6 +688,11 @@ const SharedSettings = lazySchema(() => z.strictObject({
    * the language of the user's latest message. A name (`Español`, `English`) holds whatever the conversation or tool output is in.
    */
   language: z.string().regex(/^\p{L}[\p{L}\p{M} ()-]{0,39}$/u).optional(),
+  /**
+   * Workflow orchestration (docs/workflows.md, "Ask for a workflow"): `auto` lets the model write and run a workflow script for any
+   * request that fans out, without the keyword; `size` is the guideline it follows when it writes one (`medium` when unset).
+   */
+  workflows: z.strictObject({ auto: z.boolean().optional(), size: z.enum(WORKFLOW_SIZES).optional() }).optional(),
   /** Set once the first-run setup page was completed or dismissed. */
   onboarded: z.boolean().optional(),
   memoryGlobalCompactionMaxEntries: intIn(1, 10_000).optional(),
@@ -1462,6 +1474,8 @@ export const AttachmentPasteResult = lazySchema(() => z.discriminatedUnion("kind
   z.strictObject({ kind: z.literal("image"), attachment: BlobRef, name: z.string().max(255), width: z.number().int().positive().optional(), height: z.number().int().positive().optional() }),
   z.strictObject({ kind: z.literal("document"), attachment: BlobRef, name: z.string().max(255) }),
   z.strictObject({ kind: z.literal("mention"), path: z.string().min(1).max(4096) }),
+  /** Any other file (not an image or PDF within the limits, not small text): the model gets its path and this note, never its bytes. */
+  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), name: z.string().max(255), size: z.number().int().nonnegative(), type: z.string().max(255) }),
   z.strictObject({ kind: z.literal("text"), name: z.string().max(255), content: z.string().max(210_000), directory: z.literal(true).optional() }),
 ]))
 export type AttachmentPasteResult = z.infer<typeof AttachmentPasteResult>
@@ -1550,6 +1564,16 @@ const botParts = lazyValue(() => {
     /** The schedules the bot made for itself (not cancelled, not finished); the daemon always sends it. */
     schedules: z.array(schedule).optional(),
   })
+  /** One session of a bot in its own app (not a MendCode session). */
+  const appSession = z.strictObject({
+    /** The session's id in that app. */
+    id: z.string().min(1).max(200),
+    title: z.string().max(200).optional(),
+    /** What started it there (`cli`, `kanban`, `cron`, a chat platform…). */
+    source: z.string().max(64).optional(),
+    startedAt: z.number().int().nonnegative().optional(),
+    activeAt: z.number().int().nonnegative().optional(),
+  })
   /** A bot that lives in another app and reaches MendCode through a connector (`hermes` is the first; the list is empty without one). */
   const external = z.strictObject({
     /** The connector's id. */
@@ -1570,15 +1594,11 @@ const botParts = lazyValue(() => {
     /** The state the app itself reported, before its MendCode chats are counted: it stands whenever those chats are all idle. */
     appState: state.optional(),
     /** What the bot does in its own app right now: the sessions it has running there, newest first (at most 8). Read-only; they are not MendCode sessions. */
-    activity: z.array(z.strictObject({
-      /** The session's id in that app. */
-      id: z.string().min(1).max(200),
-      title: z.string().max(200).optional(),
-      /** What started it there (`cli`, `kanban`, `cron`, a chat platform…). */
-      source: z.string().max(64).optional(),
-      startedAt: z.number().int().nonnegative().optional(),
-      activeAt: z.number().int().nonnegative().optional(),
-    })).max(8).optional(),
+    activity: z.array(appSession).max(8).optional(),
+    /** The newest sessions it has finished in its own app (the running ones are in `activity`), newest first (at most 30). Read-only: the app's own history, not MendCode sessions. */
+    recent: z.array(appSession).max(30).optional(),
+    /** The app did not answer the last refresh: this is the last list it gave, kept so the bot stays usable; lists mark it. */
+    stale: z.boolean().optional(),
   })
   const report = z.strictObject({
     bots: z.array(info),

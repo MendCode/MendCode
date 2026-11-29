@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { createRequire } from "node:module"
@@ -19,6 +20,7 @@ import type { CustomViews } from "../view/views"
 import type { SessionStats, UsageSnapshot } from "@mendcode/extension-api"
 import { computeSessionStats, EMPTY_USAGE } from "../view/session-stats"
 import { NO_USAGE } from "../view/usage-snapshot"
+import { originFile, registerFaultSink } from "./fault"
 
 /** What `api.stats()` answers when the app gave the runtime no stats source (tests, a headless load). */
 /** How long a reload waits for the disposers of the copy it replaces (a process an extension stops) before the new copy starts. */
@@ -122,7 +124,8 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   const failed: Array<{ file: string; extension: string; message: string }> = []
   /** An extension command, page or name that another extension replaced; `winner` is the one still working. */
   const conflicts: ExtensionConflictNote[] = []
-  const seen = new Set<string>()
+  /** Extension names already loaded, with the file that holds each: two packages that ship the very same file load it once, quietly. */
+  const seen = new Map<string, string>()
   const slots: SlotEntry[] = []
   const tools: ToolEntry[] = []
   const markdowns: MarkdownEntry[] = []
@@ -149,6 +152,10 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   const theme = () => Object.freeze({ name: activeTheme().name, colors: Object.freeze({ ...activeTheme().colors }) })
   const context = (message: MessageData, width: number) => Object.freeze({ message: Object.freeze({ ...message, ...(message.meta ? { meta: Object.freeze({ ...message.meta }) } : {}) }), width, theme: theme() })
 
+  function sameFile(a: string, b: string) {
+    try { return readFileSync(a).equals(readFileSync(b)) } catch { return false }
+  }
+
   function problem(extension: string, message: string) {
     const entry = { extension, message }
     problems.push(entry)
@@ -170,18 +177,55 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   }
 
   /** Runs extension code; a throw disables the entry (when it has a flag) and records one problem. */
+  function trip(entry: { owner: string; disabled?: boolean }, what: string, error: unknown) {
+    if (entry.disabled === false) entry.disabled = true
+    generation++
+    problem(entry.owner, `${what} ${entry.disabled === undefined ? "failed" : "disabled"}: ${messageOf(error)}`)
+    // The entry is gone from this frame on; the app repaints without it.
+    options.onChange?.()
+  }
+
   function guard<T>(entry: { owner: string; disabled?: boolean }, what: string, work: () => T): T | undefined {
     try {
-      return work()
+      const result = work()
+      // An async hook reports its rejection here, on the extension's account; nobody else awaits it.
+      if (result instanceof Promise) result.catch((error) => trip(entry, what, error))
+      return result
     } catch (error) {
-      if (entry.disabled === false) entry.disabled = true
-      generation++
-      problem(entry.owner, `${what} ${entry.disabled === undefined ? "failed" : "disabled"}: ${messageOf(error)}`)
-      // The entry is gone from this frame on; the app repaints without it.
-      options.onChange?.()
+      trip(entry, what, error)
       return undefined
     }
   }
+
+  /** Extensions that failed after loading (an async start, a timer, a promise nobody awaited): reported once, then quiet. */
+  const faulted = new Set<string>()
+
+  /** The whole extension stops: what it registered is removed, so the app falls back to its defaults. */
+  function fault(owner: string, what: string, error: unknown) {
+    if (faulted.has(owner)) return
+    faulted.add(owner)
+    removeOwner(owner)
+    generation++
+    problem(owner, `${what} failed: ${error instanceof Error && error.name !== "Error" ? `${error.name}: ` : ""}${messageOf(error)}`)
+    options.onChange?.()
+    options.redraw()
+  }
+
+  /** The extension whose file (or folder, for `name/index.ts`) the error was thrown in; MendCode's own frames are not claimed. */
+  function ownerOf(error: unknown) {
+    const file = originFile(error)
+    if (!file) return undefined
+    for (const [name, source] of seen) if (/^index\.(ts|js)$/.test(path.basename(source)) ? file.startsWith(path.dirname(source) + path.sep) : file === source) return name
+    return undefined
+  }
+
+  const unregisterFaults = registerFaultSink((error) => {
+    if (disposed) return false
+    const owner = ownerOf(error)
+    if (owner === undefined) return false
+    fault(owner, "background work", error)
+    return true
+  })
 
   function removeOwner(owner: string) {
     for (let index = starters.length - 1; index >= 0; index--) if (starters[index]!.owner === owner) starters.splice(index, 1)
@@ -210,7 +254,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     }
     const check = () => { if (disposed || !accepting) fail("registration after tui() settled") }
     const set = (key: string | Record<string, unknown>, value?: unknown) => {
-      if (disposed || !alive) fail("extension was disposed or failed")
+      if (disposed || !alive || faulted.has(owner)) fail("extension was disposed or failed")
       const patch = typeof key === "string" ? { [key]: value } : key
       const errors = tuiProblems(patch)
       if (errors.length) fail(errors.join("; "))
@@ -373,12 +417,12 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       stats: () => options.stats?.read() ?? NO_STATS,
       usage: () => options.usage?.read() ?? NO_USAGE,
       onStats(listener) {
-        if (disposed || !alive) fail("extension was disposed or failed")
+        if (disposed || !alive || faulted.has(owner)) fail("extension was disposed or failed")
         if (typeof listener !== "function") fail("onStats needs a function")
         if (!options.stats) return () => {}
         const entry = { owner, disabled: false }
         const stop = options.stats.subscribe((stats) => {
-          if (!entry.disabled && !disposed) guard(entry, "stats listener", () => listener(stats))
+          if (!entry.disabled && !disposed && !faulted.has(owner)) guard(entry, "stats listener", () => listener(stats))
         })
         disposers.push({ owner, dispose: stop })
         return stop
@@ -416,8 +460,9 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     if (!name || name.length > 64) return broken(file, label, "extension needs a name (1-64 characters)")
     if (extension.tui !== undefined && typeof extension.tui !== "function") return broken(file, name, "tui must be a function")
     if (extension.daemon !== undefined && typeof extension.daemon !== "function") return broken(file, name, "daemon must be a function")
-    if (seen.has(name)) return problem(name, `another extension is already called ${name}; ${label} skipped`)
-    seen.add(name)
+    const first = seen.get(name)
+    if (first !== undefined) return sameFile(first, file.file) ? undefined : problem(name, `another extension is already called ${name}; ${label} skipped`)
+    seen.set(name, file.file)
     const enabled = !options.disabled?.includes(name)
     if (enabled && typeof extension.tui === "function") {
       const api = makeApi(name, file.dir) as TuiExtensionAPI & { seal(success: boolean): void }
@@ -444,6 +489,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     /** Safe to call more than once: each disposer runs the first time only. */
     async dispose() {
       disposed = true
+      unregisterFaults()
       starters.length = 0
       const pending = disposers.splice(0).map((entry) => guard(entry, "dispose", entry.dispose)).filter((result): result is Promise<void> => result instanceof Promise)
       viewRegistry.clear()
@@ -456,7 +502,17 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     start() {
       if (started || disposed) return
       started = true
-      for (const entry of starters.splice(0)) guard({ ...entry, disabled: false }, "start", entry.start)
+      for (const entry of starters.splice(0)) {
+        // An extension that faulted on an earlier callback runs no more of them: its disposers are gone, so what they start would never stop.
+        if (faulted.has(entry.owner)) continue
+        const failed = (error: unknown) => fault(entry.owner, "start", error)
+        try {
+          const result: unknown = entry.start()
+          if (result instanceof Promise) result.catch(failed)
+        } catch (error) {
+          failed(error)
+        }
+      }
     },
     /** Bumps whenever a renderer or transform is added, removed or disabled. */
     get generation() {

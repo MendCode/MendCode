@@ -1,14 +1,17 @@
+import { readdirSync } from "node:fs"
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
+import { createIdFactory } from "@mendcode/protocol"
 import type { EnginePort } from "@mendcode/kernel"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import { remoteTokens } from "../src/remote"
 import { canonical } from "../src/sync/ingest"
+import { hubLacksFolders } from "../src/sync/run-peer"
 
 /**
  * Session sync between two daemons in this process, each on its own temp data dir: a hub with a loopback listener and a device
@@ -60,13 +63,13 @@ async function startHub() {
   return boot(dir, { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS } })
 }
 /** A device paired with `hub` through a sync-scoped token; rounds run only when the test asks (`sync now`). */
-function pairDevice(hubDir: string, port: number, name = "laptop", connect?: string) {
+function pairDevice(hubDir: string, port: number, name = "laptop", connect?: string, options: { run?: boolean; pathMap?: Array<{ from: string; to: string }> } = {}) {
   const dir = tempDir("device")
-  const token = remoteTokens(hubDir).create({ name, sync: true }).token
+  const token = remoteTokens(hubDir).create({ name, sync: true, ...(options.run ? { run: true } : {}) }).token
   mkdirSync(path.join(dir, "remote"), { recursive: true })
   writeFileSync(path.join(dir, "remote", "hub.sync-token"), `${token}\n`, { mode: 0o600 })
   writeFileSync(path.join(dir, "remotes.json"), JSON.stringify({ remotes: { hub: { connect: connect ?? `127.0.0.1:${port}` } } }), { mode: 0o600 })
-  writeFileSync(path.join(dir, "sync.json"), JSON.stringify({ remote: "hub", tokenFile: path.join(dir, "remote", "hub.sync-token") }), { mode: 0o600 })
+  writeFileSync(path.join(dir, "sync.json"), JSON.stringify({ remote: "hub", tokenFile: path.join(dir, "remote", "hub.sync-token"), ...(options.pathMap ? { pathMap: options.pathMap } : {}) }), { mode: 0o600 })
   return { dir, token }
 }
 const startDevice = (dir: string) => boot(dir, { sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 } })
@@ -489,3 +492,327 @@ test("without sync.json nothing of sync exists: no tables, no triggers, no hub f
   expect(await Bun.file(path.join(node.dir, "sync-hub.json")).exists()).toBe(false)
   expect(await node.client.send({ type: "sync.control", input: { action: "status" } } as never)).toMatchObject({ ok: true, result: { mode: "off" } })
 })
+
+/** An engine that asks for an approval on "ask …" and waits for a cancel on "wait …"; every other prompt is echoed. */
+const scripted = () => ({
+  ...echo(),
+  async runTurn(input: { text: string; signal: AbortSignal; newItemId(): string; emit(event: unknown): void; ask(request: unknown): Promise<{ kind: string }> }) {
+    const itemId = input.newItemId()
+    input.emit({ type: "item.started", itemId, kind: "agent_message" })
+    if (input.text.startsWith("wait")) {
+      await new Promise<void>((resolve) => input.signal.addEventListener("abort", () => resolve(), { once: true }))
+      input.emit({ type: "item.completed", itemId, status: "ok", text: "stopped" })
+      return { status: "ok" }
+    }
+    const answer = input.text.startsWith("ask") ? (await input.ask({ kind: "approval", title: "run it", detail: "echo hi", tool: "bash", permission: "execute" })).kind : "none"
+    input.emit({ type: "item.completed", itemId, status: "ok", text: `re: ${input.text} (${answer})` })
+    return { status: "ok" }
+  },
+}) as unknown as EnginePort
+
+/** A hub whose project exists only there, and a device that knows it under a path that does not exist on this machine. */
+async function runPair(options: { run: boolean }) {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  const here = path.join(tempDir("deviceroot"), "app")
+  const device = await startDevice(pairDevice(hub.dir, hub.daemon.remotePort!, "laptop", undefined, { run: options.run, pathMap: [{ from: here, to: hubFolder }] }).dir)
+  await syncNow(device.client)
+  return { hub, device, here, hubFolder, seed }
+}
+/** The same events with the project folder left out: a device knows the hub's folder under its own path. */
+const sameElsewhere = (a: SessionEvent[], b: SessionEvent[]) => { const bare = (list: SessionEvent[]) => list.map((event) => canonical(event.type === "session.created" ? { ...event, directory: "" } : event)); expect(bare(a)).toEqual(bare(b)) }
+const hubLast = (hub: { daemon: Daemon }, id: SessionId) => events(hub.daemon, id)
+const texts = (list: SessionEvent[]) => list.flatMap((event) => event.type === "item.completed" && event.text ? [event.text] : [])
+
+test("a device with a run token starts a chat in the hub's folder, the hub runs it, and the turn streams back through the mirror", async () => {
+  const { hub, device, here } = await runPair({ run: true })
+  const created = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })
+  expect(created).toMatchObject({ ok: true })
+  const id = (created as unknown as { result: { sessionId: SessionId } }).result.sessionId
+  // The chat exists on the hub (it owns it), is a mirror here, and no chat was made in the missing local folder.
+  expect(hub.daemon.store.hasSession(id)).toBe(true)
+  expect(device.daemon.store.hasSession(id)).toBe(true)
+  expect(device.daemon.store.sessionDirectory(id)).toBe(here)
+  expect(hub.daemon.store.sessionDirectory(id)).not.toBe(here)
+  // A chat a device starts begins in the hub's run-token mode (edits by default), whatever the hub's own default is; the hub can change it.
+  expect(hub.daemon.store.permissionModeOf(id)).toBe("edits")
+  expect(await hub.client.send({ type: "settings.set", patch: { syncRunPermission: "full" } } as never)).toMatchObject({ ok: true })
+  const second = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })
+  expect(hub.daemon.store.permissionModeOf((second as unknown as { result: { sessionId: SessionId } }).result.sessionId)).toBe("full")
+  const sent = await device.client.send({ type: "user.submit", sessionId: id, text: "hello hub", attachments: [] })
+  expect(sent).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub.daemon, id) === 1, "the turn ran on the hub", 3_000)
+  await until(() => texts(events(device.daemon, id)).includes("re: hello hub (none)"), "the reply reached the device")
+  sameElsewhere(events(device.daemon, id), hubLast(hub, id))
+  // The device wrote nothing of its own: its usage statistics stay empty, the hub's engine ran the turn.
+  expect(userTexts(events(hub.daemon, id))).toEqual(["hello hub"])
+})
+
+test("a prompt to a mirrored hub chat runs on the hub; its approval is answered from the device and a running turn is cancelled from it", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => events(device.daemon, seed).some((event) => event.type === "server.request"), "the approval reached the device")
+  const request = events(device.daemon, seed).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }>
+  expect(turnsDone(hub.daemon, seed)).toBe(1)
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: request.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(device.daemon, seed)).includes("re: ask first (approve)"), "the approved turn finished and came back")
+  sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
+
+  const startedBefore = events(device.daemon, seed).filter((event) => event.type === "turn.started").length
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "wait forever", attachments: [] })).toMatchObject({ ok: true })
+  // The answer comes as soon as the hub took the prompt; the turn's start follows through the mirror.
+  await until(() => events(device.daemon, seed).filter((event) => event.type === "turn.started").length > startedBefore && hub.daemon.store.lastTurnStatus(seed) === "running", "the second turn runs")
+  const started = events(device.daemon, seed).filter((event) => event.type === "turn.started").at(-1) as Extract<SessionEvent, { type: "turn.started" }>
+  expect(await device.client.send({ type: "turn.cancel", sessionId: seed, turnId: started.turnId })).toMatchObject({ ok: true })
+  await until(() => hub.daemon.store.lastTurnStatus(seed) !== "running" && device.daemon.store.lastTurnStatus(seed) !== "running", "the cancel ended the turn on both")
+  expect(events(hub.daemon, seed).some((event) => event.type === "turn.cancelled")).toBe(true)
+  sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
+})
+
+test("a plain sync token cannot run anything on the hub: the refusal names the hub and the way to allow it", async () => {
+  const { hub, device, here, seed } = await runPair({ run: false })
+  const created = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })
+  expect(created).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("--sync --run") } })
+  const refused = await device.client.send({ type: "user.submit", sessionId: seed, text: "here", attachments: [] })
+  expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining("owned by hub") } })
+  expect(turnsDone(hub.daemon, seed)).toBe(1)
+})
+
+test("a run token runs turns and nothing else: no shell, files, settings, permission changes, sub-agents, attachments or folders outside the hub's projects", async () => {
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const folder = tempDir("project")
+  const id = await newSession(hub.client, folder)
+  const token = remoteTokens(hub.dir).create({ name: "runner", sync: true, run: true }).token
+  const peer = createClient({ name: "runner", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token }, reconnect: false })
+  await peer.connect()
+  cleanups.push(() => peer.close())
+  const refused = (message: string) => ({ ok: false, error: { code: "forbidden", message: expect.stringContaining(message) } })
+  expect(await peer.send({ type: "settings.get" } as never)).toMatchObject(refused("--sync --run"))
+  expect(await peer.send({ type: "session.permission.set", sessionId: id, mode: "full" } as never)).toMatchObject(refused("--sync --run"))
+  expect(await peer.send({ type: "session.list", limit: 5 })).toMatchObject(refused("--sync --run"))
+  expect(await peer.send({ type: "session.create", directory: folder, parentId: id })).toMatchObject(refused("no parent"))
+  expect(await peer.send({ type: "session.create", directory: folder, agent: "build" })).toMatchObject(refused("no parent"))
+  expect(await peer.send({ type: "session.create", directory: tempDir("elsewhere") })).toMatchObject(refused("not a project"))
+  expect(await peer.send({ type: "session.create", directory: path.join(folder, "missing") })).toMatchObject(refused("not a project"))
+  expect(await peer.send({ type: "user.submit", sessionId: id, text: "x", attachments: [{ sha256: "a".repeat(64), bytes: 1, mime: "text/plain" }] } as never)).toMatchObject(refused("not uploaded first"))
+  // Pasted images and text ride with the prompt, but only once the device uploaded them: no file may be written here by a run token's file-put without it either.
+  expect(await peer.send({ type: "sync.peer", input: { op: "file-put", sessionId: id, name: "a.txt", size: 1, offset: 0, data: "eA==" } } as never)).toMatchObject({ ok: true })
+  expect(await peer.send({ type: "user.submit", sessionId: "ses_01M8C6XPXJAV89A3" as SessionId, text: "x", attachments: [] })).toMatchObject(refused("no such chat"))
+  expect(await peer.send({ type: "request.resolve", sessionId: id, requestId: createIdFactory()("request"), decision: { kind: "approve", scope: "once", remember: { level: "user" } } } as never)).toMatchObject(refused("cannot save rules"))
+  // What it may do: start a chat in a known folder, prompt it, and the hub's own turn runs.
+  const made = await peer.send({ type: "session.create", directory: folder })
+  expect(made).toMatchObject({ ok: true })
+  const mine = (made as unknown as { result: { sessionId: SessionId } }).result.sessionId
+  expect(await peer.send({ type: "user.submit", sessionId: mine, text: "run", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub.daemon, mine) === 1, "the hub ran the prompt")
+})
+
+test("with the hub unreachable, a chat in the hub's folder is refused saying the hub is not connected", async () => {
+  const { hub, device, here } = await runPair({ run: true })
+  await hub.stop()
+  const created = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })
+  expect(created).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("hub is not connected") } })
+})
+
+/** A hub folder with subfolders, files and a hidden folder, under the pair's hub project. */
+function seedHubFolders(hubFolder: string) {
+  for (const name of ["alpha", "beta", ".hidden"]) mkdirSync(path.join(hubFolder, name), { recursive: true })
+  mkdirSync(path.join(hubFolder, "alpha", "deep"), { recursive: true })
+  writeFileSync(path.join(hubFolder, "file.txt"), "x")
+}
+const hubFolderOf = (hub: { daemon: Daemon }, id: SessionId) => hub.daemon.store.sessionDirectory(id)!
+
+test("the folders of a chat that runs on the hub are listed by the hub, names only, and /cd changes the hub's chat and the mirror follows", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  const hubFolder = hubFolderOf(hub, seed)
+  seedHubFolders(hubFolder)
+  const listed = await device.client.send({ type: "session.dirs", sessionId: seed, path: "." })
+  expect(listed).toMatchObject({ ok: true, result: { names: [".hidden", "alpha", "beta"], truncated: false } })
+  expect(await device.client.send({ type: "session.dirs", sessionId: seed, path: "alpha/" })).toMatchObject({ ok: true, result: { names: ["deep"] } })
+  const moved = await device.client.send({ type: "session.cd", sessionId: seed, path: "alpha" })
+  expect(moved).toMatchObject({ ok: true, result: { directory: path.join(hubFolder, "alpha") } })
+  expect(hub.daemon.store.sessionDirectory(seed)).toBe(path.join(hubFolder, "alpha"))
+  await until(() => events(device.daemon, seed).some((event) => event.type === "session.workspace.changed"), "the mirror got the new folder")
+  expect(device.daemon.store.sessionDirectory(seed)).not.toBe(path.join(hubFolder, "alpha")) // mapped through the device's path rule or kept as the hub's path, never a local folder
+  expect(events(device.daemon, seed).filter((event) => event.type === "session.workspace.changed")).toHaveLength(1)
+})
+
+test("a run token lists and enters only folders inside the hub's projects, and says when a folder does not exist or the hub is unreachable", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  const hubFolder = hubFolderOf(hub, seed)
+  seedHubFolders(hubFolder)
+  const outside = tempDir("elsewhere")
+  const refused = (message: string) => ({ ok: false, error: { code: "forbidden", message: expect.stringContaining(message) } })
+  expect(await device.client.send({ type: "session.dirs", sessionId: seed, path: outside })).toMatchObject(refused("not a project"))
+  expect(await device.client.send({ type: "session.dirs", sessionId: seed, path: "../.." })).toMatchObject(refused("not a project"))
+  expect(await device.client.send({ type: "session.cd", sessionId: seed, path: outside })).toMatchObject(refused("not a project"))
+  expect(await device.client.send({ type: "session.cd", sessionId: seed, path: "~" })).toMatchObject(refused("not a project"))
+  expect(await device.client.send({ type: "session.cd", sessionId: seed, path: "nope" })).toMatchObject({ ok: false, error: { message: expect.stringContaining("no such directory") } })
+  expect(await device.client.send({ type: "session.cd", sessionId: seed, path: "file.txt" })).toMatchObject({ ok: false, error: { message: expect.stringContaining("no such directory") } })
+  expect(hub.daemon.store.sessionDirectory(seed)).toBe(hubFolder)
+  await hub.stop()
+  expect(await device.client.send({ type: "session.dirs", sessionId: seed, path: "." })).toMatchObject({ ok: false, error: { message: expect.stringContaining("hub is not connected") } })
+  expect(await device.client.send({ type: "session.cd", sessionId: seed, path: "alpha" })).toMatchObject({ ok: false, error: { message: expect.stringContaining("hub is not connected") } })
+})
+
+test("a plain sync token, or a hub that does not know the folder commands, gets one message naming the run token and the hub update for /cd and completion", async () => {
+  const plain = await runPair({ run: false })
+  seedHubFolders(hubFolderOf(plain.hub, plain.seed))
+  const reply = await plain.device.client.send({ type: "session.cd", sessionId: plain.seed, path: "alpha" })
+  const message = reply.ok ? "" : reply.error.message
+  expect(message).toContain("older MendCode")
+  expect(message).toContain("--sync --run")
+  expect(plain.hub.daemon.store.sessionDirectory(plain.seed)).toBe(hubFolderOf(plain.hub, plain.seed))
+  expect(await plain.device.client.send({ type: "session.dirs", sessionId: plain.seed, path: "." })).toMatchObject({ ok: false, error: { message: expect.stringContaining("older MendCode") } })
+})
+
+test("an older hub's answers to the folder commands are told apart from the hub's own refusals", () => {
+  expect(hubLacksFolders({ code: "forbidden", message: "[SYNC]: a sync token only syncs sessions; to run turns on this machine from a device, make the token with `remote token create --sync --run`" })).toBe(true)
+  expect(hubLacksFolders({ code: "invalid_command", message: "Invalid input" })).toBe(true)
+  expect(hubLacksFolders({ code: "invalid_command", message: "[DAEMON]: No such directory" })).toBe(false)
+  expect(hubLacksFolders({ code: "forbidden", message: "[SYNC]: that folder is not a project of this machine" })).toBe(false)
+  expect(hubLacksFolders({ code: "busy", message: "[DAEMON]: Session or child is busy" })).toBe(false)
+})
+
+test("a chat the hub owns says so in the device's list (the hub's name and its real folder), shows the hub turn's running and waiting states, and runs nothing in the mapped local folder", async () => {
+  const { hub, device, here, hubFolder, seed } = await runPair({ run: true })
+  const listed = async () => {
+    const reply = await device.client.send({ type: "session.list", limit: 50 })
+    return (reply as unknown as { result: { sessions: Array<{ sessionId: string; directory: string; state: string; hub?: string; hubDirectory?: string }> } }).result.sessions.find((session) => session.sessionId === seed)!
+  }
+  // The folder is the mapped one; the hub's own folder and its name travel with the summary, and the hub's own list has neither.
+  expect(await listed()).toMatchObject({ directory: here, hub: "hub", hubDirectory: hubFolder, state: "idle" })
+  const onHub = (await hub.client.send({ type: "session.list", limit: 50 }) as unknown as { result: { sessions: Array<{ sessionId: string; hub?: string }> } }).result.sessions.find((session) => session.sessionId === seed)!
+  expect(onHub.hub).toBeUndefined()
+  // An approval the hub waits on shows as waiting here, a running hub turn as generating, and both end as idle.
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(async () => (await listed()).state === "waiting_approval", "the hub's approval shows as waiting in the device's list")
+  const request = events(device.daemon, seed).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }>
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: request.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(async () => texts(events(device.daemon, seed)).includes("re: ask first (approve)") && (await listed()).state === "idle", "the settled chat is idle")
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "wait forever", attachments: [] })).toMatchObject({ ok: true })
+  await until(async () => (await listed()).state === "generating", "the hub's running turn shows as generating")
+  const started = events(device.daemon, seed).filter((event) => event.type === "turn.started").at(-1) as Extract<SessionEvent, { type: "turn.started" }>
+  await device.client.send({ type: "turn.cancel", sessionId: seed, turnId: started.turnId })
+  await until(async () => (await listed()).state === "idle", "the cancelled turn is idle")
+  // The live copy of the hub's events names the folder from this machine's side; the label keeps the hub's own.
+  expect(await listed()).toMatchObject({ hub: "hub", hubDirectory: hubFolder })
+  // The prompts ran on the hub, and the mapped folder was never used: it does not even exist here.
+  expect(turnsDone(hub.daemon, seed)).toBeGreaterThanOrEqual(2)
+  expect(existsSync(here)).toBe(false)
+})
+
+test("a copy made before the hub's folder was kept gets it from the hub's change feed on the next round, without copying its events again", async () => {
+  const { device, hubFolder, seed } = await runPair({ run: false })
+  const listed = async (node: { client: Client }) => ((await node.client.send({ type: "session.list", limit: 50 })) as unknown as { result: { sessions: Array<{ sessionId: string; hub?: string; hubDirectory?: string }> } }).result.sessions.find((session) => session.sessionId === seed)!
+  expect(await listed(device)).toMatchObject({ hub: "hub", hubDirectory: hubFolder })
+  const stored = events(device.daemon, seed).length
+  // The row as an older build left it: mirrored, with no folder of the hub's.
+  const dir = device.dir
+  await device.stop()
+  const db = new Database(path.join(dir, "mendd.db"))
+  db.run("UPDATE sync_sessions SET hub_dir = '' WHERE session_id = ?", [seed])
+  db.close()
+  const restarted = await startDevice(dir)
+  expect(await listed(restarted)).toMatchObject({ hub: "hub" })
+  expect((await listed(restarted)).hubDirectory).toBeUndefined()
+  await syncNow(restarted.client)
+  expect(await listed(restarted)).toMatchObject({ hub: "hub", hubDirectory: hubFolder })
+  expect(events(restarted.daemon, seed).length).toBe(stored)
+})
+
+/** Bytes of a PNG header that the attachment check accepts. */
+const PNG = () => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(300_000, 7)])
+
+test("a prompt with images and pasted text sent to a chat the hub owns reaches the hub with its attachments and runs there like a text prompt", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  const png = PNG()
+  const stored = await device.client.send({ type: "attachment.put", name: "shot.png", data: Buffer.from(png.subarray(0, 120_000)).toString("base64") } as never)
+  expect(stored).toMatchObject({ ok: true })
+  // A bigger one than a frame carries: the whole file is made on the device, then uploaded in chunks.
+  const big = Buffer.concat([png, Buffer.alloc(900_000, 3)])
+  const first = (stored as unknown as { result: { attachment: { sha256: string; bytes: number; mime: string } } }).result.attachment
+  const bigRef = device.daemon.store.putBlob(big, "image/png")
+  const sent = await device.client.send({ type: "user.submit", sessionId: seed, text: "see [Image #1] and [Image #2]", attachments: [{ ...first, name: "shot.png" }, { ...bigRef, name: "big.png" }] } as never)
+  expect(sent).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub.daemon, seed) === 2, "the hub ran the prompt with its images", 4_000)
+  const queued = events(hub.daemon, seed).filter((event): event is Extract<SessionEvent, { type: "queue.added" }> => event.type === "queue.added").at(-1)!
+  expect(queued.attachments.map((ref) => ref.sha256)).toEqual([first.sha256, bigRef.sha256])
+  expect(Buffer.from(hub.daemon.store.readBlob(bigRef.sha256)).equals(big)).toBe(true)
+  await until(() => texts(events(device.daemon, seed)).some((text) => text.startsWith("re: see [Image #1]")), "the reply reached the device")
+  sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
+})
+
+test("a file attached to a prompt of a hub chat is copied in pieces to the hub's uploads folder for that chat; a local chat keeps the file where it is", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  const source = tempDir("files")
+  const file = path.join(source, "board.excalidraw")
+  const body = Buffer.alloc(700_000)
+  for (let i = 0; i < body.length; i++) body[i] = i % 251
+  writeFileSync(file, body)
+  const copied = await device.client.send({ type: "attachment.upload", sessionId: seed, path: file } as never)
+  expect(copied).toMatchObject({ ok: true, result: { copied: true, size: body.length } })
+  const hubPath = (copied as unknown as { result: { path: string } }).result.path
+  expect(hubPath).toBe(path.join(hub.dir, "uploads", seed, "board.excalidraw"))
+  expect(Buffer.from(await Bun.file(hubPath).arrayBuffer()).equals(body)).toBe(true)
+  // The same name again keeps the first file for the message that named it.
+  const again = await device.client.send({ type: "attachment.upload", sessionId: seed, path: file } as never)
+  expect((again as unknown as { result: { path: string } }).result.path).toBe(path.join(hub.dir, "uploads", seed, "board-2.excalidraw"))
+  expect(await Bun.file(hubPath).exists()).toBe(true)
+  expect(readdirSync(path.join(hub.dir, "uploads", seed)).filter((entry) => entry.endsWith(".part"))).toEqual([])
+  // The prompt then tells the hub's model the path there.
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: `read ${hubPath}`, attachments: [] })).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub.daemon, seed) === 2, "the hub ran the prompt")
+  // A chat of this machine uses the file where it is.
+  const local = await newSession(device.client, tempDir("localproject"))
+  expect(await device.client.send({ type: "attachment.upload", sessionId: local, path: file } as never)).toMatchObject({ ok: true, result: { path: file, copied: false } })
+  // Not a file, and a file over the limit, are said plainly.
+  expect(await device.client.send({ type: "attachment.upload", sessionId: seed, path: source } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("not a file") } })
+  // Deleting the chat takes its uploads with it.
+  expect(await hub.client.send({ type: "session.delete", sessionId: seed } as never)).toMatchObject({ ok: true })
+  await until(() => !existsSync(path.join(hub.dir, "uploads", seed)), "the uploads of the deleted chat were removed")
+})
+
+test("copying a file to the hub needs a run or full token, stays inside the chat's folder and refuses a file over 100 MB", async () => {
+  const { hub, seed } = await runPair({ run: false })
+  const plain = createClient({ name: "plain", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token: remoteTokens(hub.dir).create({ name: "plain", sync: true }).token }, reconnect: false })
+  await plain.connect()
+  cleanups.push(() => plain.close())
+  expect(await plain.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "a.txt", size: 1, offset: 0, data: "eA==" } } as never)).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("--sync --run") } })
+  const full = createClient({ name: "full", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token: remoteTokens(hub.dir).create({ name: "full" }).token }, reconnect: false })
+  await full.connect()
+  cleanups.push(() => full.close())
+  // A name with folders in it lands inside the chat's folder, never outside it.
+  const stored = await full.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "../../escape.txt", size: 1, offset: 0, data: "eA==" } } as never)
+  expect(stored).toMatchObject({ ok: true, result: { stored: true, path: path.join(hub.dir, "uploads", seed, "escape.txt") } })
+  expect(await full.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "huge.bin", size: 100 * 1024 * 1024 + 1, offset: 0, data: "eA==" } } as never)).toMatchObject({ ok: false })
+  expect(await full.send({ type: "sync.peer", input: { op: "file-put", sessionId: seed, name: "late.bin", size: 5, offset: 3, data: "eA==" } } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("out of order") } })
+})
+
+test("a polled tail of several large chats answers within one frame and the rest on the next ask", async () => {
+  const hub = await startHub()
+  const folder = tempDir("hubfolder")
+  const ids: SessionId[] = []
+  for (const label of ["a", "b", "c"]) {
+    const id = await newSession(hub.client, folder)
+    for (let n = 0; n < 3; n++) expect(await turn(hub, id, `${label}${n} ${"x".repeat(60_000)}`)).toMatchObject({ ok: true })
+    ids.push(id)
+  }
+  const sync = createClient({ name: "dev", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token: remoteTokens(hub.dir).create({ name: "dev", sync: true }).token }, reconnect: false })
+  await sync.connect()
+  cleanups.push(() => sync.close())
+  const cursors = new Map(ids.map((id) => [id, 0]))
+  const seen = new Set<string>()
+  for (let ask = 0; ask < 60 && seen.size < ids.length; ask++) {
+    const reply = await sync.send({ type: "sync.peer", input: { op: "tail", sessions: [...cursors].map(([sessionId, after]) => ({ sessionId, after })), waitMs: 0 } } as never)
+    expect(reply.ok).toBe(true)
+    const pages = (reply.ok ? reply.result?.sessions : []) as Array<{ sessionId: SessionId; events: Array<{ seq: number }>; hasMore: boolean }>
+    expect(pages.length).toBeGreaterThan(0)
+    for (const page of pages) { cursors.set(page.sessionId, page.events.at(-1)!.seq); if (!page.hasMore) seen.add(page.sessionId) }
+  }
+  expect(seen.size).toBe(ids.length)
+}, 60_000)
+

@@ -41,7 +41,7 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
     "pr-review/already-reviewed", "pr-review/commit-status", "pr-review/pr-states",
     "pr-review/context", "pr-review/readers", "pr-review/readers-graft",
     "extensions/plugin-adapter", "extensions/plugin-tool", "extensions/session-api", "extensions/dialogs", "usage-breakdown",
-    "restart-drain", "reply-language",
+    "restart-drain", "reply-language", "workflow-trigger", "workflow-estimate",
     // Memory review loads at the first turn with generation on, a waiting job or the Extraction tab.
     "memory-extraction",
     // Experimental bots (off by default): the service loads with the first bot command, the memory reader with the first turn that runs with the flag on.
@@ -49,11 +49,17 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
     "bot-service", "bot-memory", "bot-recall", "bot-learn",
     // Session sync (off by default) loads only with sync.json or sync-hub.json in the data dir, or the first sync command.
     "sync/index", "sync/device", "sync/hub", "sync/ingest", "sync/config", "sync/projects", "sync/memories", "sync-blobs", "project-identity",
+    // Configuration parity with a hub loads with the first `config.parity` command or the first round of a device that follows.
+    "parity", "config-bundle/export", "config-bundle/plan", "config-bundle/apply",
     // The Hermes bot connector loads with the first `bot.list` that runs with the flag on; main.ts holds only its lazy stub (bot-connector-agents).
-    "bot-hermes",
+    "bot-hermes", "bot-hermes-disk",
+    // Chunked attachment reads keep their blob between chunks; the holder loads with the first `attachment.read`.
+    "blob-reads",
   ]) expect(inputs.has(`packages/daemon/src/${file}.ts`), file).toBe(false)
   // The graph's answer for a text search: its parser loads with the first grep or rg a model runs, the rest with the first one that names identifiers.
   for (const file of ["search-terms", "search-hint", "cache-name", "indexer", "query"]) expect(inputs.has(`packages/codegraph/src/${file}.ts`), file).toBe(false)
+  // Transcript pictures: the cards, the header sizes and the image host's client load with the first picture on screen.
+  for (const file of ["apps/cli/src/ui/app/image-cards.ts", "apps/cli/src/ui/image-decode.ts", "apps/cli/src/ui/image-host.ts", "packages/tools/src/framed-host.ts"]) expect(inputs.has(file), file).toBe(false)
   // Bot faces (text, generated picture, avatar check and frame clock) load when a bot is drawn, never at start.
   for (const file of ["apps/cli/src/ui/app/bots.ts", "apps/cli/src/view/bot.ts", "apps/cli/src/view/bot-face.ts", "apps/cli/src/view/bot-face-image.ts", "apps/cli/src/view/bot-face-anim.ts", "apps/cli/src/view/bot-avatar.ts"]) expect(inputs.has(file), file).toBe(false)
   // The bots sidebar (all projects, bots section, icons column, a bot's page) loads with the first frame that needs it.
@@ -72,7 +78,7 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   // The left list's search (index, matcher, drawing and keys) loads with the first `/` or `sidebar.search`.
   for (const file of ["apps/cli/src/ui/app/sidebar-search.ts", "apps/cli/src/view/sidebar-search.ts"]) expect(inputs.has(file), file).toBe(false)
   // The folder picker of a new chat loads with the first `N`, `+ New chat…` or bot `+`; a bot's activity page with the first one opened.
-  for (const file of ["apps/cli/src/ui/app/new-chat-picker.ts", "apps/cli/src/view/new-chat-picker.ts", "apps/cli/src/ui/app/bot-activity.ts"]) expect(inputs.has(file), file).toBe(false)
+  for (const file of ["apps/cli/src/ui/app/new-chat-picker.ts", "apps/cli/src/view/new-chat-picker.ts", "apps/cli/src/view/new-chat-browse.ts","apps/cli/src/ui/app/bot-activity.ts"]) expect(inputs.has(file), file).toBe(false)
   // The bots listed on the home screen load with the first home frame that has the flag on.
   for (const file of ["apps/cli/src/ui/app/home-bots.ts", "apps/cli/src/view/home-bots.ts"]) expect(inputs.has(file), file).toBe(false)
   // The compaction panel, its arcade and every game load with the first compaction that shows them.

@@ -499,6 +499,19 @@ describe("what a bot of another app is doing there", () => {
     expect(h.app.page).toBe("chat")
   })
 
+  test("an idle bot lists the newest chats it finished in its own app, and Enter reads one", async () => {
+    const chief = { origin: "hermes", id: "default", name: "Chief", state: "idle", chat: "acp:hermes-default", app: "Hermes", identity: { origin: "hermes" }, recent: [{ id: "done-1", title: "Wiring notes", source: "desktop", startedAt: NOW - 61 * MINUTE, activeAt: NOW - 60 * MINUTE }] }
+    const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: [chief], problems: [] }) : command.type === "bot.activity" ? reply(messages) : undefined })
+    await until(h, "Wiring notes")
+    expect(side(h)[rowOf(h, "Wiring notes")]).toMatch(/· Wiring notes +1h/)
+    await h.type("\x1b[D")
+    for (let turn = 0; turn < 20 && !/^ › .*Wiring notes/.test(side(h)[rowOf(h, "Wiring notes")]!); turn++) await h.type("\x1b[B")
+    await h.type("\r")
+    for (let turn = 0; turn < 40 && !h.text().join("\n").includes("Flashed and verified."); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(h.sentOf("bot.activity").at(-1)).toMatchObject({ origin: "hermes", bot: "default", session: "done-1" })
+    expect(h.sentOf("session.create")).toHaveLength(0)
+  })
+
   test("when the app will not give the messages the page says so and keeps what the list knew", async () => {
     const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply(bots) : command.type === "bot.activity" ? { ok: false, error: { code: "failed", message: "[HERMES]: Hermes is not running" } } as never : undefined })
     await onRun(h)
@@ -930,6 +943,53 @@ describe("layouts and widths", () => {
     const h = chatApp({ profile: { sidebarLayout: "bots-first" } })
     await until(h, "Bots")
     expect(rowOf(h, "calm")).toBeLessThan(rowOf(h, "Chrome"))
+  })
+})
+
+describe("a failed refresh never empties the list", () => {
+  const headingOf = (h: App, title: string) => side(h).find((row) => row.trimStart().startsWith(title)) ?? ""
+  test("an all-projects list that fails keeps what the list had, says stale, and is asked again within seconds; the answer replaces it", async () => {
+    let failing = true
+    const h = chatApp({ height: 40, extra: (command) => command.type === "session.list" && !(command as { directory?: string }).directory && failing ? { ok: false, error: { code: "internal", message: "busy" } } as CommandReply : undefined })
+    await until(h, "Projects")
+    await until(h, "stale")
+    expect(headingOf(h, "Projects")).toContain("stale")
+    expect(sidebarText(h)).not.toContain("api")
+    const asked = h.sentOf("session.list").length
+    failing = false
+    h.clock.at += 7_000
+    await until(h, "api")
+    expect(h.sentOf("session.list").length).toBeGreaterThan(asked)
+    expect(headingOf(h, "Projects")).not.toContain("stale")
+  })
+
+  test("a bot list whose connector failed keeps that connector's bots from the last answer, marked stale", async () => {
+    let broken = false
+    const ada = { origin: "hermes", id: "ada", name: "Ada", identity: { origin: "hermes" }, state: "idle", chat: "acp:hermes-ada" }
+    const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: broken ? [] : [ada], problems: broken ? [{ file: "connector:hermes", message: "[HERMES]: Hermes does not answer" }] : [] }) : undefined })
+    await until(h, "hermes · 1")
+    expect(headingOf(h, "Bots")).not.toContain("stale")
+    broken = true
+    const asked = h.sentOf("bot.list").length
+    h.clock.at += 65_000
+    for (let turn = 0; turn < 40 && h.sentOf("bot.list").length === asked; turn++) { h.app.render(); await Bun.sleep(5) }
+    await Bun.sleep(10)
+    h.app.render()
+    expect(h.sentOf("bot.list").length).toBeGreaterThan(asked)
+    expect(sidebarText(h)).toContain("hermes · 1")
+    expect(headingOf(h, "Bots")).toContain("stale")
+  })
+})
+
+describe("bots the daemon kept stale", () => {
+  test("are asked for again within seconds, not at the slow safety interval", async () => {
+    const ada = { origin: "hermes", id: "ada", name: "Ada", identity: { origin: "hermes" }, state: "idle", chat: "acp:hermes-ada", stale: true }
+    const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: [ada], problems: [] }) : undefined })
+    await until(h, "hermes · 1")
+    const asked = h.sentOf("bot.list").length
+    h.clock.at += 7_000
+    for (let turn = 0; turn < 60 && h.sentOf("bot.list").length === asked; turn++) { h.app.render(); await Bun.sleep(5) }
+    expect(h.sentOf("bot.list").length).toBeGreaterThan(asked)
   })
 })
 

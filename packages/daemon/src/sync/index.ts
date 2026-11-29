@@ -1,4 +1,4 @@
-import type { SessionEvent, SessionId, SyncControlInput, SyncPeerInput } from "@mendcode/protocol"
+import type { Command, SessionEvent, SessionId, SyncControlInput, SyncPeerInput } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
 import { createSyncState } from "@mendcode/store/sync-state"
 import { markHub, readSyncConfig, unmarkHub } from "./config"
@@ -14,11 +14,19 @@ export type SyncPorts = {
   /** A turn, queued work, an approval or a side chat is live for the session. */
   busy(sessionId: SessionId): boolean
   publish(event: SessionEvent): void
+  /** Whether a terminal holds the session open now (a subscriber): a copy of a hub chat is followed live while it is. */
+  watched?(sessionId: SessionId): boolean
+  /** Calls `listener` for every event this daemon appends to a session of its own (the hub's live chats). */
+  observe(listener: (event: SessionEvent) => void): void
   changed(sessionId: SessionId): void
   /** Drops the session's in-memory state after its history changed underneath it. */
   release(sessionId: SessionId): void
   deleteSession(sessionId: SessionId): void
   applySettings(patch: Record<string, unknown>): Promise<void>
+  /** Brings the hub level with this machine's portable configuration (docs/sync.md); only when `follow` is on. */
+  parity(input: { remote: string }): Promise<{ summary: string }>
+  /** How often a following device compares with its hub. */
+  followMs: number
   log(message: string): void
   tickMs: number
   leaseMs: number
@@ -34,6 +42,7 @@ export function createSync(ports: SyncPorts) {
   let device: Device | undefined
   let state: ReturnType<typeof createSyncState> | undefined
   const guard = (sessionId: SessionId, type: string) => device?.guard(sessionId, type) ?? hub?.guard(sessionId)
+  const hubOf = (sessionId: string) => device?.hubOf(sessionId)
   const open = () => state ??= ports.store.openSyncState(createSyncState, guard)
 
   function startDevice() {
@@ -56,14 +65,31 @@ export function createSync(ports: SyncPorts) {
   return {
     /** Why this machine may not write the session now (it is another machine's), or undefined. */
     guard,
+    hubOf,
+    /** A terminal opened the chat: a copy of a hub chat is brought up to date at once and followed while it stays open. */
+    focus(sessionId: SessionId) { device?.focus(sessionId) },
+    /** A local client's command that runs on the hub (a chat in the hub's folder, a prompt, cancel or approval of its chats), or undefined. */
+    route(command: Command) { return device?.routes(command) ? (device.forward as (command: Command) => ReturnType<Device["forward"]>) : undefined },
+    /** Whether the chat is one the hub runs (this machine holds a copy). */
+    isHubChat: (sessionId: string) => hubOf(sessionId) !== undefined,
+    /** Copies a file for a prompt of a hub chat into the chat's uploads folder on the hub; answers its path there. */
+    upload(sessionId: SessionId, file: string) {
+      if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
+      return device.upload(sessionId, file)
+    },
+    /** Starts copying an attachment of a hub chat's prompt to the hub while it is still being written; false when there is nothing to copy there. */
+    stage(sessionId: SessionId, ref: { sha256: string; bytes: number; mime: string }) {
+      return device ? device.stage(sessionId, ref) : Promise.resolve(false)
+    },
     /** At daemon start: the role the data dir says, if any. */
     boot(asHub: boolean) {
       startDevice()
       if (!device && asHub) startHub()
     },
-    async peer(holder: string, input: SyncPeerInput) {
+    /** `push` sends a frame to the asking device's connection (a pushed `tail`). */
+    async peer(holder: string, input: SyncPeerInput, gone?: AbortSignal, push?: (body: Record<string, unknown>) => void) {
       if (device) throw new SyncRefusal("forbidden", "this machine syncs with another hub; it does not serve as one")
-      return startHub().handle(holder, input)
+      return startHub().handle(holder, input, gone, push)
     },
     async control(input: SyncControlInput): Promise<Record<string, unknown>> {
       switch (input.action) {
@@ -83,6 +109,7 @@ export function createSync(ports: SyncPorts) {
           if (!device && !hub) startDevice()
           if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
           await device.fresh()
+          await device.follow(true)
           return { mode: "device", ...device.status() }
         case "hub-off": {
           if (hub && hub.leases().length) throw new SyncRefusal("busy", "a device still holds a session's lease; release it there first")
