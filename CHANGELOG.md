@@ -12,6 +12,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ### Changed
 
 - An arcade game left with Esc while the context is being compacted now stays in the chat after the compaction ends instead of vanishing; Tab picks it up again and Esc closes it. `compactionArcadeStay` (`/customize` → Compaction → Keep arcade game) turns it off.
+- Over the local HTTP API, a message too large for one reply no longer loses its last parts: `GET /session/:id/message/:messageID?partsAfter=<partsCursor>` returns the rest in order, page after page. Project-wide and global session lists, `GET /project`, and repeated reads of a session's todo list and messages answer faster and use less CPU on large histories.
 - Context and cache figures of Claude Code sessions stay on screen: a long turn no longer hides them until it ends, and after Claude Code compacts they show the size the history became. Over the local HTTP API an assistant message carries `context` (tokens, window and compaction point of its last call), apart from `tokens`, which stays the turn's spend.
 - Extension commands and pages can take the place of a built-in one on purpose with `{ replaces: true }`; `/extensions` marks them and `/doctor` lists "Replaced built-ins". Without it a built-in name is still never taken.
 - The docs have one index for the extension platform (`docs/extension-platform.md`), and the slash menu docs use the `slash.menu` slot name.

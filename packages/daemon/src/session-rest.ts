@@ -32,23 +32,52 @@ const failure = (code: "invalid_command" | "unknown_session" | "target_mismatch"
 type Cursor = { scope: string; operation: string; anchor: string; order: "asc" | "desc"; previous?: boolean; filters: Pick<RestReadInput, "roots" | "start" | "search" | "archived" | "global" | "scope" | "path"> }
 const encode = (value: Cursor) => Buffer.from(JSON.stringify(value)).toString("base64url")
 const exact = (directory: string) => { try { return realpathSync(directory) } catch { return path.resolve(directory) } }
-/** `usageProject` walks the file system (up to 40 `.git` probes); a directory's answer is reused for 10 s, the newest 256 directories. */
+/**
+ * `usageProject` walks the file system (up to 40 `.git` probes); a directory's answer is reused for 10 s, the newest 2048 directories
+ * (a project-wide or global list asks for every session's directory), and folders that share parents walk them once per window.
+ */
 const projects = new Map<string, { at: number; value: ReturnType<typeof usageProject> }>()
+let walks = new Map<string, ReturnType<typeof usageProject> | null>()
+let walksAt = 0
 function projectOf(directory: string) {
   const now = Date.now()
   const held = projects.get(directory)
   if (held && now - held.at < 10_000) return held.value
-  const value = usageProject(directory)
+  if (now - walksAt >= 10_000) { walks = new Map(); walksAt = now }
+  const value = usageProject(directory, walks)
   projects.delete(directory)
   projects.set(directory, { at: now, value })
-  if (projects.size > 256) projects.delete(projects.keys().next().value!)
+  if (projects.size > 2_048) projects.delete(projects.keys().next().value!)
   return value
 }
 /** Project-relative location of a session directory, forward-slashed; "" at the project root. */
-function projectPlace(directory: string) {
+const places = new Map<string, { at: number; value: { id: string; root: string; path: string } }>()
+/** Directories a list served from an older answer; they are looked at again a few at a time between requests, so no request walks hundreds of folders. */
+const stale = new Set<string>()
+let refreshing = false
+function refreshStale() {
+  if (refreshing || stale.size === 0) return
+  refreshing = true
+  const timer = setTimeout(() => {
+    refreshing = false
+    for (const directory of [...stale].slice(0, 40)) { stale.delete(directory); projectPlace(directory) }
+    refreshStale()
+  }, 0)
+  timer.unref?.()
+}
+/** `lazy`: a scan over many sessions accepts the last answer for a directory (up to 10 min old) and refreshes it in the background. */
+function projectPlace(directory: string, lazy = false) {
+  const now = Date.now()
+  const held = places.get(directory)
+  if (held && now - held.at < 10_000) return held.value
+  if (held && lazy && now - held.at < 600_000) { stale.add(directory); refreshStale(); return held.value }
   const project = projectOf(directory)
   const relative = path.relative(project.directory, exact(directory)).split(path.sep).join("/")
-  return { id: project.id, root: project.directory, path: relative === ".." || relative.startsWith("../") ? "" : relative }
+  const value = { id: project.id, root: project.directory, path: relative === ".." || relative.startsWith("../") ? "" : relative }
+  places.delete(directory)
+  places.set(directory, { at: now, value })
+  if (places.size > 2_048) places.delete(places.keys().next().value!)
+  return value
 }
 const normalizePath = (value: string) => value.replaceAll("\\", "/").split("/").filter((segment) => segment && segment !== ".").join("/")
 const idle = (state: string) => state === "idle" || state === "error"
@@ -98,6 +127,8 @@ export function createRestSessions(input: {
     if (summaries.size > 64) summaries.delete(summaries.keys().next().value!)
     return value
   }
+  /** The latest todo write of a session and how many turns it had when looked at (a few objects each, newest 64 sessions). */
+  const todoMemo = new Map<SessionId, { turns: number; reverted: number; last: RestMessage["parts"][number] | undefined }>()
   /** `detailed` adds the session's persisted change summary (reads every turn's summary, so single-session reads only). */
   function session(id: SessionId, detailed = false): RestSession | undefined {
     const value = input.detail(id)
@@ -119,7 +150,7 @@ export function createRestSessions(input: {
     })
   }
   /** The transcript as REST messages, secrets not yet masked: callers mask what they return (`safe`), never the whole projection. */
-  function project(id: SessionId, afterSeq = 0): RestMessage[] {
+  function project(id: SessionId, afterSeq = 0, trim = true): RestMessage[] {
     const projected: RestMessage[] = []
     const byItem = new Map<string, { message: RestMessage; part: RestMessage["parts"][number] }>()
     const turnMessages = new Map<string, RestMessage[]>()
@@ -250,29 +281,33 @@ export function createRestSessions(input: {
       // The persisted per-message summary survives byte retention (turn snapshots), like v1's `info.summary.diffs`.
       const summary = message.info.role === "user" ? restMessageSummary({ store, sessionId: id, itemId: message.info.id }) : undefined
       if (summary) message.info.summary = summary
-      // One pass: sum the parts' sizes and keep the longest prefix that fits (re-measuring the whole message after each pop was quadratic).
-      if (message.parts.length > 1) {
-        const sizes = message.parts.map((part) => jsonBytes(part) + 1)
-        let total = jsonBytes(message.info) + 64
-        for (const size of sizes) total += size
-        let keep = sizes.length
-        while (keep > 1 && total > MAX_FRAME_BYTES - 32_000) total -= sizes[--keep]!
-        if (keep < sizes.length) { message.parts.length = keep; message.partsMore = true }
-      }
-      if (message.partsMore && message.parts.at(-1)) message.partsCursor = message.parts.at(-1)!.id
+      // A list answer carries the longest prefix of parts that fits a frame; the rest is read by the message route (`partsAfter`), which projects untrimmed.
+      if (trim) fitParts(message)
     }
     return projected
+  }
+  /** One pass: sum the parts' sizes and keep the longest prefix that fits a frame (re-measuring the whole message after each pop was quadratic). */
+  function fitParts(message: RestMessage) {
+    if (message.parts.length > 1) {
+      const sizes = message.parts.map((part) => jsonBytes(part) + 1)
+      let total = jsonBytes(message.info) + 64
+      for (const size of sizes) total += size
+      let keep = sizes.length
+      while (keep > 1 && total > MAX_FRAME_BYTES - 32_000) total -= sizes[--keep]!
+      if (keep < sizes.length) { message.parts.length = keep; message.partsMore = true }
+    }
+    if (message.partsMore && message.parts.at(-1)) message.partsCursor = message.parts.at(-1)!.id
   }
   const messages = (id: SessionId): RestMessage[] => safe(id, project(id))
   /**
    * The newest turns' messages, widening (x4) until `enough` accepts them or the whole session is projected. `complete` says
    * nothing older was left out. A turn's events never depend on earlier turns, so a tail projection equals the full one's tail.
    */
-  function tail(id: SessionId, enough: (all: RestMessage[]) => boolean, first = TAIL_TURNS, cap?: number): { all: RestMessage[]; complete: boolean } {
+  function tail(id: SessionId, enough: (all: RestMessage[]) => boolean, first = TAIL_TURNS, cap?: number, trim = true): { all: RestMessage[]; complete: boolean } {
     const turns = store.turns.list(id)
     for (let count = first;; count *= 4) {
-      if (count >= turns.length) return { all: project(id), complete: true }
-      const all = project(id, turns[turns.length - count]!.seq - 1)
+      if (count >= turns.length) return { all: project(id, 0, trim), complete: true }
+      const all = project(id, turns[turns.length - count]!.seq - 1, trim)
       // `cap`: the widest window worth reading, for answers about the present that older turns would only make stale.
       if (enough(all) || cap !== undefined && count * 4 > cap) return { all, complete: false }
     }
@@ -440,21 +475,21 @@ export function createRestSessions(input: {
         const projectWide = filters.scope === "project" || filters.path !== undefined
         const current = projectWide ? projectPlace(directory) : undefined
         const subtree = filters.path === undefined ? "" : normalizePath(filters.path)
-        const places = new Map<string, ReturnType<typeof projectPlace>>()
-        const inScope = (row: SessionDetail) => {
+        const inScope = (row: { directory: string }) => {
           if (!current) return true
-          const place = places.get(row.directory) ?? projectPlace(row.directory)
-          places.set(row.directory, place)
+          const place = projectPlace(row.directory, true)
           return place.id === current.id && (!subtree || place.path === subtree || place.path.startsWith(`${subtree}/`))
         }
-        const values: SessionDetail[] = []
+        // The listing rows already say directory, update time and id: a session's full detail is built only for what the answer shows.
+        const values: ReturnType<typeof store.listSessions> = []
         for (let offset = 0;; offset += 500) {
           const rows = store.listSessions({ ...(filters.global || projectWide ? {} : { directory }), roots: filters.roots ?? false, since: filters.start, search: filters.search, limit: 500, offset })
-          values.push(...rows.map((row) => input.detail(row.sessionId)!).filter((row) => inScope(row) && (filters.updatedBefore === undefined || row.updatedAt < filters.updatedBefore) && (query.operation === "status" || filters.archived === true || archives[row.sessionId] === undefined)))
+          values.push(...rows.filter((row) => inScope(row) && (filters.updatedBefore === undefined || row.updatedAt < filters.updatedBefore) && (query.operation === "status" || filters.archived === true || archives[row.sessionId] === undefined)))
           if (rows.length < 500) break
         }
-        if (query.operation === "status") return { ok: true, result: { value: Object.fromEntries(values.map((row) => [row.sessionId, { type: idle(row.state) ? "idle" : "busy", ...(row.since ? { startedAt: row.since } : {}) }])) } }
-        if (query.operation === "agent-view") return { ok: true, result: { value: values.slice(0, query.limit ?? 100).map(agentEntry) } }
+        const details = (list: typeof values) => list.map((row) => input.detail(row.sessionId)!)
+        if (query.operation === "status") return { ok: true, result: { value: Object.fromEntries(details(values).map((row) => [row.sessionId, { type: idle(row.state) ? "idle" : "busy", ...(row.since ? { startedAt: row.since } : {}) }])) } }
+        if (query.operation === "agent-view") return { ok: true, result: { value: details(values.slice(0, query.limit ?? 100)).map(agentEntry) } }
         const items = [...values].reverse().map((row) => ({ id: row.sessionId, make: () => { const rest = session(row.sessionId); return { ...rest, ...(filters.global ? { project: { id: rest!.projectID, worktree: projectOf(row.directory).directory } } : {}) } } }))
         return { ok: true, result: page(items, { ...query, order: query.order ?? "desc" }, directory) }
       }
@@ -474,7 +509,16 @@ export function createRestSessions(input: {
       if (query.operation === "todo") {
         const lastTodo = (all: RestMessage[]) => all.flatMap((message) => message.parts).findLast((part) => part.type === "tool" && ["todo", "todowrite"].includes(String(part.tool)))
         // The current list is the latest write; one older than the newest 48 turns is long stale and not worth reading the whole log for.
-        const last = lastTodo(tail(id!, (all) => !!lastTodo(all), TAIL_TURNS, TODO_TURNS).all)
+        // A session asked again reads only the turns since the one last looked at (it may have been open); the write found before stays the latest unless a newer one shows.
+        const turns = store.turns.list(id!)
+        const reverted = turns.filter((turn) => turn.reverted).length
+        const held = todoMemo.get(id!)
+        const last = held && held.reverted === reverted && held.turns >= 1 && held.turns <= turns.length
+          ? lastTodo(project(id!, turns[held.turns - 1]!.seq - 1)) ?? held.last
+          : lastTodo(tail(id!, (all) => !!lastTodo(all), TAIL_TURNS, TODO_TURNS).all)
+        todoMemo.delete(id!)
+        todoMemo.set(id!, { turns: turns.length, reverted, last })
+        if (todoMemo.size > 64) todoMemo.delete(todoMemo.keys().next().value!)
         const state = last?.state as { input?: { items?: Array<{ text: string; status: string; priority?: string }> } } | undefined
         return { ok: true, result: { value: safe(id!, (state?.input?.items ?? []).map((item) => ({ content: item.text, status: item.status === "done" ? "completed" : item.status, priority: item.priority ?? "medium" }))) } }
       }
@@ -485,7 +529,7 @@ export function createRestSessions(input: {
         const turns = store.turns.list(id!)
         const own = query.messageId ? store.turns.byItem(id!, query.messageId) : undefined
         const from = own ? turns.findIndex((turn) => turn.turnId === own.turnId) : -1
-        all = tail(id!, (found) => found.some((message) => message.info.id === query.messageId), from < 0 ? turns.length : turns.length - from).all
+        all = tail(id!, (found) => found.some((message) => message.info.id === query.messageId), from < 0 ? turns.length : turns.length - from, undefined, false).all
       } else if (query.queueId || query.operation === "context" || query.unit === "turn") {
         all = project(id!)
         if (query.queueId) {
@@ -501,12 +545,15 @@ export function createRestSessions(input: {
       if (query.operation === "message") {
         const found = all.find((message) => message.info.id === query.messageId)
         if (!found) return failure("unknown_session", "unknown message")
-        const message = preview(found, query.view)
-        const parts = message.parts
-        const start = query.partsAfter ? parts.findIndex((part) => part.id === query.partsAfter) + 1 : 0
+        // The cursor is a part of the whole message (the list drops parts that did not fit a frame, never from this route); the view applies to what follows it.
+        const start = query.partsAfter ? found.parts.findIndex((part) => part.id === query.partsAfter) + 1 : 0
         if (query.partsAfter && start === 0) return failure("invalid_command", "invalid parts cursor")
-        message.parts = parts.slice(start, query.partsLimit ? start + query.partsLimit : undefined)
-        if (start + message.parts.length < parts.length && message.parts.at(-1)) { message.partsMore = true; message.partsCursor = message.parts.at(-1)!.id }
+        const message = preview({ ...found, parts: found.parts.slice(start) }, query.view)
+        const rest = message.parts.length
+        if (query.partsLimit) message.parts = message.parts.slice(0, query.partsLimit)
+        message.parts = [...message.parts]
+        fitParts(message)
+        if (message.parts.length < rest && message.parts.at(-1)) { message.partsMore = true; message.partsCursor = message.parts.at(-1)!.id }
         return { ok: true, result: { value: safe(id!, message) } }
       }
       if (query.operation === "context") {

@@ -38,7 +38,7 @@ Messages are full donor DTOs:
 | Tool states | `pending|running|completed|error` with `title`, `metadata`, and `error` for failures |
 | Compaction parts | Say `auto` |
 
-`GET /session/:id/message/:messageID` honours `view`, `partsLimit` and `partsAfter`. The `tui`/`history` views drop reasoning and cap tool output at 2,000 characters.
+`GET /session/:id/message/:messageID` honours `view`, `partsLimit` and `partsAfter`. The `tui`/`history` views drop reasoning and cap tool output at 2,000 characters. A message too large for one frame comes in the list with its first parts and `partsMore`/`partsCursor`; this route, called with `partsAfter=<partsCursor>`, returns every following part in order, so none is lost.
 
 `/api/session/:id/message` and `/context` return donor v2 messages:
 
