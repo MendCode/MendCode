@@ -24,9 +24,10 @@ afterAll(cleanTemps)
 const settle = () => Bun.sleep(12)
 
 /** `stored`: the panel's file holds these cards instead of the preset's; `look`: the session's kept look as an older build wrote it. */
-function fixture(width = 220, height = 60, preset?: typeof PANEL_PRESETS[number], remote = false, saved: { stored?: SidebarWidget[]; look?: Record<string, unknown> } = {}) {
+function fixture(width = 220, height = 60, preset?: typeof PANEL_PRESETS[number], remote = false, saved: { stored?: SidebarWidget[]; look?: Record<string, unknown>; extension?: string } = {}) {
   const dataDir = tempDir(), directory = tempDir(), sessionId = ids("session"), childId = ids("session")
   writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, panelNarrow: "sheet", sidebarWidgets: saved.stored ?? (preset ? structuredClone(SIDEBAR_PRESETS[preset]) as SidebarWidget[] : []), rightSidebar: !!preset || !!saved.stored })
+  if (saved.extension) { mkdirSync(path.join(dataDir, "extensions"), { recursive: true }); writeFileSync(path.join(dataDir, "extensions", "galaxy-view.ts"), `export default { name: "galaxy-view", tui(api) {\n${saved.extension}\n} }\n`) }
   if (saved.look) writeFileSync(path.join(dataDir, "tui", "session-look.json"), JSON.stringify({ [sessionId]: saved.look }))
   const nodes = [
     { sessionId, title: "Panel session", createdAt: NOW - 60_000, updatedAt: NOW, current: true, labels: [] },
@@ -706,5 +707,50 @@ describe("panel at start (panelStart)", () => {
     expect(h.app.accessibility.profile.rightSidebar).toBe(false)
     await h.type("/panel\r")
     expect(h.app.accessibility.profile.rightSidebar).toBe(true)
+  })
+})
+
+describe("the galaxy's cards and its view slot", () => {
+  const cardsOnly: SidebarWidget[] = [{ type: "focus", options: {} }, { type: "recent", options: {} }, { type: "top", options: {} }]
+
+  test("Focus, Recent and Top are cards of their own, drawn from the session's graph without the sphere", async () => {
+    const h = fixture(120, 50, undefined, false, { stored: cardsOnly })
+    await settle()
+    await Bun.sleep(30)
+    h.app.render()
+    const text = h.text().join("\n")
+    expect(text).toContain("─ Focus ")
+    expect(text).toContain("─ Recent ")
+    expect(text).toContain("─ Top ")
+    expect(text).toContain("panel.ts")
+    expect(text).not.toContain("─ Galaxy ─")
+  })
+
+  test("a panel.galaxy view draws the galaxy card from the graph's plain nodes, and returning nothing keeps the sphere", async () => {
+    const view = `api.view("panel.galaxy", (input) => [[{ text: "G " + input.mode + " " + input.nodes.map((n) => n.label.split("/").at(-1)).join(",") + " sel=" + input.selected, fg: "accent" }]])`
+    const h = fixture(120, 50, "galaxy", false, { extension: view })
+    await settle()
+    await Bun.sleep(30)
+    h.app.render()
+    expect(h.text().join("\n")).toMatch(/G session panel\.ts sel=0/)
+    const kept = fixture(120, 50, "galaxy", false, { extension: `api.view("panel.galaxy", () => undefined)` })
+    await settle()
+    await Bun.sleep(30)
+    kept.app.render()
+    expect(kept.text().join("\n")).toContain("─ Galaxy ─")
+    expect(kept.text().join("\n")).not.toContain("G session")
+  })
+
+  test("the full preset leaves them out: they need the graph the galaxy card reads", () => {
+    expect(SIDEBAR_PRESETS.full.map((widget) => widget.type)).not.toContain("focus")
+    expect(SIDEBAR_PRESETS.full.map((widget) => widget.type)).not.toContain("top")
+  })
+
+  test("below the full tier they say what they need, as the galaxy does", async () => {
+    const h = fixture(120, 50, undefined, false, { stored: cardsOnly })
+    h.app.applySettings({ onboarded: true, tier: "balanced", reducedMotion: true })
+    await settle()
+    h.app.render()
+    expect(h.text().join("\n")).toContain("Galaxy needs full tier")
   })
 })

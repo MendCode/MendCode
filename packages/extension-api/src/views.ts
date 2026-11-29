@@ -357,6 +357,39 @@ export type HomeModel = Readonly<{
   footer?: Readonly<{ mcp?: Readonly<{ total: number; connected: number; failed: boolean }> }>
 }>
 
+/**
+ * The galaxy card of the right panel (`orbit` widget): the graph it draws, as plain data. A view that returns lines draws the galaxy
+ * in its place (a list, a tree, a counter); `undefined` keeps the built-in sphere. `nodes` are the files and symbols the session
+ * touched (`mode: session`) or the project's most connected files (`mode: code`), at most 96; `edges` pair node ids.
+ */
+export type GalaxyModel = Readonly<{
+  mode: "session" | "code"
+  nodes: readonly Readonly<{ id: string; kind: string; label: string; target: string; activity: number; at?: number; parent?: string; line?: number }>[]
+  edges: readonly (readonly [string, string])[]
+  touches: readonly Readonly<{ from: string; to: string; at: number; tool?: string }>[]
+  /** Index into `nodes` of the node the user selected, and the kind filter when one is on. */
+  selected: number
+  filter?: string
+  running: boolean
+  focused: boolean
+}>
+
+/**
+ * The pet in the corner above the prompt (Mend, or the sprite pack the user chose). A view that returns lines draws the pet itself in
+ * its place, in a box of `width` x `height` cells (at most 24 x 12); `undefined` keeps Mend or the sprite pack. `phase` is what the pet
+ * would show: `idle`, `running`, `thinking`, `waiting` (an approval), `failed`, `compacting`, `agents`, `review` (the few seconds after
+ * a turn), `sleeping`, or a one-pass `waving` / `jumping`.
+ */
+export type PetModel = Readonly<{
+  phase: string
+  /** The session's foreground state (`idle`, `generating`, `tool`, `waiting_approval`, `error`...). */
+  state: string
+  working: boolean
+  /** What the terminal draws when no view answers: Mend, or the sprite pack of the user's choice. */
+  kind: "mend" | "sprite"
+  reduced: boolean
+}>
+
 /** One panel widget of the right bar: the built-in body rows, to restyle or replace. */
 export type PanelWidgetModel = Readonly<{ widget: string; options: Readonly<Record<string, unknown>>; body: readonly ViewLine[] }>
 
@@ -647,6 +680,8 @@ export type ViewModels = {
   "footer.quota": FooterQuotaModel
   home: HomeModel
   "panel.widget": PanelWidgetModel
+  "panel.galaxy": GalaxyModel
+  pet: PetModel
   "file.viewer": FileViewerModel
   "slash.menu": SlashMenuModel
   "page.status": StatusPageModel
@@ -701,6 +736,8 @@ export const VIEW_SLOTS: Readonly<Record<ViewSlot, ViewSlotInfo>> = {
   "footer.quota": { label: "The quota segment of a footer row: the provider windows (the CODEX / CLAUDE bars)", actions: [], kind: "chrome", maxRows: 1 },
   home: { label: "The new-chat home screen", actions: ["open"], arg: "session id", kind: "chrome", maxRows: 200 },
   "panel.widget": { label: "One widget body of the right panel", actions: [], kind: "chrome", maxRows: 40 },
+  pet: { label: "The pet above the prompt, in the corner: draw it yourself from its phase, or keep Mend and the sprite packs", actions: [], kind: "chrome", maxRows: 12 },
+  "panel.galaxy": { label: "The galaxy card of the right panel: the code graph the session touched, drawn from plain nodes and edges", actions: [], kind: "chrome", maxRows: 40 },
   "file.viewer": { label: "The file viewer: the file a click on a path opened, in the right slot or as a page", actions: ["close", "switch", "open", "ask", "copy", "line", "entry"], arg: "a line number (action line) or an entry index (action entry)", kind: "chrome", maxRows: 200 },
   "slash.menu": { label: "The slash command menu", actions: ["select"], arg: "index into items", kind: "chrome", maxRows: 40 },
   "page.status": { label: "The /status page body", actions: [], kind: "page", maxRows: 200 },

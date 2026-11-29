@@ -151,3 +151,19 @@ describe("toast time and place", () => {
     expect(NOW).toBeGreaterThan(0)
   })
 })
+
+describe("the pet view slot", () => {
+  const view = `api.view("pet", (input) => input.phase === "idle" ? [[{ text: "(o_o) " + input.kind + " " + input.phase, fg: "accent" }], [{ text: "/|\\\\" }]] : undefined)`
+
+  test("a pet view draws the pet in the corner from the phase, and returning nothing keeps Mend", async () => {
+    const h = await screen({ pet: extension("pet", view) }, {})
+    expect(h.text()).toMatch(/\(o_o\) \w+ idle/)
+    h.working()
+    expect(h.text()).not.toMatch(/\(o_o\)/)
+  })
+
+  test("without a pet view nothing of it is drawn", async () => {
+    const h = await screen({}, {})
+    expect(h.text()).not.toMatch(/\(o_o\)/)
+  })
+})

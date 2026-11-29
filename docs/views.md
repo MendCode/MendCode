@@ -321,6 +321,14 @@ The new-chat screen. The home's keyboard selection stays the terminal's; the leg
 
 Action: `open` with `arg` = the `id` of a listed session. It switches to it like a click on the built-in Agent View row. An `arg` that names no listed session is invalid output.
 
+### panel.galaxy
+
+The galaxy card of the right panel (`orbit` widget, full tier). Input: `mode` (`session`, or `code` for the project's most connected files), `nodes` (`id`, `kind`, `label`, `target`, `activity`, `at?`, `parent?`, `line?`; at most 96), `edges` (pairs of node ids), `touches` (`from`, `to`, `at`, `tool?`), `selected` (index into `nodes`), `filter?`, `running`, `focused`. Return lines to draw the galaxy yourself (a list, a tree, a counter); `undefined` keeps the sphere. The card keeps its title and frame; the graph is copied only while a view of this slot is installed. The keys of the galaxy (`hjkl`, `tab`, `m`) stay the terminal's.
+
+### pet
+
+The pet in the corner above the prompt: Mend, or the sprite pack the user chose. Input: `phase` (`idle`, `running`, `thinking`, `waiting`, `failed`, `compacting`, `agents`, `review`, `sleeping`, `waving`, `jumping`), `state` (the foreground state), `working`, `kind` (`mend` or `sprite`: what draws when you return nothing) and `reduced` (reduced motion). The box is `width` 24 by `height` 12 at most. Return text lines to draw the pet yourself; `undefined` keeps Mend or the sprite pack, which keep working. A pet the user turned off stays off.
+
 ### panel.widget
 
 One widget body of the right panel (`/panel`). Input: `widget` (the widget id: `agent`, `context`, `text`...), `options`,

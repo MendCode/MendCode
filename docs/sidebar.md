@@ -253,6 +253,7 @@ There are at most 32 widgets. Unsupported types, fields, options and out-of-rang
 | `models` | Token breakdown per provider/model in loaded history, including compaction; balanced/full |
 | `rent` | Top five tools by estimated schema tokens, with observed use counts; fetched through the existing context query |
 | `orbit` | The galaxy: full-tier opt-in interactive disc of the session's code graph (files and symbols it used, lit as they are used); see below. The card keeps its first name |
+| `focus`, `recent`, `top` | The galaxy's own cards, placeable on their own (full tier, like `orbit`): the selected node with its connections, the latest uses of a link, and the busiest nodes, from the same graph. In no preset; add them with `/panel widget focus`. In the galaxy's code mode `recent` has nothing to list |
 | `context` | Current context tokens and compaction limit, with a bar that turns warning at 75% and error at 90%, the model's window when known and a cache-miss hint while `Cache notices` is on |
 | `usage` | Provider quota windows and known reset times; `Limited · resets 2:10 AM (in 3h 12m)` first while a turn is paused by a usage limit ([usage-limit](usage-limit.md)) |
 | `todos` | Latest todo tool result |

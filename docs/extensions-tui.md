@@ -960,6 +960,8 @@ api.stat("calls", (stats) => `${stats.calls} calls`)
 api.view("footer.quota", (input) => [[{ text: input.windows.map((w) => `${w.window} ${w.leftPercent}%`).join(" · "), fg: "accent" }]])
 ```
 
+The galaxy and the pet are open the same way: the `panel.galaxy` view slot draws the right panel's galaxy card from the graph's plain nodes and edges, and the `pet` view slot draws the corner pet from its phase (`idle`, `running`, `waiting`...); both fall back to the built-in drawing when you return `undefined`. The galaxy's Focus, Recent and Top cards are widget types of their own (`/panel widget focus`). See [views](views.md#panelgalaxy).
+
 ### Replace a built-in command or page
 
 A name MendCode already has is never taken by accident: `api.command("help", ...)` is refused with a notice. Pass `{ replaces: true }` to take its place on purpose; yours runs instead of the built-in for as long as the extension is loaded, `/extensions` marks it `(replaces the built-in)` and `/doctor` lists it under "Replaced built-ins". Project extensions load only in a trusted folder, so a repository cannot replace a command without your trust.

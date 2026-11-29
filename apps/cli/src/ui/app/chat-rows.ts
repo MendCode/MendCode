@@ -720,8 +720,24 @@ export function createChatRows(ctx: AppContext, actions: {
   }
   const drawsMend = () => promptPet() === "mend"
 
+  /**
+   * A `pet` view's picture (docs/views.md): asked only while a view is installed and the user did not turn the pet off. The phase is the
+   * sprite pet's own row when one is loaded, else what the foreground state says; text lines, at most 24 x 12 cells.
+   */
+  function customPet(room: number): { lines: Line[]; cols: number; rows: number } | undefined {
+    if (room < 1 || !ctx.views.hasCustom("pet") || promptPet() === "none") return undefined
+    const foreground = state.transcript.foreground
+    const phase = state.pet?.phase() ?? (foreground === "waiting_approval" ? "waiting" : foreground === "error" ? "failed" : foreground === "compacting" ? "compacting" : foreground === "idle" ? "idle" : "running")
+    const drawn = ctx.views.custom("pet", { phase, state: foreground, working: !["idle", "error", "queued"].includes(foreground), kind: drawsMend() ? "mend" : "sprite", reduced: state.reducedMotion }, { width: 24, height: Math.min(12, room) })
+    if (!drawn?.lines.length) return undefined
+    const cols = Math.max(1, ...drawn.lines.map((line) => line.reduce((sum, span) => sum + textWidth(span.text), 0)))
+    return { lines: drawn.lines.map((line) => [...line, { text: " ".repeat(cols - line.reduce((sum, span) => sum + textWidth(span.text), 0)) }]), cols, rows: drawn.lines.length }
+  }
+
   function petCells(room: number): { cols: number; rows: number } | undefined {
     if (promptPet() === "none") return undefined
+    const own = customPet(room)
+    if (own) return { cols: own.cols, rows: own.rows }
     if (drawsMend()) {
       const picture = mendPictureCells()
       if (picture === "loading") return undefined
@@ -744,6 +760,16 @@ export function createChatRows(ctx: AppContext, actions: {
     state.petArea = undefined
     if (promptPet() === "none") {
       state.pet?.setVisible(false)
+      return []
+    }
+    const own = at.shown ? customPet(at.bottom - at.top) : undefined
+    if (own && at.bottom - own.rows >= at.top) {
+      state.pet?.setVisible(false)
+      state.petArea = { top: at.floor - own.rows, bottom: at.floor, from: at.width - PROMPT_MARGIN - own.cols, to: at.width - PROMPT_MARGIN }
+      for (let i = 0; i < own.rows; i++) {
+        const row = at.floor - own.rows + i
+        at.rows[row] = withRightBlock(at.rows[row]!, at.width, own.lines[i]!, own.cols)
+      }
       return []
     }
     if (at.shown && drawsMend()) {

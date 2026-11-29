@@ -23,6 +23,8 @@ const FIELDS: Record<ViewSlot, string> = {
   footer: "agent, model, effort, fast, provider, permissionLabel, counters, segments, detail, goal, notice, connection, extraRows",
   "footer.quota": "provider (absent for every provider), windows [{ provider, window, usedPercent, leftPercent, resetsAt, stale }]",
   home: "root, sessions, look, tip, footer, spinner, bare",
+  pet: "phase (idle | running | thinking | waiting | failed | compacting | agents | review | sleeping | waving | jumping), state, working, kind (mend | sprite), reduced",
+  "panel.galaxy": "mode (session | code), nodes [{ id, kind, label, target, activity, at }], edges, touches, selected, filter, running, focused",
   "panel.widget": "widget (the widget id), options, body (the built-in rows)",
   "file.viewer": "variant (slot | page), path, name, language, kind, lines, top, rows [{ line, text, spans, mark, selected, hit }], selection, search, focused, panel (actions: close | switch | open | ask | copy | line)",
   "slash.menu": "items, selection, query, group, groups, layout, catalog",

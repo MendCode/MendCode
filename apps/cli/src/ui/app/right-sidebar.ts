@@ -42,6 +42,8 @@ import type { createFileOpen } from "./file-open"
 
 /** A pulse at least this frequent carries the panel's animation frames (the spinner's 125 ms against the galaxy's 100 ms). */
 const PULSE_RIDE_MS = 125
+/** The cards that read the galaxy's graph: the sphere and its Focus, Recent and Top cards, placeable on their own. */
+const GALAXY_TYPES: ReadonlySet<string> = new Set(["orbit", "focus", "recent", "top"])
 
 /**
  * `look` puts a change on screen: showing or hiding is the user's everywhere (saved in the profile); presets, an added card and the
@@ -213,7 +215,8 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     // The clock ticks every second; so does the activity card while a turn runs, for its run time.
     const running = ["generating", "tool", "compacting"].includes(state.transcript.foreground)
     const visible = state.page === "chat" && state.tuiProfile.rightSidebar
-    const hasOrbit = widgets.some((widget) => widget.type === "orbit") && orbitAllowed()
+    const hasOrbit = widgets.some((widget) => GALAXY_TYPES.has(widget.type)) && orbitAllowed()
+    const hasSphere = widgets.some((widget) => widget.type === "orbit") && orbitAllowed()
     if (visible && hasOrbit && !orbit && !orbitLoading) {
       orbitLoading = true
       // The galaxy is round only at the terminal's own cell shape; ask once (the image layer may never have).
@@ -227,8 +230,8 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       }).finally(() => { orbitLoading = false })
     }
     // The session's galaxy keeps moving for a few seconds after the last use it shows, so a spark can run and fade; then it rests.
-    const firedAt = () => (hasOrbit && orbit && !inCode() ? snapshot().graph.at ?? 0 : 0)
-    const animate = hasOrbit && orbit?.orbitAnimating(visible, state.rightFocus, running, state.reducedMotion, firedAt(), now())
+    const firedAt = () => (hasSphere && orbit && !inCode() ? snapshot().graph.at ?? 0 : 0)
+    const animate = hasSphere && orbit?.orbitAnimating(visible, state.rightFocus, running, state.reducedMotion, firedAt(), now())
     if (!animate) {
       velocity.yaw = 0
       velocity.pitch = 0
@@ -256,7 +259,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
         panelDrawn = false
         ensureData()
         if (state.page !== "chat" || !state.tuiProfile.rightSidebar) return
-        if (orbit?.orbitAnimating(true, state.rightFocus, isRunning(), state.reducedMotion, firedAt(), now()) && hasOrbit) orbit.stepOrbit(activeCamera(), velocity, state.reducedMotion)
+        if (orbit?.orbitAnimating(true, state.rightFocus, isRunning(), state.reducedMotion, firedAt(), now()) && hasSphere) orbit.stepOrbit(activeCamera(), velocity, state.reducedMotion)
         // The spinner's pulse already redraws the screen about as often: the galaxy's step shows on its next frame. Two clocks out of
         // step drew 18 frames a second while a turn ran with the galaxy in sight; one draws 8.
         if (state.pulse && state.pulseMs > 0 && state.pulseMs <= PULSE_RIDE_MS) return
@@ -296,8 +299,8 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     if (key === loadedKey) return
     loadedKey = key
     const types = new Set<string>(widgets.map((widget) => widget.type))
-    if (types.has("orbit") || types.has("lineage") || types.has("atom")) types.add("agents")
-    if (types.has("orbit") && orbitAllowed()) {
+    if ([...GALAXY_TYPES].some((type) => types.has(type)) || types.has("lineage") || types.has("atom")) types.add("agents")
+    if ([...GALAXY_TYPES].some((type) => types.has(type)) && orbitAllowed()) {
       types.add("files")
       if (!input.remote && featureOn(state.settingsNow, "mcp")) types.add("mcp")
     }
@@ -484,7 +487,25 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       }
       case "rent": return rent?.length ? rent.slice().sort((a, b) => b.tokens - a.tokens).slice(0, 5).map((entry) => text(`${entry.tool} · ~${compact(entry.tokens)} · ${entry.uses} uses`)) : [text(rent ? "No tool schemas counted" : "Context rent unavailable", "muted")]
       case "atom": return renderAtom({ items: atomItems(), width, height: Math.min(ATOM_ROWS, widget.options.maxRows ?? ATOM_ROWS), now: now(), running: isRunning(), reduced: state.reducedMotion, ascii: ascii(), ...(cellAspect ? { aspect: cellAspect } : {}) })
+      case "focus": case "recent": case "top": {
+        // The galaxy's own cards, placeable on their own: the same rows as under the sphere, from the same graph.
+        if (!orbitAllowed()) return [text("Galaxy needs full tier", "muted")]
+        if (!orbit) return [text("Loading galaxy", "muted")]
+        projectWhileEmpty()
+        if (inCode()) {
+          if (code.state !== "ready" || !code.files.length) return [text("Code overview not ready · m in the galaxy", "muted")]
+          const rows = orbitCode!.codeOrbitDetails({ report: code, camera: codeCamera, width, ascii: ascii() })
+          return widget.type === "recent" ? [text("No code touches in code mode", "muted")] : widget.type === "focus" ? rows.focus : rows.top
+        }
+        const rows = orbit.orbitDetails({ graph: snapshot().graph, camera: { ...camera, focused: state.rightFocus }, width, now: now(), ascii: ascii(), rows: orbit.ORBIT_CARD_ROWS })
+        return rows[widget.type]
+      }
       case "orbit": if (orbit) projectWhileEmpty()
+        if (orbit && orbitAllowed() && ctx.views.hasCustom("panel.galaxy")) {
+          const graph = inCode() ? codeGraph ?? emptyGraph : snapshot().graph
+          const drawn = ctx.views.custom("panel.galaxy", { mode: inCode() ? "code" : "session", nodes: graph.nodes, edges: graph.edges, touches: graph.touches ?? [], selected: activeCamera().selected, ...(activeCamera().filter ? { filter: activeCamera().filter! } : {}), running: isRunning(), focused: state.rightFocus }, { width, height: Math.max(1, orbitHeight) })
+          if (drawn) return drawn.lines
+        }
         return !orbitAllowed() ? [text("Galaxy needs full tier", "muted")] : orbit ? orbit.renderOrbit(inCode() ? codeGraph ?? emptyGraph : snapshot().graph, width, Math.max(1, orbitHeight), { ...activeCamera(), focused: state.rightFocus, aspect: cellAspect }, ascii(), { now: now(), busy: isRunning(), reduced: state.reducedMotion }, inCode() ? orbitCode!.codeOrbitView(code, width) : { mode: "session" }) : [text("Loading galaxy", "muted")]
       case "context": {
         const rows = contextCard({ ...(usage?.contextTokens !== undefined ? { tokens: usage.contextTokens } : {}), compactAt: contextLimit(usage, compactFallback(state)), ...(usage?.contextWindow ?? modelInfo()?.contextWindow ? { window: (usage?.contextWindow ?? modelInfo()!.contextWindow)! } : {}), ...(cacheMiss() ? { cacheMiss: "last call missed" } : {}) }, width, ctx.glyphs)
