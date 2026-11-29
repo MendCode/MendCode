@@ -11,6 +11,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- Context and cache figures of Claude Code sessions stay on screen: a long turn no longer hides them until it ends, and after Claude Code compacts they show the size the history became. Over the local HTTP API an assistant message carries `context` (tokens, window and compaction point of its last call), apart from `tokens`, which stays the turn's spend.
 - Over the local HTTP API, bots (ACP agents such as Hermes profiles) list under their own provider with their own name and the model they really run, a turn that names a bot makes it the chat's model, and the machine's own user can run bot turns with a full token at the loopback port. A session of the same project, or one of its worktrees, reads by id from any of its folders, the error for another project names the folder, and a known project lists its sessions without being a registered workspace.
 - A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
 ### New

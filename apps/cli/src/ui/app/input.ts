@@ -341,15 +341,13 @@ export function createInput(ctx: AppContext, actions: {
       report(denied)
       return requestFrame()
     }
-    // From here the message owns its attachments: a prompt written while it uploads must not find them in the list.
-    state.attachments = state.attachments.filter((attachment) => !attachedNow.includes(attachment))
     // A blank chat opened from a bot takes the bot as its agent now, with its first message: only then does it become a listed chat.
     const botChat = state.pendingBot?.sessionId === state.sessionId ? state.pendingBot : undefined
     if (botChat) {
       const set = await input.send({ type: "session.agent.set", sessionId: botChat.sessionId, agent: botChat.name })
       if (!set.ok) {
         fail(set.error.message)
-        if (state.sessionId === submissionSession) { state.attachments = [...live, ...state.attachments]; if (editor.isEmpty()) { if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) } }
+        if (state.sessionId === submissionSession && editor.isEmpty()) { state.attachments = live; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
         return requestFrame()
       }
       if (state.pendingBot === botChat) state.pendingBot = undefined
@@ -358,7 +356,7 @@ export function createInput(ctx: AppContext, actions: {
     const uploaded = await uploadFiles(live, submissionSession)
     if ("error" in uploaded) {
       fail(uploaded.error)
-      if (state.sessionId === submissionSession) { state.attachments = [...live, ...state.attachments]; if (editor.isEmpty()) { if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) } }
+      if (state.sessionId === submissionSession && editor.isEmpty()) { state.attachments = live; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
       return requestFrame()
     }
     const sending = live

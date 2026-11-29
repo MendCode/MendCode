@@ -64,6 +64,7 @@ export function createPaging(ctx: AppContext, actions: {
         // A session the daemon no longer has (it removes the blank chats when it starts) is replaced by the project's blank chat, not reported.
         if (!reply.ok && reply.error.code === "unknown_session" && await actions.recoverMissingSession()) return
         if (!reply.ok) return fail(reply.error.message)
+        if (reply.window.usage?.type === "usage.recorded") transcript.seedUsage(reply.window.usage)
         for (const event of reply.window.events) {
           transcript.apply(event)
           state.turnState.apply(event)

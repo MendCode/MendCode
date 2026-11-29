@@ -262,6 +262,8 @@ The three options travel as `turnOptions` on `user.submit`. They are stored on t
 
 Assistant messages of turns with model calls carry `step-start`/`step-finish` parts. Each model call is a step, opened before its first part and closed after its tool calls with that call's tokens and cost.
 
+An engine that records one usage per turn (Claude Code) puts the sum of the turn's calls in `tokens`, so `tokens` is a spend, never the context size. How full the context was at the turn's last call is `context: { tokens, window?, compactAt? }` on the assistant message's `info` (and on its `step-finish`): `tokens` is that call's prompt plus its answer, `window` the engine's own window (1,000,000 for the 1M variant) and `compactAt` where it compacts. A client that draws a context meter reads `context`, and falls back to the last step's `tokens` only when `context` is absent. A turn that only compacted has none.
+
 The `reason` is `tool-calls`, `stop` or the turn's end state. Without usage reports, a step ends where tool calls give way to a new answer.
 
 Turns without a model call (`!command`, compaction, `noReply`) have no steps. The `tui`/`history` views and v2 content omit them, and they cannot be edited or deleted.

@@ -521,6 +521,54 @@ describe("claude engine turns", () => {
     engine.stop()
   })
 
+  test("after Claude Code compacts inside a turn the context is the first call after it, the compaction card says what the history became, and the 1M window is the one stated", async () => {
+    const { engine } = engineWith([fakeClaude({ onUser(api) {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      modelCall(api, { id: "msg_1", input: 6, cacheRead: 880_000, cacheWrite: 20_000, output: 900, tool: true })
+      api.push({ type: "system", subtype: "status", status: "compacting" })
+      api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 900_000, post_tokens: 60_000 } })
+      api.push({ type: "system", subtype: "status", status: null, compact_result: "success" })
+      modelCall(api, { id: "msg_2", input: 4, cacheRead: 1_000, cacheWrite: 60_500, output: 700 })
+      api.push(result({ usage: { input_tokens: 10, cache_creation_input_tokens: 80_500, cache_read_input_tokens: 881_000, output_tokens: 1_600, output_tokens_details: { thinking_tokens: 0 } }, modelUsage: { "claude-opus-5-5": { contextWindow: 1_000_000 } } }))
+    } })])
+    const { input, events } = turnInput()
+    expect(await engine.runTurn(input)).toEqual({ status: "ok" })
+    const usage = events.filter((event) => event.type === "usage")
+    expect(usage).toHaveLength(1)
+    expect(usage[0]).toMatchObject({ context: 4 + 1_000 + 60_500 + 700, contextWindow: 1_000_000, cacheRead: 881_000 })
+    const card = events.find((event) => event.type === "item.started" && event.kind === "compaction") as Extract<EngineEvent, { type: "item.started" }>
+    expect(events.find((event) => event.type === "item.completed" && event.itemId === card.itemId)).toMatchObject({ status: "ok", meta: { postTokens: 60_000 } })
+    engine.stop()
+  })
+
+  test("a /compact turn states no context: its last call read the history it replaced, and the card carries what remains", async () => {
+    const fake = fakeClaude({
+      onUser(api, content) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        if (content.map((part: any) => part.text ?? "").join("").startsWith("/compact")) {
+          modelCall(api, { id: "msg_c", input: 3, cacheRead: 280_000, cacheWrite: 6_000, output: 4_000 })
+          api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 286_097, post_tokens: 9_800 } })
+          api.push({ type: "user", isSynthetic: true, message: { role: "user", content: "This session is being continued from a previous conversation. Summary: x." }, parent_tool_use_id: null })
+          api.push(result({ result: "", usage: { input_tokens: 3, cache_creation_input_tokens: 6_000, cache_read_input_tokens: 280_000, output_tokens: 4_000, output_tokens_details: { thinking_tokens: 0 } }, modelUsage: { "claude-opus-5-5": { contextWindow: 1_000_000 } } }))
+        } else {
+          streamText(api, 0, "ok")
+          api.push(result())
+        }
+      },
+    })
+    const h = engineWith([fake])
+    const first = turnInput({ mode: () => "full" })
+    expect(await h.engine.runTurn(first.input)).toEqual({ status: "ok" })
+    const events: EngineEvent[] = []
+    expect(await h.engine.compact({ sessionId: first.input.sessionId, turnId: ids("turn"), signal: new AbortController().signal, newItemId: () => ids("item"), emit: (event) => void events.push(event) })).toEqual({ status: "ok", compacted: true })
+    const usage = events.find((event) => event.type === "usage")
+    expect(usage).toBeDefined()
+    expect(usage).not.toHaveProperty("context")
+    const card = events.find((event) => event.type === "item.started" && event.kind === "compaction") as Extract<EngineEvent, { type: "item.started" }>
+    expect(events.find((event) => event.type === "item.completed" && event.itemId === card.itemId)).toMatchObject({ meta: { postTokens: 9_800 } })
+    h.engine.stop()
+  })
+
   test("a context the engine's own window cannot hold is clamped to that window and marked approximate", async () => {
     const { engine } = engineWith([fakeClaude({ onUser: longTurn(30_000) })])
     const { input, events } = turnInput()

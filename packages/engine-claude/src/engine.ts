@@ -803,7 +803,7 @@ export function createClaudeEngine(options: {
     if (failed) return void turn.input.emit({ type: "item.completed", itemId, status: "error", text: `Claude Code could not compact its context${typeof message.compact_error === "string" ? `: ${message.compact_error}` : "."}`.slice(0, MAX_TEXT) })
     const facts = message.compact_metadata ?? {}
     const text = typeof facts.pre_tokens === "number" && typeof facts.post_tokens === "number" ? `Claude Code compacted its context: ~${facts.pre_tokens} → ~${facts.post_tokens} tokens.` : "Claude Code compacted its context."
-    turn.input.emit({ type: "item.completed", itemId, status: "ok", text })
+    turn.input.emit({ type: "item.completed", itemId, status: "ok", text, ...(typeof facts.post_tokens === "number" && facts.post_tokens > 0 ? { meta: { postTokens: Math.round(facts.post_tokens) } } : {}) })
   }
 
   function accept(turn: ActiveTurn, message: ClaudeMessage, final = true) {
@@ -1093,7 +1093,7 @@ export function createClaudeEngine(options: {
         let sink: (event: EngineEvent) => void = input.emit
         const turn: ActiveTurn = {
           input,
-          mapper: createTurnMapper({ newItemId: input.newItemId, emit: (event) => sink(event), model: connection.model.model ?? "claude", ownTools: options.ownTools, ...(options.storeImage ? { storeImage: (bytes: Uint8Array, mime: string) => options.storeImage!(bytes, mime, input.sessionId) } : {}), plan: connection.plan, compactAt: connection.compactAt, processMark: connection.spendMark, resultMeta: (toolUseId) => { const identifiers = connection.hinted?.get(toolUseId); connection.hinted?.delete(toolUseId); return identifiers ? { graphHint: identifiers } : undefined }, onTool: (name, args, toolUseId) => { if (changesMcpServers(name, args)) connection.reload = true; if (toolUseId && args) rememberLaunch(connection, toolUseId, name, args) } }),
+          mapper: createTurnMapper({ newItemId: input.newItemId, emit: (event) => sink(event), model: connection.model.model ?? "claude", ownTools: options.ownTools, ...(options.storeImage ? { storeImage: (bytes: Uint8Array, mime: string) => options.storeImage!(bytes, mime, input.sessionId) } : {}), plan: connection.plan, compactAt: connection.compactAt, processMark: connection.spendMark, measuresContext: () => !compactions.has(input.turnId), resultMeta: (toolUseId) => { const identifiers = connection.hinted?.get(toolUseId); connection.hinted?.delete(toolUseId); return identifiers ? { graphHint: identifiers } : undefined }, onTool: (name, args, toolUseId) => { if (changesMcpServers(name, args)) connection.reload = true; if (toolUseId && args) rememberLaunch(connection, toolUseId, name, args) } }),
           waitingUser: false,
           interrupted: false,
           steered: new Set(),
@@ -1266,7 +1266,7 @@ export function createClaudeEngine(options: {
       const tokens = record.preTokens !== undefined && record.postTokens !== undefined ? `Claude Code compacted its context: ~${record.preTokens} → ~${record.postTokens} tokens.` : "Claude Code compacted its context."
       const itemId = input.newItemId()
       input.emit({ type: "item.started", itemId, kind: "compaction", meta: { compactionMethod: "Claude Code" } })
-      input.emit({ type: "item.completed", itemId, status: "ok", text: (record.summary ?? tokens).slice(0, MAX_TEXT) })
+      input.emit({ type: "item.completed", itemId, status: "ok", text: (record.summary ?? tokens).slice(0, MAX_TEXT), ...(record.postTokens !== undefined && record.postTokens > 0 ? { meta: { postTokens: Math.round(record.postTokens) } } : {}) })
       return { status: "ok", compacted: true }
     },
     /** Whether a process still runs background tasks, or holds Claude Code's own answer to one that ended. */

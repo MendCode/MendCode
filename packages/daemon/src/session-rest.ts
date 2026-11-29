@@ -9,6 +9,7 @@ import { sanitizeSession } from "./session-automation"
 import { usageProject } from "./usage"
 import type { Outcome } from "./session-history"
 import { restUsage } from "./session-rest-usage"
+import { usageContext } from "@mendcode/protocol/wire"
 import { restFileDiffs, restMessageSummary, restRevert, restSessionSummary } from "./session-rest-diff"
 import type { SessionPermissionRules } from "./session-permission-rules"
 import { DEV_VERSION } from "@mendcode/program"
@@ -18,6 +19,12 @@ const CONTEXT_TEXT_LIMIT = 40_000
 /** Turns a first tail projection covers; each widening multiplies it by 4. */
 const TAIL_TURNS = 12
 const TODO_TURNS = 48
+/** How full the context was at a turn's last model call, with the window and the point it compacts at when the engine says them; undefined when no call measured it. */
+const restContext = (usage: Extract<SessionEvent, { type: "usage.recorded" }>, stated = false) => {
+  // A turn's figures are the sum of its records: only a context an engine stated is the last call's, never the sum.
+  const tokens = stated ? usage.context : usageContext(usage)
+  return tokens === undefined ? undefined : { tokens, ...(usage.contextWindow ? { window: usage.contextWindow } : {}), ...(usage.compactAt ? { compactAt: usage.compactAt } : {}) }
+}
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
 type Control = Extract<Command, { type: "session.rest.control" }>
 type Update = Extract<Command, { type: "session.rest.update" }>
@@ -151,6 +158,7 @@ export function createRestSessions(input: {
       step.message.parts.push(stepPart(step.message, "finish", {
         reason: reason ?? (step.tools ? "tool-calls" : "stop"), cost: used?.costMicros !== undefined ? used.costMicros / 1_000_000 : 0,
         tokens: { input: used?.input ?? 0, output: used?.output ?? 0, reasoning: used?.reasoning ?? 0, cache: { read: used?.cacheRead ?? 0, write: used?.cacheWrite ?? 0 } },
+        ...(used && restContext(used) ? { context: restContext(used) } : {}),
       }))
       step = undefined
     }
@@ -234,6 +242,9 @@ export function createRestSessions(input: {
       assistant.info.providerID = value.provider
       if (value.costMicros !== undefined) assistant.info.cost = value.costMicros / 1_000_000
       assistant.info.tokens = { input: value.input, output: value.output, reasoning: value.reasoning, cache: { read: value.cacheRead, write: value.cacheWrite } }
+      // `tokens` sums every call of the turn (an engine that records one usage per turn sums its calls); `context` is how full the context was at its last call.
+      const context = restContext(value, true)
+      if (context) assistant.info.context = context
     }
     for (const message of projected) {
       // The persisted per-message summary survives byte retention (turn snapshots), like v1's `info.summary.diffs`.
@@ -291,7 +302,7 @@ export function createRestSessions(input: {
       return { type: "tool", id: part.id, name: part.tool, state: body, time: { created: state.time.start, ran: state.time.start, ...(state.time.end !== undefined ? { completed: state.time.end } : {}) } }
     })
     const { providerID, modelID, variant } = message.info as { providerID?: string; modelID?: string; variant?: string }
-    return { ...common, type: "assistant", agent: message.info.agent, ...(providerID && modelID ? { model: { id: modelID, providerID, modelID, variant: variant ?? "default" } } : {}), content, finish: message.info.finish, cost: message.info.cost, tokens: message.info.tokens, ...(message.info.error ? { error: { type: "unknown", message: (message.info.error as { data: { message: string } }).data.message } } : {}) }
+    return { ...common, type: "assistant", agent: message.info.agent, ...(providerID && modelID ? { model: { id: modelID, providerID, modelID, variant: variant ?? "default" } } : {}), content, finish: message.info.finish, cost: message.info.cost, tokens: message.info.tokens, ...(message.info.context ? { context: message.info.context } : {}), ...(message.info.error ? { error: { type: "unknown", message: (message.info.error as { data: { message: string } }).data.message } } : {}) }
   }
   /**
    * What the native engine will send next: its saved history (after any compaction and message revision), not a replay of the
