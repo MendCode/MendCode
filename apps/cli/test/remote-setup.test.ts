@@ -19,6 +19,8 @@ const TOKEN = "T".repeat(8) + "0123456789abcdefghijklmnopqrstuvwxyz"
 function fakeHost(options: { tailscale?: boolean; os?: string; dns?: string; userspace?: boolean; noHttps?: boolean; noOpenssl?: boolean; tsPath?: string; tsSocket?: string; certFails?: string; repos?: string; missing?: string[] } = {}) {
   const state = { version: undefined as string | undefined, tokens: new Set<string>(), remoteJson: "", installed: false, loaded: false, localOnly: false, acp: "", calls: [] as string[], timers: 0, lingers: 0, privateCa: false, scripts: [] as string[], imports: [] as string[], inputs: [] as Array<string | Uint8Array | undefined> }
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" })
+  /** What each token may do, as `remote token list` shows it. */
+  const scopes = new Map<string, string>()
   const run: SshRunner = async ({ script, input }) => {
     state.inputs.push(input)
     state.scripts.push(script)
@@ -40,9 +42,9 @@ function fakeHost(options: { tailscale?: boolean; os?: string; dns?: string; use
     }
     if (script.includes('cat "$D/remote.json" 2>/dev/null')) return ok(state.remoteJson)
     if (script.includes("remote.json.tmp")) { state.calls.push("write-remote-json"); state.remoteJson = String(input); return ok() }
-    if (script.includes("remote token list")) return ok([...state.tokens].map((name) => `${name}\tfull\t2026-01-01T00:00:00.000Z\tnever`).join("\n"))
+    if (script.includes("remote token list")) return ok([...state.tokens].map((name) => `${name}\t${scopes.get(name) ?? "full"}\t2026-01-01T00:00:00.000Z\tnever`).join("\n"))
     if (script.includes("remote token revoke")) { state.calls.push("revoke"); state.tokens.delete(/revoke '([^']+)'/.exec(script)![1]!); return ok("revoked\n") }
-    if (script.includes("remote token create")) { state.calls.push("token"); state.tokens.add(/--name '([^']+)'/.exec(script)![1]!); return ok(`${TOKEN}\n`) }
+    if (script.includes("remote token create")) { state.calls.push("token"); const made = /--name '([^']+)'/.exec(script)![1]!; state.tokens.add(made); scopes.set(made, script.includes("--sync --run") ? "sync + run" : script.includes("--sync") ? "sync" : "full"); return ok(`${TOKEN}\n`) }
     if (script.includes("daemon service status")) return ok(`Service: systemd-user · ${state.installed ? "installed" : "not installed"} · ${state.loaded ? "loaded" : "stopped"}\nDefinition: /home/u/.config/systemd/user/mendcode.service\n`)
     if (script.includes("grep -q -e '--local-only'")) return { code: state.localOnly ? 0 : 1, stdout: "", stderr: "" }
     if (script.includes("daemon service stop")) { state.calls.push("service-stop"); state.loaded = false; return ok() }
@@ -244,6 +246,20 @@ test("a lost token file is replaced by a fresh token, and --rotate replaces a ke
   host.state.calls.length = 0
   await runSetup(command(dir, ["--rotate"]), { ssh: () => host.run, local: fakeLocal(dir), out: output() })
   expect(host.state.calls.filter((call) => call === "revoke" || call === "token")).toEqual(["revoke", "token"])
+})
+
+test("adding --run to a setup that made a sync-only token replaces that token; asking again keeps the one that can run", async () => {
+  const dir = temp()
+  const host = fakeHost()
+  await runSetup(command(dir, ["--sync"]), { ssh: () => host.run, local: fakeLocal(dir), out: output() })
+  host.state.calls.length = 0
+  const out = output()
+  await runSetup(command(dir, ["--sync", "--run"]), { ssh: () => host.run, local: fakeLocal(dir), out })
+  expect(out.text()).toContain("cannot run chats; replacing it")
+  expect(host.state.calls.filter((call) => call === "revoke" || call === "token")).toEqual(["revoke", "token"])
+  host.state.calls.length = 0
+  await runSetup(command(dir, ["--sync", "--run"]), { ssh: () => host.run, local: fakeLocal(dir), out: output() })
+  expect(host.state.calls.filter((call) => call === "revoke" || call === "token")).toEqual([])
 })
 
 test("clear errors: no Tailscale, a wrong name, a certificate the user cannot issue, an unreachable host, no SSH", async () => {
