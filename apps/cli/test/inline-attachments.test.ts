@@ -96,6 +96,27 @@ describe("what lands in the prompt", () => {
     expect(b.h.text().join("\n")).toContain("the largest file copied to hub is 100 MB")
   })
 
+    test("a file whose upload fails while a newer draft was typed stays attached for the next send", async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let uploads = 0
+    const b = bench({ profile: { attachmentChips: "above" }, reply: (command) => {
+      if (command.type !== "attachment.upload") return undefined
+      return (++uploads === 1 ? gate.then(() => ({ ok: false, error: { code: "forbidden", message: "[SYNC]: too large" } })) : { ok: true, result: { path: "/hub/uploads/ses/board.excalidraw", size: 20_230_865, copied: true } }) as never
+    } })
+    await b.type(paste("/docs/board.excalidraw"))
+    const first = b.type("\r")
+    await Bun.sleep(20)
+    await b.type("newer draft")
+    release!()
+    await first
+    await Bun.sleep(20)
+    expect(b.prompt()).toContain("newer draft")
+    await b.type("\r")
+    await Bun.sleep(20)
+    expect(b.submitted()?.text).toContain("board.excalidraw")
+  })
+
   test("a file with no attachments is sent exactly as before: text and an empty list", async () => {
     const b = bench()
     await b.type("solo texto")

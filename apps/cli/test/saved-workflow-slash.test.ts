@@ -16,16 +16,16 @@ function terminal(gate: Promise<void> = Promise.resolve()) {
       return undefined
     },
   })
-  h.app.applySettings({ onboarded: true })
   return h
 }
 
-test("a saved workflow typed as /name in a fresh terminal starts: its command parser and page are loaded first", async () => {
+test("a saved workflow typed as /name in a fresh terminal asks for its preview", async () => {
   const h = terminal()
   await h.type("/audit")
   await h.type("\r")
   await Bun.sleep(50)
-  expect(h.sentOf("workflow.preview").length + h.sentOf("workflow.start").length + h.sentOf("workflow.list").length).toBeGreaterThan(0)
+  // The preview is asked only by the invocation (the page's own start-up asks for the list).
+  expect(h.sentOf("workflow.preview").length).toBeGreaterThan(0)
 })
 
 test("what the user wrote while a saved workflow started is not erased when it has started", async () => {

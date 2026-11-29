@@ -22,6 +22,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ### Fixed
 
 - An approval or question in a session nobody has open (a bot, an ACP agent, an HTTP client's chat) no longer holds its turn for ever: it is rejected with a reason after 10 minutes (`unattendedApprovalTimeout`, 0 waits for ever), a session a terminal or phone watches keeps waiting, and an ACP agent that gives up on a request takes its approval card with it.
+- The Galaxy panel's code mode no longer slows the daemon on big projects: its code overview is drawn once for every panel that asks at the same time, kept for a few seconds and refreshed in the background, and the project is checked by a separate process instead of the daemon.
+- The code graph autopilot's log line now says "N files changed, new or gone against M indexed", so a project that grew since it was indexed no longer reads like a wrong count.
 - Opening a long session through the HTTP sessions API (the desktop app, scripts) no longer freezes the daemon: a page of messages, the todo list and the session summary read only the newest turns and answer at once.
 - The HTTP message history always returns the end of the chat: without `order` or `limit` it gives the newest messages that fit and trims from the old side, `order=desc&limit=N` gives the N newest, and a descending cursor keeps its order in `X-Older-Cursor`, `X-Newer-Cursor`, `X-Next-Cursor` and `Link`; `before` and `after` accept it too.
 - A web search run by Claude shows how many results it found and their titles, instead of always saying "no results".
