@@ -11,6 +11,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
+- The working-sessions view (the chip, or `w` in the list) stays open when you open a session from it; its hint reads `esc all sessions`, and Esc or a click on the hint returns to the full list.
 - An arcade game left with Esc while the context is being compacted now stays in the chat after the compaction ends instead of vanishing; Tab picks it up again and Esc closes it. `compactionArcadeStay` (`/customize` → Compaction → Keep arcade game) turns it off.
 - Over the local HTTP API, a message too large for one reply no longer loses its last parts: `GET /session/:id/message/:messageID?partsAfter=<partsCursor>` returns the rest in order, page after page. Project-wide and global session lists, `GET /project`, and repeated reads of a session's todo list and messages answer faster and use less CPU on large histories.
 - Context and cache figures of Claude Code sessions stay on screen: a long turn no longer hides them until it ends, and after Claude Code compacts they show the size the history became. Over the local HTTP API an assistant message carries `context` (tokens, window and compaction point of its last call), apart from `tokens`, which stays the turn's spend.

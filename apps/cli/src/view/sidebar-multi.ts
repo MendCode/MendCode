@@ -403,8 +403,15 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     names.set(NEW_CHAT_ID, "New chat")
     // The sessions working now: a spinner and their number, ending the row; a click or `w` lists just those (ui/app/sidebar-search.ts).
     let working = 0
-    if (input.working !== false) for (const session of input.sessions) if (session.archivedAt === undefined && sessionMark(session as never, false) === "running") working++
-    const chip: Line = working ? [{ text: `${input.spinner || g.running} ${working}`, fg: "primary", bold: true }] : []
+    let asking = 0
+    if (input.working !== false) for (const session of input.sessions) {
+      if (session.archivedAt !== undefined) continue
+      const mark = sessionMark(session as never, false)
+      if (mark === "running") working++
+      else if (waitsOnYou(mark)) asking++
+    }
+    // What works, then what waits for you: the list's one counter, on the right of the New chat row.
+    const chip: Line = [...(working ? [{ text: `${input.spinner || g.running} ${working}`, fg: "primary" as const, bold: true }] : []), ...(working && asking ? [{ text: "  " }] : []), ...(asking ? [{ text: `${g.ask} ${asking}`, fg: "warning" as const, bold: true }] : [])]
     const on = NEW_CHAT_ID === picked
     // A button is a filled label: the theme's element fill at rest, its primary while it has the keyboard; the plain row is the quiet look it had.
     const label: Line = input.newChat === "row"
@@ -599,11 +606,15 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
   const summary: Line = input.focused ? [{ text: picked !== undefined && (isBotId(picked) || isExternalBotId(picked)) ? "↵ fold n chat o page" : picked !== undefined && isBotChatsId(picked) ? "↵ fold  n chat" : picked !== undefined && isGroupId(picked) ? "↵ fold n new x hide" : picked !== undefined && isExternalGroupId(picked) ? "↵ fold  → prompt" : picked !== undefined && isNewChatId(picked) ? "↵ pick a folder" : picked !== undefined && isExternalActivityId(picked) ? "↵ read  → prompt" : starts.length > 1 ? "tab section  → prompt" : "→ prompt", fg: "muted" }] : counts.running || counts.approval
     ? [...(counts.running ? [{ text: `${input.spinner || g.running} ${counts.running}`, fg: "primary" as const }] : []), ...(counts.running && counts.approval ? [{ text: "  " }] : []), ...(counts.approval ? [{ text: `${g.ask} ${counts.approval}`, fg: "warning" as const }] : [])]
     : [{ text: "← focus", fg: "muted" }]
-  const head: Entry[] = input.icons || input.header === false ? [] : [{ line: spread([{ text: "Sessions", fg: "primary", bold: true }], summary, inner) }, { line: [] }]
+  // The New chat row (button, then the working chip on its right) is the list's top row: a title row over it would count the same sessions twice.
+  const topRow = entries.some((entry) => entry.id === NEW_CHAT_ID)
+  const head: Entry[] = input.icons || input.header === false || topRow ? [] : [{ line: spread([{ text: "Sessions", fg: "primary", bold: true }], summary, inner) }, { line: [] }]
   // The icons column names the picked row under the list, since an icon alone does not say who it is.
   const caption = input.icons && picked && names.get(picked) ? wrap(names.get(picked)!, inner).slice(0, 2) : []
   const reserved = caption.length ? caption.length + 1 : 0
-  const room = Math.max(0, input.height - head.length - reserved)
+  // With no title row the focused list's key hint takes the last row, so focusing the list moves nothing above it.
+  const hintRow = topRow && input.focused === true && !input.icons ? 1 : 0
+  const room = Math.max(0, input.height - head.length - reserved - hintRow)
   const overflow = entries.length > room
   const shownRoom = overflow ? Math.max(0, room - 1) : room
   const anchor = picked ?? input.current
@@ -626,7 +637,8 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
     const [up, down] = input.ascii ? ["^", "v"] : ["↑", "↓"]
     body.push({ line: [{ text: `${start > 0 ? `${up} ` : ""}${start + windowed.length < entries.length ? `${down} ` : ""}${hidden} more`, fg: "muted" }] })
   }
-  while (body.length < input.height - reserved) body.push({ line: [] })
+  while (body.length < input.height - reserved - hintRow) body.push({ line: [] })
+  if (hintRow) body.push({ line: summary })
   if (reserved) body.push({ line: [] }, ...caption.map((text): Entry => ({ line: [{ text, fg: "text", bold: true }] })))
   const rows = body.slice(0, input.height).map(({ line, lead, fill }): Line => {
     const row: Line = [{ text: " " }, ...(lead ?? [{ text: " ".repeat(PAD_X) }]), ...fit(line, inner), { text: " ", fg: "muted" }]

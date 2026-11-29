@@ -25,7 +25,7 @@ async function until(check: () => boolean, ms = 5_000) {
 }
 
 /** One real daemon; terminal A is a bare client, terminal B is the real app model wired to its own client (commands out, global pushes in). */
-async function boot({ profile = {}, bots = false }: { profile?: Partial<TuiProfile>; bots?: boolean } = {}) {
+async function boot({ profile = {}, bots = false, seeded = 0, disk = false }: { profile?: Partial<TuiProfile>; bots?: boolean; /** Other projects that already have a chat when B starts. */ seeded?: number; /** The real clock and the real question to the disk (a folder is a project when it holds `.git`) instead of a fixed day and "every folder is a git repo". */ disk?: boolean } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-two-clients-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const repo = path.join(dir, "repo")
@@ -44,21 +44,29 @@ async function boot({ profile = {}, bots = false }: { profile?: Partial<TuiProfi
   const a = createClient({ socketPath: daemon.socketPath, name: "two-clients-a" })
   await a.connect()
   cleanups.push(() => a.close())
+  for (let n = 0; n < seeded; n++) {
+    const folder = mkdtempSync(path.join(projects, `seed${n}-`))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    if (disk) mkdirSync(path.join(folder, ".git"))
+    await a.send({ type: "session.create", directory: folder, title: `Seeded ${n}` })
+  }
   const opened = await clientB.send({ type: "session.create", directory: repo, title: "Opened in B" })
   const sessionId = (opened.ok ? opened.result?.sessionId : undefined) as SessionId
   let lists = 0
   const dataDir = tempDir()
   writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...profile })
-  const h = appHarness({ width: 180, height: 40, sessionId, dataDir, directory: repo, inspectProject: async () => ({ git: true }), reply: (command) => {
+  const h = appHarness({ width: 180, height: 40, sessionId, dataDir, directory: repo, ...(disk ? { now: () => Date.now() } : { inspectProject: async () => ({ git: true }) }), reply: (command) => {
     if (command.type === "session.list") lists += 1
     return clientB.send(command)
   } })
   globals.push((event) => h.app.onGlobal(event))
   h.app.applySettings(bots ? { experimental: { bots: true } } : {})
-  await Bun.sleep(50)
+  // The lists the app asks for when it first draws (its own and the other projects') have been answered before the test counts requests.
   h.app.render()
-  const sidebar = () => { h.app.render(); return h.text().map((row) => row.slice(0, SIDEBAR_WIDTH)).join("\n") }
-  return { a, repo, other, sidebar, lists: () => lists }
+  for (let quiet = 0, seen = -1; quiet < 5; await Bun.sleep(40)) { quiet = lists === seen ? quiet + 1 : 0; seen = lists }
+  // The last frame the app drew by itself: a row that only a forced render would show is a frame the app never asked for.
+  const sidebar = () => { return h.text().map((row) => row.slice(0, SIDEBAR_WIDTH)).join("\n") }
+  return { h, a, repo, other, projects, sidebar, lists: () => lists }
 }
 
 const SHAPES: Array<[string, Parameters<typeof boot>[0]]> = [
@@ -102,4 +110,51 @@ describe("two terminals in different folders", () => {
       expect(t.lists()).toBe(asked)
     })
   }
+})
+
+describe("a project with its first chat appears in the other terminal's list", () => {
+  const LAYOUTS: Array<[string, Parameters<typeof boot>[0]]> = [
+    ["every project, room for all", { profile: { sidebarProjects: "all", sidebarProjectCount: 30 }, seeded: 3 }],
+    ["every project, automatic count", { profile: { sidebarProjects: "all" }, seeded: 3 }],
+    ["every project, a cap of two", { profile: { sidebarProjects: "all", sidebarProjectCount: 2 }, seeded: 3 }],
+    ["every project, none before", { profile: { sidebarProjects: "all" } }],
+    ["bots on", { bots: true, seeded: 3 }],
+    ["bots on, a cap of two", { bots: true, profile: { sidebarProjectCount: 2 }, seeded: 3 }],
+    ["the real disk and clock, every project, a cap of two", { disk: true, profile: { sidebarProjects: "all", sidebarProjectCount: 2 }, seeded: 3 }],
+    ["the real disk and clock, bots on", { disk: true, bots: true, seeded: 3 }],
+  ]
+  for (const [layout, options] of LAYOUTS) for (const kind of ["git", "plain"] as const) {
+    if (kind === "plain" && !options.disk) continue
+    test(`${layout}, a ${kind} folder: its first chat, typed in, shows its group on the push, with no list request`, async () => {
+      const t = await boot(options)
+      const folder = mkdtempSync(path.join(t.projects, "fresh-"))
+      if (kind === "git") mkdirSync(path.join(folder, ".git"))
+      cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+      const asked = t.lists()
+      const created = await t.a.send({ type: "session.create", directory: folder, title: "", reuseEmpty: true })
+      const id = (created.ok ? created.result?.sessionId : undefined) as SessionId
+      await t.a.send({ type: "user.submit", sessionId: id, text: "first words of the new project", attachments: [] })
+      await until(() => t.sidebar().includes(path.basename(folder)) || t.sidebar().includes("first words"))
+      expect(t.sidebar()).toContain(path.basename(folder))
+      expect(t.lists()).toBe(asked)
+    })
+  }
+})
+
+describe("PROBE hold", () => {
+  test("focused list then blur", async () => {
+    const t = await boot({ disk: true, bots: true, seeded: 2 })
+    await t.h.type("\x1b[D")
+    console.log("FOCUS header:", t.sidebar().split("\n")[0])
+    const folder = mkdtempSync(path.join(t.projects, "fresh-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    mkdirSync(path.join(folder, ".git"))
+    await t.a.send({ type: "session.create", directory: folder, title: "Brand new project chat" })
+    await Bun.sleep(300)
+    console.log("HELD has?", t.sidebar().includes("Brand new"))
+    await t.h.type("\x1b")
+    console.log("after esc has?", t.sidebar().includes("Brand new"), t.sidebar().split("\n")[0])
+    await Bun.sleep(3000)
+    console.log("after 3s has?", t.sidebar().includes("Brand new"))
+  })
 })
