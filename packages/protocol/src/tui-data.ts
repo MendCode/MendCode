@@ -202,6 +202,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "logoSize": "large",
   "homeTips": false,
   "homeFooter": false,
+  "pageFooter": false,
   "homeHeader": true,
   "homePanel": true,
   "showPlaceholder": true,

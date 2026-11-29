@@ -16,6 +16,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
 - The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
 - The working-sessions view (the chip, or `w` in the list) stays open when you open a session from it; its hint reads `esc all sessions`, and Esc or a click on the hint returns to the full list.
 - An arcade game left with Esc while the context is being compacted now stays in the chat after the compaction ends instead of vanishing; Tab picks it up again and Esc closes it. `compactionArcadeStay` (`/customize` → Compaction → Keep arcade game) turns it off.

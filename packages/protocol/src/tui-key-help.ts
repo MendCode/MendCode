@@ -165,6 +165,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   logoSize: "the largest logo the home draws: large (mark over the big title), medium (mark or mascot over the name) or small (the name alone)",
   homeTips: "tips on the home screen",
   homeFooter: "the footer line on the home screen",
+  pageFooter: "the chat footer under full pages (sessions, workflows, settings); off by default, a page keeps its own hint line",
   homeHeader: "the home screen's first row (project folder, product name, version)",
   homePanel: "the session list (or actions) on the home screen under the logo",
   showPlaceholder: "the example text/placeholder in the empty prompt",

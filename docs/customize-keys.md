@@ -109,6 +109,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `homeHeader` | Home header |
 | `homeTips` | Tips |
 | `homeFooter` | Home footer |
+| `pageFooter` | Footer on pages |
 | `showPlaceholder` | Prompt example |
 | `placeholderText` | Example text |
 

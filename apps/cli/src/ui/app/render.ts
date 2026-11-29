@@ -258,7 +258,7 @@ export function createRender(ctx: AppContext, actions: {
       const sidebarOn = leftWidth > 0
       const pageBody = pageRows(pageWidth, height, placements)
       const rows = sidebarOn ? attachSidebar(pageBody, sidebarRows(height), pageWidth, sessionsSide, sidebarCells(width)) : pageBody
-      const pageCursor = state.page === "memory-assistant" && state.memoryAssistant ? memoryAssistantCursor(state.memoryAssistant, pageWidth, height - (state.tuiProfile.showStatus ? actions.statusRows(pageWidth).length : 0)) : state.page === "compaction" ? state.compactionCursor : undefined
+      const pageCursor = state.page === "memory-assistant" && state.memoryAssistant ? memoryAssistantCursor(state.memoryAssistant, pageWidth, height - (state.tuiProfile.showStatus && state.tuiProfile.pageFooter ? actions.statusRows(pageWidth).length : 0)) : state.page === "compaction" ? state.compactionCursor : undefined
       const shiftedPageCursor = pageCursor ? { ...pageCursor, col: pageCursor.col + chatOffset } : undefined
       const sidebarPlacements = sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : []
       input.screen.draw(withToast(layered(rows)), paint?.cursor ?? (modal ? undefined : shiftedPageCursor), paint || modal || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...sidebarPlacements])
@@ -332,8 +332,8 @@ export function createRender(ctx: AppContext, actions: {
     const footerOwner = customizing && state.ext ? state.ext.slotOwner("footer.replace") : undefined
     // Setup draws the model it is choosing; the agent/model bar would show the one in use, so no page of the setup flow carries it.
     const inSetup = state.page === "setup" || state.onboarding !== undefined && state.page === "text"
-    // Footer rows (the user's, or the full view's default) are the chat's: a page keeps its whole height (the single-row footer still shows on a page).
-    const foot = footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter }).rows.length === 0 && !["diagnostics", "worktrees", "warp", "setup", "intro", "ai-config", "tsm", "mflow", "console", "share"].includes(state.page) && !inSetup && state.tuiProfile.showStatus ? actions.statusRows(width).slice(0, Math.max(0, height - 1)) : []
+    // The footer belongs to the chat with its prompt: a page keeps its whole height and its own hint line. `pageFooter` puts the footer back under a page.
+    const foot = state.tuiProfile.pageFooter && footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter }).rows.length === 0 && !["diagnostics", "worktrees", "warp", "setup", "intro", "ai-config", "tsm", "mflow", "console", "share"].includes(state.page) && !inSetup && state.tuiProfile.showStatus ? actions.statusRows(width).slice(0, Math.max(0, height - 1)) : []
     // Sections extensions added to this page (`api.pageSection`) take their rows from the bottom of the page's room: the page is drawn in
     // what is left (never cut), then the sections follow, at most a third of the room.
     const pageId = state.automationLedger ? "automation" : state.page

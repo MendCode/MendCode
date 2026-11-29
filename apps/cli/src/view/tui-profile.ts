@@ -395,6 +395,8 @@ export type TuiProfile = {
   logoSize: (typeof LOGO_SIZES)[number]
   homeTips: boolean
   homeFooter: boolean
+  /** The chat's footer rows under a full page (Sessions, Workflows, Settings…); off, a page keeps its whole height and its own hint line. */
+  pageFooter: boolean
   /** The home screen's first row (the project folder, the product name, the runtime version); off gives the row to the logo. */
   homeHeader: boolean
   /** The home screen's panel under the logo: the session list, or the actions (`homeRightPanel`); off leaves the logo alone. */
@@ -676,6 +678,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   logoSize: "large",
   homeTips: false,
   homeFooter: false,
+  pageFooter: false,
   homeHeader: true,
   homePanel: true,
   showPlaceholder: true,
@@ -1068,6 +1071,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     logoSize: oneOf(LOGO_SIZES, source.logoSize) ?? DEFAULT_TUI_PROFILE.logoSize,
     homeTips: typeof source.homeTips === "boolean" ? source.homeTips : DEFAULT_TUI_PROFILE.homeTips,
     homeFooter: typeof source.homeFooter === "boolean" ? source.homeFooter : DEFAULT_TUI_PROFILE.homeFooter,
+    pageFooter: bool("pageFooter"),
     homeHeader: bool("homeHeader"),
     homePanel: bool("homePanel"),
     showPlaceholder: bool("showPlaceholder"),
