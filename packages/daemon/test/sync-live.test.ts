@@ -54,7 +54,25 @@ function relay(target: number): Relay {
   let paused = false
   let older = false
   const open = new Set<{ end(): void }>()
-  type Side = { up?: { write(data: Uint8Array): number; end(): void }; early: Uint8Array[] }
+  type Writable = { write(data: Uint8Array): number; end(): void }
+  type Side = { up?: Writable; early: Uint8Array[] }
+  // A socket that is full takes part of a write: the rest waits here until it drains, so a burst of large frames arrives whole.
+  const backlog = new WeakMap<object, Uint8Array[]>()
+  const flush = (to: Writable) => {
+    const queue = backlog.get(to)
+    while (queue?.length) {
+      const head = queue[0]!
+      const taken = to.write(head)
+      if (taken < head.length) { queue[0] = head.subarray(Math.max(taken, 0)); return }
+      queue.shift()
+    }
+  }
+  const send = (to: Writable, data: Uint8Array) => {
+    const queue = backlog.get(to) ?? []
+    backlog.set(to, queue)
+    queue.push(data)
+    flush(to)
+  }
   const server = Bun.listen<Side>({
     hostname: "127.0.0.1", port: 0,
     socket: {
@@ -62,14 +80,15 @@ function relay(target: number): Relay {
         socket.data = { early: [] }
         if (paused) { socket.end(); return }
         open.add(socket)
-        const up = await Bun.connect({ hostname: "127.0.0.1", port: target, socket: { data(_up, data) { socket.write(data) }, close() { socket.end() }, error() {} } })
+        const up = await Bun.connect({ hostname: "127.0.0.1", port: target, socket: { data(_up, data) { send(socket, new Uint8Array(data)) }, drain(up) { flush(up) }, close() { socket.end() }, error() {} } })
         open.add(up)
         socket.data.up = up
-        for (const chunk of socket.data.early.splice(0)) up.write(chunk)
+        for (const chunk of socket.data.early.splice(0)) send(up, chunk)
       },
+      drain(socket) { flush(socket) },
       data(socket, data) {
         const bytes = older ? Buffer.from(Buffer.from(data).toString("utf8").replaceAll('"op":"tail"', '"op":"tailx"')) : new Uint8Array(data)
-        if (socket.data.up) socket.data.up.write(bytes)
+        if (socket.data.up) send(socket.data.up, bytes)
         else socket.data.early.push(bytes)
       },
       close(socket) { open.delete(socket); socket.data.up?.end() },
@@ -164,13 +183,35 @@ test("a chat running on the hub streams to the device as the hub stores it, in o
 
 test("with the live tail in place, nothing polls faster than the safety round and an idle hub costs the device no live connection", async () => {
   const { hub, device, seed } = await pair()
-  expect(await deviceStatus(device)).not.toHaveProperty("live")
+  // The terminal holding the chat open follows it by push; once it lets go, an idle hub costs no connection.
+  await until(async () => (await deviceStatus(device)).live === "pushed", "the open chat is followed by push")
+  await device.client.send({ type: "client.unsubscribe", sessionId: seed })
+  await device.client.send({ type: "sync.control", input: { action: "now" } } as never)
+  await until(async () => (await deviceStatus(device)).live === undefined, "the device stops following a chat nobody holds open")
   expect(await submit(device, seed, "wait here")).toMatchObject({ ok: true })
   await until(async () => (await deviceStatus(device)).live === "pushed", "the device follows the chat by push")
   const started = events(device, seed).filter((event) => event.type === "turn.started").at(-1) as Extract<SessionEvent, { type: "turn.started" }>
   expect(await device.client.send({ type: "turn.cancel", sessionId: seed, turnId: started.turnId })).toMatchObject({ ok: true })
   await until(() => events(hub, seed).some((event) => event.type === "turn.cancelled"), "the cancel ran on the hub")
   await until(async () => (await deviceStatus(device)).live === undefined, "the device stops following once the turn ended")
+}, 30_000)
+
+test("a chat opened on the device while the hub runs a turn is brought up to date at once, not at the next polling round", async () => {
+  const { hub, device, seed } = await pair()
+  await device.client.send({ type: "client.unsubscribe", sessionId: seed })
+  await device.client.send({ type: "sync.control", input: { action: "now" } } as never)
+  // Someone else starts a turn on the hub; the device's round is ten minutes away.
+  await hub.client.subscribe(seed, events(hub, seed).at(-1)?.seq ?? 0)
+  expect(await submit(hub, seed, "stream")).toMatchObject({ ok: true })
+  await until(() => events(hub, seed).filter((event) => event.type === "item.delta").length >= 6, "the hub streams")
+  expect(events(device, seed).filter((event) => event.type === "item.delta").length).toBe(0)
+  const before = performance.now()
+  expect(await device.client.subscribe(seed, events(device, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  await until(() => device.stamps.size >= 6, "the open chat caught up")
+  expect(performance.now() - before).toBeLessThan(1_000)
+  // And it goes on by push while it stays open.
+  await until(() => turnsDone(device, seed) === 2 && turnsDone(hub, seed) === 2, "the turn reached the open chat")
+  expect(bare(events(device, seed))).toEqual(bare(events(hub, seed)))
 }, 30_000)
 
 test("a hub without the tail op is followed by polling and the chat still arrives whole", async () => {
@@ -253,3 +294,49 @@ test("a new chat is not held while the hub is away: it is refused saying the hub
   const created = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })
   expect(created).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("hub is not connected") } })
 }, 30_000)
+
+test("an attachment staged while the prompt is written is already on the hub when the prompt goes, and a local chat stages nothing", async () => {
+  const { hub, device, seed } = await pair()
+  const bytes = new Uint8Array(900 * 1024)
+  for (let at = 0; at < bytes.length; at++) bytes[at] = (at * 2654435761) >>> 24
+  const ref = device.daemon.store.putBlob(bytes, "image/png")
+  expect(hub.daemon.store.blobPath(ref.sha256) && (await Bun.file(hub.daemon.store.blobPath(ref.sha256)).exists())).toBe(false)
+  expect(await device.client.send({ type: "attachment.stage", sessionId: seed, attachment: ref })).toMatchObject({ ok: true, result: { staged: true } })
+  expect(Buffer.from(hub.daemon.store.readBlob(ref.sha256)).equals(Buffer.from(bytes))).toBe(true)
+  const local = (await device.client.send({ type: "session.create", directory: tempDir("local") }) as unknown as { result: { sessionId: SessionId } }).result.sessionId
+  expect(await device.client.send({ type: "attachment.stage", sessionId: local, attachment: ref })).toMatchObject({ ok: true, result: { staged: false } })
+  // Sending the prompt finds it there: nothing more to copy.
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "see this", attachments: [ref] })).toMatchObject({ ok: true })
+  await until(() => events(hub, seed).some((event) => event.type === "queue.added" && event.text === "see this"), "the prompt reached the hub")
+}, 30_000)
+
+test("a PNG over 2048 pixels goes to the hub as a smaller PNG and the prompt names that copy; this machine keeps the original", async () => {
+  const { encodeImagePng } = await import("../../tools/src/pet-png")
+  const { decodePng } = await import("../../tools/src/pet-decode")
+  const { hub, device, seed } = await pair()
+  const width = 3000
+  const height = 1900
+  const rgba = new Uint8Array(width * height * 4)
+  let state = 7
+  for (let at = 0; at < rgba.length; at += 4) {
+    state = (state * 1103515245 + 12345) & 0x7fffffff
+    rgba.set([(at / 4) % 251, ((at / 4) >> 8) & 255, (state >> 16) & 63, 255], at)
+  }
+  const original = encodeImagePng({ width, height, rgba })
+  const ref = device.daemon.store.putBlob(original, "image/png")
+  expect(await device.client.send({ type: "attachment.stage", sessionId: seed, attachment: ref })).toMatchObject({ ok: true, result: { staged: true } })
+  expect(await Bun.file(hub.daemon.store.blobPath(ref.sha256)).exists()).toBe(false)
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "see this", attachments: [ref] })).toMatchObject({ ok: true })
+  await until(() => events(hub, seed).some((event) => event.type === "queue.added" && event.text === "see this"), "the prompt reached the hub")
+  const added = events(hub, seed).find((event) => event.type === "queue.added" && event.text === "see this") as unknown as { attachments: Array<{ sha256: string; bytes: number }> }
+  const sent = added.attachments[0]! as { sha256: string; bytes: number; mime: string }
+  expect(sent.sha256).not.toBe(ref.sha256)
+  expect(sent.bytes).toBeLessThan(ref.bytes)
+  expect(hub.daemon.store.readBlob(sent.sha256).length).toBe(sent.bytes)
+  // Noise is photograph-like: a JPEG where macOS writes one, else a smaller PNG.
+  if (sent.mime === "image/png") {
+    const onHub = decodePng(hub.daemon.store.readBlob(sent.sha256))
+    expect(Math.max(onHub.width, onHub.height)).toBe(2048)
+  } else expect(sent.mime).toBe("image/jpeg")
+  expect(device.daemon.store.readBlob(ref.sha256).length).toBe(original.length)
+}, 60_000)
