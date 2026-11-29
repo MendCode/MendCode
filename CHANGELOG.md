@@ -9,8 +9,26 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+## v0.0.21 - 2026-11-26
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats.
+
+### Upgrade notes
+
+- Same code as v0.0.21-beta.1.
+
+## v0.0.21-beta.1 - 2026-11-26
+
+Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats.
+
+
 ### New
 
+- Say `fanout` (or `ultracode`) in a prompt and the model can write and run a workflow for it, with no approval prompt; `--no-fanout` skips it for one prompt, `/autoflow on|off` does it for every prompt and `/autoflow small|medium|large|unrestricted` sets the size guideline the model follows.
+- Workflows show what they are expected to use (agents, tokens, cost, time) before they start, with a large-run notice that informs and never blocks.
+- On `/workflows`, `r` runs one agent again, `s` saves a run as a workflow you start with `/<name>`, `f` filters the runs, and a Saved tab lists your workflows and those your packages ship.
+- Live workflows animate their agents with a spinner, a bar per phase, tokens and cost so far; finished phases fold into their results and a finished run opens on a summary.
+- `mendcode workflow saved`, `workflow save-run` and `workflow restart`.
 - `mendcode sync parity [REMOTE]` (also `remote parity`) shows how a hub's portable setup differs from this machine's: profiles and whether they are on, skills, agents, themes, prompt files, MCP servers, and whether graft is installed there. `--apply` brings the hub level through an import with backups (`config-bundle rollback` undoes it); MCP servers arrive pending and sign in on the hub, and credentials, settings and the terminal look never travel. Code that runs on its own (extensions, profiles with tools or hooks) is listed and sent only with `--code`; a folder the credential scan held back is sent only when named with `--allow-flagged`. It uses the saved remote's full token; a sync, run, bot or read-only token cannot reach it.
 - `mendcode sync enable REMOTE --follow` (or `sync follow on|off`) keeps the hub level on its own: while sync runs, the device compares with the hub every 10 minutes and on `sync now`, and sends what differs except code. Off by default; `sync status` shows the last check.
 - The "New chat in…" picker browses folders: type `~/`, `/`, `./` or any path (or pick `Browse folders…`) to list the subfolders as you type, with `Tab` to complete, `→` to go in, `←` or Backspace to go up and git repositories marked; a path that does not exist offers `create folder`, made only after a second Enter. Projects that live on the sync hub show its name, and a chat started in one runs there.
@@ -26,9 +44,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - On the Claude engine, background commands are no longer stopped after 2 hours ("stopped after reaching its background time limit"): MendCode starts Claude Code with its background cap at the maximum, or at `processLimits.lifetimeMinutes` when you set one, unless you set `BASH_MAX_TIMEOUT_MS` yourself.
 - The `shell_session` tool description no longer tells the model its terminals stop after 15 minutes idle or 2 hours: they have no time cap unless `processLimits` sets one, as for background commands.
 - `/whatsnew` asks the model once per version and changelog content and reuses the saved answer after that, and its page is shorter: at most 8 changes grouped New, Fixed and Changed, with `/whatsnew all` for the rest.
-- `/connect` lists the subscription sign-ins (ChatGPT, Claude Code, GitHub Copilot) first and API keys after, shows each one as signed in, expired or not signed
-- Docs: the sync pages say how to stop copying (`sync follow off`, `sync disable`, revoking the device token), and the storage page covers `--move-dir`. in, and puts the cursor on an expired sign-in.
+- `/connect` lists the subscription sign-ins (ChatGPT, Claude Code, GitHub Copilot) first and API keys after, shows each one as signed in, expired or not signed in, and puts the cursor on an expired sign-in.
+- Docs: the sync pages say how to stop copying (`sync follow off`, `sync disable`, revoking the device token), and the storage page covers `--move-dir`.
 - Docs: the automation page indexes every top-level command with its page, the `ps`, `logs` and `kill` shorthands and the missing subcommands, and the what's-new page lists the latest versions.
+- MendCode now runs on Bun 1.4.5: it uses less CPU and memory while working and at rest, and starts faster. The download is larger.
+- Docs: the bots, loops, workflows, goals and extensions pages gain shell how-tos and the commands for `bot list`, `loop fire` and the workflow subcommands, and say how a goal waits for background commands.
 
 ### Fixed
 
@@ -47,11 +67,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - The Linux user service starts again: its systemd unit wrote `WorkingDirectory` in quotes, which systemd rejects as not absolute.
 - `remote setup` and `remote pair` work with Tailscale run without root in userspace networking: they find `tailscale` in `~/.local/bin` and the user's socket, take `--tailscale PATH` and `--tailscale-socket PATH`, and listen on 127.0.0.1 with TLS there.
 - The PR reviewer's performance findings no longer flag noise: it measures five alternating base/head sessions, flags only a rise outside the base's own range and above a minimum size, confirms it with a second measurement, and an incremental review measures only its own increment.
-
-### Changed
-
-- MendCode now runs on Bun 1.4.5: it uses less CPU and memory while working and at rest, and starts faster. The download is larger.
-- Docs: the bots, loops, workflows, goals and extensions pages gain shell how-tos and the commands for `bot list`, `loop fire` and the workflow subcommands, and say how a goal waits for background commands.
 
 ## v0.0.20 - 2026-11-24
 
