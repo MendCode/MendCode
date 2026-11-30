@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { ClientId, CommandId } from "./ids"
+import { ClientId, CommandId, SessionId } from "./ids"
 import { lazySchema } from "./lazy"
 import { GIT_COMMIT_MAX_MESSAGE, GIT_COMMIT_MAX_PATHS } from "./git-commit-data"
 
@@ -16,5 +16,7 @@ export const GitCommitCommand = lazySchema(() => z.strictObject({
   directory: z.string().min(1).max(4096),
   message: z.string().max(GIT_COMMIT_MAX_MESSAGE),
   paths: z.array(z.string().max(4096)).max(GIT_COMMIT_MAX_PATHS),
+  /** The chat the page belongs to: on a device, a chat the sync hub owns is refused (the commit would be of this machine's copy). */
+  sessionId: SessionId.optional(),
   preview: z.boolean().optional(),
 }))

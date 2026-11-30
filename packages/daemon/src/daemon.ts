@@ -4320,6 +4320,11 @@ export async function startDaemon(options: DaemonOptions) {
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
     // A sub-agent or workflow task of a hub chat that is not here yet is copied (read-only) the first time a terminal asks for it.
     if (syncOpenChild && !connection.peer && !connection.remoteAddress && (command.type === "client.subscribe" || command.type === "session.get" || command.type === "session.inspect" || command.type === "session.events") && !store.hasSession(command.sessionId)) await syncOpenChild(command.sessionId)
+    // A change to files or a terminal for a chat the hub owns would act on this machine's copy of the project, not the chat's: it is refused, naming where it would act.
+    if (syncHubOf && !connection.peer && !connection.remoteAddress && (command.type === "git.commit" || command.type === "git.push" || command.type === "git.pr.create" || command.type === "git.publish" || command.type === "git.init" || command.type === "file.edit" || command.type === "pty.create" || command.type === "session.agent.set") && command.sessionId) {
+      const owner = syncHubOf(command.sessionId)
+      if (owner) return reply(connection, command.id, { ok: false, code: "forbidden", message: command.type === "session.agent.set" ? `[SYNC]: the agent of a chat that runs on ${owner.hub} is chosen on ${owner.hub}; this machine's copy would change only a label` : `[SYNC]: this chat runs on ${owner.hub}, so ${command.type.replace(".", " ")} here would act on this machine's copy of the project (${command.type === "pty.create" ? "its terminal" : "its files"}), not on the chat's; do it on ${owner.hub}, or start a chat in this folder here` })
+    }
     // What only the machine that runs a chat can do: stopping, pausing or ending its background work here would change nothing there, so it says so instead of answering ok.
     if (syncHubOf && !connection.peer && !connection.remoteAddress && (command.type === "session.control" || command.type === "background.stop")) {
       const owner = syncHubOf(command.sessionId)

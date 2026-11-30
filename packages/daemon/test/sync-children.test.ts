@@ -158,3 +158,19 @@ test("stop, pause and a background stop of a hub chat say they run on the hub in
   for (const action of ["stop", "pause", "resume"] as const) expect(await device.client.send({ type: "session.control", sessionId: seed, action } as never)).toMatchObject({ ok: false, error: { message: expect.stringMatching(/runs on hub, so .*is done there/) } })
   expect(await device.client.send({ type: "background.stop", sessionId: seed } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("runs on hub") } })
 }, 30_000)
+
+test("writes for a hub chat (git, file edit, terminal, agent switch) are refused with where they would act, and a local chat is not affected", async () => {
+  const { device, seed } = await pair(false)
+  const dir = tempDir("elsewhere")
+  const refused = (command: Record<string, unknown>, text: RegExp) => device.client.send({ ...command, sessionId: seed } as never).then((reply) => expect(reply).toMatchObject({ ok: false, error: { message: expect.stringMatching(text) } }))
+  await refused({ type: "git.commit", directory: dir, message: "m", paths: [] }, /runs on hub, so git commit here would act on this machine's copy/)
+  await refused({ type: "git.push", directory: dir }, /git push here/)
+  await refused({ type: "git.init", directory: dir }, /git init here/)
+  await refused({ type: "git.pr.create", directory: dir }, /git pr.create here/)
+  await refused({ type: "file.edit", directory: dir, input: { operation: "write", path: "a.txt", content: "x", expected: null } }, /file edit here/)
+  await refused({ type: "pty.create", directory: dir, input: {} }, /pty create here/)
+  await refused({ type: "session.agent.set", agent: "build" }, /chosen on hub/)
+  // The same command without a hub chat behind it is the machine's own business.
+  const own = ((await device.client.send({ type: "session.create", directory: dir } as never)) as unknown as { result: { sessionId: SessionId } }).result.sessionId
+  expect(await device.client.send({ type: "git.commit", directory: dir, message: "m", paths: [], sessionId: own } as never)).not.toMatchObject({ error: { message: expect.stringContaining("runs on hub") } })
+}, 30_000)
