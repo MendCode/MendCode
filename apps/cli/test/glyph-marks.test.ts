@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { glyph, glyphSet, setGlyphMode } from "../src/ui/theme"
+import { glyph, glyphSet, marksFor, setGlyphMode } from "../src/ui/theme"
+import { botStateMark } from "../src/view/bot-state-mark"
+import { todoMark } from "../src/view/dock"
+import { renderMultiSidebar } from "../src/view/sidebar-multi"
+import { textWidth } from "../src/view/wrap"
 import { themeInk } from "../src/ui/theme-ink"
 import { penFor } from "../src/view/bot-face-pixels"
 import { THEMES } from "../src/themes"
@@ -19,6 +23,44 @@ describe("glyph(): the standalone marks follow the glyph mode", () => {
     expect(["more", "rule", "up", "dot", "tool", "play", "ok"].map((name) => glyph(name as "more"))).toEqual(["…", "─", "↑", "●", "◆", "▶", "✓"])
     setGlyphMode("ascii")
     expect(["more", "rule", "up", "dot", "tool", "play", "ok"].map((name) => glyph(name as "more"))).toEqual([".", "-", "^", "o", "*", ">", "+"])
+  })
+})
+
+describe("the marks views route through the set", () => {
+  const NAMES = ["pick", "fold", "unfold", "child", "dash", "bullet", "idleDot", "pending", "cross", "box", "tick", "checked", "warn", "botWorking", "botIdle", "botWaiting", "botProblem"] as const
+
+  test("every set names every mark, each one cell wide, and the ASCII ones are printable ASCII", () => {
+    for (const mode of ["unicode", "nerd", "ascii"] as const) for (const name of NAMES) {
+      const mark = glyphSet(mode)[name]
+      expect(mark, `${mode} ${name}`).toBeDefined()
+      expect(textWidth(mark), `${mode} ${name}`).toBe(1)
+      if (mode === "ascii") expect(mark, name).toMatch(/^[\x20-\x7e]$/)
+    }
+  })
+
+  test("marksFor gives ASCII's own set for an ascii flag and the running set otherwise", () => {
+    setGlyphMode("nerd")
+    expect(marksFor(true).pick).toBe(">")
+    expect(marksFor(false).ok).toBe(glyphSet("nerd").ok)
+    expect(marksFor(undefined).fold).toBe("▸")
+  })
+
+  test("a bot's state mark and a todo's mark come from the set, so a mode changes them", () => {
+    setGlyphMode("unicode")
+    expect(["working", "idle", "waiting", "problem"].map((state) => botStateMark(state as "idle", marksFor(false)))).toEqual(["●", "◌", "…", "!"])
+    expect(["working", "idle", "waiting", "problem"].map((state) => botStateMark(state as "idle", marksFor(true)))).toEqual(["*", "o", "~", "!"])
+    expect((["done", "in_progress", "cancelled", "pending"] as const).map((status) => todoMark(status).glyph)).toEqual(["✓", "▸", "×", "□"])
+    setGlyphMode("ascii")
+    expect((["done", "in_progress", "cancelled", "pending"] as const).map((status) => todoMark(status).glyph)).toEqual(["+", ">", "x", "#"])
+    setGlyphMode("nerd")
+    expect(todoMark("done").glyph).toBe(glyphSet("nerd").ok)
+  })
+
+  test("the full sidebar draws its fold, pick and bot marks in the set it was handed", () => {
+    const draw = (ascii: boolean) => renderMultiSidebar({ sessions: [{ sessionId: "s1", title: "Chat", state: "idle", queued: 0, updatedAt: 1, directory: "/work/app" }] as never, current: "s1", directory: "/work/app", focused: true, selected: "s1", height: 12, now: 2, sections: ["projects"], scope: "all", icons: false, open: new Map(), ascii }).rows.map((row) => row.map((span) => span.text).join("")).join("\n")
+    expect(draw(true)).toMatch(/^.*v /m)
+    expect(draw(true)).not.toMatch(/[▾▸›]/)
+    expect(draw(false)).toMatch(/▾ /)
   })
 })
 

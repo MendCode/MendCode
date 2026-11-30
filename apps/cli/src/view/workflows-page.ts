@@ -1,5 +1,5 @@
 import type { WorkflowId, WorkflowRunState, WorkflowSummary, WorkflowTaskState, WorkflowTaskSummary } from "@mendcode/protocol"
-import { glyphs as defaultGlyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
+import { glyphs as defaultGlyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { SPINNER_FRAMES } from "./tool-card"
 import { clip, fit } from "./deck"
 import { kvList, page, pageChrome, section, type PageStatus, type PageTab } from "./page"
@@ -686,7 +686,7 @@ const ASCII_SPIN = ["|", "/", "-", "\\"]
 /** The literals the page writes besides the glyph set, in ASCII when the glyphs are. */
 function literals(glyphs: Glyphs) {
   const ascii = glyphs.rule === "-"
-  return { activity: ascii ? ">" : "▸", skipped: ascii ? "-" : "–", times: ascii ? "x" : "×", more: ascii ? ".." : "…" }
+  return { activity: marksFor(ascii).fold, skipped: marksFor(ascii).dash, times: marksFor(ascii).cross, more: ascii ? ".." : "…" }
 }
 
 /** `left` and `right` on one row of `width` cells, the left cut first. */

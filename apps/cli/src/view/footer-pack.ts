@@ -1,5 +1,5 @@
 import { FOOTER_PACK_DEFAULT, FOOTER_PACK_OFF, footerPackProblems, quotaReadings, type FooterPackFile, type FooterPackGlyphSet, type FooterPackLook, type FooterPackSegment, type QuotaReading, type QuotaSnapshotLike } from "@mendcode/protocol/wire"
-import { glyph } from "../ui/theme"
+import { glyph, marksFor } from "../ui/theme"
 import type { PermissionMode } from "@mendcode/protocol"
 import { COLOR_NAMES } from "../themes/define"
 import type { ColorName, Line, Span } from "../ui/theme"
@@ -171,8 +171,8 @@ function segment(id: FooterPackSegment, facts: PackFacts, pack: FooterPackFile, 
       if (git?.staged) mark(`+${git.staged}`, "success")
       if (git?.unstaged) mark(`*${git.unstaged}`, "warning")
       if (git?.untracked) mark(`?${git.untracked}`, "muted")
-      if (git?.ahead) mark(`${ascii ? "^" : glyph("up")}${git.ahead}`, "info")
-      if (git?.behind) mark(`${ascii ? "v" : "↓"}${git.behind}`, "info")
+      if (git?.ahead) mark(`${marksFor(ascii).up}${git.ahead}`, "info")
+      if (git?.behind) mark(`${marksFor(ascii).below}${git.behind}`, "info")
       const name: Span[] = [...lead(look, id), { text: facts.branch, fg: color("secondary") }]
       return { spans: [...name, ...marks], ...(marks.length ? { compact: name } : {}) }
     }

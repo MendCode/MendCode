@@ -379,7 +379,7 @@ function listItem(input: { indent: number; marker: string; text: string; indents
   const done = task ? task[1] !== " " : false
   const lead: Span = task
     ? style.enhanced
-      ? { text: done ? "✓ " : "○ ", fg: done ? roles.taskDone : roles.taskOpen }
+      ? { text: done ? `${glyph("ok")} ` : "○ ", fg: done ? roles.taskDone : roles.taskOpen }
       : { text: done ? "[x] " : "[ ] ", fg: done ? "success" : "muted" }
     : { text: ordered ? `${marker} ` : `${BULLETS[Math.min(level, BULLETS.length - 1)]} `, fg: roles.listMarker }
   const spans = inline(task ? task[2]! : input.text, base, {}, style)

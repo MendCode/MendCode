@@ -1,4 +1,4 @@
-import type { ColorName, Line, Span } from "../ui/theme"
+import { glyph, type ColorName, type Line, type Span } from "../ui/theme"
 import type { CompactionSnapshot, UsageSample } from "./compaction-facts"
 import type { ArcadeView } from "./arcade/types"
 import type { TuiProfile } from "./tui-profile"
@@ -233,14 +233,14 @@ function arcadeRows(input: LiveInput): Line[] {
     const pad = Math.max(0, Math.floor((width - view.width) / 2))
     return [
       fit(done
-        ? [{ text: "✓ ", fg: "success" }, { text: view.title, fg: "text", bold: true }, { text: " · compaction done", fg: "success" }, { text: ` · ${view.status}`, fg: "muted" }]
+        ? [{ text: `${glyph("ok")} `, fg: "success" }, { text: view.title, fg: "text", bold: true }, { text: " · compaction done", fg: "success" }, { text: ` · ${view.status}`, fg: "muted" }]
         : [{ text: lead(input), fg: "primary" }, { text: view.title, fg: "text", bold: true }, { text: ` · ${view.status}`, fg: "muted" }], width),
       ...view.rows.map((row) => fit([{ text: " ".repeat(pad) }, ...row], width)),
       fit(focused ? [{ text: `arrows move · ${view.controls ?? "space"} · r · n · esc ${done ? "closes" : "leaves"}`, fg: "muted" }] : [{ text: "tab plays", fg: "primary" }, { text: ` · ${phaseText(facts).toLowerCase()}${elapsed ? ` · ${elapsed}` : ""}`, fg: "muted" }], width),
     ]
   }
   const info: Line[] = done
-    ? [[{ text: "✓ ", fg: "success" }, { text: "Compaction done", fg: "text", bold: true }], [{ text: "the game stays until closed", fg: "muted" }], [{ text: view.status, fg: "warning" }], ...keys]
+    ? [[{ text: `${glyph("ok")} `, fg: "success" }, { text: "Compaction done", fg: "text", bold: true }], [{ text: "the game stays until closed", fg: "muted" }], [{ text: view.status, fg: "warning" }], ...keys]
     : [
         [{ text: lead(input), fg: "primary" }, { text: phaseText(facts), fg: "text", bold: true }],
         [{ text: `step ${stepOf(facts)} of ${STEPS.length}${elapsed ? ` · ${elapsed}` : ""}`, fg: "muted" }],

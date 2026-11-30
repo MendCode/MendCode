@@ -11,6 +11,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- More of the screen follows the glyph set: the session list's picked row, fold arrows, child counts and bot states, the todo marks, the checks on the setup, sign-in and question pages, and the job rows now draw with the ASCII, Unicode or Nerd set you chose.
+
 - Extensions can add sections to the left session list (`api.view("sidebar:<id>")`, placed and ordered with `sidebarSections`), draw its New chat row (the `sidebar.top` view), and the New chat words are a setting (`sidebarNewChatLabel`).
 
 - `keybindings.json` takes `contexts` (keys for the chat, the open file, vim normal mode, the Changes page and extension pages: an action, another key or nothing) and `mouse` (right and middle click, the sideways wheel, a click on the top or last row, each bound to an action).
@@ -56,6 +58,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- A message written while the previous one is still uploading a file no longer takes that file, and a message whose upload fails while you typed something new is kept in the history with its files: ↑ brings it back whole.
+- A saved workflow of a later layer replaces one of the same name of an earlier layer whichever kind of file it is (script or plan), instead of scripts always winning.
+- The completion notice of a resumed background task is hidden once the latest task card shows its result.
+- Pet image generation says what its own credential check requires instead of advising a ChatGPT sign-in it cannot use.
 - On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
 - A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
 - Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.

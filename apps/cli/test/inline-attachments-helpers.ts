@@ -30,6 +30,8 @@ export type BenchOptions = {
   /** Extra answers for the fake daemon; `undefined` falls through to the bench's own. */
   reply?: (command: CommandInput) => CommandReply | undefined
   mode?: "minimal" | "balanced" | "full"
+  /** The project folder the app runs in (the prompt history belongs to it). */
+  directory?: string
 }
 
 export function bench(options: BenchOptions = {}) {
@@ -41,6 +43,7 @@ export function bench(options: BenchOptions = {}) {
     width: options.width ?? 100,
     height: options.height ?? 30,
     ...(options.mode ? { mode: options.mode } : {}),
+    ...(options.directory ? { directory: options.directory } : {}),
     reply: (command) => {
       const own = options.reply?.(command)
       if (own) return own
