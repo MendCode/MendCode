@@ -1820,7 +1820,8 @@ export async function startDaemon(options: DaemonOptions) {
     // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
     if (connection.peer?.scope === "bot" && frame.kind === "global") return
     // A workflow's progress reaches a sync peer only when it is a run token's and a chat of this machine that no device holds started the run (docs/sync.md).
-    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && frame.kind === "global" && frame.body.type === "workflow.changed" && (connection.peer.scope === "sync" || !deviceFollows(frame.body.workflow.originSessionId))) return
+    // The same holds for a sub-agent's progress (`task.changed`), which a device follows through its parent chat.
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && frame.kind === "global" && (frame.body.type === "workflow.changed" || frame.body.type === "task.changed") && (connection.peer.scope === "sync" || !deviceFollows(frame.body.type === "workflow.changed" ? frame.body.workflow.originSessionId : frame.body.parentId))) return
     // The whole settings object (proxy URL credentials, provider parameters) is not for a read-only peer; `settings.get` is denied to it as well.
     if (connection.peer?.readOnly && frame.kind === "global" && frame.body.type === "settings.changed") return
     // A read-only token cannot read drafts (`draft.get`, `draft.list`), so it does not hear of one in an activity push either.
@@ -3927,6 +3928,8 @@ export async function startDaemon(options: DaemonOptions) {
   const foregroundOf = (id: SessionId): ForegroundState | undefined => syncHubOf?.(id) ? mirrorForeground(id) : actors.get(id)?.snapshot().foreground
   /** Set with sync, only on a device: the runs of the hub's chats (docs/sync.md, "Workflows and sub-agents of a hub chat"). */
   let syncHubWorkflows: import("./sync").Sync["workflows"] | undefined
+  /** Set with sync, only on a device: copies a sub-agent or workflow task of a hub chat when someone first asks for it here. */
+  let syncOpenChild: import("./sync").Sync["openChild"] | undefined
   const syncService = () => sync ??= import("./sync").then(({ createSync }) => {
     const service = createSync(syncPorts())
     syncGuard = service.guard
@@ -3934,6 +3937,7 @@ export async function startDaemon(options: DaemonOptions) {
     syncRoute = service.route
     syncFocus = service.focus
     syncHubWorkflows = service.workflows
+    syncOpenChild = service.openChild
     return service
   })
   /** A chat a device may follow on this hub: a root chat that no device holds. */
@@ -3962,6 +3966,10 @@ export async function startDaemon(options: DaemonOptions) {
     },
     observe: (listener) => { sessionObservers.push(listener) },
     changed: (id) => publishActivity(id, mirrorForeground(id), true),
+    relay: ({ sessionId, parentId }) => {
+      const event: GlobalEvent = { type: "task.changed", gseq: 0, at: clock.now(), sessionId, parentId }
+      for (const connection of connections) if (connection.clientId && !connection.peer && !connection.remoteAddress) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
+    },
     workflowChanged: ({ workflow, deleted }) => {
       const event: GlobalEvent = { type: "workflow.changed", gseq: 0, at: clock.now(), workflow, ...(deleted ? { deleted: true } : {}) }
       for (const connection of connections) if (connection.clientId && !connection.peer && !connection.remoteAddress) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
@@ -4281,9 +4289,11 @@ export async function startDaemon(options: DaemonOptions) {
     const cached = recentCommands.get(cacheKey(connection, command.id))
     if (cached && command.type !== "trace.configure") return send(connection, cached)
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
+    // A sub-agent or workflow task of a hub chat that is not here yet is copied (read-only) the first time a terminal asks for it.
+    if (syncOpenChild && !connection.peer && !connection.remoteAddress && (command.type === "client.subscribe" || command.type === "session.get" || command.type === "session.inspect" || command.type === "session.events") && !store.hasSession(command.sessionId)) await syncOpenChild(command.sessionId)
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
     // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
-    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type.startsWith("queue."))) {
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type.startsWith("queue."))) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
@@ -7167,7 +7177,7 @@ export async function startDaemon(options: DaemonOptions) {
         if (!connection.peer || connection.peer.readOnly || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: session sync needs a remote sync or full token" })
         // Writing a file into this machine's folders is more than syncing sessions: it takes a run or full token.
         if (command.input.op === "file-put" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: copying a file to this machine needs a token made with `remote token create --sync --run`" })
-        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent })) }) }
+        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run") }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
       }
       case "sync.control": {

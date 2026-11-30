@@ -1,0 +1,154 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { createClient } from "@mendcode/client"
+import type { EnginePort } from "@mendcode/kernel"
+import type { SessionEvent, SessionId, TaskRecord } from "@mendcode/protocol"
+import { startDaemon } from "../src"
+import { remoteTokens } from "../src/remote"
+import { canonical } from "../src/sync/ingest"
+
+/**
+ * The sub-agents and workflow tasks of a hub chat, seen from a device (docs/sync.md, "Workflows and sub-agents of a hub chat"): copied
+ * read-only the first time someone opens one, followed live while it is open, cancelled on the hub, and nothing of them is copied before
+ * that. Two daemons in this process on temp data dirs; the engine echoes, "stream" writes words steadily.
+ */
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn() })
+const tempDir = (label: string) => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), `mend-kids-${label}-`)))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+async function until(check: () => boolean | Promise<boolean>, what: string, ms = 8_000) {
+  const start = Date.now()
+  while (!(await check())) {
+    if (Date.now() - start > ms) throw new Error(`timed out: ${what}`)
+    await Bun.sleep(10)
+  }
+}
+const WORDS = 20
+const engine = () => ({
+  async runTurn(input: { text: string; newItemId(): string; emit(event: unknown): void }) {
+    const itemId = input.newItemId()
+    input.emit({ type: "item.started", itemId, kind: "agent_message" })
+    if (input.text.startsWith("stream")) for (let i = 0; i < WORDS; i++) { input.emit({ type: "item.delta", itemId, text: `w${i} ` }); await Bun.sleep(30) }
+    input.emit({ type: "item.completed", itemId, status: "ok", text: `re: ${input.text}` })
+    return { status: "ok" }
+  },
+  needsCompaction: () => false,
+  compact: async () => ({ status: "ok" }),
+}) as unknown as EnginePort
+
+async function boot(dir: string, extra: Partial<Parameters<typeof startDaemon>[0]> = {}) {
+  const globals: Array<Record<string, unknown>> = []
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "d.sock"), log: () => {}, engine, ...extra })
+  const client = createClient({ socketPath: daemon.socketPath, name: "test", reconnect: false, timeoutMs: 10_000, onGlobal: (body) => { globals.push(body as unknown as Record<string, unknown>) } })
+  await client.connect()
+  let stopped = false
+  cleanups.push(async () => { if (stopped) return; stopped = true; client.close(); await daemon.stop() })
+  return { dir, daemon, client, globals }
+}
+type Node = Awaited<ReturnType<typeof boot>>
+const events = (node: Node, sessionId: SessionId): SessionEvent[] => {
+  const out: SessionEvent[] = []
+  for (;;) {
+    const page = node.daemon.store.readExactAfter(sessionId, out.at(-1)?.seq ?? 0, 1000)
+    if (!page.length) return out
+    out.push(...page)
+  }
+}
+const bare = (list: SessionEvent[]) => list.map((event) => canonical(event.type === "session.created" ? { ...event, directory: "" } : event))
+const turnsDone = (node: Node, sessionId: SessionId) => events(node, sessionId).filter((event) => event.type === "turn.completed").length
+
+/** A hub with a chat and a sub-agent below it that ran one turn, and a device that syncs (with a run token or only a sync token). */
+async function pair(run: boolean) {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: 60_000 } })
+  const create = async (extra: Record<string, unknown> = {}) => ((await hub.client.send({ type: "session.create", directory: hubFolder, ...extra } as never)) as unknown as { result: { sessionId: SessionId } }).result.sessionId
+  const seed = await create()
+  await hub.client.send({ type: "user.submit", sessionId: seed, text: "first", attachments: [] })
+  await until(() => turnsDone(hub, seed) === 1, "the chat's turn")
+  const kid = await create({ parentId: seed })
+  await hub.client.send({ type: "user.submit", sessionId: kid, text: "kid work", attachments: [] })
+  await until(() => turnsDone(hub, kid) === 1, "the sub-agent's turn")
+  const here = path.join(tempDir("deviceroot"), "app")
+  mkdirSync(here, { recursive: true })
+  const dir = tempDir("device")
+  const token = remoteTokens(hub.dir).create({ name: "laptop", sync: true, ...(run ? { run: true } : {}) }).token
+  mkdirSync(path.join(dir, "remote"), { recursive: true })
+  writeFileSync(path.join(dir, "remote", "hub.sync-token"), `${token}\n`, { mode: 0o600 })
+  writeFileSync(path.join(dir, "remotes.json"), JSON.stringify({ remotes: { hub: { connect: `127.0.0.1:${hub.daemon.remotePort}` } } }), { mode: 0o600 })
+  writeFileSync(path.join(dir, "sync.json"), JSON.stringify({ remote: "hub", tokenFile: path.join(dir, "remote", "hub.sync-token"), pathMap: [{ from: here, to: hubFolder }] }), { mode: 0o600 })
+  const device = await boot(dir, { sync: { tickMs: 600_000, leaseMs: 60_000, idleReleaseMs: 600_000 } })
+  expect(await device.client.send({ type: "sync.control", input: { action: "now" } } as never)).toMatchObject({ ok: true })
+  return { hub, device, seed, kid, token }
+}
+
+test("a sub-agent of a hub chat is copied only when it is opened, read-only, with its parent, and never listed as a chat", async () => {
+  const { hub, device, seed, kid } = await pair(true)
+  // The chat is mirrored; its sub-agent is not: no round copies it.
+  expect(device.daemon.store.hasSession(seed)).toBe(true)
+  expect(device.daemon.store.hasSession(kid)).toBe(false)
+  expect(await device.client.send({ type: "sync.control", input: { action: "now" } } as never)).toMatchObject({ ok: true })
+  expect(device.daemon.store.hasSession(kid)).toBe(false)
+  // Opening it copies it.
+  expect(await device.client.send({ type: "session.get", sessionId: kid } as never)).toMatchObject({ ok: true })
+  expect(device.daemon.store.hasSession(kid)).toBe(true)
+  expect(device.daemon.store.sessionInfo(kid)).toMatchObject({ parentId: seed })
+  expect(bare(events(device, kid))).toEqual(bare(events(hub, kid)))
+  const listed = await device.client.send({ type: "session.list" } as never)
+  expect((listed as unknown as { result: { sessions: Array<{ sessionId: string }> } }).result.sessions.map((entry) => entry.sessionId)).toEqual([seed])
+  // It is the hub's: a prompt is refused with that said, and the hub's copy is untouched.
+  expect(await device.client.send({ type: "user.submit", sessionId: kid, text: "more", attachments: [] })).toMatchObject({ ok: false, error: { message: expect.stringContaining("read-only here") } })
+  expect(turnsDone(hub, kid)).toBe(1)
+  // A session the hub does not have stays unknown, and is not asked for again at once.
+  expect(await device.client.send({ type: "session.get", sessionId: "ses_01M8C6XPXJAV89A3" } as never)).toMatchObject({ ok: false })
+}, 30_000)
+
+test("an open sub-agent streams live from the hub, and its tasks, children and cancel are the hub's", async () => {
+  const { hub, device, seed } = await pair(true)
+  // The hub's chat starts a sub-agent (a real task) that writes words for a while.
+  device.globals.length = 0
+  const started = await hub.client.send({ type: "task.run", sessionId: seed, input: { description: "Work", prompt: "stream now", background: true } } as never)
+  expect(started).toMatchObject({ ok: true })
+  const kid = (started as unknown as { result: { task: TaskRecord } }).result.task.taskId
+  // The hub's own `task.changed` for it reaches this machine's terminals, so their task list refreshes as for a local chat.
+  await until(() => device.globals.some((body) => body.type === "task.changed" && body.parentId === seed && body.sessionId === kid), "the hub's task change reached this machine's terminals")
+  expect(await device.client.send({ type: "task.list", sessionId: seed } as never)).toMatchObject({ ok: true, result: { tasks: expect.arrayContaining([expect.objectContaining({ taskId: kid })]) } })
+  expect(await device.client.send({ type: "session.children", sessionId: seed } as never)).toMatchObject({ ok: true, result: { sessions: expect.arrayContaining([expect.objectContaining({ sessionId: kid })]) } })
+  // Opened while it writes, it arrives whole and live.
+  expect(await device.client.send({ type: "session.get", sessionId: kid } as never)).toMatchObject({ ok: true })
+  expect(await device.client.subscribe(kid, events(device, kid).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  await until(() => turnsDone(device, kid) === 1 && turnsDone(hub, kid) === 1, "the whole turn arrived")
+  expect(bare(events(device, kid))).toEqual(bare(events(hub, kid)))
+  // Cancelling it from its card reaches the hub, which answers for it; anything else done to it is refused there.
+  expect(await device.client.send({ type: "task.status", sessionId: seed, taskId: kid, action: "cancel" } as never)).toMatchObject({ ok: true, result: { text: expect.stringContaining(`task_id: ${kid}`) } })
+  expect(await device.client.send({ type: "task.status", sessionId: seed, taskId: kid, action: "detach" } as never)).toMatchObject({ ok: false })
+}, 30_000)
+
+test("a plain sync token opens no sub-agent and lists no task, and the device says why once instead of asking again", async () => {
+  const { hub, device, seed, kid } = await pair(false)
+  expect(await device.client.send({ type: "session.get", sessionId: kid } as never)).toMatchObject({ ok: false })
+  expect(device.daemon.store.hasSession(kid)).toBe(false)
+  const first = await device.client.send({ type: "task.list", sessionId: seed } as never)
+  expect(first).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
+  // The hub is asked once: the second answer is the remembered one.
+  expect(await device.client.send({ type: "task.list", sessionId: seed } as never)).toEqual(first)
+  void hub
+}, 30_000)
+
+test("a run token cannot read a sub-agent whose chat a device holds, nor one of a chat that does not exist", async () => {
+  const { hub, device, seed, kid, token } = await pair(true)
+  const peer = createClient({ name: "runner", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token }, reconnect: false })
+  await peer.connect()
+  cleanups.push(() => peer.close())
+  expect(await peer.send({ type: "sync.peer", input: { op: "history", sessionId: kid, after: 0 } } as never)).toMatchObject({ ok: true })
+  expect(await peer.send({ type: "task.list", sessionId: kid } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("no such chat") } })
+  expect(await peer.send({ type: "task.status", sessionId: seed, taskId: seed, action: "cancel" } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("no such task") } })
+  await until(async () => (await device.client.send({ type: "sync.control", input: { action: "take", sessionId: seed } } as never)).ok, "the device took the chat")
+  expect(await peer.send({ type: "sync.peer", input: { op: "history", sessionId: kid, after: 0 } } as never)).toMatchObject({ ok: false })
+  expect(await peer.send({ type: "task.list", sessionId: seed } as never)).toMatchObject({ ok: false })
+})

@@ -91,9 +91,9 @@ export function createProjectSyncRecords(db: Database, append: (event: SessionEv
      * transaction; `create` makes the session first. `lastSeq` is the owner's stored end once this tail is complete (an owner may
      * have pruned superseded snapshots at the end), so both machines continue from the same seq.
      */
-    ingest(input: { sessionId: SessionId; events: SessionEvent[]; messages: unknown[]; create?: { directory: string; title: string; createdAt: number }; lastSeq?: number }) {
+    ingest(input: { sessionId: SessionId; events: SessionEvent[]; messages: unknown[]; create?: { directory: string; title: string; createdAt: number; /** A sub-agent or workflow task a device opened read-only: it keeps its parent, so it never lists as a chat. */ parentId?: SessionId }; lastSeq?: number }) {
       return db.transaction(() => {
-        if (input.create) db.query("INSERT INTO sessions(id, directory, title, parent_id, created_at) VALUES (?, ?, ?, NULL, ?)").run(input.sessionId, input.create.directory, input.create.title, input.create.createdAt)
+        if (input.create) db.query("INSERT INTO sessions(id, directory, title, parent_id, created_at) VALUES (?, ?, ?, ?, ?)").run(input.sessionId, input.create.directory, input.create.title, input.create.parentId ?? null, input.create.createdAt)
         const result = input.events.map(({ seq, at, ...draft }) => append(draft as SessionEventDraft, at, { seq }))
         const next = history.count(input.sessionId, "native")
         input.messages.forEach((message, i) => history.insert(input.sessionId, "native", next + i, JSON.stringify(message)))

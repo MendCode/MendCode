@@ -15,6 +15,8 @@ const WORKFLOW_READS = ["workflow.list", "workflow.get", "workflow.events", "wor
  * (`session.model.set`; a new chat may also start on a model, which the hub checks against its own list). The device sees the result through the mirror. With the host's `server.pty` on, also its terminals (`pty.*`). Nothing else: no
  * files, settings, permission changes, sub-agents or memory. It also reads the workflows a root chat started and pauses, resumes, stops or
  * retries them and answers their human tasks (`WORKFLOW_DEVICE_ACTIONS`); the daemon filters `workflow.list` and `workflow.changed` to those runs.
+ * It lists a root chat's tasks and children (`task.list`, `session.children`) and cancels one of its tasks (`task.status` with `cancel` only); the sync ops
+ * `history` and `tail` also give a run token the sub-agents and workflow tasks below a root chat no device holds (`hub.ts`, `readable`).
  */
 const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children"])
 
