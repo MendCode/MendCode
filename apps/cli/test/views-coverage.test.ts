@@ -140,7 +140,7 @@ describe("the view contract cannot be bypassed", () => {
     const used = new Set(Object.values(COVERAGE).flatMap((entry) => ("slot" in entry ? [entry.slot] : [])))
     // `tool.row` and `bar.*` share files with their families: the transcript and chat-rows build them.
     // `footer.quota` is the footer's quota segment, drawn by footer.ts through the footer's own chrome.ts hook.
-    const shared = new Set<ViewSlot>(["tool.row", "message.user", "message.reasoning", "footer.quota", "prompt.body", "transcript", "panel.galaxy", "pet"])
+    const shared = new Set<ViewSlot>(["tool.row", "message.user", "message.reasoning", "footer.quota", "sidebar.top", "prompt.body", "transcript", "panel.galaxy", "pet"])
     expect(VIEW_SLOT_NAMES.filter((slot) => !used.has(slot) && !shared.has(slot))).toEqual([])
   })
 

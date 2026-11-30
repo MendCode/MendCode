@@ -17,7 +17,7 @@ import { parseKeySpec, type ExtensionKey } from "./keybindings"
 import { adaptRowPlugin } from "./plugin-adapter"
 import { cleanOptionColors } from "../view/option-colors"
 import { CUSTOM_SLOT_NAME, isViewSlot, VIEW_SLOT_NAMES, type ViewSlot } from "@mendcode/extension-api/views"
-import { createViewRegistry, type ViewRegistry } from "./views"
+import { createViewRegistry, SIDEBAR_SECTION, type ViewRegistry } from "./views"
 import type { CustomViews } from "../view/views"
 import type { SessionStats, UsageSnapshot } from "@mendcode/extension-api"
 import { computeSessionStats, EMPTY_USAGE } from "../view/session-stats"
@@ -424,7 +424,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         check()
         const legacy = name === "slashMenu"
         const slot = legacy ? "slash.menu" : name
-        if (!isViewSlot(slot) && !(typeof slot === "string" && CUSTOM_SLOT_NAME.test(slot))) fail(`unknown view slot "${String(name)}" (known: ${VIEW_SLOT_NAMES.join(", ")}, or a custom slot like "ext:name" an extension defined)`)
+        if (!isViewSlot(slot) && !(typeof slot === "string" && (CUSTOM_SLOT_NAME.test(slot) || SIDEBAR_SECTION.test(slot)))) fail(`unknown view slot "${String(name)}" (known: ${VIEW_SLOT_NAMES.join(", ")}, or a custom slot like "ext:name" an extension defined)`)
         if (typeof render !== "function") fail(`view ${String(name)} needs a function`)
         viewRegistry.register(owner, slot, render as (input: never) => unknown, legacy, Array.isArray(settings?.handles) ? settings.handles.filter((item): item is string => typeof item === "string") : [], slot === "approval" || slot === "question" ? cleanOptionColors(settings?.optionColors, isThemeRole) : undefined)
         claimed.push({ surface: "views", name: slot, owner })
@@ -621,6 +621,20 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     hasSlot: (name: SlotName) => slots.some((entry) => entry.name === name && !entry.disabled),
     /** The extension that draws `name` (the last one loaded wins, as in `slot`), for a page that says who owns a part of the screen. */
     slotOwner: (name: SlotName): string | undefined => slots.findLast((entry) => entry.name === name && !entry.disabled)?.owner,
+
+    /** The `sidebar:<id>` sections extensions added with `api.view` (the left list appends them when `sidebarSections` is empty); the legacy `api.slot` ones draw only where `sidebarSections` names them. */
+    sidebarSectionIds: (): string[] => viewRegistry.sidebarSections(),
+    /** Whether something draws the section: a view of that name, or a slot. */
+    hasSidebarSection: (name: string): boolean => viewRegistry.has(name) || slots.some((entry) => entry.name === name && !entry.disabled),
+    /** The rows of one section of the left list: the view `sidebar:<id>`, else the slot of that name; undefined when nobody draws it. */
+    sidebarSection(name: string, context: SlotContext, model: Readonly<Record<string, unknown>>): Line[] | undefined {
+      if (viewRegistry.has(name)) {
+        const theme = activeTheme()
+        const result = viewRegistry.call(name, model, { width: context.width, height: context.height, theme: { name: theme.name, colors: theme.colors }, ascii: false, now: Date.now() }, { memo: "none", validArg: () => true })
+        if (result && "lines" in result) return result.lines
+      }
+      return this.slot(name as SlotName, context)
+    },
 
     /** Lines for a slot, theme-mapped and fitted to `ctx.width`; undefined when no extension draws there (keep the default). */
     slot(name: SlotName, ctx: SlotContext): Line[] | undefined {

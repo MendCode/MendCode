@@ -11,6 +11,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- Extensions can add sections to the left session list (`api.view("sidebar:<id>")`, placed and ordered with `sidebarSections`), draw its New chat row (the `sidebar.top` view), and the New chat words are a setting (`sidebarNewChatLabel`).
+
 - `keybindings.json` takes `contexts` (keys for the chat, the open file, vim normal mode, the Changes page and extension pages: an action, another key or nothing) and `mouse` (right and middle click, the sideways wheel, a click on the top or last row, each bound to an action).
 - Workflows and extensions can read what you typed yourself in a chat: `api.session.userMessages(sessionId, { since, limit })` for extensions and `userMessages()` and `userApproval()` for script workflows. Text from a model, a tool, a sub-agent, another extension or another agent's `session send` never appears, and a script can record `Aprobado por tu mensaje: «…»` in its run with your real words.
 - A script workflow that declares `userApproval: true` in its meta starts without an approval card when your latest message approves it in plain words ("apruebo; al terminar sube el PR") and names anything that cannot be undone, such as a push or a delete. Anything ambiguous still asks.

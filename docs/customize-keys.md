@@ -292,6 +292,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `sidebarSide` | Sidebar side |
 | `sidebarHeader` | Sidebar header |
 | `sidebarNewChat` | New chat look |
+| `sidebarNewChatLabel` | New chat label |
 | `sidebarWorking` | Working chip |
 | `sidebarWidth` | Right bar width |
 | `panelStart` | Panel at start |

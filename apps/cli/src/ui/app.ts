@@ -1284,6 +1284,7 @@ export function createApp(input: AppInput) {
     changeProfile: (...args) => changeProfile(...args),
     footerSlots: (...args) => footerSlots(...args),
     extPart: (...args) => extPart(...args),
+    slotContext: (...args) => slotContext(...args),
   })
   const { syncPulse, syncTopbarTick, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncBackgroundTick, requestFrame: tickFrame } = createTicks(ctx, {
     chatWidth: (...args) => chatWidth(...args),

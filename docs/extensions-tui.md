@@ -168,7 +168,7 @@ Nothing an extension does can fail a frame.
 | `welcome.below` | `view/home.ts` `renderHome` (`below`) | Rows under the home's centered block (at most 8). |
 | `prompt.above` / `prompt.below` | `ui/app.ts` `chatRows` (`promptSlotRows`), `view/prompt-chrome.ts` `slotRows` | Up to 3 rows directly above / below the prompt box (1 row under 20 screen rows, none under 14). |
 | `prompt.replace` | `app/chat-rows.ts` | Replaces the input's rendered rows; use `api.prompt.replace` to supply an explicit cursor too. |
-| `sidebar:<id>` | Right sidebar `extension:<id>` widget | Renders one custom widget at its available width. Add it with the `sidebar` tool or `/sidebar edit`; an unregistered slot shows unavailable. |
+| `sidebar:<id>` | Right sidebar `extension:<id>` widget; the left list when `sidebarSections` names it | Renders one custom widget at its available width. Add it with the `sidebar` tool or `/sidebar edit`; an unregistered slot shows unavailable. To add a section to the left list use `api.view("sidebar:<id>", render)` ([views](views.md#sidebarid)); the left list draws a slot of that name only where `sidebarSections` lists it. |
 | `working.after` | `app/chat-rows.ts` working row | Adds the first row of each extension to the end of the working row (spinner, phase, elapsed), in the room left; nothing is added when there is none. |
 | `working.replace` | `ui/app.ts` `workingRow`, `view/working-row.ts` `renderWorkingReplacement` | Replaces the spinner row whenever it would show (first line only; the `[esc again to interrupt]` hint is kept). |
 

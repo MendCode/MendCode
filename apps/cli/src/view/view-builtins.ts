@@ -198,6 +198,8 @@ export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame" | "
   },
   // The footer draws its quota windows itself (footer-quota.ts) and asks the slot first; this entry only completes the table.
   "footer.quota": () => [],
+  // The left list's top row is drawn by sidebar-multi.ts, which asks `custom` first; this entry only completes the table.
+  "sidebar.top": () => [],
   // The right panel draws the galaxy itself (panel-orbit.ts) and asks this slot first; this entry only completes the table.
   "panel.galaxy": () => [],
   // The chat draws the pet itself (Mend or a sprite pack, chat-rows.ts) and asks this slot first.

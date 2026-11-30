@@ -285,6 +285,14 @@ export type SessionRow = Readonly<{ sessionId: string; title: string; state: str
  */
 export type SessionsSidebarModel = Readonly<{ sessions: readonly SessionRow[]; current: string; selected?: string; focused: boolean; unread?: readonly string[]; spinner?: string; blink?: boolean; settledOpen?: boolean }>
 
+/**
+ * The left list's top row, the one that starts a chat: `label` is its words (`sidebarNewChatLabel`), `style` the profile's `sidebarNewChat`,
+ * `working` and `waiting` the sessions that work and that wait for you, `spinner` the frame of the running mark, `selected` whether the
+ * keyboard is on the row, `showWorking` whether the profile keeps the chip. The whole row opens the folder picker; a span with the action
+ * `working` lists just the working sessions.
+ */
+export type SidebarTopModel = Readonly<{ label: string; style: "button" | "row"; working: number; waiting: number; spinner: string; selected: boolean; showWorking: boolean }>
+
 export type LimitAction = "resume" | "schedule" | "cancel" | "snooze" | "dismiss"
 export type NoticeModel =
   | Readonly<{ kind: "toast"; variant: "info" | "success" | "warning" | "error"; title?: string; message: string; /** What to do next (`/memory undo`), muted and kept whole when one row has to cut the message. */ hint?: string; /** One row, not a floating box: the notice row above the prompt, or the inline live region. */ inline?: boolean }>
@@ -675,6 +683,7 @@ export type ViewModels = {
   transcript: TranscriptModel
   topbar: TopbarModel
   "sessions.sidebar": SessionsSidebarModel
+  "sidebar.top": SidebarTopModel
   notice: NoticeModel
   footer: FooterModel
   "footer.quota": FooterQuotaModel
@@ -731,6 +740,7 @@ export const VIEW_SLOTS: Readonly<Record<ViewSlot, ViewSlotInfo>> = {
   "prompt.body": { label: "The typed text in the input, restyled row by row (the text itself is the terminal's)", actions: [], kind: "block", maxRows: 40 },
   topbar: { label: "The session top bar", actions: [], kind: "chrome", maxRows: 3 },
   "sessions.sidebar": { label: "The left session list", actions: ["open"], arg: "sessionId", kind: "chrome", maxRows: 200 },
+  "sidebar.top": { label: "The left list's top row: the New chat button and the working chip", actions: ["working"], kind: "chrome", maxRows: 1 },
   notice: { label: "Toasts, the usage-limit bar and the queue rows", actions: ["send", "resume", "schedule", "cancel", "snooze", "dismiss"], kind: "chrome", maxRows: 12 },
   footer: { label: "The row under the input", actions: [], kind: "chrome", maxRows: 4 },
   "footer.quota": { label: "The quota segment of a footer row: the provider windows (the CODEX / CLAUDE bars)", actions: [], kind: "chrome", maxRows: 1 },

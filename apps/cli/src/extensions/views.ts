@@ -16,6 +16,9 @@ import type { OptionColors } from "../view/option-colors"
  * or reloaded. A call cannot be interrupted while it runs, so the budget bounds a view across frames, not within one.
  */
 
+/** `sidebar:<id>`: a section an extension adds to the left list (`sidebarSections`); it needs no definition, any id is a slot. */
+export const SIDEBAR_SECTION = /^sidebar:[A-Za-z0-9_-]{1,32}$/
+const SIDEBAR_SECTION_INFO: ViewSlotInfo = { label: "A section of the left session list, placed by sidebarSections", actions: [], kind: "chrome", maxRows: 40 }
 const MEMO_LIMIT = 256
 /** A memoised "the view had no opinion": the built-in draws and the view is not asked again for the same input. */
 const NONE = null
@@ -96,7 +99,7 @@ export function createViewRegistry(options: ViewRegistryOptions) {
   const entries: ViewEntry[] = []
   /** Slots extensions defined (`api.defineSlot`), by name; the first definition of a name stands. */
   const custom = new Map<string, { owner: string; info: ViewSlotInfo }>()
-  const infoOf = (slot: string): ViewSlotInfo | undefined => (Object.hasOwn(VIEW_SLOTS, slot) ? VIEW_SLOTS[slot as ViewSlot] : custom.get(slot)?.info)
+  const infoOf = (slot: string): ViewSlotInfo | undefined => (Object.hasOwn(VIEW_SLOTS, slot) ? VIEW_SLOTS[slot as ViewSlot] : SIDEBAR_SECTION.test(slot) ? SIDEBAR_SECTION_INFO : custom.get(slot)?.info)
   const top = (slot: string) => entries.findLast((entry) => entry.slot === slot && !entry.disabled)
 
   function strike(entry: ViewEntry, reason: string) {
@@ -250,6 +253,8 @@ export function createViewRegistry(options: ViewRegistryOptions) {
     optionColors: (slot: string): OptionColors | undefined => top(slot)?.optionColors,
     /** Whether a view that is not tripped answers for the slot. */
     has: (slot: string) => top(slot) !== undefined,
+    /** The `sidebar:<id>` sections views registered, once each, in registration order. */
+    sidebarSections: (): string[] => [...new Set(entries.filter((entry) => !entry.disabled && SIDEBAR_SECTION.test(entry.slot)).map((entry) => entry.slot))],
     call,
     status(): ViewStatus[] {
       return entries.map((entry) => ({ slot: entry.slot, owner: entry.owner, legacy: entry.legacy, tripped: entry.disabled, strikes: entry.strikes, calls: entry.calls, avgMs: entry.calls ? entry.totalMs / entry.calls : 0, ...(entry.lastError ? { lastError: entry.lastError } : {}) }))

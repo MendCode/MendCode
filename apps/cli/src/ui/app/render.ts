@@ -480,7 +480,7 @@ export function createRender(ctx: AppContext, actions: {
         graphIndex: state.settingsNow.codegraph_index ?? "auto",
         replyLanguage: state.settingsNow.language ?? "auto",
         preview,
-        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" ? { bots: true } : {}) },
+        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" || (state.ext?.active && state.ext.sidebarSectionIds().length > 0) ? { bots: true } : {}) },
         // The home's pet picture, placed over the preview's blank cells where the terminal draws pictures.
         mascotAt: (origin) => placements.push(...actions.homeMascot().placement(origin.row).map((placement) => ({ ...placement, col: placement.col + origin.col }))),
         width,

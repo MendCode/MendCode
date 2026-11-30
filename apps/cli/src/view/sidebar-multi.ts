@@ -2,6 +2,7 @@ import type { BotListReport, BotState, ExternalBotInfo, SessionSummary } from "@
 import { glyph } from "../ui/theme"
 import { glyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import type { ImagePlacement } from "../ui/image-layer"
+import type { SidebarTopModel } from "@mendcode/extension-api/views"
 import { botIcon, type BotIcon, type IconFaces } from "./bot-icon"
 import { fit, spread } from "./deck"
 import { onColor } from "./panel-box"
@@ -78,6 +79,12 @@ export type MultiInput = {
   newChat?: "button" | "row"
   /** The chip beside New chat that counts the sessions working now (`sidebarWorking`); false hides it. */
   working?: boolean
+  /** The words on New chat (`sidebarNewChatLabel`); absent or empty, `New chat`. */
+  newChatLabel?: string
+  /** The rows of a section an extension draws (`sidebar:<id>`, `sidebarSections`), fitted to the list's width; undefined draws nothing. The rows are not pickable. */
+  extension?: ((section: string, size: { width: number; height: number }) => readonly Line[] | undefined) | undefined
+  /** An extension's drawing of the top row (view `sidebar.top`); undefined keeps the button or row. A span with the action `working` marks the chip a click lists the working sessions from. */
+  top?: ((model: SidebarTopModel, size: { width: number }) => { line: Line; work?: { from: number; to: number } } | undefined) | undefined
   glyphs?: Glyphs
   /** The terminal draws images: bot icons become pictures (see `botIcon`); absent, the glyphs of today. */
   faces?: IconFaces | undefined
@@ -88,6 +95,9 @@ export type MultiInput = {
   /** The last ask of a list failed and it shows what it had before: its heading says `stale` (a bot its app kept stale says so too). */
   stale?: { projects?: boolean; bots?: boolean } | undefined
 }
+
+/** The words New chat shows: the profile's, else `New chat`. */
+export const newChatWords = (label: string | undefined) => label?.trim() || "New chat"
 
 const PAD_X = 2
 /** The first row of the full list: opens the "New chat in…" picker. */
@@ -401,7 +411,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const sections = shown(input)
   // The one row that starts a chat anywhere: it opens the folder picker, with the open folder first.
   if (!input.icons && sections.length) {
-    names.set(NEW_CHAT_ID, "New chat")
+    const words = newChatWords(input.newChatLabel)
+    names.set(NEW_CHAT_ID, words)
     // The sessions working now: a spinner and their number, ending the row; a click or `w` lists just those (ui/app/sidebar-search.ts).
     let working = 0
     let asking = 0
@@ -416,14 +427,28 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const on = NEW_CHAT_ID === picked
     // A button is a filled label: the theme's element fill at rest, its primary while it has the keyboard; the plain row is the quiet look it had.
     const label: Line = input.newChat === "row"
-      ? [{ text: "+ ", fg: "primary" }, { text: "New chat…", fg: on ? "text" : "muted", bold: on }]
-      : [{ text: input.ascii ? "[ + New chat ]" : " + New chat ", ...(on ? onColor("primary") : { bg: "element" as const, fg: "text" as const }), bold: true }]
-    push(chip.length ? spread(label, chip, inner) : label, NEW_CHAT_ID)
-    if (chip.length) entries.at(-1)!.work = { col: inner - lineWidth(chip), width: lineWidth(chip) }
+      ? [{ text: "+ ", fg: "primary" }, { text: `${words}…`, fg: on ? "text" : "muted", bold: on }]
+      : [{ text: input.ascii ? `[ + ${words} ]` : ` + ${words} `, ...(on ? onColor("primary") : { bg: "element" as const, fg: "text" as const }), bold: true }]
+    // An extension's `sidebar.top` view draws the whole row; the row stays the one that opens the folder picker.
+    const custom = input.top?.({ label: words, style: input.newChat === "row" ? "row" : "button", working, waiting: asking, spinner: input.spinner || g.running, selected: on, showWorking: input.working !== false }, { width: inner })
+    if (custom) {
+      push(custom.line, NEW_CHAT_ID)
+      if (custom.work) entries.at(-1)!.work = { col: custom.work.from, width: custom.work.to - custom.work.from }
+    } else {
+      push(chip.length ? spread(label, chip, inner) : label, NEW_CHAT_ID)
+      if (chip.length) entries.at(-1)!.work = { col: inner - lineWidth(chip), width: lineWidth(chip) }
+    }
   }
   for (const section of sections) {
     inSection = section
-    if (section === "bots") {
+    if (section.startsWith("sidebar:")) {
+      // A section an extension draws: its rows under a blank, as plain lines (no row of it can be picked).
+      const rows = input.icons ? undefined : input.extension?.(section, { width: inner, height: Math.max(1, input.height - 4) })
+      if (rows?.length) {
+        blankBetween()
+        for (const row of rows) push([...row])
+      }
+    } else if (section === "bots") {
       const bots = input.bots!
       if (!input.icons) { blankBetween(); heading("Bots", bots.bots.length + bots.external.length, input.stale?.bots === true || bots.external.some((bot) => bot.stale === true)) }
       else blankBetween()

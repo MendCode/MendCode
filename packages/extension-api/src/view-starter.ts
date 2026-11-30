@@ -19,6 +19,7 @@ const FIELDS: Record<ViewSlot, string> = {
   "prompt.body": "rows [{ text }], first, total, cursor { row, col }, shell (return one line per row with exactly that row's text, to restyle it)",
   topbar: "path, branch, title, diff, context { tokens, limit }, files, navigation",
   "sessions.sidebar": "sessions [{ sessionId, title, state, queued, updatedAt, parentId }], current, selected, focused, unread, spinner, blink",
+  "sidebar.top": "label, style (button | row), working, waiting, spinner, selected, showWorking (one line; a span with action working marks the chip)",
   notice: "kind: toast { variant, title, message } | limit { view, chips } | queue { previews, delivery, held, paused }",
   footer: "agent, model, effort, fast, provider, permissionLabel, counters, segments, detail, goal, notice, connection, extraRows",
   "footer.quota": "provider (absent for every provider), windows [{ provider, window, usedPercent, leftPercent, resetsAt, stale }]",
