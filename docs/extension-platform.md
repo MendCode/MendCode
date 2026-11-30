@@ -42,6 +42,8 @@ Older extensions use the slot hooks (`api.slot`, `api.renderTool`, `api.renderMe
 | `renderMessage(role, render)` | `message.user`, `message.assistant` | the view, then the legacy renderer for what the view leaves alone |
 | `view("slashMenu")` | `slash.menu` | same slot; the old name still works |
 
+Both live in one registry. A legacy hook is registered under an alias name (`@slot:<name>`, `@tool:<name>`, `@message:<role>`), keeps its own rules (a slot or renderer that throws is switched off at the first fault, the last answering extension wins for the replacing slots, tool renderers match by name or prefix), and is listed, owned, switched off and removed with the views of the same extension. The alias table above is the view slot each one stands for.
+
 New work should use the view slots: they have typed input, one circuit breaker and time budget, and `mendcode view list` and `/customize` > Views show them. The slot hooks stay supported.
 
 ## Rules that hold everywhere

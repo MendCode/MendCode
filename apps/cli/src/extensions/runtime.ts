@@ -131,12 +131,14 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   const conflicts: ExtensionConflictNote[] = []
   /** Extension names already loaded, with the file that holds each: two packages that ship the very same file load it once, quietly. */
   const seen = new Map<string, string>()
-  const slots: SlotEntry[] = []
+  /** One registry holds every view and every legacy hook (`slot`, `renderTool`, `renderMessage`); the lists below are its live lists of the hooks, drawn with their own rules. */
+  const viewRegistry = createViewRegistry({ problem: (owner, text) => problem(owner, text), changed: () => changed() })
+  const slots = viewRegistry.list<SlotEntry>("slot")
   const parts: PartEntry[] = []
-  const tools: ToolEntry[] = []
+  const tools = viewRegistry.list<ToolEntry>("tool")
   const markdowns: MarkdownEntry[] = []
   const messageStyles: MessageStyleEntry[] = []
-  const messages: Array<Owned & { role: MessageRole; render: MessageRenderer }> = []
+  const messages = viewRegistry.list<Owned & { role: MessageRole; render: MessageRenderer }>("message")
   const prompts: Array<Owned & { render: PromptRenderer }> = []
   const chrome: Array<Owned & { value: PromptChrome }> = []
   const widgets: Array<Owned & { surface: "tray" | "sidebar"; id: string; widget: ExtensionWidget }> = []
@@ -151,7 +153,6 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   const actionEntries: ActionEntry[] = []
   /** Everything an extension registered that another one could also register, for the precedence report. Resolved by `claims()` from the load order. */
   const claimed: Array<{ surface: PrecedenceSurface; name: string; owner: string }> = []
-  const viewRegistry = createViewRegistry({ problem: (owner, text) => problem(owner, text), changed: () => changed() })
   /** Palette entries, help sections, settings rows and page sections extensions add (lists.ts); empty and never read until one registers. */
   const lists = createLists({ guard: (entry, what, work) => guard(entry, what, work), fail: (message) => { throw new TypeError(`[EXT]: ${message}`) }, changed: () => changed() })
   let generation = 0
@@ -291,7 +292,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         check()
         if (!SLOT_NAMES.has(name) && !/^sidebar:[a-zA-Z0-9_-]+$/.test(name)) fail(`unknown slot "${String(name)}"`)
         if (typeof render !== "function") fail(`slot ${name} needs a function`)
-        slots.push({ owner, name, render, disabled: false })
+        viewRegistry.add("slot", name, { owner, name, render, disabled: false })
         changed()
       },
       renderTool(tool, render) {
@@ -299,7 +300,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         if (typeof tool !== "string" || !tool) fail("renderTool needs a tool name")
         if (tool.indexOf("*") !== -1 && tool.indexOf("*") !== tool.length - 1) fail(`renderTool ${tool}: "*" may only end the name ("mcp__*", "*")`)
         if (typeof render !== "function") fail(`renderTool ${tool} needs a function`)
-        tools.push({ owner, tool, render, disabled: false })
+        viewRegistry.add("tool", tool, { owner, tool, render, disabled: false })
         changed()
       },
       messageStyle(role, style) {
@@ -317,7 +318,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       renderMessage(role, render) {
         check()
         if (!MESSAGE_ROLES.has(role) || typeof render !== "function") fail("renderMessage needs a role and function")
-        messages.push({ owner, role, render, disabled: false })
+        viewRegistry.add("message", role, { owner, role, render, disabled: false })
         changed()
       },
       markdown(roleOrTransform: MessageRole | ((text: string) => string), renderer?: MarkdownTransformer) {
@@ -608,7 +609,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         pages: pages.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${entry.replaces ? " (replaces the built-in)" : ""}${flag(entry)}`),
         modals: modals.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${flag(entry)}`),
         actions: [...actionEntries.filter((entry) => entry.owner === extension.name).map((entry) => entry.id), ...lists.names(extension.name)],
-        renderers: [...viewRegistry.definitions().filter((entry) => entry.owner === extension.name).map((entry) => `defines:${entry.name}`), ...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`), ...parts.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.kind === "footer" ? "footerSegment" : "stat"}:ext:${entry.id}${flag(entry)}`)],
+        renderers: [...viewRegistry.definitions().filter((entry) => entry.owner === extension.name).map((entry) => `defines:${entry.name}`), ...viewRegistry.status().filter((entry) => entry.owner === extension.name && !entry.slot.startsWith("@")).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`), ...parts.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.kind === "footer" ? "footerSegment" : "stat"}:ext:${entry.id}${flag(entry)}`)],
         transforms: markdowns.filter((entry) => entry.owner === extension.name).length,
       }))
     },

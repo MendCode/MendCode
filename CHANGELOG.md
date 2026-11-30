@@ -11,6 +11,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- Extensions' older hooks (`api.slot`, `api.renderTool`, `api.renderMessage`) and their views now live in one registry: they are listed, switched off and removed together, and existing extensions work unchanged.
+
 - More of the screen follows the glyph set: the session list's picked row, fold arrows, child counts and bot states, the todo marks, the checks on the setup, sign-in and question pages, and the job rows now draw with the ASCII, Unicode or Nerd set you chose.
 
 - Extensions can add sections to the left session list (`api.view("sidebar:<id>")`, placed and ordered with `sidebarSections`), draw its New chat row (the `sidebar.top` view), and the New chat words are a setting (`sidebarNewChatLabel`).

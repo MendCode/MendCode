@@ -43,7 +43,7 @@ export type ViewEntry = {
   memo: Map<string, CustomResult | typeof NONE>
 }
 
-export type ViewStatus = { slot: string; owner: string; legacy: boolean; tripped: boolean; strikes: number; calls: number; avgMs: number; lastError?: string }
+export type ViewStatus = { slot: string; owner: string; legacy: boolean; tripped: boolean; strikes: number; calls: number; avgMs: number; lastError?: string; /** A legacy hook (`@slot:<name>`, `@tool:<name>`, `@message:<role>`) and the view slot that draws the same part of the screen, when it has one. */ aliasOf?: string }
 
 export type ViewRegistryOptions = {
   /** One notice, raised when a breaker opens. */
@@ -95,8 +95,20 @@ function convertLine(slot: string, info: ViewSlotInfo, raw: unknown, row: number
   return spans
 }
 
+/** The hooks older extensions use, kept in the same registry under alias names. */
+export type LegacyKind = "slot" | "tool" | "message"
+/** The view slot that draws the same part of the screen as a legacy hook (docs/extension-platform.md, "Two ways to draw"). */
+const ALIAS_OF: Readonly<Record<string, string>> = {
+  "@slot:header.replace": "topbar", "@slot:footer.replace": "footer", "@slot:footer.left": "footer", "@slot:footer.right": "footer", "@slot:welcome.replace": "home",
+  "@message:user": "message.user", "@message:assistant": "message.assistant",
+}
+const aliasOf = (alias: string) => ALIAS_OF[alias] ?? (alias.startsWith("@tool:") ? "tool.card" : undefined)
+
 export function createViewRegistry(options: ViewRegistryOptions) {
   const entries: ViewEntry[] = []
+  /** The legacy hooks (`api.slot`, `api.renderTool`, `api.renderMessage`): the same registry, their own call rules, each with its alias name. */
+  const hooks: Record<LegacyKind, Array<{ owner: string; disabled: boolean }>> = { slot: [], tool: [], message: [] }
+  const aliases = new WeakMap<object, string>()
   /** Slots extensions defined (`api.defineSlot`), by name; the first definition of a name stands. */
   const custom = new Map<string, { owner: string; info: ViewSlotInfo }>()
   const infoOf = (slot: string): ViewSlotInfo | undefined => (Object.hasOwn(VIEW_SLOTS, slot) ? VIEW_SLOTS[slot as ViewSlot] : SIDEBAR_SECTION.test(slot) ? SIDEBAR_SECTION_INFO : custom.get(slot)?.info)
@@ -256,24 +268,39 @@ export function createViewRegistry(options: ViewRegistryOptions) {
     /** The `sidebar:<id>` sections views registered, once each, in registration order. */
     sidebarSections: (): string[] => [...new Set(entries.filter((entry) => !entry.disabled && SIDEBAR_SECTION.test(entry.slot)).map((entry) => entry.slot))],
     call,
+    /** Registers a legacy hook under `@<kind>:<key>`; the entry stays the caller's object, and `list(kind)` is the live list the caller draws from. */
+    add<T extends { owner: string; disabled: boolean }>(kind: LegacyKind, key: string, entry: T): T {
+      aliases.set(entry, `@${kind}:${key}`)
+      hooks[kind].push(entry)
+      return entry
+    },
+    list: <T extends { owner: string; disabled: boolean }>(kind: LegacyKind): T[] => hooks[kind] as T[],
     status(): ViewStatus[] {
-      return entries.map((entry) => ({ slot: entry.slot, owner: entry.owner, legacy: entry.legacy, tripped: entry.disabled, strikes: entry.strikes, calls: entry.calls, avgMs: entry.calls ? entry.totalMs / entry.calls : 0, ...(entry.lastError ? { lastError: entry.lastError } : {}) }))
+      const old = (["slot", "tool", "message"] as const).flatMap((kind) => hooks[kind].map((entry): ViewStatus => {
+        const slot = aliases.get(entry)!
+        const alias = aliasOf(slot)
+        return { slot, owner: entry.owner, legacy: true, tripped: entry.disabled, strikes: entry.disabled ? 1 : 0, calls: 0, avgMs: 0, ...(alias ? { aliasOf: alias } : {}) }
+      }))
+      return [...old, ...entries.map((entry) => ({ slot: entry.slot, owner: entry.owner, legacy: entry.legacy, tripped: entry.disabled, strikes: entry.strikes, calls: entry.calls, avgMs: entry.calls ? entry.totalMs / entry.calls : 0, ...(entry.lastError ? { lastError: entry.lastError } : {}) }))]
     },
     /** Clears a slot's strikes, last error and memo and closes its breaker. */
     reset(slot: string) {
+      for (const list of Object.values(hooks)) for (const entry of list) if (aliases.get(entry) === slot) entry.disabled = false
       for (const entry of entries) if (entry.slot === slot) Object.assign(entry, { disabled: false, strikes: 0, calls: 0, totalMs: 0, lastError: undefined, memo: new Map() })
       options.changed()
     },
     removeOwner(owner: string) {
       for (const [name, definition] of custom) if (definition.owner === owner) custom.delete(name)
       for (let index = entries.length - 1; index >= 0; index--) if (entries[index]!.owner === owner) entries.splice(index, 1)
+      for (const list of Object.values(hooks)) for (let index = list.length - 1; index >= 0; index--) if (list[index]!.owner === owner) list.splice(index, 1)
     },
     clear() {
       entries.length = 0
+      for (const list of Object.values(hooks)) list.length = 0
       custom.clear()
     },
     get size() {
-      return entries.length
+      return entries.length + hooks.slot.length + hooks.tool.length + hooks.message.length
     },
   }
 }
