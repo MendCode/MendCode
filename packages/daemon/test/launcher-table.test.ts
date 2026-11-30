@@ -107,13 +107,16 @@ test("every decision names a reason", () => {
  * a command a peer sends (tests: peer-launchers.test.ts).
  */
 const OTHER_LAUNCHERS: Record<string, { how: string; proof: string }> = {
-  "loop.create / loop.update / loop.fire / loop.control / loop.review / loop.draft / loop.activate / loop.tick": { how: "a peer's command stamps the loop it creates or touches", proof: "peer-launchers.test.ts" },
-  "workflow.start / workflow.control (retry, resume, approve) / workflow.retry-phase / workflow.permissions": { how: "a peer's command limits the run's root, task and audit sessions before anything restarts", proof: "peer-launchers.test.ts" },
+  "loop.create / loop.draft / loop.update": { how: "a remote client's create or edit of content limits the loop (and says so in /loops) until the machine's own edit or activate clears it", proof: "peer-launchers.test.ts" },
+  "loop.fire / loop.control run": { how: "limits that one run (every turn and session of it), never the loop", proof: "peer-launchers.test.ts" },
+  "loop.control pause / resume / stop / accept / delete, loop.review, loop.tick": { how: "change no content and start nothing of the client's: they limit nothing", proof: "peer-launchers.test.ts" },
+  "workflow.start": { how: "a remote client's start limits the run's root and so every agent and audit, for good, with a mark in /workflows", proof: "peer-launchers.test.ts" },
+  "workflow.control retry / verify, workflow.retry-phase, workflow.permissions": { how: "limit the sessions the run already has until the machine's own retry does the same; pause, resume, stop, approve, reject and delete limit nothing", proof: "peer-launchers.test.ts" },
   "workflow.script, workflow.saved, workflow.save": { how: "local only (a script runs code) or starts nothing", proof: "workflows.test.ts" },
   "task.run": { how: "a peer's command adds its limits to the child, at every resume", proof: "peer-launchers.test.ts" },
-  "compound.start": { how: "refused to every peer: a compound leg is a full-tool session", proof: "peer-launchers.test.ts" },
+  "compound.start": { how: "every session of the run is limited as the client's own prompts are (no web or app client sends it; the CLI does)", proof: "none: the limit is wired through the host's session hook, not run (needs a compound profile)" },
   "session.fork": { how: "a fork holds the stamp of the session it copies", proof: "peer-launchers.test.ts" },
-  "session.create + user.submit from a session's own shell": { how: "the new chat is stamped with the limits of the turn that ran the shell, and the prompt carries its exclusions", proof: "agent-origin.test.ts (gate), typecheck only for the stamp" },
+  "session.create + user.submit from a session's own shell": { how: "the new chat is stamped with the limits of the turn that ran the shell, and the prompt carries its exclusions", proof: "session-shell-limits.test.ts" },
   "tell": { how: "excluded for a restricted turn; a message into a restricted chat is answered under that chat's restriction", proof: "peer-launchers.test.ts" },
   "background task wake / compaction continuation / goal continuation / queue steer": { how: "synthetic turns restore the last prompt's exclusions (session.local-tools.restricted and paused-excluded)", proof: "remote-turn-security.test.ts (a paused turn after a restart); the others read from the gate, not run" },
   "plan approval to implementation": { how: "the approval resolves a request inside the same turn", proof: "plan-review.test.ts" },
@@ -126,7 +129,7 @@ const OTHER_LAUNCHERS: Record<string, { how: string; proof: string }> = {
 test("the non-tool launchers each name what holds them", () => {
   for (const [name, entry] of Object.entries(OTHER_LAUNCHERS)) {
     expect(entry.how.length, name).toBeGreaterThan(8)
-    const file = entry.proof.split(" ")[0]!
+    const file = entry.proof.split(" ")[0]!.replace(/[;,]$/, "")
     if (file.endsWith(".test.ts")) expect(existsSync(path.join(import.meta.dir, file)), `${name}: ${file}`).toBe(true)
   }
 })

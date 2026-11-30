@@ -589,6 +589,8 @@ export function effectiveScriptBudget(run: Pick<WorkflowRun, "plan" | "script">)
 
 /** What `workflow.list` and `workflow.changed` carry: the run without the plan, feedback or old rounds. */
 export const WorkflowSummary = lazySchema(() => z.strictObject({
+  /** Set when a remote client started or retried this run and its sessions hold that client's tool limits; the machine's own retry clears it. */
+  limitedBy: z.string().max(200).optional(),
   workflowId: WorkflowId,
   name: WorkflowRun.shape.name,
   directory: WorkflowRun.shape.directory,

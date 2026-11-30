@@ -53,7 +53,6 @@ export const REMOTE_REFUSAL = {
   pty_disabled: "PTY disabled: terminals are off on this daemon; the host turns them on with server.pty in remote.json",
   pty_folder_unknown: "terminals open only in a registered workspace or a project folder this daemon already works in",
   pty_requires_full_token: "Full token required: a read-only or sync token cannot open terminals",
-  compound_local_only: "a compound run starts model sessions with every tool of this machine; it starts only from the machine that runs it",
   run_token_scope: "a sync or run token sends only the commands its scope lists",
 } as const
 export type RemoteRefusalCode = keyof typeof REMOTE_REFUSAL

@@ -574,6 +574,14 @@ export function createLoopService(options: {
     },
     get: (loopId: LoopId) => loops.get(loopId),
     /** Pausing never interrupts a run in progress; it only stops future wakeups (and a pending verification). */
+    /** Shows (or, with no text, clears) why this loop's runs hold tool limits. */
+    mark(loopId: LoopId, limitedBy: string | undefined) {
+      return change(loopId, (loop) => {
+        if (loop.limitedBy === limitedBy) return loop
+        const { limitedBy: _old, ...rest } = loop
+        return limitedBy ? { ...rest, limitedBy } : rest
+      })
+    },
     pause: (loopId: LoopId) =>
       change(loopId, (loop) => {
         if (loop.state !== "active" && loop.state !== "blocked" && loop.state !== "verifying") return loop

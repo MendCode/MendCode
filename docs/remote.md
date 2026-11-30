@@ -136,7 +136,12 @@ A prompt from a device (a `--run` or full token) runs on the hub with host-local
 - **Workflows (`workflow_start`)** and **loops (`loop`)** made in that turn keep the limits in every agent, audit and run, in later phases, after a retry and after a daemon restart: they are stored with the session each one makes.
 - **Another engine** (a Claude Code, Codex, pi, ACP, OpenCode or Cursor sub-agent) is refused while limits hold, with the reason, because those engines run their own tools and would ignore them. Delegate to one of MendCode's own models instead.
 
-- **Commands a client sends** hold the same limits, not only prompts. Only a full token reaches them (read-only, plain sync and bot tokens are refused; a `--sync --run` token reaches only `workflow.list`/`get`, `workflow.control` (pause, resume, stop, retry, approve, reject) on a hub chat's workflows, `task.status cancel` and the chat commands). `loop.create`, `loop.draft`/`activate`/`tick`, `workflow.start` and `task.run` stamp what they start with the exclusions above; `loop.update`, `loop.fire`, `loop.control`, `loop.review` and `workflow.control` on an existing loop or run add them to that loop or run (its chat, its tasks and its audits), so a retry or a run you started yourself and a client then touched runs limited from then on. Your own client adds none. `compound.start` is refused to every client (`compound_local_only`): a compound leg is a full-tool session.
+- **Commands a client sends** hold the same limits, not only prompts. Only a full token reaches them (read-only, plain sync and bot tokens are refused; a `--sync --run` token reaches only `workflow.list`/`get`, `workflow.control` on a hub chat's workflows, `task.status cancel` and the chat commands). Your own app (your terminal, or the web app on the loopback port with its full token) adds no limits. What a remote client's command does:
+  - **Creating or editing content** (`loop.create`, `loop.draft`, `loop.update`, `workflow.start`, `task.run`) limits what it makes. A loop it created or edited shows `limited: edited from <token>` in `/loops` and its runs hold the limits until your own edit (`loop.update`) or `loop.activate` clears it; a workflow it started shows `limited: started from <token>` in `/workflows`.
+  - **Firing or running** (`loop.fire`, `loop.control run`) limits that one run, in every session and turn of it, and never the loop.
+  - **Retrying or verifying** (`workflow.control retry`/`verify`, `workflow.retry-phase`, `workflow.permissions`) limits the sessions the run already has, with the mark `limited: retried from <token>`, until your own retry takes it away.
+  - **Pausing, resuming, stopping, approving, rejecting, accepting and deleting** change no content and limit nothing.
+  - **`compound.start`** limits every session of the run.
 - **Resuming** a limited sub-agent from a prompt without limits frees it only when that prompt is yours (your own terminal, not a remote client). A client's `task.run` and a client's prompt both carry the limits, and a limited child keeps them if a client clears its run limits or prompts it directly. A fork of a limited chat holds them too.
 - **A session's own shell** (`mendcode` run by a tool) cannot start loops, workflows or tasks (the agent gate lists them as the owner's); a chat it starts or a prompt it sends carries the limits of the turn that ran the shell.
 
@@ -160,7 +165,6 @@ A refusal of this kind is an error with code `forbidden` (or `invalid_command` f
 | `pty_disabled` | Terminals are off on this daemon (`server.pty`). |
 | `pty_requires_full_token` | A read-only or sync-only token asked for a terminal. |
 | `pty_folder_unknown` | A terminal only in a registered workspace or a project folder the daemon already works in. |
-| `compound_local_only` | A compound run starts model sessions with every tool; it starts only from the machine that runs it. |
 | `run_token_scope` | The token's scope does not include the command (queue and attachments need a full or run token). |
 
 A sync-only or run token sends only the commands its scope lists; any other command is refused with the existing `[SYNC]:` message.

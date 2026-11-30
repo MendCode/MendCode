@@ -39,7 +39,7 @@ async function start(extra: { dir?: string; project?: string; realTell?: boolean
     if (who === "WF-FAIL") {
       const count = (attempts.get(who) ?? 0) + 1
       attempts.set(who, count)
-      if (count === 1) throw new Error("scripted 400 bad request")
+      if (count <= 2) throw new Error("scripted 400 bad request")
     }
     return stop(`${who} done`)
   }
@@ -75,23 +75,35 @@ test("a loop a peer creates with loop.create runs with the peer's limits; the ma
   expect(holds(seen, "LOOP-RUN")[1]).toEqual(HOST)
 })
 
-test("a loop made by the machine's own client and then fired, run or edited by a peer holds the peer's limits from then on", async () => {
+test("a peer firing or running the machine's own loop limits that one run; pausing and resuming limit nothing; a peer's edit limits the loop with a mark until the machine's own edit clears it", async () => {
   const { h, seen } = await start()
   const own = loopOf(await h.client.send({ type: "loop.create", name: "owner loop", directory: h.project, objective: "LOOP-RUN look around", trigger: MANUAL, budget: MONITOR }))
   const finished = () => !["running", "verifying", "needs_input"].includes(latestLoopState(h, own.loopId) ?? "running")
-  expect(await h.client.send({ type: "loop.control", loopId: own.loopId as never, action: "run" })).toMatchObject({ ok: true })
-  await until(() => holds(seen, "LOOP-RUN").length === 1, 12_000)
-  expect(holds(seen, "LOOP-RUN")[0]).toEqual(HOST)
-  await until(finished, 12_000)
+  const run = async (client: { send: typeof h.client.send }, count: number) => {
+    expect(await client.send({ type: "loop.control", loopId: own.loopId as never, action: "run" })).toMatchObject({ ok: true })
+    await until(() => holds(seen, "LOOP-RUN").length === count, 12_000)
+    await until(finished, 12_000)
+    return holds(seen, "LOOP-RUN")[count - 1]
+  }
+  const markOf = async () => ((resultOf(await h.client.send({ type: "loop.list", directory: h.project })) as { loops: Array<{ loopId: string; limitedBy?: string }> }).loops.find((loop) => loop.loopId === own.loopId))?.limitedBy
   const peer = await h.peer()
-  expect(await peer.send({ type: "loop.control", loopId: own.loopId as never, action: "run" })).toMatchObject({ ok: true })
-  await until(() => holds(seen, "LOOP-RUN").length === 2, 12_000)
-  expect(holds(seen, "LOOP-RUN")[1]).toEqual([])
-  await until(finished, 12_000)
-  // Once a peer touched it, the machine's own run of it keeps the limits: only a new loop is free.
-  expect(await h.client.send({ type: "loop.control", loopId: own.loopId as never, action: "run" })).toMatchObject({ ok: true })
-  await until(() => holds(seen, "LOOP-RUN").length === 3, 12_000)
-  expect(holds(seen, "LOOP-RUN")[2]).toEqual([])
+  expect(await run(h.client, 1)).toEqual(HOST)
+  // The peer runs it: that run holds the limits, the loop does not.
+  expect(await run(peer, 2)).toEqual([])
+  expect(await run(h.client, 3)).toEqual(HOST)
+  expect(await markOf()).toBeUndefined()
+  // Pause and resume from the peer change no content and limit nothing.
+  for (const action of ["pause", "resume"] as const) expect(await peer.send({ type: "loop.control", loopId: own.loopId as never, action })).toMatchObject({ ok: true })
+  expect(await markOf()).toBeUndefined()
+  expect(await h.client.send({ type: "loop.control", loopId: own.loopId as never, action: "resume" })).toMatchObject({ ok: true })
+  // A peer editing the content limits the loop, and says so.
+  expect(await peer.send({ type: "loop.update", loopId: own.loopId as never, objective: "LOOP-RUN look around, edited" })).toMatchObject({ ok: true })
+  expect(await markOf()).toMatch(/^limited: edited from token-/)
+  expect(await run(h.client, 4)).toEqual([])
+  // The machine's own edit gives it back, and the mark goes.
+  expect(await h.client.send({ type: "loop.update", loopId: own.loopId as never, objective: "LOOP-RUN look around, confirmed" })).toMatchObject({ ok: true })
+  expect(await markOf()).toBeUndefined()
+  expect(await run(h.client, 5)).toEqual(HOST)
 })
 
 test("a workflow a peer starts with workflow.start holds the peer's limits in its agents; the machine's own client's does not", async () => {
@@ -106,19 +118,27 @@ test("a workflow a peer starts with workflow.start holds the peer's limits in it
   expect(holds(seen, "WF-TASK")[1]).toEqual(WORKFLOW_HOST)
 })
 
-test("a failed task of the machine's own workflow, retried by a peer, runs again in the same session under the peer's limits", async () => {
+test("a failed task of the machine's own workflow, retried by a peer, runs again under the peer's limits with a mark; the machine's own retry takes them away", { timeout: 40_000 }, async () => {
   const { h, seen } = await start()
   const plan = { name: "wf-retry", objective: "probe", tasks: [{ kind: "agent", id: "a", title: "A", prompt: "WF-FAIL read it", mode: "read", needs: [] }] }
   const started = await h.client.send({ type: "workflow.start", directory: h.project, plan } as never)
   expect(started.ok).toBe(true)
   const workflowId = (resultOf(started) as { workflow: { workflowId: string } }).workflow.workflowId
-  const taskState = () => h.store.workflows.all().find((run) => run.workflowId === workflowId)?.tasks[0]?.state
-  await until(() => taskState() === "failed", 15_000)
+  const task = () => h.store.workflows.all().find((run) => run.workflowId === workflowId)?.tasks[0]
+  const markOf = async () => (resultOf(await h.client.send({ type: "workflow.list", directory: h.project })) as { workflows: Array<{ workflowId: string; limitedBy?: string }> }).workflows.find((run) => run.workflowId === workflowId)?.limitedBy
+  const attempts = (count: number, failed = true) => until(() => holds(seen, "WF-FAIL").length >= count && (!failed || task()?.state === "failed"), 15_000)
+  await attempts(1)
   expect(holds(seen, "WF-FAIL")[0]).toEqual(WORKFLOW_HOST)
   const peer = await h.peer()
+  // A peer's approve, pause or resume would change no content; none is tried here because a failed run takes only a retry.
   expect(await peer.send({ type: "workflow.control", workflowId: workflowId as never, action: "retry", taskId: "a" })).toMatchObject({ ok: true })
-  await until(() => holds(seen, "WF-FAIL").length >= 2, 15_000)
-  expect(holds(seen, "WF-FAIL").at(-1)).toEqual([])
+  await attempts(2)
+  expect(holds(seen, "WF-FAIL")[1]).toEqual([])
+  expect(await markOf()).toMatch(/^limited: retried from token-/)
+  expect(await h.client.send({ type: "workflow.control", workflowId: workflowId as never, action: "retry", taskId: "a" })).toMatchObject({ ok: true })
+  await attempts(3, false)
+  expect(holds(seen, "WF-FAIL")[2]).toEqual(WORKFLOW_HOST)
+  expect(await markOf()).toBeUndefined()
 })
 
 test("task.run from a peer starts the sub-agent under the peer's limits even in a chat whose own turn has none; the machine's own client's does not", async () => {
@@ -188,10 +208,10 @@ test("which tokens may send the commands that start work: read-only, bot and pla
 })
 
 
-test("a full token may start a loop, a workflow and a task, but not a compound run, which starts sessions with every tool", async () => {
+test("a full token's compound.start reaches the compound host (it is not refused), and the other tokens are", async () => {
   const { h } = await start()
   const peer = await h.peer()
-  expect(await peer.send({ type: "compound.start", input: { directory: h.project, profile: "x", prompt: "p", checks: [{ id: "c", command: "true" }], permission: "ask" as const } })).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("compound_local_only") } })
+  expect(await peer.send({ type: "compound.start", input: { directory: h.project, profile: "x", prompt: "p", checks: [{ id: "c", command: "true" }], permission: "ask" as const } })).toMatchObject({ ok: false, error: { code: "invalid_command", message: expect.stringContaining("[COMPOUND]") } })
 })
 
 test("a real tell from a chat of the machine's own user into a chat a peer started answers there under the peer's limits; a peer's turn cannot call tell at all", async () => {

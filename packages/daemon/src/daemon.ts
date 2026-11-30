@@ -1709,6 +1709,10 @@ export async function startDaemon(options: DaemonOptions) {
         const excluded = turn.turnOptions?.excludeTools ?? []
         store.meta.set(restrictionKey, String(excluded.includes("threads") && excluded.includes("pr_watch")))
       }
+      // The run a peer fired, in the loop's own chat (an in-place run reuses it): that run's turns hold the peer's limits and no other run's.
+      const firedLoop = lazyLoops.service?.forSession(turn.sessionId)
+      const firedLimits = firedLoop ? toolInheritance.runLimits(firedLoop.loopId, firedLoop.runs)?.excludeTools : undefined
+      if (firedLimits?.length) turn = { ...turn, turnOptions: { ...turn.turnOptions, excludeTools: [...new Set([...(turn.turnOptions?.excludeTools ?? []), ...firedLimits])] } }
       // Sub-agents of this turn read these; a stamped session (a workflow agent, a loop run) holds the limits it was made under.
       toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
       toolInheritance.apply(turn.sessionId)
@@ -2975,7 +2979,7 @@ export async function startDaemon(options: DaemonOptions) {
         store.createSession({ id, directory, title })
         store.meta.set(`session.title.manual:${id}`, "true")
         // Each run and audit of a loop made in a limited turn has the limits the loop was created under.
-        if (loopId) toolInheritance.stampFromLoop(id, loopId)
+        if (loopId) toolInheritance.stampFromLoop(id, loopId, lazyLoops.service?.get(loopId as never)?.runs)
         // A bot's schedule runs as that bot (its memory, skills and digest apply).
         if (agent) store.setSessionAgent(id, agent)
         announceSession(id, directory)
@@ -3033,7 +3037,8 @@ export async function startDaemon(options: DaemonOptions) {
   }
 
   /** What a command sent by a remote client or an authenticated peer adds to whatever it starts: the exclusions its own turns have. The machine's own user adds none. */
-  const peerLimits = (connection: Connection): ToolLimits | undefined => connection.remoteAddress || connection.peer ? { excludeTools: [...remoteTurnOptions().excludeTools!] } : undefined
+  const peerLimits = (connection: Connection): ToolLimits | undefined => (connection.remoteAddress || connection.peer) && !directLocalPeer(connection) ? { excludeTools: [...remoteTurnOptions().excludeTools!] } : undefined
+  const peerName = (connection: Connection) => connection.peer?.name ?? "a remote client"
 
   /** A chat a session's own shell starts holds the limits of the turn that ran the shell: it is not a way out of them. */
   const startedByAgent = (origin: AgentOrigin, id: SessionId) => {
@@ -3041,7 +3046,7 @@ export async function startDaemon(options: DaemonOptions) {
     if (origin.sessionId) toolInheritance.restrict(id, toolInheritance.carried(origin.sessionId as SessionId))
   }
 
-  async function createLoop(input: CreateLoopInput, added?: ToolLimits): Promise<{ ok: true; loop: ReturnType<typeof loops.create> } | { ok: false; message: string }> {
+  async function createLoop(input: CreateLoopInput, added?: ToolLimits, by?: string): Promise<{ ok: true; loop: ReturnType<typeof loops.create> } | { ok: false; message: string }> {
     const problem = await loopProblem(input)
     if (problem) return { ok: false, message: problem }
     // The loop starts with its creator's permission mode and never has more than it: a creator in full access makes a full-access loop.
@@ -3052,7 +3057,9 @@ export async function startDaemon(options: DaemonOptions) {
     const limits = mergeToolLimits(input.creatorSessionId && store.hasSession(input.creatorSessionId) ? toolInheritance.carried(input.creatorSessionId) : undefined, added)
     toolInheritance.stampLoop(loop.loopId, limits)
     if (limits) toolInheritance.stamp(loop.sessionId, limits)
-    return { ok: true, loop }
+    // Shown in /loops, so nobody wonders why its runs lack tools.
+    const marked = limits && by ? (await lazyLoops.load()).mark(loop.loopId, `limited: created from ${by}`) : undefined
+    return { ok: true, loop: marked ?? loop }
   }
 
   /** What a loop's session may read without asking: anything when its creator is in full access, else the creator's extra directories and external-directory grants, plus the paths declared at creation. */
@@ -3078,7 +3085,9 @@ export async function startDaemon(options: DaemonOptions) {
     clock,
     ids,
     layersFor,
-    restrictFor: (sessionId) => { const limits = toolInheritance.carried(sessionId); return noToolLimits(limits) ? undefined : (root) => toolInheritance.restrict(root, limits) },
+    limitedBy: (root) => toolInheritance.limitedBy(root),
+    // The workflow tools of a limited turn: what they start and retry holds that turn's limits.
+    limitsFor: (sessionId) => { const limits = toolInheritance.carried(sessionId); return noToolLimits(limits) ? undefined : { start: (root) => toolInheritance.restrict(root, limits, "a limited chat"), touch: (id) => toolInheritance.touch(id, limits, "a limited chat") } },
     dataDir: options.dir,
     journal: store.workflowJournal,
     merge: createWorkflowMerge({ dir: options.dir }),
@@ -4199,9 +4208,9 @@ export async function startDaemon(options: DaemonOptions) {
   }
 
   const sessionAutomation = createSessionAutomation({ store, foreground: foregroundOf, held: (id) => { const snapshot = actors.get(id)?.snapshot(); /* No actor yet: a stored queue is restored held (createSessionActor), so it waits for the user. */ return snapshot === undefined || snapshot.held && !snapshot.paused && snapshot.turnId === undefined }, loops: () => loops.list(), tasks: (id) => tasks.list(id) })
-  const loopControl = async (command: Parameters<ReturnType<typeof import("./loop-control").createLoopControl>>[0], added?: ToolLimits) => {
+  const loopControl = async (command: Parameters<ReturnType<typeof import("./loop-control").createLoopControl>>[0], added?: ToolLimits, by?: string) => {
     const { createLoopControl } = await import("./loop-control")
-    return createLoopControl({ service: await lazyLoops.load(), create: (input) => createLoop(input, added), now: clock.now, children: (id) => tasks.list(id).map((task) => ({ sessionId: task.taskId, title: task.description, state: task.state })) })(command)
+    return createLoopControl({ service: await lazyLoops.load(), create: (input) => createLoop(input, added, by), now: clock.now, children: (id) => tasks.list(id).map((task) => ({ sessionId: task.taskId, title: task.description, state: task.state })) })(command)
   }
   const restArchives = readRestArchives(options.dir)
   let blobReads: import("./blob-reads").BlobReads | undefined
@@ -4369,12 +4378,12 @@ export async function startDaemon(options: DaemonOptions) {
       if (done) return reply(connection, command.id, done)
     }
     if (command.type.startsWith("loop.") && command.type !== "loop.list") await lazyLoops.load()
-    // A loop a peer edits, fires, resumes or ticks runs under the peer's tool limits from then on (docs/remote.md, "What a peer's turn starts").
+    // What a remote client's loop command limits (docs/remote.md, "What a peer's turn starts"): creating or editing content limits the loop until the
+    // machine's own user edits or confirms it; firing limits that one run; pausing, resuming, stopping, accepting and deleting limit nothing.
     const added = peerLimits(connection)
-    if (added && command.type.startsWith("loop.") && !LOOP_READS.has(command.type) && !(command.type === "loop.control" && command.action === "delete")) {
-      const touched = "loopId" in command && command.loopId ? [loops.get(command.loopId as Parameters<typeof loops.get>[0])] : command.type === "loop.tick" ? loops.list(command.directory) : []
-      for (const loop of touched) if (loop) toolInheritance.restrictLoop(loop.loopId, loop.sessionId, added)
-    }
+    if (command.type === "loop.activate" && !added) { const loop = loops.get(command.loopId as Parameters<typeof loops.get>[0]); if (loop) { toolInheritance.clearLoop(loop.loopId, loop.sessionId); loops.mark(loop.loopId, undefined) } }
+    const fired = command.type === "loop.fire" || command.type === "loop.control" && command.action === "run" ? loops.get(command.loopId as Parameters<typeof loops.get>[0]) : undefined
+    if (added && fired) toolInheritance.limitRun(fired.loopId, added, fired.runs)
     switch (command.type) {
       case "tui.control.register":
       case "tui.control.send":
@@ -5340,7 +5349,7 @@ export async function startDaemon(options: DaemonOptions) {
           ...(costBudget ? { costBudget } : {}),
           ...(rubric ? { rubric } : {}),
           ...(approvalPolicy ? { approvalPolicy } : {}),
-        }, peerLimits(connection))
+        }, peerLimits(connection), peerName(connection))
         if (!created.ok) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[DAEMON]: ${created.message}` })
         return reply(connection, command.id, { ok: true, result: { loop: created.loop } })
       }
@@ -5359,7 +5368,11 @@ export async function startDaemon(options: DaemonOptions) {
         // A loop never has more than its creator: lowering it is free, raising it is capped at the creator's mode.
         const creatorMode = before.creatorSessionId && store.hasSession(before.creatorSessionId) ? livePermission(before.creatorSessionId) : undefined
         if (patch.permission && creatorMode) patch.permission = capPermission(patch.permission, creatorMode)
-        const loop = loops.update(loopId, patch)!
+        let loop = loops.update(loopId, patch)!
+        // A remote client's edit limits the loop; the machine's own edit gives it back (and clears the mark).
+        const editor = peerLimits(connection)
+        if (editor) { toolInheritance.restrictLoop(loop.loopId, loop.sessionId, editor); loop = loops.mark(loop.loopId, `limited: edited from ${peerName(connection)}`) ?? loop }
+        else { toolInheritance.clearLoop(loop.loopId, loop.sessionId); loop = loops.mark(loop.loopId, undefined) ?? loop }
         if (!!loop.reportOnly !== !!before.reportOnly || loop.permission !== before.permission) {
           const mode = loop.reportOnly ? "plan" : loop.permission ?? defaultPermissionFor(store.settings.get(), loop.directory) ?? "ask"
           await actorFor(loop.sessionId)?.handle({ id: command.id, clientId: command.clientId, type: "session.permission.set", sessionId: loop.sessionId, mode })
@@ -5413,6 +5426,7 @@ export async function startDaemon(options: DaemonOptions) {
       }
       case "loop.fire": {
         const fired = loops.fire(command.loopId, command.note)
+        if (!fired.ok) toolInheritance.limitRun(command.loopId, undefined, 0)
         if (!fired.ok) return reply(connection, command.id, { ok: false, code: fired.reason === "unknown" ? "target_mismatch" : fired.reason === "inactive" ? "busy" : "invalid_command", message: `[DAEMON]: ${fired.message}` })
         return reply(connection, command.id, { ok: true, result: { loop: fired.loop, queued: fired.queued } })
       }
@@ -5459,7 +5473,7 @@ export async function startDaemon(options: DaemonOptions) {
       case "loop.snapshot":
       case "loop.activate":
       case "loop.tick":
-        return reply(connection, command.id, await loopControl(command, peerLimits(connection)))
+        return reply(connection, command.id, await loopControl(command, peerLimits(connection), peerName(connection)))
       case "loop.review": {
         const { loopId, type: _type, id: _id, clientId: _client, ...review } = command
         const result = loops.review(loopId, review)
@@ -5474,7 +5488,10 @@ export async function startDaemon(options: DaemonOptions) {
           globalSink.append({ type: "loop.changed", loop, deleted: true })
           return reply(connection, command.id, { ok: true })
         }
-        if (action === "run" && !loops.runNow(loopId)) return reply(connection, command.id, { ok: false, code: "busy", message: "[DAEMON]: the loop is running or finished" })
+        if (action === "run" && !loops.runNow(loopId)) {
+          toolInheritance.limitRun(loopId, undefined, 0)
+          return reply(connection, command.id, { ok: false, code: "busy", message: "[DAEMON]: the loop is running or finished" })
+        }
         if (action === "accept") {
           if (!command.reason?.trim()) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: accepting a loop needs a reason" })
           const accepted = loops.accept(loopId, command.reason.trim())
@@ -5913,14 +5930,13 @@ export async function startDaemon(options: DaemonOptions) {
       case "compound.configure":
       case "compound.start":
       case "compound.cancel": {
-        if (command.type === "compound.start" && (connection.remoteAddress || connection.peer)) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("compound_local_only") })
         if (connection.remoteAddress && !isLoopbackHost(connection.remoteAddress)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "Compound control requires a local or authenticated loopback client" })
         try {
           const compound = await getCompound()
           if (command.type === "compound.start") {
             const origin = command.input.originSessionId
             if (origin && (!store.hasSession(origin) || canonicalDir(store.sessionDirectory(origin)!) !== canonicalDir(command.input.directory))) throw new Error("Origin session must belong to the compound project")
-            return reply(connection, command.id, { ok: true, result: { run: compound.start({ ...command.input, directory: canonicalDir(command.input.directory) }) } })
+            return reply(connection, command.id, { ok: true, result: { run: compound.start({ ...command.input, directory: canonicalDir(command.input.directory) }, peerLimits(connection) ? ((limits, by) => (id: SessionId) => toolInheritance.restrict(id, limits, by))(peerLimits(connection), `limited: started from ${peerName(connection)}`) : undefined) } })
           }
           const result = command.type === "compound.configure" ? compound.configure(command.config, command.expectedHash) : command.type === "compound.cancel" ? compound.cancel(command.runId) : compound.report(command.directory ? canonicalDir(command.directory) : undefined, command.runId)
           return reply(connection, command.id, { ok: true, result: { report: result } })
@@ -6746,7 +6762,10 @@ export async function startDaemon(options: DaemonOptions) {
         // A device's run token lists only what its hub chats started (docs/sync.md); a device daemon adds the runs of its hub to its own list.
         {
           const added = peerLimits(connection)
-          return reply(connection, command.id, await syncWorkflowsOf(connection, command, await workflows.handle(command, { local: !connection.remoteAddress && !connection.peer, ...(added ? { restrict: (root: SessionId) => toolInheritance.restrict(root, added) } : {}) })))
+          const by = `limited: ${command.type === "workflow.start" ? "started" : "retried"} from ${peerName(connection)}`
+          // A remote client's start limits the run for good, its retry or verify limits the run's sessions until the machine's own user does the same; every other control limits nothing.
+          const limits = added ? { start: (root: SessionId) => toolInheritance.restrict(root, added, by), touch: (id: SessionId) => toolInheritance.touch(id, added, by) } : { untouch: (id: SessionId) => toolInheritance.untouch(id) }
+          return reply(connection, command.id, await syncWorkflowsOf(connection, command, await workflows.handle(command, { local: !connection.remoteAddress && !connection.peer, limits })))
         }
       case "workflow.events":
       case "workflow.artifacts":

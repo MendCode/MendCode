@@ -1127,6 +1127,8 @@ function progressRow(run: WorkflowSummary, view: RunView, width: number, glyphs:
   const sep = ` ${glyphs.sep} `
   const parts: Span[] = []
   const add = (text: string, fg: ColorName = "muted") => parts.push(...(parts.length ? [{ text: sep, fg: "muted" as const }] : []), { text, fg })
+  // A remote client started or retried this run and its sessions hold that client's tool limits.
+  if (run.limitedBy) add(run.limitedBy, "warning")
   if (view.position) add(`phase ${view.position.index} of ${view.position.total}`)
   if (run.script) add(`${run.script.usage.agents} of ${run.script.budget.agents ?? "-"} agents`)
   else if (run.tasks.length) add(`${run.tasks.filter((task) => task.state === "done").length} of ${plural(run.tasks.length, "task")} done`)
