@@ -10,6 +10,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 ### New
+- A sync token now hears only what a device follows (a chat's live tail, workflow and sub-agent progress); loop prompts, settings, usage and other chats' activity are no longer sent to it, and remote clients no longer receive a terminal's dictation, toasts or control requests.
 - On a device, git commit, push, PR, publish and init, file edits, new terminals and an agent switch for a chat the sync hub owns are refused with a line saying they would act on this machine's copy, instead of doing it.
 - On a device, stop, pause and resume of a chat the sync hub owns, and stopping its background work, say they are done on the hub instead of answering ok and changing nothing.
 

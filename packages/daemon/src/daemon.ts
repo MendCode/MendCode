@@ -1839,9 +1839,16 @@ export async function startDaemon(options: DaemonOptions) {
     },
   }
 
+  /** The global events a sync token hears: the live tail of a session, a workflow run and a sub-agent changing (each filtered below), and the daemon's own lifecycle notice. */
+  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "workflow.changed", "task.changed", "server.lifecycle"])
+  const LOCAL_TERMINAL_GLOBALS = new Set<string>(["voice.live", "extension.feedback", "children.waiting", "tui.control.request", "mflow.waiting"])
   function send(connection: Connection, frame: Frame) {
     // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
     if (connection.peer?.scope === "bot" && frame.kind === "global") return
+    // A sync device follows a hub through `sync.tail` pushes and the two progress events below; nothing else the daemon broadcasts (loop prompts, settings, usage, other sessions' activity) is for it.
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && frame.kind === "global" && !SYNC_PEER_GLOBALS.has(frame.body.type)) return
+    // What a terminal on this machine alone hears (the microphone level, an extension's toast, its launcher and control requests, a file waiting on the owner) does not go to a remote client; memory changes carry text a read-only peer cannot read.
+    if (connection.remoteAddress && frame.kind === "global" && (LOCAL_TERMINAL_GLOBALS.has(frame.body.type) || (connection.peer?.readOnly && frame.body.type === "memory.changed"))) return
     // A workflow's progress reaches a sync peer only when it is a run token's and a chat of this machine that no device holds started the run (docs/sync.md).
     // The same holds for a sub-agent's progress (`task.changed`), which a device follows through its parent chat.
     if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && frame.kind === "global" && (frame.body.type === "workflow.changed" || frame.body.type === "task.changed") && (connection.peer.scope === "sync" || !deviceFollows(frame.body.type === "workflow.changed" ? frame.body.workflow.originSessionId : frame.body.parentId))) return
