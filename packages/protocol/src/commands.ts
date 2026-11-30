@@ -1586,6 +1586,8 @@ export const WorkflowList = lazySchema(() => z.strictObject({
   directory: z.string().max(4096).optional(),
   /** The newest this many runs; a store with hundreds of runs is otherwise larger than one reply frame. */
   limit: z.number().int().min(1).max(500).optional(),
+  /** A device (docs/sync.md): also list the runs of the sync hub's chats, marked with `hub`. Asked by `/workflows`, never at start-up. */
+  hubs: z.boolean().optional(),
 }))
 
 /** Read-only. Ack: `{ workflow: WorkflowRun }`. */

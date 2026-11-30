@@ -1402,6 +1402,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           automationLedger.remove("workflow", workflowId)
         })()
       },
+      /** The chat that started a run, read without parsing the run (a device's question about a hub run; undefined for an unknown run or one started by hand). */
+      originOf(workflowId: string): string | undefined {
+        return db.query<{ origin: string | null }, [string]>("SELECT json_extract(payload, '$.originSessionId') AS origin FROM workflows WHERE id = ?").get(workflowId)?.origin ?? undefined
+      },
       /** Whether any run is not finished: one indexed lookup, so a daemon with no live workflow never loads the service (P6). */
       hasLive(): boolean {
         return db.query(`SELECT 1 FROM workflows WHERE state NOT IN (${FINISHED_WORKFLOW_SQL}) LIMIT 1`).get() !== null

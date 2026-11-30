@@ -133,7 +133,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return connecting ??= (async () => {
       const target = syncTarget(ports.dir, config)
       const { createClient } = await import("@mendcode/client")
-      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onConnection: (value) => { if (value === "closed" && client === next) client = undefined } })
+      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; hubRuns?.lost() } } })
       await next.connect()
       client = next as unknown as typeof client
       status.connected = true
@@ -539,7 +539,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function openTail() {
     const target = syncTarget(ports.dir, config)
     const { createClient } = await import("@mendcode/client")
-    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => pushedPage(body as unknown as Record<string, unknown>), onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
+    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
     await next.connect()
     tailClient = next as unknown as typeof client
     return tailClient!
@@ -904,6 +904,22 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
     })
   }
+  /** The hub's workflow runs as `/workflows` lists them: built the first time the list is asked for with sync on. */
+  let hubRuns: import("./hub-workflows").HubWorkflows | undefined
+  const workflows = {
+    async merge(command: { directory?: string | undefined }, local: Parameters<import("./hub-workflows").HubWorkflows["merge"]>[1]) {
+      hubRuns ??= (await import("./hub-workflows")).createHubWorkflows({
+        hub, now: ports.now,
+        send: async (command) => { await connect(); return (client as unknown as { send(command: unknown): Promise<Awaited<ReturnType<NonNullable<typeof client>["send"]>>> }).send(command) },
+        hasChats: () => [...rows.values()].some((row) => row.role === "mirror" && row.state === "ok"),
+        local: async (directory) => { const found = await projects.resolve({ directory }); return found.mapped ? found.directory : undefined },
+        toRemote: projects.toRemote,
+        emit: (event) => ports.workflowChanged(event),
+      })
+      return hubRuns.merge(command, local)
+    },
+    forward: (command: Parameters<import("./hub-workflows").HubWorkflows["forward"]>[0]) => hubRuns?.has(command.workflowId) ? hubRuns.forward(command) : Promise.resolve(undefined),
+  }
   /** Commands to the hub go out one at a time in the order given, beside the background rounds (they share the connection). */
   let commandChain: Promise<unknown> = Promise.resolve()
   function inOrder<T>(work: () => Promise<T>): Promise<T> {
@@ -1042,6 +1058,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     },
     routes,
     forward,
+    workflows,
     upload,
     stage,
     /** A round that starts now, after any one already running (`mendcode sync now`). */

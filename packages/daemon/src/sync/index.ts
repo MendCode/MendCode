@@ -19,6 +19,8 @@ export type SyncPorts = {
   /** Calls `listener` for every event this daemon appends to a session of its own (the hub's live chats). */
   observe(listener: (event: SessionEvent) => void): void
   changed(sessionId: SessionId): void
+  /** Tells this machine's own terminals that a hub workflow run changed (`workflow.changed`, not stored). */
+  workflowChanged(event: { workflow: import("@mendcode/protocol").WorkflowSummary; deleted?: boolean }): void
   /** Drops the session's in-memory state after its history changed underneath it. */
   release(sessionId: SessionId): void
   deleteSession(sessionId: SessionId): void
@@ -70,6 +72,11 @@ export function createSync(ports: SyncPorts) {
     focus(sessionId: SessionId) { device?.focus(sessionId) },
     /** A local client's command that runs on the hub (a chat in the hub's folder, a prompt, cancel or approval of its chats), or undefined. */
     route(command: Command) { return device?.routes(command) ? (device.forward as (command: Command) => ReturnType<Device["forward"]>) : undefined },
+    /** The runs of the hub's chats: added to this machine's `workflow.list`, and read or controlled on the hub (docs/sync.md). */
+    workflows: {
+      merge: (command: { directory?: string | undefined }, local: Parameters<Device["workflows"]["merge"]>[1]) => device ? device.workflows.merge(command, local) : Promise.resolve(local),
+      forward: (command: Parameters<Device["workflows"]["forward"]>[0]) => device ? device.workflows.forward(command) : Promise.resolve(undefined),
+    },
     /** Whether the chat is one the hub runs (this machine holds a copy). */
     isHubChat: (sessionId: string) => hubOf(sessionId) !== undefined,
     /** Copies a file for a prompt of a hub chat into the chat's uploads folder on the hub; answers its path there. */

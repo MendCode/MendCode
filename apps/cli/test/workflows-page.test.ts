@@ -108,6 +108,14 @@ describe("the page frame", () => {
     expect(text(render([sample[4]!], inside("flaky"))[1]!)).toMatch(/t retry/)
   })
 
+  test("a run the sync hub owns carries the same @hub mark as its chats, in the list and in its own header", () => {
+    const run = workflow({ name: "api rewrite", hub: "vps" })
+    const listed = screen(render([run], at("api rewrite"), 100))
+    expect(listed).toContain("api rewrite @vps")
+    expect(screen(render([run], inside("api rewrite", {}, [run]), 100))).toContain("api rewrite @vps")
+    expect(screen(render([workflow({ name: "docs sweep" })], at("docs sweep"), 100))).not.toContain("@")
+  })
+
   test("? lists every key as the first rows of the body", () => {
     const out = screen(render(sample, { ...start, keys: true }))
     for (const key of ["pause · resume", "approve · reject", "evidence", "fold · checks"]) expect(out).toContain(key)

@@ -1819,6 +1819,8 @@ export async function startDaemon(options: DaemonOptions) {
   function send(connection: Connection, frame: Frame) {
     // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
     if (connection.peer?.scope === "bot" && frame.kind === "global") return
+    // A workflow's progress reaches a sync peer only when it is a run token's and a chat of this machine that no device holds started the run (docs/sync.md).
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && frame.kind === "global" && frame.body.type === "workflow.changed" && (connection.peer.scope === "sync" || !deviceFollows(frame.body.workflow.originSessionId))) return
     // The whole settings object (proxy URL credentials, provider parameters) is not for a read-only peer; `settings.get` is denied to it as well.
     if (connection.peer?.readOnly && frame.kind === "global" && frame.body.type === "settings.changed") return
     // A read-only token cannot read drafts (`draft.get`, `draft.list`), so it does not hear of one in an activity push either.
@@ -3923,14 +3925,29 @@ export async function startDaemon(options: DaemonOptions) {
    */
   const mirrorForeground = (id: SessionId): ForegroundState => store.pendingRequestsOf(id).length ? "waiting_approval" : store.lastTurnStatus(id) === "running" ? "generating" : "idle"
   const foregroundOf = (id: SessionId): ForegroundState | undefined => syncHubOf?.(id) ? mirrorForeground(id) : actors.get(id)?.snapshot().foreground
+  /** Set with sync, only on a device: the runs of the hub's chats (docs/sync.md, "Workflows and sub-agents of a hub chat"). */
+  let syncHubWorkflows: import("./sync").Sync["workflows"] | undefined
   const syncService = () => sync ??= import("./sync").then(({ createSync }) => {
     const service = createSync(syncPorts())
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
     syncFocus = service.focus
+    syncHubWorkflows = service.workflows
     return service
   })
+  /** A chat a device may follow on this hub: a root chat that no device holds. */
+  const deviceFollows = (sessionId: string | undefined) => {
+    const info = sessionId === undefined ? undefined : store.sessionInfo(sessionId as SessionId)
+    return info !== undefined && !info.parentId && syncGuard?.(sessionId as SessionId, "queue.added") === undefined
+  }
+  /** `workflow.list` for a device's run token shows only the runs its hub chats started; for a device daemon's own client it adds the runs of its hub. */
+  async function syncWorkflowsOf(connection: Connection, command: Command, result: { ok: true; result?: Record<string, unknown> } | { ok: false; code: ErrorCode; message: string }): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: ErrorCode; message: string }> {
+    if (command.type !== "workflow.list" || !result.ok) return result
+    if (connection.peer?.scope === "sync-run") return { ...result, result: { ...result.result, workflows: ((result.result?.workflows ?? []) as Array<{ originSessionId?: string }>).filter((run) => deviceFollows(run.originSessionId)) } }
+    if (syncHubWorkflows && command.hubs === true && !connection.peer && !connection.remoteAddress) return syncHubWorkflows.merge(command, result)
+    return result
+  }
   const syncPorts = (): import("./sync").SyncPorts => ({
     dir: options.dir, store, now: () => clock.now(), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
@@ -3945,6 +3962,10 @@ export async function startDaemon(options: DaemonOptions) {
     },
     observe: (listener) => { sessionObservers.push(listener) },
     changed: (id) => publishActivity(id, mirrorForeground(id), true),
+    workflowChanged: ({ workflow, deleted }) => {
+      const event: GlobalEvent = { type: "workflow.changed", gseq: 0, at: clock.now(), workflow, ...(deleted ? { deleted: true } : {}) }
+      for (const connection of connections) if (connection.clientId && !connection.peer && !connection.remoteAddress) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
+    },
     release: (id) => {
       if (actors.get(id)?.snapshot().turnId) return
       actors.delete(id)
@@ -4021,7 +4042,7 @@ export async function startDaemon(options: DaemonOptions) {
     // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
     if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
       const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
-      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes })
+      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes, workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId })
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
     // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
@@ -4272,6 +4293,11 @@ export async function startDaemon(options: DaemonOptions) {
         const refused = command.type === "user.submit" && syncGuard?.(command.sessionId, "queue.added")
         return reply(connection, command.id, { ok: false, code: "forbidden", message: refused ? `${refused} (${done.message.replace(/^\[SYNC\]: /, "")})` : done.message })
       }
+    }
+    // A workflow run of the hub (listed here by `workflow.list`) is read and controlled on the hub; the answer comes back as the hub gave it.
+    if (syncHubWorkflows && !connection.peer && !connection.remoteAddress && "workflowId" in command) {
+      const done = await syncHubWorkflows.forward(command as Parameters<NonNullable<typeof syncHubWorkflows>["forward"]>[0])
+      if (done) return reply(connection, command.id, done)
     }
     if (command.type.startsWith("loop.") && command.type !== "loop.list") await lazyLoops.load()
     switch (command.type) {
@@ -6633,7 +6659,8 @@ export async function startDaemon(options: DaemonOptions) {
       case "workflow.retry-phase":
       case "workflow.script":
         // Script workflows run code: a remote address or an authenticated peer cannot start, save or change one.
-        return reply(connection, command.id, await workflows.handle(command, { local: !connection.remoteAddress && !connection.peer }))
+        // A device's run token lists only what its hub chats started (docs/sync.md); a device daemon adds the runs of its hub to its own list.
+        return reply(connection, command.id, await syncWorkflowsOf(connection, command, await workflows.handle(command, { local: !connection.remoteAddress && !connection.peer })))
       case "workflow.events":
       case "workflow.artifacts":
       case "workflow.receipt":

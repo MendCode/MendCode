@@ -15,6 +15,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 - More of the screen follows the glyph set: the session list's picked row, fold arrows, child counts and bot states, the todo marks, the checks on the setup, sign-in and question pages, and the job rows now draw with the ASCII, Unicode or Nerd set you chose.
 
+- On a device with a `--run` sync token, `/workflows` lists the workflows a chat the hub owns started, marked `@<hub>`, with their tasks and evidence, live; pause, resume, stop, retry and approve or reject a task go to the hub. A plain sync token no longer receives the hub's workflow updates, and the page says when the token or the hub's build cannot show them.
 - Extensions can add sections to the left session list (`api.view("sidebar:<id>")`, placed and ordered with `sidebarSections`), draw its New chat row (the `sidebar.top` view), and the New chat words are a setting (`sidebarNewChatLabel`).
 
 - `keybindings.json` takes `contexts` (keys for the chat, the open file, vim normal mode, the Changes page and extension pages: an action, another key or nothing) and `mouse` (right and middle click, the sideways wheel, a click on the top or last row, each bound to an action).

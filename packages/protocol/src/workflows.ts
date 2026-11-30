@@ -620,6 +620,9 @@ export const WorkflowSummary = lazySchema(() => z.strictObject({
   overlapPolicy: WorkflowPlan.shape.overlapPolicy,
   queuedBehind: WorkflowRun.shape.queuedBehind,
   script: WorkflowScriptSummary.optional(),
+  /** Set only by a device daemon (docs/sync.md): the run belongs to the sync hub of that name and runs there; its folder is the hub's own when it is not a project here. */
+  hub: z.string().min(1).max(80).optional(),
+  hubDirectory: z.string().max(4096).optional(),
 }))
 export type WorkflowSummary = z.infer<typeof WorkflowSummary>
 

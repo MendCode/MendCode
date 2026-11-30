@@ -107,6 +107,10 @@ The detail in `/workflows` shows `round N — did not finish` with the keys to c
 
 Cancelling a task's turn yourself pauses the run.
 
+### Workflows of a chat the sync hub owns
+
+A workflow a hub chat started runs on the hub and lives in the hub's database, not on a device that mirrors the chat ([docs/sync.md](sync.md#workflows-and-sub-agents-of-a-hub-chat)). On a device with a `--run` token, `/workflows` (All projects, and This project when the hub's folder maps to one here) lists those runs too, each marked `@<hub>`; opening one shows its tasks, state and evidence from the hub, and `pause`, `resume`, `stop`, `retry`, `approve` and `reject` go to the hub. `verify`, `accept`, `delete`, permissions and script changes are done on the hub; the device says so. With no run token, or a hub that predates this, the page says why and lists only this machine's runs.
+
 A headless run targeting a session with an earlier pending approval exits instead of waiting behind it. Answer the approval in the terminal first.
 
 ### Page keys
