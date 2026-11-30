@@ -10,6 +10,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 ### New
+- On a device, stop, pause and resume of a chat the sync hub owns, and stopping its background work, say they are done on the hub instead of answering ok and changing nothing.
 
 - Extensions' older hooks (`api.slot`, `api.renderTool`, `api.renderMessage`) and their views now live in one registry: they are listed, switched off and removed together, and existing extensions work unchanged.
 

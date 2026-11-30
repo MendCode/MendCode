@@ -4291,6 +4291,11 @@ export async function startDaemon(options: DaemonOptions) {
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
     // A sub-agent or workflow task of a hub chat that is not here yet is copied (read-only) the first time a terminal asks for it.
     if (syncOpenChild && !connection.peer && !connection.remoteAddress && (command.type === "client.subscribe" || command.type === "session.get" || command.type === "session.inspect" || command.type === "session.events") && !store.hasSession(command.sessionId)) await syncOpenChild(command.sessionId)
+    // What only the machine that runs a chat can do: stopping, pausing or ending its background work here would change nothing there, so it says so instead of answering ok.
+    if (syncHubOf && !connection.peer && !connection.remoteAddress && (command.type === "session.control" || command.type === "background.stop")) {
+      const owner = syncHubOf(command.sessionId)
+      if (owner) return reply(connection, command.id, { ok: false, code: "forbidden", message: `[SYNC]: this chat runs on ${owner.hub}, so ${command.type === "session.control" ? command.action : "stopping its background work"} is done there; Esc still cancels its running turn from here` })
+    }
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
     // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
     if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type.startsWith("queue."))) {

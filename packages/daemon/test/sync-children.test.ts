@@ -152,3 +152,9 @@ test("a run token cannot read a sub-agent whose chat a device holds, nor one of 
   expect(await peer.send({ type: "sync.peer", input: { op: "history", sessionId: kid, after: 0 } } as never)).toMatchObject({ ok: false })
   expect(await peer.send({ type: "task.list", sessionId: seed } as never)).toMatchObject({ ok: false })
 })
+
+test("stop, pause and a background stop of a hub chat say they run on the hub instead of answering ok for nothing", async () => {
+  const { device, seed } = await pair(false)
+  for (const action of ["stop", "pause", "resume"] as const) expect(await device.client.send({ type: "session.control", sessionId: seed, action } as never)).toMatchObject({ ok: false, error: { message: expect.stringMatching(/runs on hub, so .*is done there/) } })
+  expect(await device.client.send({ type: "background.stop", sessionId: seed } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("runs on hub") } })
+}, 30_000)
