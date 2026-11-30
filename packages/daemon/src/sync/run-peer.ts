@@ -18,7 +18,7 @@ const WORKFLOW_READS = ["workflow.list", "workflow.get", "workflow.events", "wor
  * It lists a root chat's tasks and children (`task.list`, `session.children`) and cancels one of its tasks (`task.status` with `cancel` only); the sync ops
  * `history` and `tail` also give a run token the sub-agents and workflow tasks below a root chat no device holds (`hub.ts`, `readable`).
  */
-const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children"])
+const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children", "session.control"])
 
 /** What it may do to them: the run's own controls and a human task's answer; never verify, accept, delete, permissions or script changes. */
 export const WORKFLOW_DEVICE_ACTIONS: ReadonlySet<string> = new Set(["pause", "resume", "stop", "retry", "approve", "reject"])
@@ -36,6 +36,8 @@ export type SyncRunFacts = {
   held(sessionId: string): boolean
   /** The chat a child task belongs to. */
   taskParent(taskId: string): string | undefined
+  /** The root chat above a session (itself for a root), or undefined when the session is unknown. */
+  rootOf(sessionId: string): string | undefined
 }
 
 /** Whether a chat is one a device may follow on the hub: a root chat, not held by a device. */
@@ -65,9 +67,12 @@ export function syncRunRefusal(input: SyncRunFacts): string | undefined {
     if (command.parentId || command.agent || command.title) return "[SYNC]: a chat started from a device has no parent, agent or title of its own"
     return input.knownFolder(command.directory) ? undefined : "[SYNC]: that folder is not a project of this machine"
   }
+  // An approval inside a sub-agent or workflow task is answered like the root chat's own, with the same limits (no saved rules or memories, checked below).
+  if (command.type === "request.resolve" && !deviceMayFollow(input, command.sessionId) && !deviceMayFollow(input, input.rootOf(command.sessionId))) return "[SYNC]: no such chat on this machine"
+  if (command.type === "session.control" && !["pause", "resume", "stop"].includes(command.action)) return "[SYNC]: a device may pause, resume or stop a chat on this machine"
   // A device picks the model of a chat on the hub, never the hub's defaults.
   if (command.type === "session.model.set" && (!command.sessionId || !command.choice)) return "[SYNC]: a device sets the model of one chat on this machine, not the defaults"
-  if ("sessionId" in command && command.sessionId !== undefined) {
+  if ("sessionId" in command && command.sessionId !== undefined && command.type !== "request.resolve") {
     if (!input.sessionDirectory(command.sessionId) || !input.isRoot(command.sessionId)) return "[SYNC]: no such chat on this machine"
   }
   if (command.type === "user.submit" && command.selection?.agent) return "[SYNC]: a prompt from a device cannot pick an agent"

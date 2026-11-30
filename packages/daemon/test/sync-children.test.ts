@@ -30,11 +30,12 @@ async function until(check: () => boolean | Promise<boolean>, what: string, ms =
 }
 const WORDS = 20
 const engine = () => ({
-  async runTurn(input: { text: string; newItemId(): string; emit(event: unknown): void }) {
+  async runTurn(input: { text: string; newItemId(): string; emit(event: unknown): void; signal?: AbortSignal; ask(request: Record<string, unknown>): Promise<{ kind: string }> }) {
     const itemId = input.newItemId()
     input.emit({ type: "item.started", itemId, kind: "agent_message" })
-    if (input.text.startsWith("stream")) for (let i = 0; i < WORDS; i++) { input.emit({ type: "item.delta", itemId, text: `w${i} ` }); await Bun.sleep(30) }
-    input.emit({ type: "item.completed", itemId, status: "ok", text: `re: ${input.text}` })
+    const answer = input.text.startsWith("ask") ? (await input.ask({ kind: "approval", title: "run it", detail: "echo hi", tool: "bash", permission: "execute" })).kind : "none"
+    if (input.text.startsWith("stream")) for (let i = 0; i < WORDS && !input.signal?.aborted; i++) { input.emit({ type: "item.delta", itemId, text: `w${i} ` }); await Bun.sleep(30) }
+    input.emit({ type: "item.completed", itemId, status: "ok", text: `re: ${input.text} (${answer})` })
     return { status: "ok" }
   },
   needsCompaction: () => false,
@@ -153,9 +154,9 @@ test("a run token cannot read a sub-agent whose chat a device holds, nor one of 
   expect(await peer.send({ type: "task.list", sessionId: seed } as never)).toMatchObject({ ok: false })
 })
 
-test("stop, pause and a background stop of a hub chat say they run on the hub instead of answering ok for nothing", async () => {
+test("with a plain token, stop and pause of a hub chat say the hub refused them, and a background stop says it runs there", async () => {
   const { device, seed } = await pair(false)
-  for (const action of ["stop", "pause", "resume"] as const) expect(await device.client.send({ type: "session.control", sessionId: seed, action } as never)).toMatchObject({ ok: false, error: { message: expect.stringMatching(/runs on hub, so .*is done there/) } })
+  for (const action of ["stop", "pause", "resume"] as const) expect(await device.client.send({ type: "session.control", sessionId: seed, action } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
   expect(await device.client.send({ type: "background.stop", sessionId: seed } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("runs on hub") } })
 }, 30_000)
 
@@ -174,3 +175,29 @@ test("writes for a hub chat (git, file edit, terminal, agent switch) are refused
   const own = ((await device.client.send({ type: "session.create", directory: dir } as never)) as unknown as { result: { sessionId: SessionId } }).result.sessionId
   expect(await device.client.send({ type: "git.commit", directory: dir, message: "m", paths: [], sessionId: own } as never)).not.toMatchObject({ error: { message: expect.stringContaining("runs on hub") } })
 }, 30_000)
+
+test("an approval asked inside a sub-agent of a hub chat is answered from the device, with the limits of a chat's own", async () => {
+  const { hub, device, kid } = await pair(true)
+  expect(await device.client.send({ type: "session.get", sessionId: kid } as never)).toMatchObject({ ok: true })
+  expect(await device.client.subscribe(kid, events(device, kid).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  expect(await hub.client.send({ type: "user.submit", sessionId: kid, text: "ask now", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => events(device, kid).some((event) => event.type === "server.request"), "the sub-agent's approval reached the device")
+  const request = events(device, kid).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }>
+  // Saving a rule or a memory from a device is not allowed, in a sub-agent either.
+  expect(await device.client.send({ type: "request.resolve", sessionId: kid, requestId: request.requestId, decision: { kind: "approve", scope: "once", memoryAlways: true } } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("cannot save rules") } })
+  expect(await device.client.send({ type: "request.resolve", sessionId: kid, requestId: request.requestId, decision: { kind: "approve", scope: "once" } } as never)).toMatchObject({ ok: true })
+  await until(() => events(hub, kid).some((event) => event.type === "item.completed" && JSON.stringify(event).includes("re: ask now (approve)")), "the sub-agent went on, on the hub")
+}, 30_000)
+
+test("a plain token cannot answer a sub-agent's approval, and stop and pause of a hub chat reach the hub", async () => {
+  const plain = await pair(false)
+  expect(await plain.device.client.send({ type: "request.resolve", sessionId: plain.kid, requestId: "req_01M8C6XPXJAV89A3", decision: { kind: "deny" } } as never)).toMatchObject({ ok: false })
+  const { hub, device, seed } = await pair(true)
+  expect(await device.client.send({ type: "session.control", sessionId: seed, action: "pause" } as never)).toMatchObject({ ok: true, result: { paused: true } })
+  expect(hub.daemon.store.sessionInfo(seed)).toBeDefined()
+  expect(await device.client.send({ type: "session.control", sessionId: seed, action: "resume" } as never)).toMatchObject({ ok: true, result: { paused: false } })
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "stream long", attachments: [] } as never)).toMatchObject({ ok: true })
+  await until(() => events(hub, seed).some((event) => event.type === "item.delta"), "the hub's turn is writing")
+  expect(await device.client.send({ type: "session.control", sessionId: seed, action: "stop" } as never)).toMatchObject({ ok: true, result: { cancelledTurn: true } })
+  await until(() => events(hub, seed).some((event) => event.type === "turn.cancelled"), "the hub's turn was cancelled")
+}, 40_000)

@@ -125,8 +125,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (command.type === "session.dirs" && !command.sessionId) return true
     // A sub-agent's own cancel is the task's cancel on its parent chat; its tasks and children are asked of the hub.
     if (command.type === "turn.cancel" && isChild(command.sessionId)) { const row = rows.get(command.sessionId); return row?.role === "mirror" && row.state === "ok" }
-    if (isChild((command as { sessionId?: SessionId }).sessionId)) return false
-    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children") { const row = rows.get((command as { sessionId: SessionId }).sessionId ?? ""); return row?.role === "mirror" && row.state === "ok" }
+    // An approval inside a sub-agent is answered on the hub like a chat's own; nothing else of a sub-agent is done from here.
+    if (command.type !== "request.resolve" && isChild((command as { sessionId?: SessionId }).sessionId)) return false
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control") { const row = rows.get((command as { sessionId: SessionId }).sessionId ?? ""); return row?.role === "mirror" && row.state === "ok" }
     if (HUB_COMMANDS.has(command.type) || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set") { const row = rows.get((command as { sessionId: SessionId }).sessionId); return row?.role === "mirror" && row.state === "ok" }
     return false
   }
@@ -848,7 +849,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    * through the mirror. Only what the hub's `sync-run` token allows goes through; the hub's own refusal is passed on as it is.
    */
   async function forward(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
-    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "turn.cancel" && isChild(command.sessionId)) return forwardRead(command)
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "turn.cancel" && isChild(command.sessionId)) return forwardRead(command)
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
     // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
     if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
@@ -939,7 +940,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   let readsRefusal = ""
   async function forwardRead(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
-    const what = bare.type === "task.list" ? "the task list" : bare.type === "session.children" ? "the list of its sub-agents" : "a cancel"
+    const what = bare.type === "session.control" ? `a ${bare.action}` : bare.type === "task.list" ? "the task list" : bare.type === "session.children" ? "the list of its sub-agents" : "a cancel"
     if (ports.now() < readsRefusedUntil) return { ok: false as const, code: "forbidden", message: readsRefusal }
     // A sub-agent's own cancel is its parent's `task.cancel` for it.
     const parent = bare.type === "turn.cancel" ? ports.store.sessionInfo(bare.sessionId)?.parentId : undefined
