@@ -114,7 +114,7 @@ export function createLoopService(options: {
   clock: Clock
   ids: IdFactory
   /** `readOnly` sessions start in plan mode (the auditor's). */
-  createSession(input: { directory: string; title: string; readOnly?: boolean; permission?: PermissionMode; /** The bot the session runs as (experimental bots). */ agent?: string }): SessionId
+  createSession(input: { directory: string; title: string; readOnly?: boolean; permission?: PermissionMode; /** The bot the session runs as (experimental bots). */ agent?: string; /** The loop the session belongs to (a run, a report, an audit), so the host can give it the limits the loop was created under. */ loopId?: LoopId }): SessionId
   /** A run ended: tell the creator session (the host masks secrets and queues the notice). Absent = no notices. */
   notify?(input: { loop: Loop; run: LoopRun }): void
   /** How long a run may wait for an approval before it ends with a clear message (default 15 minutes). */
@@ -209,7 +209,7 @@ export function createLoopService(options: {
     let sessionId = loop.sessionId
     let worktree: LoopWorktree | undefined
     if (reportOnly) {
-      sessionId = options.createSession({ directory: loop.directory, title: `loop · ${loop.name} · report ${running.runs}`, readOnly: true, ...(loop.permission ? { permission: loop.permission } : {}) })
+      sessionId = options.createSession({ directory: loop.directory, title: `loop · ${loop.name} · report ${running.runs}`, loopId: loop.loopId, readOnly: true, ...(loop.permission ? { permission: loop.permission } : {}) })
       patchRun(loop.loopId, running.runs, { sessionId })
     } else if (loop.workspace === "worktree") {
       const previous = loop.history.at(-1)?.worktree
@@ -234,7 +234,7 @@ export function createLoopService(options: {
         return
       }
       worktree = { path: made.path, branch: made.branch, base: made.base, state: "active" }
-      sessionId = options.createSession({ directory: made.path, title: `loop · ${loop.name} · run ${running.runs}`, ...(loop.reportOnly ? { readOnly: true } : {}), ...(loop.permission ? { permission: loop.permission } : {}), ...(loop.agent ? { agent: loop.agent } : {}) })
+      sessionId = options.createSession({ directory: made.path, title: `loop · ${loop.name} · run ${running.runs}`, loopId: loop.loopId, ...(loop.reportOnly ? { readOnly: true } : {}), ...(loop.permission ? { permission: loop.permission } : {}), ...(loop.agent ? { agent: loop.agent } : {}) })
       patchRun(loop.loopId, running.runs, { sessionId, worktree })
     }
     const live: Live = { loopId: loop.loopId, run: running.runs, lastAnswer: "", answerItems: new Set(), started: new Map(), ...(reportOnly ? { reportOnly: true } : {}) }
@@ -368,6 +368,7 @@ export function createLoopService(options: {
     const outcome = await verifier.run({
       directory: workDirectory(loop),
       title: `loop · ${loop.name} · audit ${loop.runs}`,
+      loopId: loop.loopId,
       checks: loop.checks ?? [],
       ...(loop.rubric ? { keepOutput: true } : {}),
       onUsage: (event) => { auditUsage = true; auditSession = event.sessionId; recordUsage(loop.loopId, event, loop.runs) },

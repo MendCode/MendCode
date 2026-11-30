@@ -268,6 +268,7 @@ import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, t
 import { createSessionStarter } from "./session-start"
 import { continuationTurnOptions, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
+import { createToolInheritance, noToolLimits } from "./tool-inheritance"
 import { createAgentCommands } from "./agent-commands"
 import { asideTranscript, createAsideStore } from "./aside"
 import { ASIDE_AGENT, createAsideSessions } from "./aside-session"
@@ -841,6 +842,8 @@ export async function startDaemon(options: DaemonOptions) {
   const extensionsEnabled = options.extensionsEnabled ?? process.env.MENDCODE_EXTENSIONS !== "0"
   /** Scripted-run limits (`session.run.configure`) and an extension's `setActiveTools`: the engine reads them, they die with the session. */
   const runLimits = createRunLimitsStore()
+  /** The tool limits of a turn follow what it starts: sub-agents, workflow agents and loops (tool-inheritance.ts). */
+  const toolInheritance = createToolInheritance({ store, runLimits })
   const manager = createExtensions({
     dataDir: options.dir,
     layersFor,
@@ -1390,6 +1393,17 @@ export async function startDaemon(options: DaemonOptions) {
       const engine = catalogModel(catalog, choice.model)?.engine ?? (choice.model.startsWith("acp:") ? "acp" : "native")
       return engine === "native" || engine === "claude" || engine === "codex" ? undefined : `bare runs on MendCode's own engine, Claude Code or Codex; ${choice.model} would still load its own instructions and skills`
     },
+    // A child holds the tool limits its parent's turn has (a peer's exclusions, a scripted run's limits), at every start and resume.
+    inherit: (child, parent, bare) => void toolInheritance.forChild(child, parent, bare ? ["skill"] : []),
+    // Only MendCode's own engine enforces them; Claude Code, Codex, pi, OpenCode, Cursor and ACP agents run their own tools.
+    limitsRefused: (parent, model) => {
+      const limits = toolInheritance.carried(parent)
+      if (noToolLimits(limits)) return undefined
+      const settings = store.settings.get()
+      const choice = model ?? resolveModel({ role: "subagent", session: store.sessionModel(parent), roles: rolesFor(settings, store.sessionDirectory(parent)), catalog, cheapSubagent: featureOn(settings, "cheap_subagents", { safeMode: options.safeMode }) })
+      const engine = catalogModel(catalog, choice.model)?.engine ?? (choice.model.startsWith("acp:") ? "acp" : "native")
+      return engine === "native" ? undefined : `this turn limits the tools its sub-agents may use, and ${choice.model} runs on ${engine}, which would ignore the limits: use a model on MendCode's own engine`
+    },
     model: (parent, input) => {
       const previous = input.task_id ? store.sessionModel(input.task_id) : undefined
       const hash = input.model?.lastIndexOf("#") ?? -1
@@ -1683,12 +1697,18 @@ export async function startDaemon(options: DaemonOptions) {
       // A system continuation must not acquire tools its paused peer turn could not call, including after restart.
       const restrictionKey = `session.local-tools.restricted:${turn.sessionId}`
       if (turn.authority?.synthetic) {
+        // The paused prompt's own exclusions come back too, not only the peer set: whatever it launches inherits them (tool-inheritance.ts).
         const turnOptions = continuationTurnOptions(turn.turnOptions, store.meta.get(restrictionKey) === "true")
-        if (turnOptions) turn = { ...turn, turnOptions }
+        const saved = toolInheritance.pausedExcluded(turn.sessionId)
+        const resumed = saved.length ? { ...turnOptions, excludeTools: [...new Set([...(turnOptions?.excludeTools ?? []), ...saved])] } : turnOptions
+        if (resumed) turn = { ...turn, turnOptions: resumed }
       } else {
         const excluded = turn.turnOptions?.excludeTools ?? []
         store.meta.set(restrictionKey, String(excluded.includes("threads") && excluded.includes("pr_watch")))
       }
+      // Sub-agents of this turn read these; a stamped session (a workflow agent, a loop run) holds the limits it was made under.
+      toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
+      toolInheritance.apply(turn.sessionId)
       keepSessionEngine(turn.sessionId, true)
       const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent)
       const model = agentModel ?? turn.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(turn.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
@@ -2940,10 +2960,12 @@ export async function startDaemon(options: DaemonOptions) {
       store: store.loops,
       clock,
       ids,
-      createSession: ({ directory, title, readOnly, permission, agent }) => {
+      createSession: ({ directory, title, readOnly, permission, agent, loopId }) => {
         const id = ids("session")
         store.createSession({ id, directory, title })
         store.meta.set(`session.title.manual:${id}`, "true")
+        // Each run and audit of a loop made in a limited turn has the limits the loop was created under.
+        if (loopId) toolInheritance.stampFromLoop(id, loopId)
         // A bot's schedule runs as that bot (its memory, skills and digest apply).
         if (agent) store.setSessionAgent(id, agent)
         announceSession(id, directory)
@@ -3006,7 +3028,12 @@ export async function startDaemon(options: DaemonOptions) {
     // The loop starts with its creator's permission mode and never has more than it: a creator in full access makes a full-access loop.
     const creatorMode = input.creatorSessionId && store.hasSession(input.creatorSessionId) ? livePermission(input.creatorSessionId) : undefined
     const permission = creatorMode ? capPermission(input.permission ?? creatorMode, creatorMode) : input.permission
-    return { ok: true, loop: (await lazyLoops.load()).create({ ...input, ...(permission ? { permission } : {}) }) }
+    const loop = (await lazyLoops.load()).create({ ...input, ...(permission ? { permission } : {}) })
+    // A loop made in a limited turn (a peer's, a scripted run's) runs, reports and audits with those limits, every time and after a restart. Stamped before any run starts.
+    const limits = input.creatorSessionId && store.hasSession(input.creatorSessionId) ? toolInheritance.carried(input.creatorSessionId) : undefined
+    toolInheritance.stampLoop(loop.loopId, limits)
+    if (limits) toolInheritance.stamp(loop.sessionId, limits)
+    return { ok: true, loop }
   }
 
   /** What a loop's session may read without asking: anything when its creator is in full access, else the creator's extra directories and external-directory grants, plus the paths declared at creation. */
@@ -3049,6 +3076,8 @@ export async function startDaemon(options: DaemonOptions) {
     createSession: ({ directory, title, parentId, readOnly, permission, model, agent }) => {
       const id = ids("session")
       store.createSession({ id, directory, title, ...(parentId ? { parentId } : {}) })
+      // A workflow started in a limited turn (a peer's, a scripted run's) holds those limits in every agent and audit, through retries and restarts.
+      if (parentId) toolInheritance.stamp(id, toolInheritance.carried(parentId))
       if (model) store.setSessionModel(id, model)
       if (agent) store.setSessionAgent(id, agent)
       announceSession(id, directory, parentId)
@@ -3137,7 +3166,7 @@ export async function startDaemon(options: DaemonOptions) {
   /** An internal run in plan mode only to stay read-only (the engines then send it no plan note). */
   const readOnlyRun = (sessionId: SessionId) => reviewSessions.isReview(sessionId) && !reviewSessions.isEditor(sessionId) || loops.reportOnlySession(sessionId) || workflowContext(sessionId)?.workflow.execution.readOnly === true || asideSessions.isAside(sessionId) || compoundCalls.get(sessionId)?.critic === true
   const markedRun = <T extends { sessionId: SessionId }>(input: T): T => readOnlyRun(input.sessionId) ? { ...input, readOnlyRun: true } : input
-  engine.runTurn = (input) => runWorkflowTurn(markedRun(routedWorkflowInput(input)))
+  engine.runTurn = (input) => runWorkflowTurn(markedRun(routedWorkflowInput(input))).finally(() => toolInheritance.endTurn(input.sessionId))
   if (engine.runShell) {
     const runWorkflowShell = engine.runShell.bind(engine)
     engine.runShell = (input) => runWorkflowShell(markedRun(routedWorkflowInput(input)))

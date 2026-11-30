@@ -578,6 +578,7 @@ export function createWorkflowService(options: {
     const outcome = await verifier.run({
       directory: run.plan.workspace?.mode.includes("worktree") ? run.tasks.find((task) => task.execution)?.execution?.directory ?? run.directory : run.directory,
       title: `${WORKFLOW_SESSION_PREFIX}${run.name} · audit ${round}`,
+      parentId: run.rootSessionId,
       checks: contract.checks.map((check) => check.command),
       checkTimeouts: contract.checks.map((check) => check.timeoutSeconds),
       signal: controller.signal,

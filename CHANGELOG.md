@@ -67,6 +67,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - A saved workflow of a later layer replaces one of the same name of an earlier layer whichever kind of file it is (script or plan), instead of scripts always winning.
 - The completion notice of a resumed background task is hidden once the latest task card shows its result.
 - Pet image generation says what its own credential check requires instead of advising a ChatGPT sign-in it cannot use.
+- A turn that has no sub-agents (its tool limits remove `task`) tells the model so in one sentence, so a request to launch one is answered at once instead of costing tool searches.
+
+- A prompt sent from a device to a chat the hub owns can launch sub-agents again, and what it starts (sub-agents, workflow agents, loop runs) now holds the same tool limits as the prompt itself, including after a retry or a restart. A sub-agent on another engine is refused while limits hold. The `tell` tool is no longer offered to a device's prompt.
+
 - On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
 - A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
 - Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.

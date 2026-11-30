@@ -47,6 +47,13 @@ export function createChildTasks(options: {
   bare(session: SessionId): void
   /** Why a bare child cannot run on `model`'s engine (one that takes no run limits), or undefined. */
   bareRefused?(parent: SessionId, model: ModelChoice | undefined): string | undefined
+  /**
+   * Gives a child, for this generation, the tool limits its parent's current turn has (a peer's exclusions, a scripted run's limits), or
+   * lifts the ones an earlier generation had: a child never holds a tool its parent turn could not call.
+   */
+  inherit?(child: SessionId, parent: SessionId, bare: boolean): void
+  /** Why a child cannot run on `model`'s engine under the parent turn's tool limits (an engine that would ignore them), or undefined. */
+  limitsRefused?(parent: SessionId, model: ModelChoice | undefined): string | undefined
   submit(session: SessionId, text: string, mode: PermissionMode, command?: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }): Promise<void>
   cancel(session: SessionId): Promise<void>
 }) {
@@ -150,6 +157,9 @@ export function createChildTasks(options: {
       const model = command?.model ?? options.model(parentId, input)
       const bareRefusal = (input.bare || previous?.bare) ? options.bareRefused?.(parentId, model ?? (previous ? store.sessionModel(previous.taskId) : undefined)) : undefined
       if (bareRefusal) throw new Error(bareRefusal)
+      // A resumed child keeps the model it has; the limits of this parent turn decide whether that engine may run.
+      const limitsRefusal = options.limitsRefused?.(parentId, model ?? (previous ? store.sessionModel(previous.taskId) : undefined))
+      if (limitsRefusal) throw new Error(limitsRefusal)
       // Logical admissions, not active concurrency. Deleting old task rows cannot reset this tree's budget.
       const taskId = previous?.taskId ?? options.id()
       // A resumed child stays where it is; only a new one gets a worktree, made before it counts against the budget.
@@ -178,6 +188,8 @@ export function createChildTasks(options: {
       }
       // Run limits live in daemon memory: a resumed bare child gets them again, after a restart too.
       if (task.bare) options.bare(taskId)
+      // After `bare`: the parent turn's limits are added to the daemon's own, and replace what an earlier generation had.
+      options.inherit?.(taskId, parentId, task.bare === true)
       const run = options.describe?.(parentId, model ?? store.sessionModel(taskId))
       if (run) task.run = run
       store.tasks.put(task)
