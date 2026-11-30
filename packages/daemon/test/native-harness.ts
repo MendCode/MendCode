@@ -74,7 +74,7 @@ export function jumpClock(): Clock & { jump(ms: number): void } {
   }
 }
 
-export async function boot(options: { memoryTools?: boolean; shell?: boolean; extraTools?: Tool[]; sandbox?: import("@mendcode/tools").SandboxPolicy; steps?: Step[]; dir?: string; project?: string; cancelGraceMs?: number; clock?: Clock;complete?: import("../src/daemon").DaemonOptions["complete"]; setupComplete?: import("../src/daemon").DaemonOptions["setupComplete"]; extractMemory?: import("../src/daemon").DaemonOptions["extractMemory"]; dreamEligible?: (directory: string) => boolean; mcp?: import("../src/daemon").McpControl; provider?: Partial<ModelProvider>; http?: boolean; extraModels?: ModelInfo[]; botConnectors?: import("../src/daemon").DaemonOptions["botConnectors"] } = {}) {
+export async function boot(options: { memoryTools?: boolean; shell?: boolean; extraTools?: Tool[]; sandbox?: import("@mendcode/tools").SandboxPolicy; steps?: Step[]; dir?: string; project?: string; cancelGraceMs?: number; clock?: Clock;complete?: import("../src/daemon").DaemonOptions["complete"]; setupComplete?: import("../src/daemon").DaemonOptions["setupComplete"]; extractMemory?: import("../src/daemon").DaemonOptions["extractMemory"]; dreamEligible?: (directory: string) => boolean; mcp?: import("../src/daemon").McpControl; provider?: Partial<ModelProvider>; http?: boolean; extraModels?: ModelInfo[]; botConnectors?: import("../src/daemon").DaemonOptions["botConnectors"]; remote?: boolean } = {}) {
   const cleanups: Array<() => Promise<void> | void> = []
   const temp = (prefix: string) => {
     const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)))
@@ -102,6 +102,7 @@ export async function boot(options: { memoryTools?: boolean; shell?: boolean; ex
     dir,
     socketPath: path.join(dir, "mendd.sock"),
     log: () => {},
+    ...(options.remote ? { listen: "127.0.0.1:0" } : {}),
     info: { engine: "native", model: "script-1" },
     ...(options.botConnectors ? { botConnectors: options.botConnectors } : {}),
     ...(options.http ? { http: { enabled: true }, httpListen: false, defaultDirectory: project } : {}),
@@ -113,7 +114,7 @@ export async function boot(options: { memoryTools?: boolean; shell?: boolean; ex
     models: { selectable: true, defaults: { model: "script-1" }, list: () => [...["script-1", "gpt-6-luna", "gpt-6-sol"].map((id): ModelInfo => ({ id, name: id, efforts: ["low", "medium", "high"], variants: { high: { effort: "high" } } })), ...(options.extraModels ?? [])] },
     ...(options.cancelGraceMs ? { cancelGraceMs: options.cancelGraceMs } : {}),
     ...(options.clock ? { clock: options.clock } : {}),
-    engine: ({ workflows, loops, loopRun, trace, store: s, secrets, background, tasks, agents, threads, bot, today, plans, extensions, goals, memory, emitGlobal, inlineShell, runLimits }) => {
+    engine: ({ workflows, loops, loopRun, peers, trace, store: s, secrets, background, tasks, agents, threads, bot, today, plans, extensions, goals, memory, emitGlobal, inlineShell, runLimits }) => {
       store = s
       if (options.memoryTools) tools.push(createMemoryGraphTool(memory), createMemoryTool(memory), createRememberTool(memory.propose, memory))
       const catalog = filteredCatalog({ selectable: true, defaults: { model: "script-1" }, list: () => [...["script-1", "gpt-6-luna", "gpt-6-sol"].map((id): ModelInfo => ({ id, name: id, efforts: ["low", "medium", "high"], variants: { high: { effort: "high", parameters: { temperature: 0.8 } } } })), ...(options.extraModels ?? [])] }, () => s.settings.get())
@@ -150,6 +151,7 @@ export async function boot(options: { memoryTools?: boolean; shell?: boolean; ex
         ...(options.extraTools?.some((tool) => tool.name === "threads") ? { threads } : {}),
         ...(options.extraTools?.some((tool) => tool.name.startsWith("bot_")) ? { bot } : {}),
         ...(options.extraTools?.some((tool) => tool.name === "today") ? { today } : {}),
+        ...(options.extraTools?.some((tool) => tool.name === "tell" || tool.name === "sessions") ? { peers } : {}),
         ...(options.extraTools?.some((tool) => tool.name.startsWith("workflow_")) ? { workflows } : {}),
         ...(options.extraTools?.some((tool) => tool.name === "loop") ? { loops, loopRun } : {}),
         permissionPolicy: () => s.settings.get(),
@@ -187,6 +189,15 @@ export async function boot(options: { memoryTools?: boolean; shell?: boolean; ex
     project,
     daemon,
     client,
+    /** A client of this daemon through its remote port with a token of its own (needs `remote: true`): a peer, never the machine's own user. */
+    async peer(token: { readOnly?: boolean; sync?: boolean; run?: boolean; botRoot?: string } = {}) {
+      const { remoteTokens } = await import("../src/remote")
+      const made = remoteTokens(dir).create({ ...token })
+      const peer = createClient({ name: "peer", remote: { hostname: "127.0.0.1", port: daemon.remotePort!, token: made.token } })
+      await peer.connect()
+      cleanups.push(() => peer.close())
+      return peer
+    },
     events,
     globals,
     store,

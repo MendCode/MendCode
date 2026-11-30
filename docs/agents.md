@@ -312,6 +312,8 @@ A fresh child does not see the parent's conversation, but it still works in the 
 
 A child never holds a tool its parent's turn could not call. When the turn has tool limits (a device's prompt on the hub, `mendcode run --tools/--exclude-tools/--offline`), `task` stays offered and every child inherits them each time it starts or resumes, nested children and forks included; the next start replaces them with the limits of that parent turn, so a child resumed by a prompt without limits has none. A child on another engine (Claude Code, Codex, pi, ACP, OpenCode, Cursor) is refused while limits hold, because those engines run their own tools: the error names the model and the reason. A tool allow-list (`--tools`) that does not name `task`, or an exclusion of `task`, leaves the turn without sub-agents, and the capability line says so in one sentence. See [what a device's turn starts](remote.md#what-a-peers-turn-starts).
 
+A `task.run` a remote client sends starts the child under that client's limits even in a chat whose own turn has none, and only your own prompts free a limited child on resume; a limited child keeps its limits if a client clears its run limits, and a fork of one holds them (see [Remote access](remote.md#what-a-peers-turn-starts)).
+
 ### External engines
 
 Full tier also accepts `engine: native|claude|codex|pi|acp:<name>` on `task` / `task.run` for a configured model on that engine.

@@ -58,6 +58,8 @@ export type CreateWorkflowInput = {
   startKey?: string
   loopId?: string
   loopRunId?: string
+  /** Called with the root session as soon as it exists, before any agent starts: how a client's limits reach the run's sessions. */
+  restrictRoot?: (rootSessionId: SessionId) => void
 }
 
 export type WorkflowAction = "pause" | "resume" | "stop" | "retry" | "verify" | "accept" | "delete" | "retry-phase" | "approve" | "reject"
@@ -687,6 +689,7 @@ export function createWorkflowService(options: {
       }
       const workflowId = ids("workflow")
       const rootSessionId = options.createSession({ directory: input.directory, title: `${WORKFLOW_SESSION_PREFIX}${input.name ?? input.plan.name}`, ...(input.originSessionId ? { parentId: input.originSessionId } : {}) })
+      input.restrictRoot?.(rootSessionId)
       const run = createRun({ workflowId, plan: input.plan, planHash: input.planHash, directory: input.directory, permission: input.permission, rootSessionId, ...(input.originSessionId ? { originSessionId: input.originSessionId } : {}), at: clock.now() })
       if (input.packageRoot) run.packageRoot = input.packageRoot
       if (input.definitionId) Object.assign(run, { definitionId: input.definitionId, revisionId: input.revisionId, revision: input.revision })

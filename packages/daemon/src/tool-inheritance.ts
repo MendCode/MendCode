@@ -85,6 +85,16 @@ export function createToolInheritance(input: { store: Pick<Store, "meta">; runLi
     /** Fixes the limits of a session a launcher made, until it is deleted. Undefined removes an old stamp. */
     stamp: (id: SessionId, limits: ToolLimits | undefined) => write(stampKey(id), noToolLimits(limits) ? undefined : limits),
     stampLoop: (loopId: string, limits: ToolLimits | undefined) => write(loopKey(loopId), noToolLimits(limits) ? undefined : limits),
+    /** Narrows a session that already exists (a workflow's root, a loop's chat) with limits a client's command adds: it never lifts one. */
+    restrict(id: SessionId, limits: ToolLimits | undefined) {
+      if (!noToolLimits(limits)) write(stampKey(id), mergeToolLimits(stamped(id), limits))
+    },
+    /** The same for a loop: its sessions made from now on, and its own chat, carry what a peer's command added. */
+    restrictLoop(loopId: string, sessionId: SessionId, limits: ToolLimits | undefined) {
+      if (noToolLimits(limits)) return
+      write(loopKey(loopId), mergeToolLimits(read<ToolLimits>(loopKey(loopId)), limits))
+      write(stampKey(sessionId), mergeToolLimits(stamped(sessionId), limits))
+    },
     /** A session a loop makes (a run, an audit) gets the limits its loop was created under. */
     stampFromLoop(id: SessionId, loopId: string) {
       const limits = read<ToolLimits>(loopKey(loopId))
@@ -101,9 +111,12 @@ export function createToolInheritance(input: { store: Pick<Store, "meta">; runLi
     /**
      * A `task` child's limits for this generation: the ones its parent's turn has (plus the daemon's own, `base`). Replaces what an earlier
      * generation had, so a resumed child never keeps a restriction its new parent turn does not have, nor loses one it does.
+     * `extra` is what the command that starts or resumes it carries (a peer's `task.run`): a child is freed only by the machine's own user.
      */
-    forChild(child: SessionId, parent: SessionId, base: readonly string[]): ToolLimits | undefined {
-      const limits = carried(parent)
+    forChild(child: SessionId, parent: SessionId, base: readonly string[], extra?: ToolLimits): ToolLimits | undefined {
+      const limits = mergeToolLimits(carried(parent), extra)
+      // Stamped too, so a client clearing the child's run limits (`session.run.configure`) never frees it: every turn applies the stamp.
+      write(stampKey(child), noToolLimits(limits) ? undefined : limits)
       const excluded = union(base, limits?.excludeTools)
       runLimits.configure(child, {
         tools: limits?.tools ? [...limits.tools] : null,
