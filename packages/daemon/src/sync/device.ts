@@ -5,7 +5,7 @@ import path from "node:path"
 import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
-import { hubLacksFolders } from "./run-peer"
+import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
 import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex } from "./projects"
@@ -33,6 +33,7 @@ const MIN_SHRINK_BYTES = 256 * 1024
 
 type Summary = { sessionId: SessionId; cseq: number; deleted?: true; title?: string; directory?: string; project?: SyncProjectRef; lastSeq?: number; createdAt?: number; updatedAt?: number; archived?: boolean; pinned?: boolean; busy?: boolean; lease?: { holder: string; epoch: number; until: number } }
 /** Commands of a chat the hub owns that run there: the prompt, the cancel, an approval, and the queue's actions (send now, steer, drop, edit, move). */
+const FOLDER_READS: ReadonlySet<string> = new Set(FOLDER_READS_LIST)
 export const HUB_COMMANDS: ReadonlySet<string> = new Set(["user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder"])
 /** What the hub's `tail` answers: new events per session. */
 type TailPage = { sessionId: SessionId; events: SessionEvent[]; hasMore: boolean; lastSeq: number }
@@ -127,7 +128,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (command.type === "turn.cancel" && isChild(command.sessionId)) { const row = rows.get(command.sessionId); return row?.role === "mirror" && row.state === "ok" }
     // An approval inside a sub-agent is answered on the hub like a chat's own; nothing else of a sub-agent is done from here.
     if (command.type !== "request.resolve" && isChild((command as { sessionId?: SessionId }).sessionId)) return false
-    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control") { const row = rows.get((command as { sessionId: SessionId }).sessionId ?? ""); return row?.role === "mirror" && row.state === "ok" }
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || FOLDER_READS.has(command.type)) { const row = rows.get((command as { sessionId: SessionId }).sessionId ?? ""); return row?.role === "mirror" && row.state === "ok" }
     if (HUB_COMMANDS.has(command.type) || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set") { const row = rows.get((command as { sessionId: SessionId }).sessionId); return row?.role === "mirror" && row.state === "ok" }
     return false
   }
@@ -849,7 +850,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    * through the mirror. Only what the hub's `sync-run` token allows goes through; the hub's own refusal is passed on as it is.
    */
   async function forward(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
-    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "turn.cancel" && isChild(command.sessionId)) return forwardRead(command)
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || FOLDER_READS.has(command.type) || command.type === "turn.cancel" && isChild(command.sessionId)) return forwardRead(command)
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
     // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
     if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
@@ -940,11 +941,14 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   let readsRefusal = ""
   async function forwardRead(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
-    const what = bare.type === "session.control" ? `a ${bare.action}` : bare.type === "task.list" ? "the task list" : bare.type === "session.children" ? "the list of its sub-agents" : "a cancel"
+    const what = FOLDER_READS.has(bare.type) ? `reading ${bare.type}` : bare.type === "session.control" ? `a ${bare.action}` : bare.type === "task.list" ? "the task list" : bare.type === "session.children" ? "the list of its sub-agents" : "a cancel"
     if (ports.now() < readsRefusedUntil) return { ok: false as const, code: "forbidden", message: readsRefusal }
     // A sub-agent's own cancel is its parent's `task.cancel` for it.
     const parent = bare.type === "turn.cancel" ? ports.store.sessionInfo(bare.sessionId)?.parentId : undefined
-    const outgoing = bare.type === "turn.cancel" ? { type: "task.status" as const, sessionId: parent as SessionId, taskId: bare.sessionId, action: "cancel" as const } : bare
+    // A read of the chat's folder is made in the hub's folder for it, never in the path this machine maps it to.
+    const hubFolder = FOLDER_READS.has(bare.type) ? rows.get((bare as { sessionId: SessionId }).sessionId)?.hubDir : undefined
+    if (FOLDER_READS.has(bare.type) && (!hubFolder || hubFolder === ".")) return { ok: false as const, code: "forbidden", message: `[SYNC]: ${hub}'s folder for this chat is not known yet; try again in a moment` }
+    const outgoing = hubFolder && "directory" in bare ? { ...bare, directory: hubFolder } : bare.type === "turn.cancel" ? { type: "task.status" as const, sessionId: parent as SessionId, taskId: bare.sessionId, action: "cancel" as const } : bare
     let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
     try {
       await connect()

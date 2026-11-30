@@ -18,7 +18,13 @@ const WORKFLOW_READS = ["workflow.list", "workflow.get", "workflow.events", "wor
  * It lists a root chat's tasks and children (`task.list`, `session.children`) and cancels one of its tasks (`task.status` with `cancel` only); the sync ops
  * `history` and `tail` also give a run token the sub-agents and workflow tasks below a root chat no device holds (`hub.ts`, `readable`).
  */
-const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children", "session.control"])
+/**
+ * What a run token reads of a hub chat's own folder and background work: the chat's changes and diff, git status, file search and viewer, its background
+ * tasks (and stopping them) and its context report. The command names the chat, and its folder must be that chat's (exactly); the hub's own handler then
+ * applies the checks a local client gets (paths inside the folder, symlinks resolved, secrets masked).
+ */
+export const FOLDER_READS = ["changes.query", "changes.file", "git.status", "files.search", "file.view", "background.list", "background.stop", "context.query"] as const
+const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children", "session.control", ...FOLDER_READS])
 
 /** What it may do to them: the run's own controls and a human task's answer; never verify, accept, delete, permissions or script changes. */
 export const WORKFLOW_DEVICE_ACTIONS: ReadonlySet<string> = new Set(["pause", "resume", "stop", "retry", "approve", "reject"])
@@ -52,6 +58,13 @@ export function syncRunRefusal(input: SyncRunFacts): string | undefined {
     if (!deviceMayFollow(input, input.workflowOrigin(workflowId))) return "[SYNC]: no such workflow of a chat on this machine"
     const action = (command as { action?: string }).action
     if (command.type === "workflow.control" && action !== undefined && !WORKFLOW_DEVICE_ACTIONS.has(action)) return `[SYNC]: a device may pause, resume, stop or retry a workflow and answer its tasks; ${action} is done on this machine`
+    return undefined
+  }
+  if ((FOLDER_READS as readonly string[]).includes(command.type)) {
+    const { sessionId, directory } = command as { sessionId?: string; directory?: string }
+    if (!deviceMayFollow(input, sessionId)) return "[SYNC]: no such chat on this machine"
+    const trim = (value: string) => value.replace(/\/+$/, "")
+    if (directory !== undefined && trim(directory) !== trim(input.sessionDirectory(sessionId!) ?? "")) return "[SYNC]: a device reads the folder of the chat it names, not another"
     return undefined
   }
   if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children") {

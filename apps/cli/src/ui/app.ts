@@ -59,6 +59,7 @@ import { createThemePicker } from "./app/theme-picker"
 import { createModel } from "./app/model"
 import { createProviders } from "./app/providers"
 import { createContext, type AppContext, type AppInput, type AppState } from "./app/context"
+import { withHubChat, type HubChat } from "../view/hub-reads"
 import { createUsage } from "./app/usage"
 import { createChanges } from "./app/changes"
 import { createMemory } from "./app/memory"
@@ -170,6 +171,10 @@ export function createApp(input: AppInput) {
     const { dataDir: _dataDir, pets: _pets, ...remoteInput } = input
     input = remoteInput
   }
+  // A read of the open hub chat's folder (changes, git, files, background work) carries the chat, so this machine's daemon asks the hub instead of reading its own copy.
+  const sendRaw = input.send
+  let openHubChat: () => HubChat | undefined = () => undefined
+  input = { ...input, send: (command) => sendRaw(withHubChat(command, openHubChat())) }
   const now = input.now ?? Date.now
   const schedule = input.schedule ?? pacedFrames()
   // One glyph object for the whole app, changed in place when the `glyphs` setting resolves to another set (glyph-mode.ts).
@@ -484,6 +489,10 @@ export function createApp(input: AppInput) {
   // A preset the session chose is drawn as the profile's own version of it when the profile has one (session-look.ts `appliedLook`).
   if (ownLook) appState.tuiProfile = normalizeTuiProfile({ ...appState.tuiProfile, ...appliedLook(ownLook, appState.profileBase.sidebarWidgets) })
   applyGlyphMode({ state: appState, glyphs: g, pinned: input.glyphs, env: input.env ?? process.env })
+  openHubChat = () => {
+    const open = appState.sessions.find((listed) => listed.sessionId === appState.sessionId)
+    return open?.hub !== undefined && appState.sessionId ? { sessionId: appState.sessionId, directory: open.directory } : undefined
+  }
   // What key hints call Alt: Option on a Mac. The platform is the caller's (main.ts passes process.platform; a test that passes none gets canonical `alt`).
   configureKeyLabels({ setting: appState.tuiProfile.altLabel, platform: input.platform, altWorks: false })
   appState.customizeState = undefined!

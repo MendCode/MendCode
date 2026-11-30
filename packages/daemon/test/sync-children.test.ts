@@ -154,10 +154,10 @@ test("a run token cannot read a sub-agent whose chat a device holds, nor one of 
   expect(await peer.send({ type: "task.list", sessionId: seed } as never)).toMatchObject({ ok: false })
 })
 
-test("with a plain token, stop and pause of a hub chat say the hub refused them, and a background stop says it runs there", async () => {
+test("with a plain token, stop, pause and a background stop of a hub chat say the hub refused them", async () => {
   const { device, seed } = await pair(false)
   for (const action of ["stop", "pause", "resume"] as const) expect(await device.client.send({ type: "session.control", sessionId: seed, action } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
-  expect(await device.client.send({ type: "background.stop", sessionId: seed } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("runs on hub") } })
+  expect(await device.client.send({ type: "background.stop", sessionId: seed } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
 }, 30_000)
 
 test("writes for a hub chat (git, file edit, terminal, agent switch) are refused with where they would act, and a local chat is not affected", async () => {
