@@ -93,6 +93,22 @@ export function createThreads(input: ThreadsInput) {
     while (map.size > MAX_GRANT_SESSIONS * 4) map.delete(map.keys().next().value!)
   }
 
+  /** Sessions of other projects each session has written to: their last answer may be read back, nothing else of them. */
+  const wrote = new Map<SessionId, Set<SessionId>>()
+  function remember(from: SessionId, target: SessionId) {
+    const set = wrote.get(from) ?? new Set<SessionId>()
+    set.add(target)
+    wrote.delete(from)
+    wrote.set(from, set)
+    while (wrote.size > MAX_GRANT_SESSIONS) wrote.delete(wrote.keys().next().value!)
+  }
+  /** The session of another project `ref` names, when `from` wrote to it. */
+  function writtenTo(from: SessionId, ref: string): { id: SessionId; title: string } | undefined {
+    const id = expandRef(from, ref) as SessionId
+    const info = wrote.get(from)?.has(id) ? store.sessionInfo(id) : undefined
+    return info ? { id, title: info.title } : undefined
+  }
+
   function grant(from: SessionId, target: SessionId) {
     const set = granted.get(from) ?? new Set<SessionId>()
     set.add(target)
@@ -288,10 +304,18 @@ export function createThreads(input: ThreadsInput) {
         const resolved = resolve(from, ref)
         return resolved.ok ? run(resolved.id, resolved.title) : resolved
       }
+      /** Read-only: a session of another project that this one wrote to gives its last answer, whatever machine runs it. */
+      const writtenAnswer = (ref: string): ThreadResult | undefined => {
+        if (resolve(from, ref).ok) return undefined
+        const other = writtenTo(from, ref)
+        if (!other) return undefined
+        const answer = lastAnswer(other.id)
+        return { ok: true, output: `${head(other.id, other.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
+      }
       return {
         granted: (ref) => {
           const resolved = resolve(from, ref)
-          return resolved.ok && granted.get(from)?.has(resolved.id) === true
+          return resolved.ok ? granted.get(from)?.has(resolved.id) === true : writtenTo(from, ref) !== undefined
         },
         ownTask: (ref) => {
           const resolved = resolve(from, ref)
@@ -350,7 +374,7 @@ export function createThreads(input: ThreadsInput) {
           const stats = store.sessionStats.get(resolved.id, input.clock.now())
           return stats ? { ok: true, output: sessionStatsText(stats) } : { ok: false, message: "the session is gone" }
         },
-        read: (request) => foreignRef(request.sessionId) ? (request.offset ? { ok: false, message: "offset reads a message of a session of this project; another program's chat is read in pages that cut each message at 1500 characters" } : foreignPage(from, request)) : target(request.sessionId, (id, title) => {
+        read: (request) => foreignRef(request.sessionId) ? (request.offset ? { ok: false, message: "offset reads a message of a session of this project; another program's chat is read in pages that cut each message at 1500 characters" } : foreignPage(from, request)) : writtenAnswer(request.sessionId) ?? target(request.sessionId, (id, title) => {
           const offset = Math.max(0, Math.floor(request.offset ?? 0))
           const count = offset > 0 ? 1 : Math.min(READ_PAGE, Math.max(1, Math.floor(request.limit ?? READ_PAGE)))
           // A continuation names the message it goes on with (`before` is then that message, not the one after it): the newest message may
@@ -394,6 +418,7 @@ export function createThreads(input: ThreadsInput) {
             return sent
           }
           trimTicks(messaged)
+          if (request.elsewhere === true) remember(from, resolved.id)
           return { ok: true, output: `Message queued for ${resolved.id}. ${sent.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` }
         },
         wait: async (request) => {

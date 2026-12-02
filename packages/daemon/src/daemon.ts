@@ -1990,6 +1990,8 @@ export async function startDaemon(options: DaemonOptions) {
   let wakeSettledPrune: (() => void) | undefined
   /** Accepted and applied plans as Markdown files (feature `plan_files`, docs/plan-review.md). */
   const planFiles = createPlanFiles({ dir: options.dir, enabled: () => featureOn(store.settings.get(), "plan_files", { safeMode: options.safeMode === true }), location: () => store.settings.get().plan_files_location ?? "data", directoryOf: (sessionId) => store.sessionDirectory(sessionId), now: () => clock.now() })
+  /** What a chat the hub runs shows this machine's sessions that wrote to it: its turns reach these through sync, not through an actor (`syncPorts().publish`). */
+  const mirrorObservers: Array<(event: SessionEvent) => void> = []
   const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, tasks.observe, sessionBackground.observe, ownerWake.observe, (event) => observeChildApprovals(event), (event) => observeUnattended(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
   // An engine alias (`claude-opus`) resolves to a concrete id in the first answer's usage; remember it so the next launch names it at once.
   sessionObservers.push((event) => {
@@ -3330,6 +3332,9 @@ export async function startDaemon(options: DaemonOptions) {
     return { held: true, queueId: done.result?.queueId as QueueId | undefined }
   }
   sessionObservers.push(agentCommands.observe)
+  // A message to a chat the hub owns is answered there: its turn start and end come back as copied events, and the sender's notice and waiting count follow them.
+  // The queue change is left out: a copied batch may cut between the removal of an entry and the turn it started.
+  mirrorObservers.push((event) => { if (event.type !== "queue.changed") agentCommands.observe(event) })
   agentCommands.recover()
 
   /** A session opens another in a different project's folder (`threads start`, docs/peers.md): that folder's own mode, never above the opener's. */
@@ -3388,7 +3393,7 @@ export async function startDaemon(options: DaemonOptions) {
     authority: (sessionId) => livePermission(sessionId),
     create: (request) => sessionStarter.start(request),
     info: (sessionId) => store.sessionInfo(sessionId),
-    state: (sessionId) => actors.get(sessionId)?.snapshot().foreground ?? "idle",
+    state: (sessionId) => foregroundOf(sessionId) ?? "idle",
     notify: async (sessionId, text, delivery) => {
       const remote = await submitToOwner(sessionId, text)
       return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
@@ -3409,8 +3414,10 @@ export async function startDaemon(options: DaemonOptions) {
     threadToolsOn: () => featureOn(store.settings.get(), "threads"),
     botNotes: (bot, query) => botMemoryModule!.searchBotNotes({ dir: options.dir, name: bot, ...(query ? { query } : {}) }),
     peers: (sessionId) => peers.port(sessionId),
-    state: (sessionId) => actors.get(sessionId)?.snapshot().foreground ?? "idle",
+    state: (sessionId) => foregroundOf(sessionId) ?? "idle",
     busy: (sessionId) => {
+      // A chat the hub runs has no actor here: its copied events say whether a turn runs or a message waits.
+      if (syncHubOf?.(sessionId)) return mirrorForeground(sessionId) !== "idle" || store.queueOf(sessionId).length > 0
       const snapshot = actors.get(sessionId)?.snapshot()
       return snapshot !== undefined && (snapshot.foreground !== "idle" || snapshot.queue.length > 0)
     },
@@ -3430,6 +3437,7 @@ export async function startDaemon(options: DaemonOptions) {
     },
   })
   sessionObservers.push(threads.observe)
+  mirrorObservers.push(threads.observe)
 
   const lifecycle = createSessionLifecycle({
     store, now: () => clock.now(), gh: options.prWatch?.run ?? ghProcess,
@@ -4037,6 +4045,7 @@ export async function startDaemon(options: DaemonOptions) {
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
     watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
     publish: (event) => {
+      for (const observe of mirrorObservers) observe(event)
       for (const connection of connections) {
         const cursor = connection.subscriptions.get(event.sessionId)
         if (cursor === undefined || event.seq <= cursor) continue

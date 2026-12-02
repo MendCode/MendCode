@@ -69,6 +69,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ### Fixed
 
 - A session can message a chat that runs on your VPS: the message goes to the VPS and runs there, instead of stopping MendCode on this machine.
+- The answer of a chat that runs on another machine now comes back to the session that wrote to it, so messages stop counting as waiting for an answer forever; `threads wait` no longer says idle and still running at once, and `threads read` of another project's chat you wrote to returns its last answer.
 - A message written while the previous one is still uploading a file no longer takes that file, and a message whose upload fails while you typed something new is kept in the history with its files: ↑ brings it back whole.
 - A saved workflow of a later layer replaces one of the same name of an earlier layer whichever kind of file it is (script or plan), instead of scripts always winning.
 - The completion notice of a resumed background task is hidden once the latest task card shows its result.
