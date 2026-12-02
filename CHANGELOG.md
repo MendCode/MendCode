@@ -10,6 +10,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 ### New
+- New chat is one card: `/new`, the leader chord, the `+ New chat…` row and `n` open it with the open folder first, then the recent folders of every project, with `Tab` to switch between this computer and the sync hub, typing to filter or browse, `→` and `←` to walk folders, and Enter to start the chat on the device shown.
 - With a chat the sync hub owns open, loops, PR watch, side chats, forks, usage, tier, permissions and the skills, agents, MCP and command lists say in one line that they work on this machine's own data.
 - On a device with a run token, a hub chat's changes and diff, git status, file search and viewer, background tasks and context report come from the hub's folder for that chat instead of this machine's copy.
 - On a device with a run token, `/stop`, `/pause` and `/resume` of a hub chat act on the hub, and an approval asked inside one of its sub-agents or workflow tasks is answered from the device (once only, no saved rules).

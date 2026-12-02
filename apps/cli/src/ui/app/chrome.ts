@@ -192,8 +192,8 @@ export function createChrome(ctx: AppContext, actions: {
   }
 
   function drawSidebar(height: number): Line[] {
-    // The folder picker (`+ New chat…`, `n`) and the search (`/` in the list) draw over whichever list shows, in the same cells.
-    const found = state.sidebarPicker?.draw({ height, width: sidebarCells(input.screen.size.width) || SIDEBAR_WIDTH, ascii: asciiMarks() }) ?? state.sidebarSearch?.draw({ height, width: sidebarCells(input.screen.size.width) || SIDEBAR_WIDTH, now: now(), ascii: asciiMarks(), ...sidebarMotion() })
+    // The search (`/` in the list) draws over whichever list shows, in the same cells.
+    const found = state.sidebarSearch?.draw({ height, width: sidebarCells(input.screen.size.width) || SIDEBAR_WIDTH, now: now(), ascii: asciiMarks(), ...sidebarMotion() })
     if (found) {
       state.sidebarHits = found.hits.map((hit) => ({ row: hit.row, sessionId: hit.id }))
       state.sidebarImages = undefined

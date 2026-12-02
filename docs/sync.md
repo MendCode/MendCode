@@ -98,7 +98,7 @@ What the hub's daemon runs around a chat lives in the hub's database, not in the
 
 A chat can start in any folder of the hub from this machine in one step, with no chat made on the hub first.
 
-- In the terminal: `+ New chat…` (or `N`) › `Browse <hub>…`, then pick a project or walk its folders ([the picker](sidebar.md#new-chat)). The chat starts on the model of the chat you have open, so set it with `/model` first or after: `/model` on a chat the hub owns changes that chat's model on the hub.
+- In the terminal: `/new` (or `+ New chat…`, or `N`) › `Tab` to the hub's device, then pick a recent project or walk its folders ([the picker](sidebar.md#new-chat)). The chat starts on the model of the chat you have open, so set it with `/model` first or after: `/model` on a chat the hub owns changes that chat's model on the hub.
 - From the command line: `mendcode session create --hub [--dir PATH] [--model ID] [--effort LEVEL]`. `--dir` is the hub's folder, read there (`~` and `..` work; default `~`), and the model is checked against the hub's own list.
 - The folder must exist on the hub and lie inside a folder it already works in (its default folder or a project with chats), the same rule as `/cd`. A folder it refuses, or one it does not have, is refused before any chat exists, with the reason.
 

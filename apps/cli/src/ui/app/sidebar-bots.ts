@@ -68,7 +68,11 @@ async function inspectOnDisk(directory: string): Promise<ProjectInspection> {
   return { git: true, ...(at > 0 ? { main: target.slice(0, at) } : {}) }
 }
 
-export type SidebarDeps = { switchSession(sessionId: SessionId): Promise<void> }
+export type SidebarDeps = {
+  switchSession(sessionId: SessionId): Promise<void>
+  /** `/new` only: places a chat made in the open folder in a fresh workspace when `git.newSessionWorktree` is on; a line when it could not. */
+  place?(sessionId: SessionId): Promise<string | undefined>
+}
 
 export function createSidebarBots(ctx: AppContext) {
   const { input, state, env, now, requestFrame, say, fail } = ctx
@@ -558,9 +562,9 @@ export function createSidebarBots(ctx: AppContext) {
   const openedCanonical = () => probe.canonical(openedDirectory())
 
   /** The folders a new chat can start in without typing: the open one, then every folder with a session, the one a person wrote in last first. */
-  function knownFolders(): string[] {
+  function knownFolders(list: readonly SessionSummary[]): string[] {
     const latest = new Map<string, number>()
-    for (const session of sessions()) {
+    for (const session of list) {
       if (session.archivedAt !== undefined || !probe.eligible(session.directory)) continue
       const directory = probe.canonical(session.directory)
       if (hiddenSet().has(directory)) continue
@@ -571,26 +575,29 @@ export function createSidebarBots(ctx: AppContext) {
     return [...(opened ? [opened] : []), ...ranked]
   }
 
-  /** The "New chat in…" picker over the list (ui/app/new-chat-picker.ts), loaded by its first use; `host` makes it "Chat with <bot> in…". */
+  /** The sessions the modal ranks its recent folders from: the list's own, or, when it holds one folder only, a bounded ask for the newest of every folder. */
+  async function recentSessions(): Promise<readonly SessionSummary[]> {
+    if (allProjects()) return sessions()
+    const reply = await input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).catch(() => undefined)
+    const asked = reply?.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
+    return asked ?? sessions()
+  }
+
+  /** The "New chat" modal (ui/app/new-chat-picker.ts), loaded by its first use; `host` makes it "Chat with <bot>". */
   async function pickFolder(host: string | undefined, deps: SidebarDeps) {
     const external = host !== undefined && isExternalBotId(host) ? externalOf(host) : undefined
     if (host !== undefined && isExternalBotId(host) && !external) return say("that bot is gone from the list · /bot list shows them", "warning")
     if (external && !external.chat) return say(`${external.name} cannot be chatted with from here`, "warning")
     state.sidebarPicker ??= (await import("./new-chat-picker")).createNewChatPicker(ctx)
-    state.sidebarPicker.show({
-      title: host === undefined ? "New chat in…" : `Chat with ${external?.name ?? host} in…`,
-      folders: knownFolders(),
+    const recent = await recentSessions()
+    await state.sidebarPicker.show({
+      title: host === undefined ? "New chat" : `Chat with ${external?.name ?? host}`,
+      folders: knownFolders(recent),
       base: openedDirectory() || home,
       home,
       remote: Boolean(input.remote),
-      ...(host === undefined && !input.remote ? hubStartOf(deps) : {}),
-      hubFolders: new Set(sessions().filter((session) => session.hub !== undefined && session.archivedAt === undefined && probe.eligible(session.directory)).map((session) => probe.canonical(session.directory))),
-      // Asked only when a listed folder is not on this machine: the hub whose project it is, for the mark beside it.
-      async hubName() {
-        const reply = await input.send({ type: "sync.control", input: { action: "status" } })
-        const status = reply.ok ? reply.result as { mode?: unknown; remote?: unknown } | undefined : undefined
-        return status?.mode === "device" && typeof status.remote === "string" ? status.remote : undefined
-      },
+      hubFolders: new Set(recent.filter((session) => session.hub !== undefined && session.archivedAt === undefined && probe.eligible(session.directory)).map((session) => probe.canonical(session.directory))),
+      ...(host === undefined && !input.remote ? { ...hubStartOf(recent, deps), findHub: () => findHub(recent, deps) } : {}),
       async start(directory) {
         release()
         if (host === undefined) return startFolderChat(directory, deps)
@@ -605,26 +612,35 @@ export function createSidebarBots(ctx: AppContext) {
   }
 
   /**
-   * The sync hub the picker may browse and start chats on (docs/sync.md, "Start on the hub"): known from the chats it owns that this machine holds
-   * (their `hub` and `hubDirectory`), so nothing is asked of the daemon to open the picker. The chat runs on the model of the open chat.
+   * The sync hub the modal may browse and start chats on (docs/sync.md, "Start on the hub"): known from the chats it owns that this machine holds
+   * (their `hub` and `hubDirectory`), the newest folder first, so nothing is asked of the daemon to show it. The chat runs on the model of the open chat.
    */
-  function hubStartOf(deps: SidebarDeps): { hubStart?: NonNullable<PickRequest["hubStart"]> } {
-    const owned = sessions().filter((session) => session.hub !== undefined && session.archivedAt === undefined)
+  function hubStartOf(list: readonly SessionSummary[], deps: SidebarDeps): { hubStart?: NonNullable<PickRequest["hubStart"]> } {
+    const owned = list.filter((session) => session.hub !== undefined && session.archivedAt === undefined).sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a))
     const name = owned[0]?.hub
-    if (!name) return {}
+    return name ? { hubStart: hubWith(name, [...new Set(owned.flatMap((session) => session.hubDirectory ? [session.hubDirectory] : []))], deps) } : {}
+  }
+
+  /** The hub this machine syncs with when none of its chats names one yet (a fresh device): asked once, after the modal is up. */
+  async function findHub(list: readonly SessionSummary[], deps: SidebarDeps): Promise<NonNullable<PickRequest["hubStart"]> | undefined> {
+    if (hubStartOf(list, deps).hubStart) return undefined
+    const reply = await input.send({ type: "sync.control", input: { action: "status" } })
+    const status = reply.ok ? reply.result as { mode?: unknown; remote?: unknown } | undefined : undefined
+    return status?.mode === "device" && typeof status.remote === "string" ? hubWith(status.remote, [], deps) : undefined
+  }
+
+  function hubWith(name: string, folders: readonly string[], deps: SidebarDeps): NonNullable<PickRequest["hubStart"]> {
     const model = state.effectiveModel
     return {
-      hubStart: {
-        name,
-        folders: [...new Set(owned.flatMap((session) => session.hubDirectory ? [session.hubDirectory] : []))],
-        ...(model ? { model: model.model } : {}),
-        async list(path) {
-          const reply = await input.send({ type: "session.dirs", path })
-          if (!reply.ok) throw new Error(reply.error.message)
-          return reply.result as { directory: string; names: string[] }
-        },
-        start: (directory) => startFolderChat(directory, deps, { hub: true, ...(model ? { choice: model } : {}) }),
+      name,
+      folders,
+      ...(model ? { model: model.model } : {}),
+      async list(path) {
+        const reply = await input.send({ type: "session.dirs", path })
+        if (!reply.ok) throw new Error(reply.error.message)
+        return reply.result as { directory: string; names: string[] }
       },
+      start: (directory) => startFolderChat(directory, deps, { hub: true, ...(model ? { choice: model } : {}) }),
     }
   }
 
@@ -799,8 +815,10 @@ export function createSidebarBots(ctx: AppContext) {
     const sessionId = created.ok ? created.result?.sessionId : undefined
     if (typeof sessionId !== "string") return void fail(created.ok ? "the session was not created" : created.error.message)
     await releaseChat(sessionId as SessionId)
+    const stayed = !extra.hub && deps.place && directory === openedDirectory() ? await deps.place(sessionId as SessionId) : undefined
     await deps.switchSession(sessionId as SessionId)
     startNewChatPanel(ctx)
+    if (stayed) say(stayed, "info")
   }
 
   async function openBot(name: string, deps: SidebarDeps) {

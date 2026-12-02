@@ -392,7 +392,7 @@ export function createKeys(ctx: AppContext, actions: {
       state.selection = undefined
       // The rows the wheel moves are the user's own doing: the click guard lets the next click through.
       state.sidebarInputAt = now()
-      if (!state.sidebarSearch?.isOpen() && !state.sidebarPicker?.isOpen() && scrollSidebarWindow(state.sidebarScroll, wheel * state.tuiProfile.wheelLines)) requestFrame()
+      if (!state.sidebarSearch?.isOpen() && scrollSidebarWindow(state.sidebarScroll, wheel * state.tuiProfile.wheelLines)) requestFrame()
       return
     }
     if (wheel !== undefined) {
@@ -493,7 +493,6 @@ export function createKeys(ctx: AppContext, actions: {
       const sideCol = onRight ? screenClick.col - (width - sideWidth) : screenClick.col
       if (hit?.sessionId === SETTLED_ROW) state.sidebarSettledOpen = !state.sidebarSettledOpen
       else if (hit?.sessionId === SETTLED_MORE) state.sidebarSettledShown = (state.sidebarSettledShown ?? SETTLED_FIRST) + SETTLED_PAGE
-      else if (hit && state.sidebarPicker?.isOpen()) await state.sidebarPicker.activate(hit.sessionId)
       else if (hit && state.sidebarSearch?.isOpen()) await state.sidebarSearch.activate(hit.sessionId, actions)
       // The `+` that ends a project's or a bot's row starts a chat there; the rest of the row does what Enter does (a header folds).
       else if (hit?.work && state.sidebarBots?.live() && sideCol >= hit.work.from && sideCol < hit.work.to) await openSidebarSearch(true)

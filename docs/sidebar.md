@@ -20,33 +20,34 @@ The list is ranked by the last message you sent in each project's sessions (`las
 
 Nothing starts a chat by accident: a header only folds. A chat starts from a `+`.
 
-- The list's first row is the New chat button, a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens the folder picker.
+- The list's first row is the New chat button, a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens the folder picker (a card, below).
 - While some session works, a chip ends that row: a spinner and how many (`sidebarWorking` off removes it). The chip also counts the sessions that wait for you (`? 1`), so the New chat row is the list's one top row and no title row sits over it. A click on the chip, or `w` in the focused list, lists just the sessions working now (the list's search, opened on them); Enter opens one and the view stays, with its hint `esc all sessions` (a click on the hint is Esc), and Esc gives the full list back. Idle sessions are not in it, and the chip is absent while nothing works. While the list has the keyboard its key hint (`→ prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
 - A project's row ends in `+`. A click on it, or `n` on the row or on any of its sessions, starts a new chat in that folder at once (a blank chat is reused) and the folder becomes this terminal's.
-- A bot's row ends in `+` too. A click on it, or `n` on the bot, its `chats` row or one of its chats, opens the picker as `Chat with <bot> in…`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
+- A bot's row ends in `+` too. A click on it, or `n` on the bot, its `chats` row or one of its chats, opens the picker as `Chat with <bot>`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
 
-The picker is drawn in the list's own cells:
+`/new` (and its leader chord) opens the same picker, so there is one way to start a chat: a card over the screen that takes the keyboard.
 
 ```text
-   New chat in…                      │
-   > ap▌                           2 │
-   type ~/ or a path to browse       │
-   ↵ start  tab completes  esc back  │
-                                     │
- › app                          open │
-   api                               │
-                                     │
-   /work/app                         │
+ New chat                                          esc
+ This computer   my-hub                     tab device
+ > ap▌                                              2
+ RECENT
+ › app      /work/                                open
+   api      ~/code/                                git
+   Browse folders…                               ~/Code/
+ /work/app
+ ↵ start  → in  ← up  tab device  esc
 ```
 
-- The open folder comes first, then `Browse folders…` (it opens the folder most of your projects share, such as `~/Code/`, in the field), then every project the list knows, in the list's ranking. Typing a name filters by the words of the path. A project that lives on the sync hub and not on this machine carries the hub's name (`· my-hub`); a chat started in it runs on the hub when the token allows it ([Running on the hub](sync.md#running-on-the-hub)).
+- The first row is the open folder, so `/new` and Enter is the blank chat right here, as before. Then `Browse folders…` (it opens the folder most of your projects share, such as `~/Code/`, in the field), then the recent folders: every folder with a session, from every project, the one you wrote in last first, each with the folder that holds it. Folders that are gone from this machine are not offered. Typing a name filters by the words of the path.
+- The devices are tabs on the first row: `This computer`, and the sync hub when this machine has one (known from the chats it owns, or from `sync status`). `Tab` moves to the next device and its own recent folders; Enter starts the chat on the device that shows. On the hub the same typing, `→` and `←` walk the hub's disk, and the chat starts on the model of the chat you have open (the card's title names it). It needs a token made with `--run` ([Start on the hub](sync.md#start-on-the-hub)). With no hub there is one device and `Tab` completes the typed name.
 - Text that starts like a path (`~`, `/`, `./`, `../`, or any text with a slash) browses the disk instead, so a folder that has no session yet can be chosen. The list shows the subfolders of what is typed up to the last slash, filtered by the name after it (names that start with it first, then names that hold it, then letters in order). Hidden folders show only when the name starts with a dot; a git repository is marked `git`. The first row is the typed folder itself when it exists, so Enter starts right there.
-  - `Tab` completes the typed name: one match is completed and entered, several complete to their common prefix, and when there is nothing to add it enters the picked folder. `→` enters the picked folder. `←` goes to the parent folder (from `~/` to the folder above home), and Backspace at the end of a folder takes its last name away.
+  - `→` enters the picked folder (it completes the name you were typing, because the best match is picked). `←` goes to the parent folder (from `~/` to the folder above home), and Backspace at the end of a folder takes its last name away. With one device `Tab` completes the typed name too: one match is completed and entered, several complete to their common prefix.
   - A path that does not exist offers `+ create folder <name>`, after the names that start like what was typed (first when none does). Enter on it asks once more (`↵ again makes the folder`; any other key cancels); the second Enter makes the folder with its parents and starts the chat in it. Nothing is made before that.
-  - Each folder is read once when the path first names it, at most 500 subfolders (looking at no more than 5000 entries), on the key press and never while drawing; the readings are dropped when the picker closes. Browsing is always on this machine's disk, and a terminal attached to another machine does not browse.
-- When this machine holds a chat the sync hub owns, a `Browse <hub>…` row follows the open folder. Enter on it lists the hub's own folders instead of this machine's: its known projects first, then `~/` read on the hub, with the same typing, `Tab`, `→` and `←`. Enter starts the chat on the hub in the picked folder, on the model of the chat you have open (the picker's title names it); `Esc` or an emptied field goes back to this machine's folders. It needs a token made with `--run` ([Start on the hub](sync.md#start-on-the-hub)).
-- `↑` `↓` move, Enter or a click starts the chat, `Esc` (or Backspace on an empty field) gives the list back, `ctrl+u` clears the field.
-- It loads with the first picker opened and keeps no timer.
+  - Each folder is read once when the path first names it, at most 500 subfolders (looking at no more than 5000 entries), on the key press and never while drawing; the readings are dropped when the card closes. A terminal attached to another machine does not browse its disk.
+  - The hub lists a folder through `session.dirs` (names only, at most 500 per folder, only inside the folders it already works in).
+- `↑` `↓` and the wheel move, Enter starts the chat, `Esc` closes the card, `ctrl+u` clears the field. The mouse is not read by the screen under the card.
+- It loads with the first picker opened and keeps no timer. The recent folders of every project are asked once, when the card opens (at most 200 sessions), and kept only while it is open. On the inline screen `/new` makes the blank chat at once, as it always did.
 
 ### A list that holds still
 
