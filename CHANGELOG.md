@@ -72,6 +72,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- A sync hub with a large configuration folder no longer stalls while a device compares its configuration (`sync parity`, follow): the comparison reads the folder in short slices, remembers files that did not change, and comparisons that arrive together share one pass, so messages to the hub's sessions keep being answered.
 - On a device with a run token, the model and effort shown for a hub chat (the row under the prompt, the model picker) are the ones the hub runs, not this machine's defaults. The hub must run this version too; an older hub leaves the device's own list.
 - A session can message a chat that runs on your VPS: the message goes to the VPS and runs there, instead of stopping MendCode on this machine.
 - The answer of a chat that runs on another machine now comes back to the session that wrote to it, so messages stop counting as waiting for an answer forever; `threads wait` no longer says idle and still running at once, and `threads read` of another project's chat you wrote to returns its last answer.
