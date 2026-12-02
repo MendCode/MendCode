@@ -2,13 +2,16 @@ import type { BotListReport, BotState, ExternalBotInfo, SessionSummary } from "@
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import type { ImagePlacement } from "../ui/image-layer"
 import type { SidebarTopModel } from "@mendcode/extension-api/views"
+import type { SidebarButtonModel } from "@mendcode/extension-api"
+import { parseSidebarButtons, sidebarButtonExtension, SIDEBAR_BUTTONS_DEFAULT } from "@mendcode/protocol/wire"
+import { layoutButtons, resolveButtonIcon, type ButtonSpan, type ButtonView } from "./sidebar-buttons"
 import { botIcon, type BotIcon, type IconFaces } from "./bot-icon"
 import { fit, spread } from "./deck"
 import { onColor } from "./panel-box"
 import { relativeTime, truncateEnd } from "./session-list"
 import { botStateMark } from "./bot-state-mark"
 import { hubBadge, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
-import { ACTIVE_TOGGLE_ID, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
+import { ACTIVE_TOGGLE_ID, buttonId, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
 import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
 import { FRESH_MS, rankProjects, type SidebarProjectsFrom } from "./sidebar-projects"
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
@@ -77,9 +80,13 @@ export type MultiInput = {
   header?: boolean
   /** How New chat draws: a filled `button` (the default) or the plain `row`. */
   newChat?: "button" | "row"
-  /** The chip beside New chat that counts the sessions working now (`sidebarWorking`); false hides it. */
+  /** The Active button's live count and spinner (`sidebarWorking`); false keeps it a still dot with no number. */
   working?: boolean
-  /** The list shows only the active sessions (the caller already narrowed `sessions` to them); the Active switch under New chat is lit. Absent, the switch is lit on All. */
+  /** The buttons on the top row, as the profile's `sidebarButtons` text; absent, `newChat,active`. */
+  buttons?: string
+  /** What an extension's `ext:<id>` button shows now (`api.sidebarButton`); undefined while none is registered, so the button is left out. */
+  button?: ((id: string) => SidebarButtonModel | undefined) | undefined
+  /** The list shows only the active sessions (the caller already narrowed `sessions` to them); the Active button is lit. Absent, it is not. */
   activeOnly?: boolean
   /** The words on New chat (`sidebarNewChatLabel`); absent or empty, `New chat`. */
   newChatLabel?: string
@@ -96,6 +103,15 @@ export type MultiInput = {
   hold?: SidebarHold | undefined
   /** The last ask of a list failed and it shows what it had before: its heading says `stale` (a bot its app kept stale says so too). */
   stale?: { projects?: boolean; bots?: boolean } | undefined
+}
+
+/** The profile's `sidebarButtons` text, parsed once while it does not change (the list is built several times a frame). */
+let parsedButtons: { text: string; specs: ReturnType<typeof parseSidebarButtons> } | undefined
+const buttonSpecs = (text: string) => parsedButtons?.text === text ? parsedButtons.specs : (parsedButtons = { text, specs: parseSidebarButtons(text) }).specs
+/** The words of a button that names only an action: `command:usage` and `sidebar.search` read `Usage` and `Search`. */
+const actionLabel = (token: string) => {
+  const tail = token.split(/[:.]/).pop() || token
+  return tail.charAt(0).toUpperCase() + tail.slice(1)
 }
 
 /** The words New chat shows: the profile's, else `New chat`. */
@@ -155,7 +171,7 @@ export const isActiveSession = (session: { archivedAt?: number | undefined }) =>
 /** The most sessions a project shows in the Active view: every active session lists, the preview cut is for the full list. */
 export const ACTIVE_PREVIEW = 200
 
-type Entry = { line: Line; lead?: Line; id?: string; /** A group heading's title: a held list takes the heading drawn now (its count, its stale mark) instead of the held one. */ heading?: string; fill?: boolean; /** A bot's picture over the cells `col` in from the line's start. */ picture?: { col: number; at: NonNullable<BotIcon["image"]> }; /** A folding header: its ▸/▾ glyph starts `col` cells in from the line's start. */ fold?: { col: number; open: boolean }; /** The row ends in a `+` that starts a chat. */ plus?: boolean; /** The working-sessions chip that ends the New chat row: `col` cells in from the line's start. */ work?: { col: number; width: number } }
+type Entry = { line: Line; lead?: Line; id?: string; /** A group heading's title: a held list takes the heading drawn now (its count, its stale mark) instead of the held one. */ heading?: string; fill?: boolean; /** A bot's picture over the cells `col` in from the line's start. */ picture?: { col: number; at: NonNullable<BotIcon["image"]> }; /** A folding header: its ▸/▾ glyph starts `col` cells in from the line's start. */ fold?: { col: number; open: boolean }; /** The row ends in a `+` that starts a chat. */ plus?: boolean; /** The working-sessions chip that ends the row an extension's `sidebar.top` view draws: `col` cells in from the line's start. */ work?: { col: number; width: number }; /** The buttons of the top row, each one a row stop of its own (`id` is the first). */ buttons?: ButtonSpan[] }
 type Push = (line: Line, id?: string, picture?: { col: number; at: NonNullable<BotIcon["image"]> }, fold?: { col: number; open: boolean }, extra?: { /** A folded header that holds the open session carries its bar. */ holds?: boolean; plus?: boolean }) => void
 
 export const isGroupId = (id: string) => id.startsWith(GROUP)
@@ -415,50 +431,57 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   }
 
   const sections = shown(input)
-  // The one row that starts a chat anywhere: it opens the folder picker, with the open folder first.
+  // The button row: New chat (it opens the folder picker, the open folder first), the Active switch, and whatever else the profile lists.
   if (!input.icons && sections.length) {
     const words = newChatWords(input.newChatLabel)
     names.set(NEW_CHAT_ID, words)
-    // The sessions working now: a spinner and their number, ending the row; a click or `w` lists just those (ui/app/sidebar-search.ts).
+    // What works and what waits for you now: the Active button's icon and number, or the numbers an extension's `sidebar.top` view is given.
     let working = 0
     let asking = 0
-    if (input.working !== false) for (const session of input.sessions) {
+    for (const session of input.sessions) {
       if (session.archivedAt !== undefined) continue
       const mark = sessionMark(session as never, false)
       if (mark === "running") working++
       else if (waitsOnYou(mark)) asking++
     }
-    // What works, then what waits for you: the list's one counter, on the right of the New chat row.
-    const chip: Line = [...(working ? [{ text: `${input.spinner || g.running} ${working}`, fg: "primary" as const, bold: true }] : []), ...(working && asking ? [{ text: "  " }] : []), ...(asking ? [{ text: `${g.ask} ${asking}`, fg: "warning" as const, bold: true }] : [])]
+    const live = input.working !== false
+    const spinner = input.spinner || g.running
     const on = NEW_CHAT_ID === picked
-    // A button is a filled label: the theme's element fill at rest, its primary while it has the keyboard; the plain row is the quiet look it had.
-    const label: Line = input.newChat === "row"
-      ? [{ text: "+ ", fg: "primary" }, { text: `${words}…`, fg: on ? "text" : "muted", bold: on }]
-      : [{ text: input.ascii ? `[ + ${words} ]` : ` + ${words} `, ...(on ? onColor("primary") : { bg: "element" as const, fg: "text" as const }), bold: true }]
-    // An extension's `sidebar.top` view draws the whole row; the row stays the one that opens the folder picker.
-    const custom = input.top?.({ label: words, style: input.newChat === "row" ? "row" : "button", working, waiting: asking, spinner: input.spinner || g.running, selected: on, showWorking: input.working !== false }, { width: inner })
+    // An extension's `sidebar.top` view draws the whole row; the first stop stays the one that opens the folder picker.
+    const custom = input.top?.({ label: words, style: input.newChat === "row" ? "row" : "button", working: live ? working : 0, waiting: live ? asking : 0, spinner, selected: on, showWorking: live, active: working + asking, activeOnly: input.activeOnly === true }, { width: inner })
     if (custom) {
       push(custom.line, NEW_CHAT_ID)
       if (custom.work) entries.at(-1)!.work = { col: custom.work.from, width: custom.work.to - custom.work.from }
     } else {
-      push(chip.length ? spread(label, chip, inner) : label, NEW_CHAT_ID)
-      if (chip.length) entries.at(-1)!.work = { col: inner - lineWidth(chip), width: lineWidth(chip) }
+      const views: ButtonView[] = []
+      for (const spec of buttonSpecs(input.buttons ?? SIDEBAR_BUTTONS_DEFAULT)) {
+        const icon = (name: string | undefined, fallback: string) => resolveButtonIcon(name ?? fallback, mk, input.ascii)
+        if (spec.token === "newChat") views.push({ id: NEW_CHAT_ID, icon: icon(spec.icon, "+"), label: `${spec.label ?? words}${input.newChat === "row" ? "…" : ""}`, lit: false })
+        else if (spec.token === "active") {
+          // The icon turns while something works, asks for you while something waits, and rests as a dot otherwise; the lit button also says its name.
+          const count = working + asking
+          views.push({ id: ACTIVE_TOGGLE_ID, icon: spec.icon ? icon(spec.icon, "dot") : !live ? mk.dot : working ? spinner : asking ? g.ask : mk.dot, iconFg: spec.icon || !live ? undefined : working ? "primary" : asking ? "warning" : "muted", ...(spec.label ? { label: spec.label } : { litLabel: "Active" }), ...(live && count ? { count } : {}), lit: input.activeOnly === true })
+          names.set(ACTIVE_TOGGLE_ID, input.activeOnly ? "Active sessions" : "All sessions")
+        } else {
+          const id = buttonId(spec.token)
+          const extension = sidebarButtonExtension(spec.token)
+          const model = extension !== undefined ? input.button?.(extension) : undefined
+          if (extension !== undefined && !model) continue
+          const label = spec.label ?? model?.label ?? actionLabel(spec.token)
+          views.push({ id, icon: icon(spec.icon ?? model?.icon, "pick"), label, ...(model?.count !== undefined ? { count: model.count } : {}), lit: model?.lit === true })
+          names.set(id, label)
+        }
+      }
+      if (views.length) {
+        const { line, spans } = layoutButtons({ buttons: views, picked, width: inner, ascii: input.ascii, quiet: input.newChat === "row" })
+        push(line, spans[0]!.id)
+        const row = entries.at(-1)!
+        row.buttons = spans
+        delete row.fill
+        // The marker of the keyboard stands at the row's start whichever button holds it.
+        if (picked !== undefined && spans.some((span) => span.id === picked)) row.lead = lead(picked)
+      }
     }
-  }
-  if (!input.icons && sections.length) {
-    // One switch, two labels: the lit one is what the list shows. A click, Enter, `w` in the list and `ctrl+x A` flip it.
-    let active = 0
-    for (const session of input.sessions) if (isActiveSession(session)) active++
-    const on = ACTIVE_TOGGLE_ID === picked
-    const lit = (text: string): Span => ({ text, ...(on ? onColor("primary") : { bg: "element" as const, fg: "text" as const }), bold: true })
-    const dim = (text: string): Span => ({ text, fg: "muted" })
-    // The lit label wears a mark besides its fill (a dot, or brackets in ASCII), so the state reads without colour; both states take the same cells.
-    const segment = (text: string, lit_: boolean): Span => lit_ ? lit(input.ascii ? `[ ${text} ]` : ` ${mk.dot} ${text} `) : dim(input.ascii ? `  ${text}  ` : `   ${text} `)
-    const label = `Active${active ? ` ${active}` : ""}`
-    const all = segment("All", !input.activeOnly)
-    const act = segment(label, input.activeOnly === true)
-    names.set(ACTIVE_TOGGLE_ID, input.activeOnly ? "Active sessions" : "All sessions")
-    push([all, { text: " " }, act], ACTIVE_TOGGLE_ID)
   }
   for (const section of sections) {
     inSection = section
@@ -619,7 +642,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
 
 /** The ids the keyboard stops on, in drawing order. */
 export function multiStops(input: MultiInput): string[] {
-  return build(input).entries.flatMap((entry) => entry.id !== undefined ? [entry.id] : [])
+  return build(input).entries.flatMap((entry) => entry.buttons ? entry.buttons.map((button) => button.id) : entry.id !== undefined ? [entry.id] : [])
 }
 
 /** The first pickable row of every section that has one, in drawing order: where Tab and Shift+Tab land. */
@@ -637,7 +660,7 @@ export function multiFoldState(input: MultiInput, id: string): "open" | "folded"
 }
 
 /** The sidebar, exactly `input.height` rows by the width of its kind, every row closed by the rule. */
-export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Array<{ row: number; id: string; /** The cells (from the sidebar's left edge) of the ▸/▾ glyph of a folding row. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number }; /** The cells of the working-sessions chip on the New chat row. */ work?: { from: number; to: number } }>; /** The bots' pictures at the sidebar's own row and column; empty unless `faces` was given. */ images: ImagePlacement[] } {
+export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Array<{ row: number; id: string; /** The cells (from the sidebar's left edge) of the ▸/▾ glyph of a folding row. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number }; /** The cells of the working-sessions chip an extension's `sidebar.top` row marks. */ work?: { from: number; to: number }; /** The cells of one button of the top row, from the sidebar's left edge. */ span?: { from: number; to: number } }>; /** The bots' pictures at the sidebar's own row and column; empty unless `faces` was given. */ images: ImagePlacement[] } {
   const g = input.glyphs ?? glyphs()
   const mk = marksFor(input.ascii)
   const width = input.icons ? ICON_SIDEBAR_WIDTH : SIDEBAR_WIDTH
@@ -653,11 +676,11 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
     if (value === "running") counts.running++
     else if (waitsOnYou(value)) counts.approval++
   }
-  const summary: Line = input.focused ? [{ text: picked !== undefined && (isBotId(picked) || isExternalBotId(picked)) ? "↵ fold n chat o page" : picked !== undefined && isBotChatsId(picked) ? "↵ fold  n chat" : picked !== undefined && isGroupId(picked) ? "↵ fold n new x hide" : picked !== undefined && isExternalGroupId(picked) ? "↵ fold  → prompt" : picked !== undefined && isNewChatId(picked) ? "↵ pick a folder" : picked === ACTIVE_TOGGLE_ID ? "↵ all/active  → prompt" : picked !== undefined && isExternalActivityId(picked) ? "↵ read  → prompt" : starts.length > 1 ? "tab section  → prompt" : "→ prompt", fg: "muted" }] : counts.running || counts.approval
+  const summary: Line = input.focused ? [{ text: picked !== undefined && (isBotId(picked) || isExternalBotId(picked)) ? "↵ fold n chat o page" : picked !== undefined && isBotChatsId(picked) ? "↵ fold  n chat" : picked !== undefined && isGroupId(picked) ? "↵ fold n new x hide" : picked !== undefined && isExternalGroupId(picked) ? "↵ fold  → prompt" : picked !== undefined && isNewChatId(picked) ? "↵ pick a folder" : picked === ACTIVE_TOGGLE_ID ? "↵ all/active  → prompt" : picked !== undefined && isButtonId(picked) ? "↵ run  → prompt" : picked !== undefined && isExternalActivityId(picked) ? "↵ read  → prompt" : starts.length > 1 ? "tab section  → prompt" : "→ prompt", fg: "muted" }] : counts.running || counts.approval
     ? [...(counts.running ? [{ text: `${input.spinner || g.running} ${counts.running}`, fg: "primary" as const }] : []), ...(counts.running && counts.approval ? [{ text: "  " }] : []), ...(counts.approval ? [{ text: `${g.ask} ${counts.approval}`, fg: "warning" as const }] : [])]
     : [{ text: "← focus", fg: "muted" }]
-  // The New chat row (button, then the working chip on its right) is the list's top row: a title row over it would count the same sessions twice.
-  const topRow = entries.some((entry) => entry.id === NEW_CHAT_ID)
+  // The button row (New chat, then the Active button with its count) is the list's top row: a title row over it would count the same sessions twice.
+  const topRow = entries.some((entry) => entry.buttons !== undefined || entry.id === NEW_CHAT_ID)
   const head: Entry[] = input.icons || input.header === false || topRow ? [] : [{ line: spread([{ text: "Sessions", fg: "primary", bold: true }], summary, inner) }, { line: [] }]
   // The icons column names the picked row under the list, since an icon alone does not say who it is.
   const caption = input.icons && picked && names.get(picked) ? wrap(names.get(picked)!, inner).slice(0, 2) : []
@@ -668,15 +691,16 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
   const overflow = entries.length > room
   const shownRoom = overflow ? Math.max(0, room - 1) : room
   const anchor = picked ?? input.current
-  const lastOfPicked = entries.findLastIndex((entry) => entry.id === anchor)
+  const lastOfPicked = entries.findLastIndex((entry) => entry.id === anchor || entry.buttons?.some((button) => button.id === anchor) === true)
   const start = sidebarWindowStart({ total: entries.length, shownRoom, overflow, anchorIndex: lastOfPicked, scroll: input.scroll })
   const windowed = entries.slice(start, start + shownRoom)
   const body: Entry[] = [...head]
-  const hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number } }> = []
+  const hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number }; span?: { from: number; to: number } }> = []
   const images: ImagePlacement[] = []
   for (const entry of windowed) {
     // One cell of margin, the two of the marker, then the cells before the glyph and its space. The `+` zone is the blank before it, the sign and the blank before the rule.
-    if (entry.id !== undefined) hits.push({ row: body.length, id: entry.id, ...(entry.fold ? { fold: { from: 1 + PAD_X + entry.fold.col, to: 1 + PAD_X + entry.fold.col + 2 } } : {}), ...(entry.plus ? { plus: { from: 1 + PAD_X + inner - 2, to: 1 + PAD_X + inner + 1 } } : {}), ...(entry.work ? { work: { from: 1 + PAD_X + entry.work.col - 1, to: 1 + PAD_X + entry.work.col + entry.work.width + 1 } } : {}) })
+    if (entry.buttons) for (const button of entry.buttons) hits.push({ row: body.length, id: button.id, span: { from: 1 + PAD_X + button.from, to: 1 + PAD_X + button.to } })
+    else if (entry.id !== undefined) hits.push({ row: body.length, id: entry.id, ...(entry.fold ? { fold: { from: 1 + PAD_X + entry.fold.col, to: 1 + PAD_X + entry.fold.col + 2 } } : {}), ...(entry.plus ? { plus: { from: 1 + PAD_X + inner - 2, to: 1 + PAD_X + inner + 1 } } : {}), ...(entry.work ? { work: { from: 1 + PAD_X + entry.work.col - 1, to: 1 + PAD_X + entry.work.col + entry.work.width + 1 } } : {}) })
     // One cell of margin, the two of the marker, then the cells before the icon.
     const placed = entry.picture?.at({ row: body.length, col: 1 + PAD_X + entry.picture.col })
     if (placed && body.length < input.height) images.push(placed)

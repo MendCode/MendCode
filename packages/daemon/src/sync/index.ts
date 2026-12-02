@@ -29,6 +29,15 @@ export type SyncPorts = {
   applySettings(patch: Record<string, unknown>): Promise<void>
   /** Brings the hub level with this machine's portable configuration (docs/sync.md); only when `follow` is on. */
   parity(input: { remote: string }): Promise<{ summary: string }>
+  /** A session's permission mode, listed to the hub so a message to it never comes from a session with less authority. */
+  permissionOf?(sessionId: SessionId): string | undefined
+  /**
+   * Device: a message from a session of the hub for one of this machine's sessions. It is queued like a local peer message; `reply`
+   * gets the answer when the turn that read it ends. Absent: this machine neither lists its sessions to the hub nor takes its messages.
+   */
+  inbound?(message: { from: string; title: string; permission: string; machine: string; to: SessionId; text: string; mode?: "queue" | "steer" | undefined }, reply: (reply: { answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused"; title: string }) => void): Promise<{ ok: true } | { ok: false; message: string }>
+  /** Hub: a device's session answered a message `from` wrote to it, or could not take it; the answer goes to `from` as a notice. */
+  remoteReply?(reply: { from: SessionId; session: string; title: string; device: string; answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused" }): void
   /** How often a following device compares with its hub. */
   followMs: number
   log(message: string): void
@@ -91,6 +100,13 @@ export function createSync(ports: SyncPorts) {
     /** Starts copying an attachment of a hub chat's prompt to the hub while it is still being written; false when there is nothing to copy there. */
     stage(sessionId: SessionId, ref: { sha256: string; bytes: number; mime: string }) {
       return device ? device.stage(sessionId, ref) : Promise.resolve(false)
+    },
+    /** Sessions of the devices connected to this hub and the way to message them (threads); empty on a machine that is not a hub. */
+    remote: {
+      sessions: () => hub?.remote.sessions() ?? [],
+      send: (message: Parameters<Hub["remote"]["send"]>[0]) => hub ? hub.remote.send(message) : { ok: false as const, message: "this machine is not a hub" },
+      waiting: (from: SessionId) => hub?.remote.waiting(from) ?? 0,
+      pending: (to: string) => hub?.remote.pending(to) ?? false,
     },
     /** At daemon start: the role the data dir says, if any. */
     boot(asHub: boolean) {

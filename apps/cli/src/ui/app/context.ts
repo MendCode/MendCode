@@ -661,7 +661,7 @@ export type AppState = {
   sidebarScroll?: import("../../view/sidebar-window").SidebarScroll | undefined
   /** The columns a page is drawn in, beside the left list: where it starts and its width (0 until a page was drawn). */
   pageCols: { left: number; width: number }
-  sidebarHits?: Array<{ row: number; sessionId: string; /** The cells of a folding row's ▸/▾ glyph, from the sidebar's left edge. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number }; /** The cells of the working-sessions chip on the New chat row. */ work?: { from: number; to: number } }>
+  sidebarHits?: Array<{ row: number; sessionId: string; /** The cells of a folding row's ▸/▾ glyph, from the sidebar's left edge. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number }; /** The cells of the working-sessions chip an extension's top row marks. */ work?: { from: number; to: number }; /** The cells of one button of the top row. */ span?: { from: number; to: number } }>
   /** The bots' pictures in the left list, at the list's own rows and columns (empty unless the terminal draws images). */
   sidebarImages?: import("../image-layer").ImagePlacement[] | undefined
   /** The `updatedAt` each listed session had when the sessions sidebar last showed it as seen; memory only, filled as the list draws. A later one is an unread reply. */

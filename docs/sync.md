@@ -163,6 +163,12 @@ It runs on this machine and talks to the hub with the full token of the saved re
 
 `--follow` repeats the same comparison and apply, without `--code` or `--allow-flagged`, while sync runs: at most every 10 minutes and on each `sync now`. It reads and hashes the configuration folders at those moments only; with it off nothing runs and nothing loads. `sync status` shows the last check and what still differs.
 
+## Sessions of connected devices
+
+A session of the hub can list and write to the sessions that live on a connected device, with the `threads` tool ([peers](peers.md#sessions-on-connected-devices)). A device tells the hub, when it changes, the title, folder name, state and permission mode of up to 50 of its own root sessions (`roster`; never a transcript, and the hub keeps the list in memory only). A message from the hub goes to the device as a `sync.inbox` frame on the live connection the device already holds open (a device behind NAT needs nothing opened), is queued in that session like a local peer message, and the session's final answer returns with `inbox-reply` and reaches the sender as a notice. The same sync token is used, and the hub sends to a device only while that connection is up; an unanswered message is given up after 10 minutes. A chat the hub owns is never listed this way, and a device session is reached from hub sessions only: device to device through the hub is not done yet. An older hub ignores the list and an older device ignores the frame.
+
+A device that follows no hub chat now keeps the one idle wait that a device with followed chats already keeps (one per 20 s), so the hub can reach it.
+
 ## Projects
 
 A session's folder is matched by the project's normalized git remote plus the path inside the repository, the same way [`--migrate-sessions`](remote.md#one-command-for-a-vps-remote-setup) does: `/Users/me/code/app/pkg` here and `/home/me/src/app/pkg` on the hub are one project when both clones have the same `origin`. `pathMap` rules (`--path-map LOCAL=HUB`) cover folders that are not git clones. A handoff whose project the hub does not have is refused with the reason; clone it there and try again. A mirror whose project this machine lacks keeps the hub's path. A new chat in that folder runs on the hub when the token allows it ([Running on the hub](#running-on-the-hub)), and is refused naming the hub otherwise.

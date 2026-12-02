@@ -4,6 +4,7 @@ import { parseMarkdownColors } from "./theme-data"
 import { FOOTER_ICON_MODES, footerRowsProblems, footerTextProblems } from "./footer-rows-data"
 import { FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS } from "./footer-pack-data"
 import { quotaRefreshProblems } from "./quota-refresh-data"
+import { SIDEBAR_BUTTONS_DEFAULT, sidebarButtonsProblems } from "./sidebar-buttons-data"
 import { DEFAULT_TOOL_DESIGN_NAME, TIMESTAMP_PLACES, TOOL_DESIGN_NAME, TOOL_RAIL_DEFAULT, toolRailProblems } from "./tool-rail-data"
 
 /**
@@ -215,6 +216,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "placeholderText": "",
   "sidebarHeader": true,
   "sidebarWorking": true,
+  "sidebarButtons": SIDEBAR_BUTTONS_DEFAULT,
   "sidebarActiveOnly": false,
   "sidebarNewChat": "button",
   "showTasks": true,
@@ -508,6 +510,7 @@ export function tuiProblems(raw: unknown): string[] {
     else if (key === "imageWaitArt" && ((value as unknown[]).length > 16 || JSON.stringify(value).length > 200_000 || (value as unknown[]).some((art) => !art || typeof art !== "object" || typeof (art as { name?: unknown }).name !== "string" || !Array.isArray((art as { frames?: unknown }).frames) && typeof (art as { static?: unknown }).static !== "string" && !Array.isArray((art as { static?: unknown }).static)))) problems.push("imageWaitArt: expected up to 16 presets { name, frames | static, fit?, align? }")
     else if (key === "pasteSummaryMinChars" &&(!Number.isInteger(value) || Number(value) < 1 || Number(value) > 100000)) problems.push("pasteSummaryMinChars: expected integer 1..100000")
     else if ((key === "statusLeft" || key === "statusRight") && String(value).split(",").some((name) => name.trim() && !["mode", "model", "provider", "reasoning", "variant", "context", "permissionMode", "commandsHint", "agentsHint", "quota"].includes(name.trim()))) problems.push(`${key}: unknown status segment`)
+    else if (key === "sidebarButtons") problems.push(...sidebarButtonsProblems(value))
     else if (key === "sidebarSections" && (unknownSidebarSections(value as string).length || String(value).length > SIDEBAR_SECTIONS_MAX)) problems.push(`sidebarSections: expected a comma list of ${SIDEBAR_SECTION_IDS.join(", ")} or sidebar:<id> (a section an extension draws), none, or empty for the layout's own`)
     else if (key === "activityParts" && (unknownActivityParts(value as string).length || String(value).length > 256)) problems.push(`activityParts: expected a comma list of ${ACTIVITY_PARTS.join(", ")}`)
     else if (key === "activityTokens" && (unknownActivityTokens(value as string).length || String(value).length > 32)) problems.push(`activityTokens: expected a comma list of ${ACTIVITY_TOKEN_PARTS.join(", ")}, or empty`)

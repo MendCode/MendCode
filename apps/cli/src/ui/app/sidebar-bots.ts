@@ -443,6 +443,7 @@ export function createSidebarBots(ctx: AppContext) {
       newChat: state.tuiProfile.sidebarNewChat,
       newChatLabel: state.tuiProfile.sidebarNewChatLabel,
       working: state.tuiProfile.sidebarWorking,
+      buttons: state.tuiProfile.sidebarButtons,
       now: now(),
       ...(botsOn() && report && !activeOnly ? { bots: report } : {}),
       // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone. Only the active sessions list in the Active view: projects alone.
@@ -464,9 +465,10 @@ export function createSidebarBots(ctx: AppContext) {
     }
   }
 
-  function draw(options: { height: number; icons: boolean; unread: readonly string[]; spinner?: string; blink?: boolean; ascii: boolean; header: boolean; scroll?: import("../../view/sidebar-window").SidebarScroll; extension?: MultiInput["extension"]; top?: MultiInput["top"] }): { lines: Line[]; hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number } }>; images: ImagePlacement[] } {
+  function draw(options: { height: number; icons: boolean; unread: readonly string[]; spinner?: string; blink?: boolean; ascii: boolean; header: boolean; scroll?: import("../../view/sidebar-window").SidebarScroll; extension?: MultiInput["extension"]; top?: MultiInput["top"]; button?: MultiInput["button"] }): { lines: Line[]; hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number }; span?: { from: number; to: number } }>; images: ImagePlacement[] } {
     iconsNow = options.icons
     lastFrame = { height: options.height, header: options.header }
+    lastButton = options.button
     const shape = [state.tuiProfile, botsOn(), options.icons, options.height, options.header, options.ascii]
     if (shape.some((part, at) => part !== heldFor[at])) { heldFor = shape; release() }
     // First show, a show after pushes came while hidden, a flag turned on after this was made, the slow safety refresh: whatever is due.
@@ -481,7 +483,9 @@ export function createSidebarBots(ctx: AppContext) {
 
   /** The height and header of the last frame: the automatic project count depends on both, so the keyboard lists what that frame drew. */
   let lastFrame: { height: number; header: boolean } | undefined
-  const drawnModel = () => model({ height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}) })
+  /** The extension buttons of the last frame: the keyboard's stops include the ones that frame drew. */
+  let lastButton: MultiInput["button"]
+  const drawnModel = () => model({ height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}) })
   /** The ids the keyboard stops on, as the last frame drew them. */
   const stops = () => multiStops(drawnModel())
   /** The first row of every section drawn, for Tab and Shift+Tab. */

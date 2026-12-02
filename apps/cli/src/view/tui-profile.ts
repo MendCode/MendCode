@@ -9,7 +9,7 @@ import { IMAGE_MODES, type ImageMode } from "../pets/detect"
 import { FILE_OPENERS, type FileOpener } from "./links"
 import { PROCESS_MODES, type ProcessMode } from "../process-modes"
 import { GLYPH_CHOICES, type GlyphChoice } from "../ui/theme"
-import { SIDEBAR_SECTION_IDS, SIDEBAR_SECTIONS_MAX, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, isStatPartName, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
+import { normalizeSidebarButtons, SIDEBAR_BUTTONS_DEFAULT, SIDEBAR_SECTION_IDS, SIDEBAR_SECTIONS_MAX, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, isStatPartName, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
 import { DEFAULT_TOOL_DESIGN_NAME, parseMarkdownColors, TIMESTAMP_PLACES, TOOL_DESIGN_NAME, TOOL_RAIL_DEFAULT, toolRailProblems } from "@mendcode/protocol/wire"
 import { SLASH_LAYOUTS, slashProfileProblems, type SlashLayout, type SlashGroup, type SlashPreference } from "@mendcode/protocol/wire"
 import { DEFAULT_IMAGE_WAIT_CANVAS, DEFAULT_IMAGE_WAIT_INTERVAL, IMAGE_WAIT_COLORS, IMAGE_WAIT_LIMITS, IMAGE_WAIT_MODES, normalizeImageWaitArt, normalizeImageWaitCanvas, imageWaitPresetNames, type ImageWaitArt, type ImageWaitCanvas, type ImageWaitColor, type ImageWaitMode } from "./image-wait"
@@ -422,9 +422,11 @@ export type TuiProfile = {
   placeholderText: string
   /** The left session list's first row ("Sessions" and the focus key); off gives the row to the sessions. */
   sidebarHeader: boolean
-  /** The chip beside the sidebar's New chat button that counts the sessions working now (a spinner and a number); a click lists just those. Off leaves the button alone. */
+  /** The Active button's live count and spinner (the sessions working now); off keeps it a still dot with no number, the switch itself still works. */
   sidebarWorking: boolean
-  /** The left list shows only the sessions working or waiting for you now (the Active switch under New chat, `ctrl+x A`, `w` in the list); kept between runs. */
+  /** The buttons on the left list's top row, in order (`newChat,active`; each `token|icon|label`; `none` hides the row): see docs/sidebar.md "The button row". */
+  sidebarButtons: string
+  /** The left list shows only the sessions working or waiting for you now (the Active button on the top row, `ctrl+x A`, `w` in the list); kept between runs. */
   sidebarActiveOnly: boolean
   /** How the sidebar's New chat shows: a `button` (filled in the theme's colors, lit while it has focus) or the quiet `row` it used to be. */
   sidebarNewChat: SidebarNewChat
@@ -704,6 +706,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   placeholderText: "",
   sidebarHeader: true,
   sidebarWorking: true,
+  sidebarButtons: SIDEBAR_BUTTONS_DEFAULT,
   sidebarActiveOnly: false,
   sidebarNewChat: "button",
   sidebarNewChatLabel: "",
@@ -1099,6 +1102,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     placeholderText: oneLine(source.placeholderText, 120),
     sidebarHeader: bool("sidebarHeader"),
     sidebarWorking: bool("sidebarWorking"),
+    sidebarButtons: normalizeSidebarButtons(source.sidebarButtons),
     sidebarActiveOnly: bool("sidebarActiveOnly"),
     sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
     sidebarNewChatLabel: oneLine(source.sidebarNewChatLabel, 24),

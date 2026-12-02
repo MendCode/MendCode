@@ -12,13 +12,14 @@ import type { createAgents } from "./agents"
 import { noteRecent } from "../../view/model-prefs"
 import type { PermissionMode, ModelsReport, SessionId } from "@mendcode/protocol"
 import { workflowOf } from "../../view/session-label"
-import { COMMENT_KEY, LEADER_TIMEOUT_MS, resolveKey, type BindingAction } from "../keymap"
+import { COMMENT_KEY, KEY_ACTIONS, LEADER_TIMEOUT_MS, resolveKey, type BindingAction } from "../keymap"
+import { sidebarButtonExtension } from "@mendcode/protocol/wire"
 import { mouseGesture } from "../mouse-gestures"
 import type { TuiActions } from "@mendcode/extension-api"
 import { nextVariantChoice, nextModelChoice } from "../model-cycle"
 import { answersForItself, parseSlash, runsOnSelect, takesArguments } from "../../view/commands"
 import { shellPlaceholderFor } from "../../view/prompt-chrome"
-import { isActiveToggleId, projectSessions, SETTLED_MORE, SETTLED_ROW, SIDEBAR_GAP, sidebarStops } from "../../view/sidebar"
+import { buttonToken, isActiveToggleId, isButtonId, projectSessions, SETTLED_MORE, SETTLED_ROW, SIDEBAR_GAP, sidebarStops } from "../../view/sidebar"
 import { autoSettled, SETTLED_FIRST, SETTLED_PAGE } from "../../view/sidebar-marks"
 import { scrollSidebarWindow, sidebarClickAllowed } from "../../view/sidebar-window"
 import { approvalChoicesOf, type ApprovalChoice, type PanelRequest } from "../../view/request-panel"
@@ -486,16 +487,18 @@ export function createKeys(ctx: AppContext, actions: {
     }
     const screenClick = clickOf(key)
     if (screenClick && sideWidth > 0 && (onRight ? screenClick.col >= width - sideWidth : screenClick.col < offset)) {
-      const hit = (onRight ? screenClick.col >= width - sideWidth : screenClick.col < sideWidth - SIDEBAR_GAP) ? state.sidebarHits?.find((hit) => hit.row === screenClick.row) : undefined
+      const sideCol = onRight ? screenClick.col - (width - sideWidth) : screenClick.col
+      // A row of buttons has one hit per button, each over its own cells; the gap between two hits no row owns.
+      const hit = (onRight ? screenClick.col >= width - sideWidth : screenClick.col < sideWidth - SIDEBAR_GAP) ? state.sidebarHits?.find((hit) => hit.row === screenClick.row && (!hit.span || (sideCol >= hit.span.from && sideCol < hit.span.to))) : undefined
       // A line whose row changed a moment ago without the user's doing: the click was aimed at the row that was there, so it is dropped.
       if (hit && !sidebarClickAllowed(state.sidebarGuard, screenClick.row, now())) return requestFrame()
       state.sidebarInputAt = now()
-      const sideCol = onRight ? screenClick.col - (width - sideWidth) : screenClick.col
       if (hit?.sessionId === SETTLED_ROW) state.sidebarSettledOpen = !state.sidebarSettledOpen
       else if (hit?.sessionId === SETTLED_MORE) state.sidebarSettledShown = (state.sidebarSettledShown ?? SETTLED_FIRST) + SETTLED_PAGE
       else if (hit && state.sidebarSearch?.isOpen()) await state.sidebarSearch.activate(hit.sessionId, actions)
       // The `+` that ends a project's or a bot's row starts a chat there; the rest of the row does what Enter does (a header folds).
       else if (hit && isActiveToggleId(hit.sessionId)) toggleActiveOnly()
+      else if (hit && isButtonId(hit.sessionId)) await runButton(hit.sessionId)
       else if (hit?.work && state.sidebarBots?.live() && sideCol >= hit.work.from && sideCol < hit.work.to) toggleActiveOnly()
       else if (hit?.plus && state.sidebarBots?.live() && sideCol >= hit.plus.from && sideCol < hit.plus.to) await state.sidebarBots.newChat(hit.sessionId, rowActions)
       else if (hit?.fold && state.sidebarBots?.live() && sideCol >= hit.fold.from && sideCol < hit.fold.to) state.sidebarBots.toggleFold(hit.sessionId)
@@ -567,6 +570,7 @@ export function createKeys(ctx: AppContext, actions: {
         if (key === "/") await openSidebarSearch()
         else if (multi && key === "w") toggleActiveOnly()
         else if (multi && key === "\r" && stops[index] && isActiveToggleId(stops[index]!)) toggleActiveOnly()
+        else if (multi && key === "\r" && stops[index] && isButtonId(stops[index]!)) await runButton(stops[index]!)
         // `n` starts a chat where the row says (its project at once, its bot after a folder is picked); `N` always asks for the folder; `r` takes the list as it is now.
         else if (multi && key === "n" && stops[index]) await multi.newChat(stops[index]!, rowActions)
         else if (multi && key === "N") await multi.newChatAnywhere(rowActions)
@@ -842,11 +846,24 @@ export function createKeys(ctx: AppContext, actions: {
     state.sidebarSearch.show()
   }
 
-  /** The Active switch: the list shows every session or only the working and waiting ones. Saved with the profile; the prompt keeps the keyboard. */
+  /** The Active button: the list shows every session or only the working and waiting ones. Saved with the profile; the prompt keeps the keyboard. */
   function toggleActiveOnly() {
     if (!actions.sidebarShown(input.screen.size.width)) return say("the session list is not shown here · /sidebar or a wider terminal shows it", "info")
     actions.changeProfile({ sidebarActiveOnly: !state.tuiProfile.sidebarActiveOnly })
     requestFrame()
+  }
+
+  /**
+   * A press on a button of the list's top row that runs an action: the keymap action it names, or the one an extension's `ext:<id>`
+   * button answers with (`api.sidebarButton`). The prompt keeps the keyboard and its draft.
+   */
+  async function runButton(id: string) {
+    const token = buttonToken(id)
+    const extension = sidebarButtonExtension(token)
+    const action = extension !== undefined ? state.ext?.button(extension)?.action : token
+    if (!action) return say(`the ${token} button has nothing to run now`, "info")
+    if (!/^(command|page|modal|action):/.test(action) && !(KEY_ACTIONS as readonly string[]).includes(action)) return say(`unknown button action: ${action}`, "warning")
+    await runKeyAction(action as BindingAction)
   }
 
   /** A keymap action, through the same handlers as the slash commands; a draft in the prompt survives it. */

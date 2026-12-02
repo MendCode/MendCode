@@ -69,7 +69,7 @@ import { createSessionRecall, SessionRecallError } from "./session-recall"
 import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
-import { parseRemoteAddress } from "@mendcode/protocol/wire"
+import { parseRemoteAddress, replaceSecretMarkers } from "@mendcode/protocol/wire"
 import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
@@ -261,7 +261,7 @@ import { memoryGraph } from "./memory-graph"
 import { checkWindow, dateKey, nextCheckIn, windows } from "./dream-schedule"
 import { dreamMachinery, dreamProjectSkip, hasNewMaterial } from "./dream-projects"
 import { createEvolutionPromotions } from "./evolution-promotion"
-import { createPeers } from "./peers"
+import { createPeers, peerReply } from "./peers"
 import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, type AgentOrigin } from "./agent-origin"
@@ -1844,7 +1844,7 @@ export async function startDaemon(options: DaemonOptions) {
   }
 
   /** The global events a sync token hears: the live tail of a session, a workflow run and a sub-agent changing (each filtered below), and the daemon's own lifecycle notice. */
-  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "workflow.changed", "task.changed", "server.lifecycle"])
+  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.inbox", "workflow.changed", "task.changed", "server.lifecycle"])
   const LOCAL_TERMINAL_GLOBALS = new Set<string>(["voice.live", "extension.feedback", "children.waiting", "tui.control.request", "mflow.waiting"])
   function send(connection: Connection, frame: Frame) {
     // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
@@ -3388,6 +3388,18 @@ export async function startDaemon(options: DaemonOptions) {
         return command.queueId ? { ok: true, waiting } : { ok: false, message: command.error ?? "Target could not take the message" }
       } catch (error) { return { ok: false, message: String(error) } }
     },
+    // Sessions of the devices connected to this hub (session sync): listed and written to through the connection each device holds open.
+    remote: {
+      sessions: () => syncRemote?.sessions() ?? [],
+      send: (message) => {
+        if (!syncRemote) return { ok: false, message: "no device is connected to this machine" }
+        const safe = captured(message.from, message.text)
+        if ("ok" in safe) return { ok: false, message: safe.message }
+        return syncRemote.send({ ...message, text: replaceSecretMarkers(safe.text, () => "[redacted:peer-secret]") })
+      },
+      waiting: (from) => syncRemote?.waiting(from) ?? 0,
+      pending: (to) => syncRemote?.pending(to) ?? false,
+    },
     sessions: (directory, limit) => store.listSessions({ directory, limit }),
     everywhere: (limit) => store.listSessions({ limit, hideEmpty: true }),
     authority: (sessionId) => livePermission(sessionId),
@@ -4018,8 +4030,11 @@ export async function startDaemon(options: DaemonOptions) {
   let syncHubWorkflows: import("./sync").Sync["workflows"] | undefined
   /** Set with sync, only on a device: copies a sub-agent or workflow task of a hub chat when someone first asks for it here. */
   let syncOpenChild: import("./sync").Sync["openChild"] | undefined
+  /** Set with sync: the sessions of the devices connected to this hub and the way to message them (`threads`). */
+  let syncRemote: import("./sync").Sync["remote"] | undefined
   const syncService = () => sync ??= import("./sync").then(({ createSync }) => {
     const service = createSync(syncPorts())
+    syncRemote = service.remote
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
@@ -4075,6 +4090,21 @@ export async function startDaemon(options: DaemonOptions) {
       await settingsSaved(before, store.settings.set(patch), patch)
     },
     log: (message) => logLine("warn", message),
+    permissionOf: (id) => livePermission(id),
+    // A device lists its own root sessions to the hub and takes the hub sessions' messages for them (`threads`, docs/sync.md).
+    inbound: async (message, reply) => {
+      // A session this machine does not write (a chat the hub owns, a taken one whose lease ran out) takes no message here.
+      if (syncGuard?.(message.to, "queue.added")) return { ok: false, message: "that session is not on this machine" }
+      return peers.receive(message, reply)
+    },
+    remoteReply: ({ from, session, title, device, answer, ended }) => {
+      threads.noteAnswer(session, answer)
+      const text = redactSecrets(peerReply({ to: session as SessionId, title, answer, ended, machine: device })).text
+      void (async () => {
+        const remote = await submitToOwner(from, text)
+        if (!remote.held) await actorFor(from)?.notify(text, undefined, false)
+      })().catch(() => undefined)
+    },
     followMs: options.sync?.followMs ?? 10 * 60_000,
     parity: async ({ remote }) => {
       const { paritySummary } = await import("./parity")
