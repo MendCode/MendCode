@@ -572,6 +572,28 @@ test("a prompt to a mirrored hub chat runs on the hub; its approval is answered 
   sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
 })
 
+test("a session on the device messages a chat the hub owns: the message runs on the hub and the device's daemon keeps running", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  const here = path.join(tempDir("deviceroot"), "app")
+  let threadsPort: ((sessionId: SessionId) => { message(request: { sessionId: string; text: string; elsewhere?: boolean }): Promise<{ ok: boolean; message?: string }> }) | undefined
+  const device = await boot(pairDevice(hub.dir, hub.daemon.remotePort!, "laptop", undefined, { run: true, pathMap: [{ from: here, to: hubFolder }] }).dir, {
+    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 },
+    engine: ((context: { threads: typeof threadsPort }) => ((threadsPort = context.threads), echo())) as never,
+  })
+  await syncNow(device.client)
+  const local = await newSession(device.client, tempDir("local"))
+  expect(await device.client.send({ type: "session.permission.set", sessionId: local, mode: "full" })).toMatchObject({ ok: true })
+  const sent = await threadsPort!(local).message({ sessionId: seed, text: "hello from the laptop", elsewhere: true })
+  expect(sent.message ?? "").not.toContain("owned by")
+  await until(() => userTexts(events(hub.daemon, seed)).some((text) => text.includes("hello from the laptop")), "the message ran on the hub")
+  // The device's daemon still answers: writing the hub's chat here would have thrown outside any reply and stopped it.
+  expect(await device.client.send({ type: "session.list" } as never)).toMatchObject({ ok: true })
+})
+
 test("a plain sync token cannot run anything on the hub: the refusal names the hub and the way to allow it", async () => {
   const { hub, device, here, seed } = await runPair({ run: false })
   const created = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })

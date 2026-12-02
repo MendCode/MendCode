@@ -68,6 +68,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- A session can message a chat that runs on your VPS: the message goes to the VPS and runs there, instead of stopping MendCode on this machine.
 - A message written while the previous one is still uploading a file no longer takes that file, and a message whose upload fails while you typed something new is kept in the history with its files: ↑ brings it back whole.
 - A saved workflow of a later layer replaces one of the same name of an earlier layer whichever kind of file it is (script or plan), instead of scripts always winning.
 - The completion notice of a resumed background task is hidden once the latest task card shows its result.

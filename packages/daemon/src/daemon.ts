@@ -3304,12 +3304,31 @@ export async function startDaemon(options: DaemonOptions) {
       if ("ok" in safe) throw new Error(safe.message)
       return safe.text
     },
-    notify: async (sessionId, text, delivery) => actorFor(sessionId)?.notify(text, undefined, false, delivery),
+    notify: async (sessionId, text, delivery) => {
+      const remote = await submitToOwner(sessionId, text)
+      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
+    },
     submit: async (sessionId, text) => {
+      const remote = await submitToOwner(sessionId, text)
+      if (remote.held) return remote.queueId
       const result = await actorFor(sessionId)?.handle({ id: ids("command"), clientId: ids("client"), type: "user.submit", sessionId, text, attachments: [] })
       return result?.ok ? result.result?.queueId as QueueId : undefined
     },
   })
+  /**
+   * A chat another machine owns (session sync) takes a message only there: writing it here throws `SessionOwnedElsewhere`
+   * outside any reply and stops the daemon. Such a message goes to the owner the way a prompt typed in that chat does.
+   */
+  async function submitToOwner(sessionId: SessionId, text: string): Promise<{ held: false } | { held: true; queueId: QueueId | undefined }> {
+    const refusal = syncGuard?.(sessionId, "queue.added")
+    if (!refusal) return { held: false }
+    const command = { id: ids("command"), clientId: ids("client"), type: "user.submit" as const, sessionId, text, attachments: [] }
+    const forward = syncRoute?.(command)
+    if (!forward) throw new Error(refusal)
+    const done = await forward(command)
+    if (!done.ok) throw new Error(`${refusal} (${done.message.replace(/^\[SYNC\]: /, "")})`)
+    return { held: true, queueId: done.result?.queueId as QueueId | undefined }
+  }
   sessionObservers.push(agentCommands.observe)
   agentCommands.recover()
 
@@ -3370,7 +3389,10 @@ export async function startDaemon(options: DaemonOptions) {
     create: (request) => sessionStarter.start(request),
     info: (sessionId) => store.sessionInfo(sessionId),
     state: (sessionId) => actors.get(sessionId)?.snapshot().foreground ?? "idle",
-    notify: async (sessionId, text, delivery) => actorFor(sessionId)?.notify(text, undefined, false, delivery),
+    notify: async (sessionId, text, delivery) => {
+      const remote = await submitToOwner(sessionId, text)
+      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
+    },
   })
   sessionObservers.push(peers.observe)
   sessionObservers.push(mflowHooks.observe)
