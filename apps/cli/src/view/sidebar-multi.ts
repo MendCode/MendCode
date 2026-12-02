@@ -8,7 +8,7 @@ import { onColor } from "./panel-box"
 import { relativeTime, truncateEnd } from "./session-list"
 import { botStateMark } from "./bot-state-mark"
 import { hubBadge, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
-import { ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
+import { ACTIVE_TOGGLE_ID, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
 import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
 import { FRESH_MS, rankProjects, type SidebarProjectsFrom } from "./sidebar-projects"
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
@@ -79,6 +79,8 @@ export type MultiInput = {
   newChat?: "button" | "row"
   /** The chip beside New chat that counts the sessions working now (`sidebarWorking`); false hides it. */
   working?: boolean
+  /** The list shows only the active sessions (the caller already narrowed `sessions` to them); the Active switch under New chat is lit. Absent, the switch is lit on All. */
+  activeOnly?: boolean
   /** The words on New chat (`sidebarNewChatLabel`); absent or empty, `New chat`. */
   newChatLabel?: string
   /** The rows of a section an extension draws (`sidebar:<id>`, `sidebarSections`), fitted to the list's width; undefined draws nothing. The rows are not pickable. */
@@ -148,6 +150,10 @@ const STATE_WORD: Record<BotState, string> = { working: "working", idle: "idle",
 const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
 /** A row that works or waits for you: its header counts it while it is not drawn, and it keeps its project listed. */
 const busyMark = (value: SessionMark) => value === "running" || waitsOnYou(value)
+/** A session the Active view lists: working, or waiting for you to approve, answer or review. */
+export const isActiveSession = (session: { archivedAt?: number | undefined }) => session.archivedAt === undefined && busyMark(sessionMark(session as never, false))
+/** The most sessions a project shows in the Active view: every active session lists, the preview cut is for the full list. */
+export const ACTIVE_PREVIEW = 200
 
 type Entry = { line: Line; lead?: Line; id?: string; /** A group heading's title: a held list takes the heading drawn now (its count, its stale mark) instead of the held one. */ heading?: string; fill?: boolean; /** A bot's picture over the cells `col` in from the line's start. */ picture?: { col: number; at: NonNullable<BotIcon["image"]> }; /** A folding header: its ▸/▾ glyph starts `col` cells in from the line's start. */ fold?: { col: number; open: boolean }; /** The row ends in a `+` that starts a chat. */ plus?: boolean; /** The working-sessions chip that ends the New chat row: `col` cells in from the line's start. */ work?: { col: number; width: number } }
 type Push = (line: Line, id?: string, picture?: { col: number; at: NonNullable<BotIcon["image"]> }, fold?: { col: number; open: boolean }, extra?: { /** A folded header that holds the open session carries its bar. */ holds?: boolean; plus?: boolean }) => void
@@ -439,6 +445,21 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       if (chip.length) entries.at(-1)!.work = { col: inner - lineWidth(chip), width: lineWidth(chip) }
     }
   }
+  if (!input.icons && sections.length) {
+    // One switch, two labels: the lit one is what the list shows. A click, Enter, `w` in the list and `ctrl+x A` flip it.
+    let active = 0
+    for (const session of input.sessions) if (isActiveSession(session)) active++
+    const on = ACTIVE_TOGGLE_ID === picked
+    const lit = (text: string): Span => ({ text, ...(on ? onColor("primary") : { bg: "element" as const, fg: "text" as const }), bold: true })
+    const dim = (text: string): Span => ({ text, fg: "muted" })
+    // The lit label wears a mark besides its fill (a dot, or brackets in ASCII), so the state reads without colour; both states take the same cells.
+    const segment = (text: string, lit_: boolean): Span => lit_ ? lit(input.ascii ? `[ ${text} ]` : ` ${mk.dot} ${text} `) : dim(input.ascii ? `  ${text}  ` : `   ${text} `)
+    const label = `Active${active ? ` ${active}` : ""}`
+    const all = segment("All", !input.activeOnly)
+    const act = segment(label, input.activeOnly === true)
+    names.set(ACTIVE_TOGGLE_ID, input.activeOnly ? "Active sessions" : "All sessions")
+    push([all, { text: " " }, act], ACTIVE_TOGGLE_ID)
+  }
   for (const section of sections) {
     inSection = section
     if (section.startsWith("sidebar:")) {
@@ -585,6 +606,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       sessionRows(loose, "")
     }
   }
+  if (input.activeOnly && !input.icons && !input.sessions.some(isActiveSession)) {
+    blankBetween()
+    push([{ text: "Nothing is working or waiting", fg: "muted" }])
+  }
   if (!sections.length) {
     push([{ text: "Nothing shown", fg: "muted" }])
     if (!input.icons) push([{ text: "/customize › Sidebar sections", fg: "muted" }])
@@ -628,7 +653,7 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
     if (value === "running") counts.running++
     else if (waitsOnYou(value)) counts.approval++
   }
-  const summary: Line = input.focused ? [{ text: picked !== undefined && (isBotId(picked) || isExternalBotId(picked)) ? "↵ fold n chat o page" : picked !== undefined && isBotChatsId(picked) ? "↵ fold  n chat" : picked !== undefined && isGroupId(picked) ? "↵ fold n new x hide" : picked !== undefined && isExternalGroupId(picked) ? "↵ fold  → prompt" : picked !== undefined && isNewChatId(picked) ? "↵ pick a folder" : picked !== undefined && isExternalActivityId(picked) ? "↵ read  → prompt" : starts.length > 1 ? "tab section  → prompt" : "→ prompt", fg: "muted" }] : counts.running || counts.approval
+  const summary: Line = input.focused ? [{ text: picked !== undefined && (isBotId(picked) || isExternalBotId(picked)) ? "↵ fold n chat o page" : picked !== undefined && isBotChatsId(picked) ? "↵ fold  n chat" : picked !== undefined && isGroupId(picked) ? "↵ fold n new x hide" : picked !== undefined && isExternalGroupId(picked) ? "↵ fold  → prompt" : picked !== undefined && isNewChatId(picked) ? "↵ pick a folder" : picked === ACTIVE_TOGGLE_ID ? "↵ all/active  → prompt" : picked !== undefined && isExternalActivityId(picked) ? "↵ read  → prompt" : starts.length > 1 ? "tab section  → prompt" : "→ prompt", fg: "muted" }] : counts.running || counts.approval
     ? [...(counts.running ? [{ text: `${input.spinner || g.running} ${counts.running}`, fg: "primary" as const }] : []), ...(counts.running && counts.approval ? [{ text: "  " }] : []), ...(counts.approval ? [{ text: `${g.ask} ${counts.approval}`, fg: "warning" as const }] : [])]
     : [{ text: "← focus", fg: "muted" }]
   // The New chat row (button, then the working chip on its right) is the list's top row: a title row over it would count the same sessions twice.

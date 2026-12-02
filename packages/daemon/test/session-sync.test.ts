@@ -887,6 +887,22 @@ test("a chat started on the hub may name a model, which the hub checks against i
   expect(hub.daemon.store.sessionModel(seed)).toBeUndefined()
 })
 
+test("a device reads the model list of a hub chat from the hub, so the model shown is the one the hub runs, and a plain token keeps its own list", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  hub.daemon.store.setSessionModel(seed, { model: "hub-model", effort: "high" })
+  const listed = await device.client.send({ type: "models.list", sessionId: seed })
+  expect(listed).toMatchObject({ ok: true, result: { session: { model: "hub-model", effort: "high" } } })
+  // The defaults of the hub are not a device's to read: a list with no chat stays this machine's own.
+  const own = await device.client.send({ type: "models.list" })
+  expect(own).toMatchObject({ ok: true })
+  expect((own as { result?: { session?: unknown } }).result?.session).toBeUndefined()
+  const plain = await runPair({ run: false })
+  plain.hub.daemon.store.setSessionModel(plain.seed, { model: "hub-model" })
+  const fallback = await plain.device.client.send({ type: "models.list", sessionId: plain.seed })
+  expect(fallback).toMatchObject({ ok: true })
+  expect((fallback as { result?: { session?: unknown } }).result?.session).toBeUndefined()
+})
+
 test("starting on the hub or browsing its folders with a plain sync token names the run token, and with sync off asks for sync first", async () => {
   const { hub, device, hubFolder } = await runPair({ run: false })
   expect(await device.client.send({ type: "session.dirs", path: hubFolder })).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })

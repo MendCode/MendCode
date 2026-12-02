@@ -424,6 +424,8 @@ export type TuiProfile = {
   sidebarHeader: boolean
   /** The chip beside the sidebar's New chat button that counts the sessions working now (a spinner and a number); a click lists just those. Off leaves the button alone. */
   sidebarWorking: boolean
+  /** The left list shows only the sessions working or waiting for you now (the Active switch under New chat, `ctrl+x A`, `w` in the list); kept between runs. */
+  sidebarActiveOnly: boolean
   /** How the sidebar's New chat shows: a `button` (filled in the theme's colors, lit while it has focus) or the quiet `row` it used to be. */
   sidebarNewChat: SidebarNewChat
   /** The words on that button or row; empty keeps `New chat`. */
@@ -702,6 +704,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   placeholderText: "",
   sidebarHeader: true,
   sidebarWorking: true,
+  sidebarActiveOnly: false,
   sidebarNewChat: "button",
   sidebarNewChatLabel: "",
   showTasks: true,
@@ -1096,6 +1099,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     placeholderText: oneLine(source.placeholderText, 120),
     sidebarHeader: bool("sidebarHeader"),
     sidebarWorking: bool("sidebarWorking"),
+    sidebarActiveOnly: bool("sidebarActiveOnly"),
     sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
     sidebarNewChatLabel: oneLine(source.sidebarNewChatLabel, 24),
     showTasks: bool("showTasks"),

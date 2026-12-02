@@ -1,6 +1,6 @@
 import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
 import type { PickRequest } from "./new-chat-picker"
-import { botChatsName, botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, isBotChatsId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold } from "../../view/sidebar-multi"
+import { ACTIVE_PREVIEW, isActiveSession, botChatsName, botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, isBotChatsId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold } from "../../view/sidebar-multi"
 import { createProjectProbe, eligibleDirectory, FRESH_MS, type ProjectInspection } from "../../view/sidebar-projects"
 import { markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
@@ -431,9 +431,11 @@ export function createSidebarBots(ctx: AppContext) {
   let heldFor: unknown[] = []
   function model(over: Partial<MultiInput> & { height: number; icons: boolean }): MultiInput {
     if (heldUntil() === undefined) release()
+    const activeOnly = state.tuiProfile.sidebarActiveOnly
     return {
       ...(heldUntil() !== undefined ? { hold } : {}),
-      sessions: sessions() as never,
+      sessions: (activeOnly ? sessions().filter(isActiveSession) : sessions()) as never,
+      activeOnly,
       current: state.sessionId,
       directory: openedDirectory(),
       ...(state.sidebarFocus && state.sidebarSelected ? { selected: state.sidebarSelected } : {}),
@@ -442,13 +444,14 @@ export function createSidebarBots(ctx: AppContext) {
       newChatLabel: state.tuiProfile.sidebarNewChatLabel,
       working: state.tuiProfile.sidebarWorking,
       now: now(),
-      ...(botsOn() && report ? { bots: report } : {}),
-      // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone.
-      sections: sidebarSectionsWith(state.tuiProfile, { botsOn: botsOn(), extension: state.ext?.active ? state.ext.sidebarSectionIds() : [] }),
+      ...(botsOn() && report && !activeOnly ? { bots: report } : {}),
+      // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone. Only the active sessions list in the Active view: projects alone.
+      sections: activeOnly ? ["projects"] : sidebarSectionsWith(state.tuiProfile, { botsOn: botsOn(), extension: state.ext?.active ? state.ext.sidebarSectionIds() : [] }),
       scope: allProjects() ? "all" : "folder",
       open,
-      previewCount: state.tuiProfile.sidebarPreviewCount,
-      recentDays: state.tuiProfile.sidebarRecentDays,
+      // Every active session lists: the preview cut and the age window are for the full list.
+      previewCount: activeOnly ? ACTIVE_PREVIEW : state.tuiProfile.sidebarPreviewCount,
+      recentDays: activeOnly ? 0 : state.tuiProfile.sidebarRecentDays,
       rankStamps,
       revealed,
       // Remembered ownership only places chats under a Bots section; without the flag there is none, so the chats stay under Projects.

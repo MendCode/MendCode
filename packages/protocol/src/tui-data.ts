@@ -215,6 +215,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "placeholderText": "",
   "sidebarHeader": true,
   "sidebarWorking": true,
+  "sidebarActiveOnly": false,
   "sidebarNewChat": "button",
   "showTasks": true,
   "dockJobs": false,

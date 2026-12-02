@@ -4392,15 +4392,18 @@ export async function startDaemon(options: DaemonOptions) {
     }
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
     // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
-    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "changes.query" || command.type === "changes.file" || command.type === "git.status" || command.type === "files.search" || command.type === "file.view" || command.type === "background.list" || command.type === "background.stop" || command.type === "context.query" || command.type.startsWith("queue."))) {
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type === "models.list" || command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "changes.query" || command.type === "changes.file" || command.type === "git.status" || command.type === "files.search" || command.type === "file.view" || command.type === "background.list" || command.type === "background.stop" || command.type === "context.query" || command.type.startsWith("queue."))) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
         if (connection.agent && command.type === "session.create") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a session's shell cannot start a chat on the hub; start it from a terminal" })
         const done = await forward(command)
         if (done.ok) return reply(connection, command.id, { ok: true, ...(done.result ? { result: done.result } : {}) })
-        const refused = command.type === "user.submit" && syncGuard?.(command.sessionId, "queue.added")
-        return reply(connection, command.id, { ok: false, code: "forbidden", message: refused ? `${refused} (${done.message.replace(/^\[SYNC\]: /, "")})` : done.message })
+        // The model list of a hub chat is the hub's (its catalog, the model and effort in force there); a hub that cannot answer leaves the local list, which still serves the picker.
+        if (command.type !== "models.list") {
+          const refused = command.type === "user.submit" && syncGuard?.(command.sessionId, "queue.added")
+          return reply(connection, command.id, { ok: false, code: "forbidden", message: refused ? `${refused} (${done.message.replace(/^\[SYNC\]: /, "")})` : done.message })
+        }
       }
     }
     // A workflow run of the hub (listed here by `workflow.list`) is read and controlled on the hub; the answer comes back as the hub gave it.

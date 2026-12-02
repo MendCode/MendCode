@@ -10,6 +10,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 ### New
+- The session list has an Active switch under New chat (`ctrl+x A`, `w` in the list, or a click): it shows only the sessions working or waiting for you, stays until you switch back, follows sessions as they start and finish, and the prompt keeps the keyboard. The choice is saved between runs. The chip beside New chat now flips it instead of opening a search.
 - New chat is one card: `/new`, the leader chord, the `+ New chat…` row and `n` open it with the open folder first, then the recent folders of every project, with `Tab` to switch between this computer and the sync hub, typing to filter or browse, `→` and `←` to walk folders, and Enter to start the chat on the device shown.
 - With a chat the sync hub owns open, loops, PR watch, side chats, forks, usage, tier, permissions and the skills, agents, MCP and command lists say in one line that they work on this machine's own data.
 - On a device with a run token, a hub chat's changes and diff, git status, file search and viewer, background tasks and context report come from the hub's folder for that chat instead of this machine's copy.
@@ -69,6 +70,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- On a device with a run token, the model and effort shown for a hub chat (the row under the prompt, the model picker) are the ones the hub runs, not this machine's defaults. The hub must run this version too; an older hub leaves the device's own list.
 - A session can message a chat that runs on your VPS: the message goes to the VPS and runs there, instead of stopping MendCode on this machine.
 - The answer of a chat that runs on another machine now comes back to the session that wrote to it, so messages stop counting as waiting for an answer forever; `threads wait` no longer says idle and still running at once, and `threads read` of another project's chat you wrote to returns its last answer.
 - A message written while the previous one is still uploading a file no longer takes that file, and a message whose upload fails while you typed something new is kept in the history with its files: ↑ brings it back whole.

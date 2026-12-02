@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import type { CommandInput, CommandReply } from "@mendcode/client"
 import type { SessionSummary } from "@mendcode/protocol"
-import { DEFAULT_TUI_PROFILE, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
+import { DEFAULT_TUI_PROFILE, readTuiProfile, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
 import { SIDEBAR_WIDTH } from "../src/view/sidebar"
 import { appHarness, cleanTemps, conversation, ids, NOW, tempDir } from "./session-ui-harness"
 
@@ -30,8 +30,10 @@ function searchApp({ bots = true, profile = {}, found = [], working = [] }: { /*
     problems: [],
   }
   const dataDir = tempDir()
+  /** The terminal's clock: it stands still unless a test moves it (a click waits out the list's click guard that way). */
+  const clock = { at: NOW }
   writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...(bots ? {} : { sidebarProjects: "folder" }), ...profile })
-  const h = appHarness({ width: 120, height: 24, mode: "balanced", inspectProject: async () => ({ git: true }), sessionId: current, dataDir, directory: "/work/app", reply: (command: CommandInput) => {
+  const h = appHarness({ width: 120, height: 24, mode: "balanced", inspectProject: async () => ({ git: true }), sessionId: current, dataDir, now: () => clock.at, directory: "/work/app", reply: (command: CommandInput) => {
     if (command.type === "session.list" && (command as { find?: string }).find) return reply({ sessions: found })
     if (command.type === "session.list") return reply({ sessions: (command as { directory?: string }).directory ? sessions.filter((session) => session.directory === (command as { directory?: string }).directory) : sessions })
     if (command.type === "bot.list") return reply(report)
@@ -42,7 +44,7 @@ function searchApp({ bots = true, profile = {}, found = [], working = [] }: { /*
   } })
   h.app.applySettings(bots ? { experimental: { bots: true } } : {})
   conversation(h.sessionId, (event) => h.app.onEvent(event)).exchange("Show the layout", "Done.")
-  return { ...h, ids: { current, second, elsewhere, docs, created } }
+  return { ...h, dataDir, clock, ids: { current, second, elsewhere, docs, created } }
 }
 type App = ReturnType<typeof searchApp>
 const side = (h: App) => h.text().map((row) => row.slice(0, SIDEBAR_WIDTH))
@@ -215,25 +217,73 @@ describe("past the lists held here", () => {
   })
 })
 
-describe("the working-only view", () => {
-  test("`w` lists the working sessions; opening one keeps the view, and Esc goes back to every session", async () => {
+describe("the Active switch", () => {
+  const rowOf = (h: App, needle: string) => side(h).findIndex((line) => line.includes(needle))
+  /** A click waits out the list's click guard (a row that just changed drops it), then lands on the row showing `needle`. */
+  const click = async (h: App, needle: string) => {
+    h.clock.at += 400
+    h.app.render()
+    await h.type(`\x1b[<0;9;${rowOf(h, needle) + 1}M`)
+  }
+
+  test("a click lists only the working sessions, and the list stays that way while one opens and the prompt types", async () => {
     const h = searchApp({ working: ["Client reconnect", "Other project"] })
     await until(h, "Docs pass")
-    await h.type(LEFT)
-    await h.type("w")
-    expect(sidebarText(h)).toContain("esc all sessions")
+    expect(sidebarText(h)).toContain("All")
+    expect(sidebarText(h)).toContain("Active 2")
+    await click(h, "Active 2")
+    h.app.render()
     expect(sidebarText(h)).toContain("Client reconnect")
+    expect(sidebarText(h)).toContain("Other project")
     expect(sidebarText(h)).not.toContain("Docs pass")
-    await h.type(DOWN)
-    await h.type("\r")
+    expect(sidebarText(h)).not.toContain("scout")
+    // The prompt keeps the keyboard: letters reach the draft, not the list.
+    await h.type("hello")
+    expect(h.text().join("\n")).toContain("hello")
+    expect(sidebarText(h)).not.toContain("Docs pass")
+    // Opening a session from the list keeps the view.
+    await click(h, "Client reconnect")
     await Bun.sleep(20)
     h.app.render()
     expect(h.subscriptions.at(-1)?.sessionId).toBe(h.ids.second)
-    expect(sidebarText(h)).toContain("esc all sessions")
     expect(sidebarText(h)).not.toContain("Docs pass")
-    await h.type("\x1b")
+    await click(h, "All")
     h.app.render()
-    expect(sidebarText(h)).not.toContain("esc all sessions")
     expect(sidebarText(h)).toContain("Docs pass")
+  })
+
+  test("the choice is saved in the profile and survives a restart", async () => {
+    const h = searchApp({ working: ["Client reconnect"] })
+    await until(h, "Docs pass")
+    await click(h, "Active 1")
+    expect(readTuiProfile(h.dataDir).sidebarActiveOnly).toBe(true)
+    const again = searchApp({ working: ["Client reconnect"], profile: { sidebarActiveOnly: true } })
+    await until(again, "Client reconnect")
+    expect(sidebarText(again)).not.toContain("Docs pass")
+  })
+
+  test("w in the focused list and ctrl+x A from the chat flip it; a session that stops leaves the list at once", async () => {
+    const h = searchApp({ working: ["Client reconnect"] })
+    await until(h, "Docs pass")
+    await h.type("\x18A")
+    h.app.render()
+    expect(sidebarText(h)).not.toContain("Docs pass")
+    await h.type("\x18A")
+    h.app.render()
+    expect(sidebarText(h)).toContain("Docs pass")
+    await h.type(LEFT)
+    await h.type("w")
+    h.app.render()
+    expect(sidebarText(h)).not.toContain("Docs pass")
+    await h.type("w")
+    h.app.render()
+    expect(sidebarText(h)).toContain("Docs pass")
+  })
+
+  test("with nothing active it says so, and the switch stays to go back", async () => {
+    const h = searchApp({ profile: { sidebarActiveOnly: true } })
+    await until(h, "Nothing is working or waiting")
+    expect(sidebarText(h)).toContain("All")
+    expect(sidebarText(h)).not.toContain("Docs pass")
   })
 })

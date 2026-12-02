@@ -18,7 +18,7 @@ import type { TuiActions } from "@mendcode/extension-api"
 import { nextVariantChoice, nextModelChoice } from "../model-cycle"
 import { answersForItself, parseSlash, runsOnSelect, takesArguments } from "../../view/commands"
 import { shellPlaceholderFor } from "../../view/prompt-chrome"
-import { projectSessions, SETTLED_MORE, SETTLED_ROW, SIDEBAR_GAP, sidebarStops } from "../../view/sidebar"
+import { isActiveToggleId, projectSessions, SETTLED_MORE, SETTLED_ROW, SIDEBAR_GAP, sidebarStops } from "../../view/sidebar"
 import { autoSettled, SETTLED_FIRST, SETTLED_PAGE } from "../../view/sidebar-marks"
 import { scrollSidebarWindow, sidebarClickAllowed } from "../../view/sidebar-window"
 import { approvalChoicesOf, type ApprovalChoice, type PanelRequest } from "../../view/request-panel"
@@ -495,7 +495,8 @@ export function createKeys(ctx: AppContext, actions: {
       else if (hit?.sessionId === SETTLED_MORE) state.sidebarSettledShown = (state.sidebarSettledShown ?? SETTLED_FIRST) + SETTLED_PAGE
       else if (hit && state.sidebarSearch?.isOpen()) await state.sidebarSearch.activate(hit.sessionId, actions)
       // The `+` that ends a project's or a bot's row starts a chat there; the rest of the row does what Enter does (a header folds).
-      else if (hit?.work && state.sidebarBots?.live() && sideCol >= hit.work.from && sideCol < hit.work.to) await openSidebarSearch(true)
+      else if (hit && isActiveToggleId(hit.sessionId)) toggleActiveOnly()
+      else if (hit?.work && state.sidebarBots?.live() && sideCol >= hit.work.from && sideCol < hit.work.to) toggleActiveOnly()
       else if (hit?.plus && state.sidebarBots?.live() && sideCol >= hit.plus.from && sideCol < hit.plus.to) await state.sidebarBots.newChat(hit.sessionId, rowActions)
       else if (hit?.fold && state.sidebarBots?.live() && sideCol >= hit.fold.from && sideCol < hit.fold.to) state.sidebarBots.toggleFold(hit.sessionId)
       else if (hit && state.sidebarBots?.live()) await state.sidebarBots.activate(hit.sessionId, rowActions)
@@ -564,7 +565,8 @@ export function createKeys(ctx: AppContext, actions: {
         state.sidebarInputAt = now()
         // Up from the first row wraps to the last and down from the last to the first.
         if (key === "/") await openSidebarSearch()
-        else if (key === "w" && state.tuiProfile.sidebarWorking) await openSidebarSearch(true)
+        else if (multi && key === "w") toggleActiveOnly()
+        else if (multi && key === "\r" && stops[index] && isActiveToggleId(stops[index]!)) toggleActiveOnly()
         // `n` starts a chat where the row says (its project at once, its bot after a folder is picked); `N` always asks for the folder; `r` takes the list as it is now.
         else if (multi && key === "n" && stops[index]) await multi.newChat(stops[index]!, rowActions)
         else if (multi && key === "N") await multi.newChatAnywhere(rowActions)
@@ -834,16 +836,23 @@ export function createKeys(ctx: AppContext, actions: {
   }
 
   /** `/` in the focused list or `sidebar.search` from the chat: the list's search, loaded by its first use. */
-  /** `working`: the search lists only the sessions working now (the chip beside New chat, `w` in the list). */
-  async function openSidebarSearch(working = false) {
+  async function openSidebarSearch() {
     if (state.page !== "chat" || !actions.sidebarShown(input.screen.size.width)) return say("the session list is not shown here · /sidebar or a wider terminal shows it", "info")
     state.sidebarSearch ??= (await import("./sidebar-search")).createSidebarSearch(ctx)
-    state.sidebarSearch.show(working)
+    state.sidebarSearch.show()
+  }
+
+  /** The Active switch: the list shows every session or only the working and waiting ones. Saved with the profile; the prompt keeps the keyboard. */
+  function toggleActiveOnly() {
+    if (!actions.sidebarShown(input.screen.size.width)) return say("the session list is not shown here · /sidebar or a wider terminal shows it", "info")
+    actions.changeProfile({ sidebarActiveOnly: !state.tuiProfile.sidebarActiveOnly })
+    requestFrame()
   }
 
   /** A keymap action, through the same handlers as the slash commands; a draft in the prompt survives it. */
   async function runKeyAction(action: BindingAction, key?: string) {
     if (action === "sidebar.search") { await openSidebarSearch(); return requestFrame() }
+    if (action === "sidebar.active") return toggleActiveOnly()
     if (action === "selection.quote") { mouseSelection.quote(); return requestFrame() }
     // The comment key: with comments off (or `commentKey` set to quote) it keeps its old job of quoting the selection into the prompt.
     // ctrl+g never had that job: it always comments.
