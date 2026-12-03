@@ -271,7 +271,7 @@ never runs the binary or touches the data directory. The first launch reads the 
 `MENDCODE_INSTALL_DIR`, then the installer's default directory; a source run reads only `MENDCODE_INSTALL_DIR`) and applies it only when
 setup was never completed (`onboarded`) and no `tier` is saved: `minimalist` configures itself with no setup page, `balanced` and `full`
 open the setup page with that tier on its Tier row ([setup](setup.md#first-run)). After that first launch the receipt is not read again, so
-`mendcode upgrade` (which replaces `<data dir>/bin/mendcode` and never touches the receipt), a reinstall with another `--tier` and
+`mendcode upgrade` (which replaces the installed program and gives the receipt its new digest, keeping the tier line), a reinstall with another `--tier` and
 `/tier off` all leave the user's choice alone. Change the tier later with `/tier <name>` or the Tier row of `/setup`, globally or per
 project profile.
 
@@ -296,15 +296,20 @@ with staging inside that directory, and prints a PATH hint. It never uses sudo o
 Windows stages in `${MENDCODE_INSTALL_DIR}` or `%LOCALAPPDATA%\Programs\mendcode`, atomically moves
 or replaces `mendcode.exe`, and adds the directory to the user PATH only when absent. Open a new
 terminal afterward. Cosign trust caches stay inside the staging directory and are cleaned up.
-Neither script runs the binary or writes daemon data.
+Before the downloaded program takes the old one's place, the installer starts it with `--version`; one that cannot run on this machine
+(wrong C library, damaged file) stops the install and the working program stays. The program it replaces remains beside the new one as
+`mendcode.prev` (a second name for the same file on POSIX, so no extra space until the next replacement; on Windows the old
+`mendcode.exe` is renamed aside and removed at the next start). Downloads retry a dropped connection or a busy server three times, show a
+progress bar on a terminal, and a failure says why: no network, disk full or folder not writable, GitHub's request limit, or no such release.
+A staging folder left by an install that was killed is removed by the next install. Neither script writes daemon data.
 
 `REPO` / `$Repo` at the top of each installer selects the download repository and expected signer (`MendCode/MendCode`).
 `MENDCODE_DOWNLOAD_BASE` overrides the releases base for mirrors/tests, without changing signer trust;
 the layout is `<base>/download/<tag>/<asset>` and `<base>/latest` must redirect to a tag URL. Setting it turns the `gh` path off.
 `MENDCODE_API_BASE` (default `https://api.github.com/repos/MendCode/MendCode`) is where the anonymous path lists releases for `--channel beta|nightly`.
 HTTPS, `file://` and loopback HTTP bases are accepted. Offline fixtures set an explicit version.
-Upgrade shares the direct asset naming and SHA256 contract, but keeps its existing data-dir installation
-and rollback behavior; see [upgrade.md](upgrade.md).
+Upgrade shares the direct asset naming and SHA256 contract and replaces the installed program in place, keeping the previous one for
+rollback; see [upgrade.md](upgrade.md).
 
 ## Limits
 
