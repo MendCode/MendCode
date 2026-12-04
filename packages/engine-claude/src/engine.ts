@@ -1,6 +1,7 @@
 import { PLAN_APPLY_DEFAULT, createPlanTurnNotes, type BlobRef, type ItemId, type PermissionMode, type ReasoningEffort, type SessionId, type TurnId } from "@mendcode/protocol"
 import { layoutAttachments } from "@mendcode/protocol/wire"
 import { createHash, randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -1073,6 +1074,9 @@ export function createClaudeEngine(options: {
         const message = error instanceof Error ? error.message : String(error)
         // Only a `claude` that could not be started is missing; one that started and exited said why, and its words are kept.
         const unstarted = !message.startsWith("[CLAUDE]") && /ENOENT|Executable not found|not found in \$PATH/i.test(message)
+        // A start that fails because the chat's folder is not on this machine is not a missing `claude`.
+        const folder = unstarted ? options.cwdFor(input.sessionId) : undefined
+        if (folder && !existsSync(folder)) return { status: "error", code: "cwd_missing", message: `[CLAUDE]: this chat's folder ${folder} is not on this machine.` }
         return unstarted
           ? { status: "error", code: "claude_missing", message: "[CLAUDE]: `claude` was not found. Install Claude Code and run `claude auth login`." }
           : { status: "error", code: "claude_start", message: message.startsWith("[CLAUDE]") ? message : `[CLAUDE]: ${message}` }

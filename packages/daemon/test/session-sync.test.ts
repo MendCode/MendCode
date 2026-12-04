@@ -594,6 +594,78 @@ test("a session on the device messages a chat the hub owns: the message runs on 
   expect(await device.client.send({ type: "session.list" } as never)).toMatchObject({ ok: true })
 })
 
+/** A device whose local engine records every turn it runs: a hub chat's turn must never reach it. */
+async function deviceCountingTurns(hubDir: string, port: number, here: string, hubFolder: string, dir?: string) {
+  const ran: string[] = []
+  let threadsPort: ((sessionId: SessionId) => { message(request: { sessionId: string; text: string; elsewhere?: boolean }): Promise<{ ok: boolean; message?: string }> }) | undefined
+  const counting = () => ({ ...echo(), async runTurn(input: Parameters<ReturnType<typeof echo>["runTurn"]>[0]) { ran.push((input as { text: string }).text); return echo().runTurn(input) } }) as unknown as EnginePort
+  const node = await boot(dir ?? pairDevice(hubDir, port, "laptop", undefined, { run: true, pathMap: [{ from: here, to: hubFolder }] }).dir, {
+    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 },
+    engine: ((context: { threads: typeof threadsPort }) => ((threadsPort = context.threads), counting())) as never,
+  })
+  return { ...node, ran, threads: (sessionId: SessionId) => threadsPort!(sessionId) }
+}
+
+test("a hub chat whose attachment is missing on the hub is still copied (with a note), and a message to it runs on the hub, never on the device", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  const image = hub.daemon.store.putBlob(new Uint8Array(4096).map((_, i) => i % 13), "image/png")
+  expect((await hub.client.send({ type: "user.submit", sessionId: seed, text: "look", attachments: [image] })).ok).toBe(true)
+  await until(() => turnsDone(hub.daemon, seed) === 1 && hub.daemon.store.lastTurnStatus(seed) !== "running", "turn with the image")
+  rmSync(hub.daemon.store.blobPath(image.sha256))
+  const here = path.join(tempDir("deviceroot"), "app")
+  const device = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder)
+  const status = await syncNow(device.client)
+  expect(status.sessions.find((session) => session.sessionId === seed)).toMatchObject({ state: "ok", note: expect.stringContaining("missing on hub") })
+  sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
+
+  const local = await newSession(device.client, tempDir("local"))
+  expect(await device.client.send({ type: "session.permission.set", sessionId: local, mode: "full" })).toMatchObject({ ok: true })
+  await device.threads(local).message({ sessionId: seed, text: "hello from another project", elsewhere: true })
+  await until(() => userTexts(events(hub.daemon, seed)).some((text) => text.includes("hello from another project")), "the message ran on the hub")
+  expect(device.ran.some((text) => text.includes("hello from another project"))).toBe(false)
+})
+
+test("a hub chat whose copy stopped never runs on the device: prompts and messages are refused naming the hub, and the copy resumes on the hub's next change", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  const here = path.join(tempDir("deviceroot"), "app")
+  const first = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder)
+  await syncNow(first.client)
+  expect(first.daemon.store.lastSeq(seed)).toBe(hub.daemon.store.lastSeq(seed))
+  await first.stop()
+  // A copy error of an earlier round (any but a turn too large to copy) left the copy stopped.
+  const db = new Database(path.join(first.dir, "mendd.db"))
+  db.query("UPDATE sync_sessions SET state = 'unsyncable', note = 'no such blob on the hub' WHERE session_id = ?").run(seed)
+  db.close()
+  const device = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder, first.dir)
+
+  const prompt = await device.client.send({ type: "user.submit", sessionId: seed, text: "run here?", attachments: [] })
+  expect(prompt).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("runs on hub") } })
+  const local = await newSession(device.client, tempDir("local"))
+  expect(await device.client.send({ type: "session.permission.set", sessionId: local, mode: "full" })).toMatchObject({ ok: true })
+  const sent = await device.threads(local).message({ sessionId: seed, text: "hello from another project", elsewhere: true })
+  expect(sent.ok).toBe(false)
+  await Bun.sleep(100)
+  expect(device.ran).toEqual([])
+  expect(userTexts(events(device.daemon, seed))).toEqual(["first"])
+  expect(await device.client.send({ type: "session.list" } as never)).toMatchObject({ ok: true })
+
+  // The hub runs another turn: the device copies it and the chat is the hub's again, prompts included.
+  await turn(hub, seed, "second")
+  const status = await syncNow(device.client)
+  expect(status.sessions.find((session) => session.sessionId === seed)).toMatchObject({ state: "ok" })
+  sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "third", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub.daemon, seed) === 3, "the prompt ran on the hub")
+  expect(device.ran).toEqual([])
+})
+
 test("a session on the device that messages a hub chat gets the answer back as a notice, waits on it and reads it, and the waiting count drops", async () => {
   const hubFolder = path.join(tempDir("hubroot"), "app")
   mkdirSync(hubFolder, { recursive: true })

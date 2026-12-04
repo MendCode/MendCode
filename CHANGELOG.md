@@ -71,6 +71,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
+- The Active list keeps a chat for two hours after it stops working, drawn idle, instead of dropping it the moment it answers.
+- A chat that lives on the sync hub runs only on the hub; a device no longer starts it in a folder it does not have. When a chat's folder is missing on the machine that runs it, the error names the folder instead of asking to install Claude Code.
 - A model a harness reaches through another provider (such as a Claude Code model picked inside an agent harness) is named by the model, like `Sonnet 5.5`, in the Agents strip, the tasks page and the model pickers, instead of by its provider.
 
 - `mendcode upgrade` (and the automatic update) on macOS and Linux replaces the `mendcode` you run, in the folder the installer put it in, instead of a copy under `~/.mendcode/bin` that was never started; the previous version stays beside it as `mendcode.prev` for `--rollback`, and `mendcode uninstall` removes both.

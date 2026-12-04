@@ -869,8 +869,13 @@ describe("claude engine turns", () => {
   })
 
   test("without claude installed the turn fails with the install hint", async () => {
-    const { engine } = engineWith([])
+    const { engine } = engineWith([], { cwdFor: () => process.cwd() })
     expect(await engine.runTurn(turnInput().input)).toEqual({ status: "error", code: "claude_missing", message: "[CLAUDE]: `claude` was not found. Install Claude Code and run `claude auth login`." })
+  })
+
+  test("a chat whose folder is not on this machine names the folder, not a missing claude", async () => {
+    const { engine } = engineWith([], { cwdFor: () => "/no/such/folder/on/this/machine" })
+    expect(await engine.runTurn(turnInput().input)).toEqual({ status: "error", code: "cwd_missing", message: "[CLAUDE]: this chat's folder /no/such/folder/on/this/machine is not on this machine." })
   })
 
   test("a claude that starts and exits at once with a \"not found\" of its own is a start error with its words, not a missing claude", async () => {
