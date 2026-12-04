@@ -71,6 +71,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
+- A model a harness reaches through another provider (such as a Claude Code model picked inside an agent harness) is named by the model, like `Sonnet 5.5`, in the Agents strip, the tasks page and the model pickers, instead of by its provider.
 
 - `mendcode upgrade` (and the automatic update) on macOS and Linux replaces the `mendcode` you run, in the folder the installer put it in, instead of a copy under `~/.mendcode/bin` that was never started; the previous version stays beside it as `mendcode.prev` for `--rollback`, and `mendcode uninstall` removes both.
 - An update or install first starts the downloaded program with `--version`; one that cannot run on this machine is refused and the working one stays.
