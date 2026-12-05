@@ -607,6 +607,44 @@ rounds, medians): p50 1.27 / 1.21 ms, p95 4.06 / 3.25 ms (the machine was shared
 for 1,500 synthetic turns (3 alternating rounds): JS heap 47.2 / 47.5 MB, CPU per turn 38.4 / 39.1 ms, footprint 131 / 137 MB,
 all within the spread of the runs (footprint 127 to 184 MB).
 
+### Fixed, solo terminal: CPU while an answer streams (2026-12-05)
+
+A live solo terminal used 35 to 47% of a core while a long Claude session streamed. Measured with a probe that hosts the daemon
+in-process on the faux engine, seeds a session with 60 tool calls (so the galaxy has nodes), and streams 600 answer deltas at 60 a
+second into the real app and screen; `--panels` turns on the session list, the right sidebar and its orbit, clock and activity
+widgets on the full tier. Where a frame went (wall time per part): the screen encoding every row, the running block laid out three
+times (`totalLines`, `viewport`, the block count), `panelSession` rebuilt for every delta, `renderOrbit`, the footer pack and the top
+bar, and an `Intl.Segmenter` built per frame. Changes:
+
+- the running block's rows are kept for one synchronous pass (`transcript.ts` `keepLive`); `toolsRevision` moves with everything but
+  answer and reasoning text, and keys the galaxy's snapshot and the sub-agent list; `blockIndex` replaces a `findIndex` per frame;
+- the galaxy, footer, top bar and clock are rebuilt only when their inputs change (`frame-memo.ts` `keepLast`);
+- the screen skips encoding a row whose spans equal what it encoded last time (`sameSpans`), invalidated with `previous`, the theme or
+  the link setting;
+- `pacedFrames` folds every request made while a frame waits into it, and stretches the gap to six times the recent frame cost, at
+  most `FRAME_GAP_MAX_MS` (50 ms), so a costly screen gets 20 to 30 frames a second instead of more CPU;
+- settled markdown is memoized from 240 characters (was 1,200).
+
+Base b3dc9f614 against the change, 5 alternating rounds, medians [range], from source with `nice -n 10`:
+
+| | bottom 200x50 base | change | panels 260x70 base | change |
+|---|---|---|---|---|
+| CPU while streaming | 45.0% [43-48] | 37.1% [30-42] | 56.1% [55-57] | 46.1% [45-47] |
+| CPU per delta | 7.58 ms | 6.26 ms | 9.45 ms | 7.77 ms |
+| frames in 10 s | 292 | 280 | 291 | 231 |
+| render per frame | 6.29 ms | 4.00 ms | 9.29 ms | 7.47 ms |
+| frame p95 | 15.2 ms | 11.7 ms | 14.1 ms | 12.5 ms |
+| bytes per second | 312 KB | 310 KB | 607 KB | 582 KB |
+| CPU at rest (10 s) | 0.40% | 0.36% | 2.58% | 2.35% |
+| RSS | 255 MB | 251 MB | 277 MB | 277 MB |
+| footprint | 126 [119-134] | 127 [124-130] | 126 [119-139] | 132 [127-139] |
+| start-up | 310 ms | 309 ms | 310 ms | 309 ms |
+
+Bytes per frame rise with panels (21 to 25 KB) because fewer frames carry the same changes; bytes per second fall. About half of
+what is left is outside drawing: in the app process each applied delta triggers a JSC eden collection (about 1 ms; a bare script
+applying the same events collects 20 times less, and an `fs.watch` alone does not reproduce it), plus the memory governor's full
+collection every eighth frame (`MENDCODE_GC_FRAMES=0` saves about 5 points of CPU and holds 40 MB more RSS). Neither was changed.
+
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 
 22 MB). `--bytecode` needs CommonJS output in Bun 1.3.13 and the entries use top-level await.

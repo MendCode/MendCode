@@ -28,6 +28,24 @@ function encode(line: Line, width: number, depth: "truecolor" | "256", links = f
   return { out, used }
 }
 
+/** Whether two rows hold the same spans: the same text and the same style keys and values, in the same order. */
+export function sameSpans(a: Line, b: Line): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]! as Record<string, unknown>
+    const y = b[i]! as Record<string, unknown>
+    if (x === y) continue
+    let keys = 0
+    for (const key in x) {
+      if (x[key] !== y[key]) return false
+      keys++
+    }
+    for (const _ in y) keys--
+    if (keys !== 0) return false
+  }
+  return true
+}
+
 /** Synchronized output (DEC mode 2026): the terminal shows the whole frame at once; terminals without it ignore it. */
 const SYNC_START = "\x1b[?2026h"
 const SYNC_END = "\x1b[?2026l"
@@ -45,6 +63,10 @@ export function createScreen(
   // An explicit MENDCODE_GC_FRAMES sets the whole cadence, start-up frames included.
   const governor = createMemoryGovernor({ every: framesPerCollection(env), ...(env.MENDCODE_GC_FRAMES === undefined ? {} : { startupFrames: 0 }), ...(options.collectGarbage ? { collect: options.collectGarbage } : {}) })
   let previous: string[] = []
+  /** A copy of the spans each row of `previous` was encoded from, at its width; trusted only while `previous` holds that row. */
+  let drawnRows: Array<{ line: Line; width: number } | undefined> = []
+  let drawnLook: Theme | undefined
+  let drawnLinks = false
   let held: Line[] | undefined
   // Inline mode (--no-alt-screen): the chat lives in a region at the bottom of the normal screen and finished output
   // scrolls into the terminal's own scrollback. Pages and overlays borrow the alternate screen while they are open.
@@ -301,10 +323,22 @@ export function createScreen(
       const repaint = images?.repaintRows?.(wanted) ?? noRows
       // Empty unless the theme or the terminal's answer changed since the last frame.
       let out = inline ? "" : paintChange()
+      // The colours a row's names resolve to: another theme or link setting encodes every row again.
+      const look = activeTheme()
+      if (look !== drawnLook || links !== drawnLinks) {
+        drawnRows = []
+        drawnLook = look
+        drawnLinks = links
+      }
       for (let y = 0; y < size.height; y++) {
         // The bottom-right cell is never written: some terminals scroll the screen when it is filled.
         const width = y === size.height - 1 ? size.width - 1 : size.width
-        const encoded = encode(rows[y] ?? [], width, depth, links)
+        const line = rows[y] ?? []
+        // A row with the same spans as the one on screen is not encoded again: most rows of a streamed frame are unchanged.
+        const kept = drawnRows[y]
+        if (kept && previous[y] !== undefined && kept.width === width && !repaint.has(y) && sameSpans(kept.line, line)) continue
+        drawnRows[y] = { line: line.map((span) => ({ ...span })), width }
+        const encoded = encode(line, width, depth, links)
         if (encoded.out !== previous[y] || repaint.has(y)) {
           // EL alone does not remove graphics in every terminal: overwrite the old image's cells, then restore text.
           if (repaint.has(y)) out += `\x1b[${y + 1};1H\x1b[0m${" ".repeat(width)}`

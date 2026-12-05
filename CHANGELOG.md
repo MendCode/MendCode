@@ -72,6 +72,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
+- The terminal uses much less CPU while an answer streams, most of all on a wide screen with the side panels open: the galaxy, the footer and the top bar are no longer rebuilt for every word, unchanged rows are not encoded again, and a screen that is costly to draw gets fewer frames a second instead of a busy core.
 - A Claude Code turn that lost the network no longer stays stuck after it comes back: a `claude` that stopped making progress is restarted and the turn resumes on its own, a turn waits out an outage of any length instead of giving up, and a long tool run or long think is never cut.
 - `session cancel` works on long sessions while a turn runs, and a terminal whose connection to the daemon dropped while it reconnected comes back by itself instead of failing every command with "not connected". `session cancel` and `session stop` now say that queued messages wait for `session resume`.
 - On a sync device, a restart no longer marks a hub chat's turn as interrupted on this machine's copy, which stopped the copy for good; a copy is never compacted while idle here; and `mendcode sync repair ID` copies a stopped hub chat afresh from the hub when its copy holds something written here.
