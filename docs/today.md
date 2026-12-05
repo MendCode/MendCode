@@ -25,7 +25,9 @@ Today · Sat 21 Nov
 
 The brief is written by the chat's model, which is the default model of any new session (your `main` model role), never the `small` role. You can change the model in that chat as in any other.
 
-There is one Today chat per day. The first `/today` of the day makes it, titled `Today · <day>`, in the folder your terminal is in; later `/today` commands that day reopen it without writing a second brief (ask "brief me again" in it when you want a fresh one). Earlier days' Today chats stay in `/sessions` as ordinary sessions you can read; the 14 newest still answer as Today.
+There is one Today chat per day. The first `/today` of the day makes it, titled `Today · <day>`, in your home folder (`~`), whatever folder your terminal is in, so it never mixes into a project; later `/today` commands that day, from any folder, reopen it without writing a second brief (ask "brief me again" in it when you want a fresh one). Earlier days' Today chats stay in `/sessions` as ordinary sessions you can read; the 14 newest still answer as Today.
+
+`/sessions` lists the Today chats under their own `Today · ~` group, every day's together and newest first, above the project folders (in all projects, and in this folder when that folder is `~`), instead of with the other chats started in `~`. Today chats made before this, in a project folder, are not moved: they stay listed under that project, and a Today chat of the current day made there is left as it is while `/today` makes the day's chat in `~`.
 
 ## Talking to it
 
@@ -70,7 +72,7 @@ Today is local only, as memory is: over `--connect` the command answers that it 
 
 ## Cost
 
-Nothing of Today loads when MendCode starts: the terminal's part loads with the first `/today`, the daemon's with the first `/today` or the first turn of a Today chat. Nothing runs between visits and no timer is kept. The first `/today` of a day is one turn of your main model; reopening the chat calls no model. The daemon reads `today.json` once, the first time a memory is proposed or a turn starts.
+Nothing of Today loads when MendCode starts: the terminal's part loads with the first `/today`, the daemon's with the first `/today` or the first turn of a Today chat. Nothing runs between visits and no timer is kept. The first `/today` of a day is one turn of your main model; reopening the chat calls no model. The daemon reads `today.json` once, the first time a memory is proposed, a turn starts or a session list includes a chat in your home folder.
 
 ## What replaced the old page
 

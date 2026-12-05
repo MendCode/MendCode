@@ -5,7 +5,7 @@ import type { SessionId } from "@mendcode/protocol"
 /** `mendcode sync …` (docs/sync.md): this machine's session sync with a saved remote, the hub. */
 export type SyncAutomation = {
   kind: "sync"
-  action: "enable" | "disable" | "status" | "now" | "take" | "release" | "handoff" | "hub-off" | "parity" | "follow" | "look"
+  action: "enable" | "disable" | "status" | "now" | "take" | "release" | "handoff" | "repair" | "hub-off" | "parity" | "follow" | "look"
   remote?: string
   id?: string
   tokenFile?: string
@@ -21,7 +21,7 @@ export type SyncAutomation = {
   allowCode?: boolean
 }
 
-export const SYNC_USAGE = "usage: sync enable REMOTE [--sync-token-file F] [--path-map LOCAL=REMOTE]... [--no-memories] [--no-settings] [--follow] [--look GROUPS] | disable | status | now | take ID | release ID | handoff ID | hub-off | parity [REMOTE] [--apply] [--code] [--allow-flagged PATH]... | follow on|off | look [on|off|GROUPS]"
+export const SYNC_USAGE = "usage: sync enable REMOTE [--sync-token-file F] [--path-map LOCAL=REMOTE]... [--no-memories] [--no-settings] [--follow] [--look GROUPS] | disable | status | now | take ID | release ID | handoff ID | repair ID | hub-off | parity [REMOTE] [--apply] [--code] [--allow-flagged PATH]... | follow on|off | look [on|off|GROUPS]"
 
 /** `on`, `off` or a comma list of the look groups (the same groups as packages/daemon/src/sync/look.ts). */
 const LOOK_GROUPS = ["theme", "pet", "names", "layout"]
@@ -64,7 +64,7 @@ export function parseSyncAutomation(words: string[], flags: Map<string, string |
     }
     case "disable": case "status": case "now": case "hub-off":
       return target ? { error: SYNC_USAGE } : { kind: "sync", action }
-    case "take": case "release": case "handoff":
+    case "take": case "release": case "handoff": case "repair":
       return target ? { kind: "sync", action, id: target } : { error: `sync ${action} needs a session ID` }
     default: return { error: SYNC_USAGE }
   }
@@ -154,11 +154,12 @@ export async function runSyncAutomation(command: SyncAutomation, ctx: Context): 
     if (!reply.ok) return ctx.fail(reply.message)
     return ctx.result(reply.result, command.action === "enable" ? `Sync on with ${command.remote}: sessions of ${command.remote} appear here; \`mendcode sync take ID\` continues one on this machine.\n` : "Sync off. Copies already here stay.\n")
   }
-  const reply = command.action === "take" || command.action === "release" || command.action === "handoff"
+  const reply = command.action === "take" || command.action === "release" || command.action === "handoff" || command.action === "repair"
     ? await control({ action: command.action, sessionId: command.id as SessionId })
     : await control({ action: command.action })
   if (!reply.ok) return ctx.fail(reply.message)
   if (command.action === "status" || command.action === "now") return ctx.result(reply.result, statusText(reply.result))
+  if (command.action === "repair") return ctx.result(reply.result, reply.result.repaired === true ? `${command.id}: the copy here was replaced by ${String(reply.result.owner)}'s; it follows ${String(reply.result.owner)} again.\n` : `${command.id}: the copy here is in step with ${String(reply.result.owner)}; nothing to repair.\n`)
   if (command.action === "hub-off") return ctx.result(reply.result, "This machine no longer serves as a hub.\n")
   return ctx.result(reply.result, `${command.id} is now written on ${String(reply.result.owner)}.\n`)
 }

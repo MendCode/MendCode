@@ -55,8 +55,25 @@ const MAX_AGENT_TASKS = 256
 const MAX_LAUNCHES = 32
 const LAUNCH_TOOLS = new Set(["Bash", "Monitor", "Agent", "Task"])
 const CONTROL_TIMEOUT_MS = 30_000
-/** Automatic resumes of one turn after a network or provider failure; the backoff reaches 30 s, so this waits about ten minutes. */
+/**
+ * Automatic resumes of one turn after a provider failure (5xx, overloaded); the backoff reaches 30 s, so this waits about ten
+ * minutes. A lost connection is waited out for as long as it lasts (`networkRetries`), as the native engine does.
+ */
 export const DEFAULT_NETWORK_RETRIES = 20
+/**
+ * A Claude Code process that says nothing in a turn is checked this often. Every record it writes counts as progress (partial
+ * messages, keepalives, a sub-agent's records), so a streaming or thinking model is never checked at all.
+ */
+export const STALL_CHECK_MS = 30_000
+/**
+ * Silence after which a process that holds no internet socket, while the API is reachable, is taken for hung: Claude Code waits
+ * at most about half a minute between its own API retries, and a model that thinks keeps its request (a socket) open.
+ */
+export const STALL_SOCKETLESS_MS = 2 * 60_000
+/** Silence after which a process is taken for hung while the API is reachable, sockets or not: twice Claude Code's own 10-minute request timeout. */
+export const STALL_LIMIT_MS = 20 * 60_000
+/** The outcome of a turn whose process was ended as hung: resumed like a turn that lost its connection. */
+const STALLED = "claude_stalled"
 const ANTHROPIC_HOST = "https://api.anthropic.com"
 /** Sent to Claude Code, in the same session, after the connection dropped mid-turn. */
 const NETWORK_RESUME_TEXT = "The connection to the API dropped while you were working. Continue exactly where you left off; do not restart or repeat finished work."
@@ -103,6 +120,8 @@ type ActiveTurn = {
   /** The compaction item of Claude Code compacting on its own in this turn, from its `status` `compacting` to its `compact_boundary`. */
   ownCompaction?: ItemId
   watchdog?: TimerHandle
+  /** The next check for a hung process (`watchStall`). */
+  stallCheck?: TimerHandle
   touch(): void
   finish(outcome: TurnOutcome): void
 }
@@ -233,6 +252,8 @@ type Connection = {
   plan: ClaudePlan
   /** The process's token total at its last `result`: a compaction's calls are the gap `result.usage` leaves. */
   spendMark: { spend?: ClaudeSpend | undefined }
+  /** How many records the process wrote: a turn's liveness (`watchStall`). */
+  records: number
 }
 
 /** The uuid a turn's message carries into Claude Code, the same for the same turn in every process: an undo names it to `rewind_conversation`. */
@@ -345,10 +366,22 @@ export function createClaudeEngine(options: {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   /** Whether the provider's host answers again, so a wait ends early; defaults to a HEAD request to the Anthropic API. */
   probe?: () => Promise<boolean>
+  /** Most automatic resumes after a lost connection; unset waits out an outage of any length, until the user cancels. */
+  networkRetries?: number
+  /**
+   * When a silent turn's process is taken for hung (`STALL_*`); `false` never. A hung process is ended and the turn resumed in a
+   * fresh one, as after a network failure.
+   */
+  stall?: { checkMs: number; socketlessMs: number; limitMs: number } | false
+  /** Whether a process holds an internet socket; defaults to `lsof` or `/proc`. Undefined: this machine cannot tell. */
+  sockets?: (pid: number) => Promise<boolean | undefined>
 }): EnginePort & { stop(reason?: string): void; busy(): boolean } {
   const clock = options.clock ?? realClock
   const idleMs = options.idleMs
   const processIdleMs = options.processIdleMs ?? DEFAULT_PROCESS_IDLE_MS
+  const probe = options.probe ?? (() => probeUrl({ url: ANTHROPIC_HOST }))
+  const stall = options.stall === false ? undefined : options.stall ?? { checkMs: STALL_CHECK_MS, socketlessMs: STALL_SOCKETLESS_MS, limitMs: STALL_LIMIT_MS }
+  const sockets = options.sockets ?? (async (pid: number) => (await import("./sockets")).hasInternetSockets(pid))
   const connections = new Map<SessionId, Connection>()
   /** Turns that took a session's process (or are starting it, or reading their attachments) and have not installed `connection.turn` yet: the process is not idle. */
   const preparing = new Map<SessionId, number>()
@@ -843,6 +876,52 @@ export function createClaudeEngine(options: {
     if (connection.unsolicited.records.length < MAX_UNSOLICITED || message.type === "result") connection.unsolicited.records.push(message)
   }
 
+  /**
+   * A turn whose process stopped making progress is ended here, and `runTurn` resumes it in a fresh process. Hung means: no record
+   * for a while, no tool of the main agent running, nobody asked anything, and the API reachable (while offline it is only probed
+   * again at the next check), then either no internet socket at all (`socketlessMs`) or silence past `limitMs`.
+   */
+  function watchStall(connection: Connection, turn: ActiveTurn) {
+    if (!stall) return
+    // Silence is read at each check from the count of records, so streaming costs one increment a record and no clock read.
+    // It counts from the turn's start: the process may have been idle before it.
+    let seen = connection.records
+    let quietSince = clock.now()
+    const silence = () => {
+      if (connection.records !== seen) { seen = connection.records; quietSince = clock.now() }
+      return clock.now() - quietSince
+    }
+    const current = () => connection.turn === turn && !connection.closed
+    const check = async () => {
+      if (!current()) return
+      if (await hung(connection, turn, silence) && current()) {
+        const minutes = Math.max(1, Math.round(silence() / 60_000))
+        turn.mapper.finish("interrupted")
+        turn.finish({ status: "error", code: STALLED, message: `[CLAUDE]: Claude Code made no progress for ${minutes} min with the API reachable; it was restarted` })
+        close(connection, "made no progress")
+        return
+      }
+      if (current()) turn.stallCheck = clock.setTimer(stall.checkMs, () => void check())
+    }
+    turn.stallCheck = clock.setTimer(stall.checkMs, () => void check())
+  }
+
+  async function hung(connection: Connection, turn: ActiveTurn, silence: () => number): Promise<boolean> {
+    if (!stall) return false
+    // Read first, so the silence also restarts after a tool run or a question that produced records.
+    const quiet = silence()
+    if (turn.waitingUser || turn.interrupted || turn.toolsOpen.size > 0 || options.waitingForMcp?.()) return false
+    if (quiet < Math.min(stall.socketlessMs, stall.limitMs)) return false
+    if (!(await probe().catch(() => false))) return false
+    // A record may have come while the probe ran.
+    const silent = silence()
+    if (silent >= stall.limitMs) return true
+    if (silent < stall.socketlessMs) return false
+    const pid = connection.transport.pid
+    if (pid === undefined || (await sockets(pid).catch(() => undefined)) !== false) return false
+    return silence() >= stall.socketlessMs
+  }
+
   function keepIdle(connection: Connection) {
     connection.idle?.cancel()
     if (!connection.closed && connection.background === 0 && !connection.unsolicited) connection.idle = clock.setTimer(processIdleMs, () => close(connection, "idle"))
@@ -884,7 +963,7 @@ export function createClaudeEngine(options: {
     const transport = options.transportFactory?.({ args, cwd, ...env }) ?? spawnClaude({ bin: options.bin ?? "claude", args, cwd, ...env })
     // A new conversation's running total starts at zero; a resumed one's starts from what the session spent before, unknown until its first result.
     const spendMark = options.bindings?.get(sessionId) ? {} : { spend: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
-    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), compactAt: compactWindow(extra), plan: createClaudePlan(), spendMark }
+    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), compactAt: compactWindow(extra), plan: createClaudePlan(), spendMark, records: 0 }
     connections.set(sessionId, connection)
     if (options.onProcess && transport.pid) {
       const ended = options.onProcess(sessionId, transport.pid)
@@ -893,6 +972,7 @@ export function createClaudeEngine(options: {
     void (async () => {
       try {
         for await (const line of transport.lines) {
+          connection.records++
           options.trace?.("in", line)
           let message: ClaudeMessage
           try {
@@ -1042,8 +1122,8 @@ export function createClaudeEngine(options: {
         const { trace: _trace, ...processOptions } = options
         const sessionId = input.sessionId
         // Its background agents ending is when a process kept for them stops.
-        // `retries: 0`: this engine's wrapper owns the network retries of a bridged turn, so the budget is spent once, not once per layer.
-        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, retries: 0, get processArgs() { return bridge.current.args }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
+        // `retries: 0, networkRetries: 0`: this engine's wrapper owns the network retries of a bridged turn, so the budget is spent once, not once per layer.
+        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, retries: 0, networkRetries: 0, get processArgs() { return bridge.current.args }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
           onBackground: (id, tasks, stop) => { options.onBackground?.(id, tasks, stop); if (!tasks.length) queueMicrotask(() => settle(sessionId, isolated)) } })
         isolatedEngines.add(isolated)
         bridges.set(isolated, bridge)
@@ -1117,6 +1197,7 @@ export function createClaudeEngine(options: {
             if (settled) return
             settled = true
             turn.watchdog?.cancel()
+            turn.stallCheck?.cancel()
             if (connection.turn === turn) delete connection.turn
             if (turn.mapper.hasBackgroundAgents() && options.onAgentEvent) {
               sink = (event) => options.onAgentEvent?.(connection.sessionId, input.turnId, event)
@@ -1131,6 +1212,7 @@ export function createClaudeEngine(options: {
         connection.turn = turn
         installed()
         turn.touch()
+        watchStall(connection, turn)
         // The notice of a turn Claude Code already started on its own: that turn is shown (what it has said so far, then the rest live) and nothing is sent.
         const pending = connection.unsolicited
         delete connection.unsolicited
@@ -1292,17 +1374,18 @@ export function createClaudeEngine(options: {
   const runOnce = port.runTurn.bind(port)
   const retries = options.retries ?? DEFAULT_NETWORK_RETRIES
   const sleep = options.sleep ?? defaultSleep
-  const probe = options.probe ?? (() => probeUrl({ url: ANTHROPIC_HOST }))
+  const networkRetries = options.networkRetries ?? Number.POSITIVE_INFINITY
   port.runTurn = async (input) => {
     let current = input
     for (let attempt = 0; ; attempt++) {
       const outcome = await runOnce(current)
-      if (outcome.status !== "error" || outcome.code !== "claude_turn_failed") return outcome
+      if (outcome.status !== "error" || (outcome.code !== "claude_turn_failed" && outcome.code !== STALLED)) return outcome
       // The process that reported the failure may hold a half-ended exchange: the next message starts a fresh one that resumes the session.
       const failed = connections.get(input.sessionId)
       if (failed && !failed.closed && !failed.turn && failed.background === 0 && !failed.unsolicited) close(failed, "turn failed")
-      const kind = transientFailure(outcome.message)
-      if (!kind || attempt >= retries || input.signal.aborted) return outcome
+      // A hung process was already ended (`watchStall`): the turn resumes in a fresh one, like after a dropped connection.
+      const kind = outcome.code === STALLED ? "network" : transientFailure(outcome.message)
+      if (!kind || attempt >= (kind === "network" ? networkRetries : retries) || input.signal.aborted) return outcome
       const delayMs = backoffMs(attempt)
       input.emit({ type: "retrying", attempt: attempt + 1, delayMs, message: outcome.message.replace(/^\[CLAUDE\]:\s*/, "").slice(0, 300), ...(kind === "network" ? { offline: true } : {}) })
       if ((await waitToRetry({ delayMs, kind, signal: input.signal, sleep, probe })) === "cancelled") return { status: "ok" }

@@ -38,6 +38,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- `/today` makes the day's Today chat in your home folder instead of the folder the terminal is in, so it no longer mixes into a project; `/today` from any folder reopens it, and `/sessions` lists every day's Today chat under its own `Today` group. Today chats made before stay where they were.
 - The ellipsis, the rule, `↑`, `●`, `◆`, `▶` and `✓` that views draw on their own come from the glyph mode (ASCII, Unicode, Nerd Font). The session accent colors, the pen of bot faces, the Mend robot's error shades and the chart fallback color follow the theme instead of fixed hex values.
 - Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
 - The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
@@ -71,6 +72,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
+- A Claude Code turn that lost the network no longer stays stuck after it comes back: a `claude` that stopped making progress is restarted and the turn resumes on its own, a turn waits out an outage of any length instead of giving up, and a long tool run or long think is never cut.
+- `session cancel` works on long sessions while a turn runs, and a terminal whose connection to the daemon dropped while it reconnected comes back by itself instead of failing every command with "not connected". `session cancel` and `session stop` now say that queued messages wait for `session resume`.
+- On a sync device, a restart no longer marks a hub chat's turn as interrupted on this machine's copy, which stopped the copy for good; a copy is never compacted while idle here; and `mendcode sync repair ID` copies a stopped hub chat afresh from the hub when its copy holds something written here.
+- A write refused for a chat another machine owns no longer ends the daemon: the step that tried it is answered as refused and the chat goes on.
 - A chat that runs for hours no longer spends more on each new turn as it grows: the checks before and after a turn and the upkeep of its file snapshots read only the newest turns, and a compaction rewrites only the turns since the last one.
 - The data folder no longer grows through a long night of workflows and usage checks: the daemon's own status updates are kept only until the next one, and the ones older builds left behind are removed while MendCode is idle.
 - Typing and scrolling in a chat read far back no longer slows down as more of its history is loaded: the chat looks for its sub-agents only when something in it changed, not on every redraw.

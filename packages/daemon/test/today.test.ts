@@ -317,6 +317,53 @@ describe("the Today chat", () => {
     expect(readTodayPrefs(dir).sessions.map((entry) => entry.sessionId)).toEqual([opened.sessionId, tomorrow.sessionId])
   })
 
+  test("is made in the home folder from a project terminal, reopened from any folder, and listed as Today's", async () => {
+    const home = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-home-")))
+    const elsewhere = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-other-")))
+    dirs.push(home, elsewhere)
+    const h = await boot({ extraTools: [todayTool], todayDirectory: home })
+    all.push(h)
+    const first = await h.client.send({ type: "today.open", directory: h.project })
+    const opened = (first.ok ? first.result : undefined) as { sessionId: SessionId; fresh: boolean }
+    expect(opened.fresh).toBe(true)
+    expect(h.store.sessionDirectory(opened.sessionId)).toBe(home)
+    // A second `/today` from another folder, and one that names no folder, reopen the same chat with no second brief.
+    for (const directory of [elsewhere, undefined]) {
+      const again = await h.client.send({ type: "today.open", ...(directory ? { directory } : {}) })
+      expect(again.ok && again.result).toEqual({ sessionId: opened.sessionId, fresh: false })
+    }
+    // The list marks it, so a terminal shows it under Today; a plain chat in the same home folder is not marked.
+    const plain = await h.client.send({ type: "session.create", directory: home })
+    const plainId = (plain.ok ? plain.result?.sessionId : undefined) as SessionId
+    const listed = await h.client.send({ type: "session.list", limit: 50 })
+    const sessions = (listed.ok ? listed.result?.sessions : []) as Array<{ sessionId: string; today?: true }>
+    expect(sessions.find((session) => session.sessionId === opened.sessionId)?.today).toBe(true)
+    expect(sessions.find((session) => session.sessionId === plainId)?.today).toBeUndefined()
+  })
+
+  test("a Today chat of this day made in a project folder before is left there, and the day's chat is made in the home", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-dir-")))
+    const project = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-proj-")))
+    const home = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-home-")))
+    dirs.push(dir, project, home)
+    // The older build made Today in the project folder.
+    const before = await boot({ dir, project, todayDirectory: project, extraTools: [todayTool] })
+    all.push(before)
+    const old = await before.client.send({ type: "today.open", directory: project })
+    const oldId = (old.ok ? old.result?.sessionId : undefined) as SessionId
+    await before.daemon.stop()
+    const after = await boot({ dir, project, todayDirectory: home, extraTools: [todayTool] })
+    all.push(after)
+    const opened = await after.client.send({ type: "today.open", directory: project })
+    const sessionId = (opened.ok ? opened.result?.sessionId : undefined) as SessionId
+    expect(sessionId).not.toBe(oldId)
+    expect(after.store.sessionDirectory(sessionId)).toBe(home)
+    expect(after.store.sessionDirectory(oldId)).toBe(project)
+    const listed = await after.client.send({ type: "session.list", limit: 50 })
+    const sessions = (listed.ok ? listed.result?.sessions : []) as Array<{ sessionId: string; today?: true }>
+    expect(sessions.find((session) => session.sessionId === oldId)?.today).toBeUndefined()
+  })
+
   test("today.open refuses a malformed command", async () => {
     const h = await boot({ extraTools: [todayTool] })
     all.push(h)

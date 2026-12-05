@@ -967,6 +967,20 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return factory(db, now)
     },
     closeSyncState() { writeGuard = undefined },
+    /**
+     * A device's daemon start, before session sync has loaded: the copies of the hub's chats refuse every local write from the
+     * first one (a restart's own repairs included) until sync installs its guard. A data dir that never synced reads nothing.
+     */
+    guardMirrors() {
+      if (writeGuard) return
+      // Read once at start: prepared here and finalized, never kept in the statement cache.
+      const once = <T>(sql: string) => { const statement = db.prepare<T, []>(sql); try { return statement.all() } finally { statement.finalize() } }
+      if (!once("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_sessions'").length) return
+      const mirrors = new Set(once<{ session_id: string }>("SELECT session_id FROM sync_sessions WHERE role = 'mirror'").map((row) => row.session_id))
+      if (mirrors.size) writeGuard = (sessionId) => mirrors.has(sessionId) ? "[SYNC]: this session is a copy of the sync hub's chat; nothing is written to it here" : undefined
+    },
+    /** Why a local write of `type` to the session would be refused now (session sync), or undefined. */
+    writeRefusal: (sessionId: SessionId, type: string) => writeGuard?.(sessionId, type),
     automationLedger,
     messages,
     /** Revision, model history and history marks commit together; no half-edited conversation. */

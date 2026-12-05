@@ -108,7 +108,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const row = rows.get(sessionId)
     if (!row) return undefined
     // A copy of a hub chat never runs here, even when copying it stopped: its folder is the hub's and the hub still owns the chat.
-    if (row.role === "mirror" && row.state !== "ok") return `[SYNC]: this session runs on ${hub}, but its copy here stopped updating (${row.note || row.state}), so nothing is sent from here; continue it on ${hub}. The copy is tried again when ${hub} changes the session; to copy it afresh, delete it here (\`mendcode session delete ${sessionId}\`)`
+    if (row.role === "mirror" && row.state !== "ok") return `[SYNC]: this session runs on ${hub}, but its copy here stopped updating (${row.note || row.state}), so nothing is sent from here; continue it on ${hub}. The copy is tried again when ${hub} changes the session; to copy it afresh from ${hub}, run \`mendcode sync repair ${sessionId}\``
     if (row.state !== "ok") return undefined
     if (row.role === "mirror") return isChild(sessionId) ? `[SYNC]: this sub-agent or workflow task runs on ${hub} and is read-only here; ask its chat, or cancel it from the task list` : `[SYNC]: this session is owned by ${hub}; continue it there, or take it here with \`mendcode sync take ${sessionId}\``
     if ((type === "queue.added" || type === "turn.started") && row.leaseUntil <= ports.now()) return `[SYNC]: this machine's lease on this session ran out (is ${hub} reachable?); it continues on ${hub}, or here once \`mendcode sync take ${sessionId}\` succeeds`
@@ -1143,13 +1143,39 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
 
   /** Moves a session's writer, holding off the background rounds meanwhile (one exchange with the hub at a time). */
-  async function control(action: "take" | "release" | "handoff", sessionId: SessionId) {
+  async function control(action: "take" | "release" | "handoff" | "repair", sessionId: SessionId) {
     while (round) await round.catch(() => {})
     clearTimeout(timer)
-    const work = move(action, sessionId)
+    const work = action === "repair" ? repair(sessionId) : move(action, sessionId)
     round = work.then(() => {}, () => {}).finally(() => { round = undefined; schedule() })
     return work
   }
+  /**
+   * A copy of a hub chat that holds events written here (a restart's mark or a turn run here by an older build) can never take the
+   * hub's next events: it is deleted here and copied afresh from the hub, with the sub-agents opened here. The hub is only read, and
+   * read first: an unreachable hub, or one without the chat, leaves this copy as it is.
+   */
+  async function repair(sessionId: SessionId) {
+    budget = Number.MAX_SAFE_INTEGER
+    const row = rows.get(sessionId)
+    if (!row || row.role !== "mirror") throw new SyncRefusal("invalid", row ? `this machine writes this session; it is not a copy of ${hub}'s` : `this session is not a copy of ${hub}'s`)
+    if (isChild(sessionId)) throw new SyncRefusal("invalid", "this is a sub-agent of a hub chat; repair its chat")
+    const head = state.sessionHead(sessionId)
+    if (row.state === "ok" && head && head.last_seq <= row.remoteSeq) return { sessionId, owner: hub, repaired: false }
+    const page = await call({ op: "history", sessionId, after: 0 }, false) as TailPage
+    if (!page.events.length) throw new SyncRefusal("invalid", `${hub} has no history of this session; this copy stays as it is`)
+    if (head && !ports.deleteSession(sessionId)) throw new SyncRefusal("busy", "a turn is running here or the session is shared; wait for it to end")
+    for (const kid of ports.store.sessionChildren(sessionId)) if (rows.get(kid)?.role === "mirror") { ports.deleteSession(kid); drop(kid) }
+    drop(sessionId)
+    live.delete(sessionId)
+    let meta: Partial<Meta> = {}
+    try { meta = row.meta ? JSON.parse(row.meta) as Partial<Meta> : {} } catch {}
+    await pull({ sessionId, cseq: 0, lastSeq: page.lastSeq, updatedAt: ports.now(), ...(row.hubDir ? { directory: row.hubDir } : {}), ...(typeof meta.title === "string" ? { title: meta.title, archived: meta.archived === true, pinned: meta.pinned === true } : {}) }, false, { ...page, sessionId }, false)
+    ports.log(`[SYNC]: session ${sessionId}: the copy that stopped (${row.note || row.state}) was copied afresh from ${hub}`)
+    ports.changed(sessionId)
+    return { sessionId, owner: hub, repaired: true, lastSeq: rows.get(sessionId)?.remoteSeq ?? 0 }
+  }
+
   /** `take` makes this machine the writer, `release` gives it back, `handoff` gives a session made here to the hub. */
   async function move(action: "take" | "release" | "handoff", sessionId: SessionId) {
     budget = Number.MAX_SAFE_INTEGER

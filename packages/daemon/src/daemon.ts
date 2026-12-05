@@ -503,6 +503,8 @@ export type DaemonOptions = RemoteListenerOptions & {
   extensionBreakerThreshold?: number
   /** Home folder whose `.agents` and `.claude` skills, commands and agents are read; none when unset (tests stay hermetic). */
   foreignHome?: string
+  /** The folder every Today chat is made in (docs/today.md), whatever folder the terminal is in; the user's home when unset. */
+  todayDirectory?: string
   /** Whether extensions load at all; defaults to `MENDCODE_EXTENSIONS !== "0"`. */
   extensionsEnabled?: boolean
   /** Whether shell command hooks (`hooks.json`) run at all; defaults to `MENDCODE_HOOKS !== "0"`. */
@@ -648,6 +650,8 @@ export async function startDaemon(options: DaemonOptions) {
   const storeWarnings: string[] = []
   let warnStore = (message: string) => { storeWarnings.push(message) }
   const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true })
+  // Session sync loads near the end of start: a device's copies of hub chats refuse local writes from here on, the restart's own repairs included.
+  if (existsSync(path.join(options.dir, "sync.json"))) store.guardMirrors()
   // Saved loops need recovery at launch. Finish their import before arming any startup timers;
   // an empty store leaves the scheduler module unevaluated until a loop is used.
   const configuredLoops = store.loops.all().length ? await import("@mendcode/loops") : undefined
@@ -1103,6 +1107,15 @@ export async function startDaemon(options: DaemonOptions) {
     } catch { return none }
   })()
   const isTodaySession = (sessionId: SessionId) => todayPrefs().sessions.some((entry) => entry.sessionId === sessionId)
+  /** Where Today chats live: the user's home, never the project a terminal has open. Resolved on first use. */
+  let todayFolder: string | undefined
+  const todayDirectory = () => (todayFolder ??= canonicalDir(options.todayDirectory ?? homedir()))
+  /**
+   * A listed session that is a Today chat made in Today's folder: lists show it under Today instead of a project. Only a session
+   * in that folder asks, so `today.json` is read when such a session is listed and never for the others; older Today chats made in
+   * a project folder keep listing under that project.
+   */
+  const todayMark = (sessionId: SessionId, directory: string): { today?: true } => (directory === todayDirectory() && isTodaySession(sessionId) ? { today: true } : {})
   /** What a Today rule says of a memory proposed in `directory` with `category`: the most specific rule wins (project and kind, project, kind). */
   function todayMemoryRule(directory: string | undefined, category: string): "accept" | "decline" | undefined {
     const rules = todayPrefs().rules
@@ -2864,6 +2877,7 @@ export async function startDaemon(options: DaemonOptions) {
         publishActivity(sessionId, state)
         if (state === "idle") { queueMicrotask(() => maybeEvict(sessionId)); idleGc.idle() }
       },
+      onError: (error, kind) => logLine("warn", `[DAEMON]: session ${sessionId}: ${kind} refused: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`),
       onLiveOutput: (turnId, output, estimated) => liveTokens.push(sessionId, turnId, output, estimated),
       onPause: () => publishActivity(sessionId, actors.get(sessionId)?.snapshot().foreground ?? "idle", true),
     })
@@ -2980,6 +2994,9 @@ export async function startDaemon(options: DaemonOptions) {
   /** A turn that was running when the previous daemon died is closed as interrupted, never re-run (FC-37, I15). */
   function recoverInterruptedTurns() {
     for (const { sessionId } of store.sessionsWithActiveTurn()) {
+      // A copy of a hub chat: its turn runs (or ended) on the hub, and the hub's own end arrives with the next copy. An end written
+      // here would take the seq the hub's next event needs and stop the copy for good.
+      if (store.writeRefusal(sessionId, "turn.interrupted")) continue
       const events = lastTurnEvents(sessionId)
       const started = events?.[0]
       if (started?.type !== "turn.started") continue
@@ -3219,6 +3236,8 @@ export async function startDaemon(options: DaemonOptions) {
     provider: (id) => options.providers?.list(true).find((provider) => provider.id === id),
     packs: (sessionId) => engineTakesSteer(sessionId),
     child: (sessionId) => store.tasks.get(sessionId) !== undefined || workflowContext(sessionId) !== undefined,
+    // Read when a timer fires or the status is asked, after start has set sync up (it is declared further down).
+    elsewhere: (sessionId) => syncHubOf?.(sessionId) !== undefined,
     idle: (sessionId) => {
       const snapshot = actors.get(sessionId)?.snapshot()
       if (snapshot ? snapshot.turnId !== undefined || snapshot.queue.length > 0 || snapshot.paused : store.queueOf(sessionId).length > 0) return false
@@ -4135,7 +4154,7 @@ export async function startDaemon(options: DaemonOptions) {
       sessionScopes.get(id)?.dispose()
       sessionScopes.delete(id)
     },
-    deleteSession: (id) => void removeSession(id),
+    deleteSession: (id) => removeSession(id) !== "busy",
     applySettings: async (patch) => {
       const before = store.settings.get()
       await settingsSaved(before, store.settings.set(patch), patch)
@@ -5511,10 +5530,13 @@ export async function startDaemon(options: DaemonOptions) {
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[TODAY]: Today is local only: it reads and decides memories" })
         try {
           await loadToday()
-          const directory = command.directory ?? options.defaultDirectory ?? homedir()
+          // Every Today chat is made in Today's own folder (the home), whatever folder the terminal is in: `command.directory`, which
+          // older terminals still send, does not move it. A chat of this day made in a project folder before is left there, and a
+          // new one is made here.
+          const directory = todayDirectory()
           // A plain session with no model and no agent of its own: its turns run on the default model of any new session (the main role).
           const opened = await todayService().open({
-            alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt,
+            alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt && store.sessionDirectory(sessionId as SessionId) === directory,
             turns: (sessionId) => store.turns.list(sessionId as SessionId).length,
             create: async (title) => {
               const id = ids("session")
@@ -6674,7 +6696,7 @@ export async function startDaemon(options: DaemonOptions) {
         const listed = sessionAutomation.list(command)
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
         const heads = connection.peer?.readOnly ? new Map() : store.drafts.heads(listed.map((summary) => summary.sessionId))
-        const sessions = listed.map((summary) => ({ ...summary, ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
+        const sessions = listed.map((summary) => ({ ...summary, ...todayMark(summary.sessionId, summary.directory), ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
         return reply(connection, command.id, { ok: true, result: { sessions } })
       }
       case "session.get":
