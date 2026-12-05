@@ -118,6 +118,51 @@ describe("turn projection", () => {
     expect(turns[0]!.history).toEqual({ native: null })
   })
 
+  test("a later compaction writes only the turns since the last one; a turn without a count for the engine still gets null", () => {
+    const { store, dir } = openTemp()
+    const sessionId = newSession(store)
+    runTurn(store, sessionId, "one")
+    runTurn(store, sessionId, "two")
+    store.engineMessages.replace(sessionId, "native", [{ role: "user", content: "summary" }])
+    const three = runTurn(store, sessionId, "three")
+    const raw = new Database(path.join(dir, "mendd.db"))
+    // A turn recorded while only another engine held messages: the native count is missing (zero), and a compaction drops it too.
+    raw.run("UPDATE turns SET history = '{\"claude\":3}' WHERE session_id = ? AND turn_id = ?", [sessionId, three.turnId])
+    raw.run("CREATE TABLE written(turn_id TEXT)")
+    raw.run("CREATE TRIGGER written_marks AFTER UPDATE OF history ON turns BEGIN INSERT INTO written VALUES (NEW.turn_id); END")
+    store.engineMessages.replace(sessionId, "native", [{ role: "user", content: "summary 2" }])
+    const turns = store.turns.list(sessionId)
+    expect(turns.map((turn) => historyMark(turn, "native"))).toEqual([undefined, undefined, undefined])
+    expect(turns[2]!.history).toEqual({ claude: 3, native: null })
+    expect(raw.query<{ turn_id: string }, []>("SELECT turn_id FROM written").all().map((row) => row.turn_id)).toEqual([three.turnId])
+    raw.close()
+  })
+
+  test("the turns after an event, and the answered turns a title reads, match the full list", () => {
+    const { store } = openTemp()
+    const sessionId = newSession(store)
+    const runs = [
+      runTurn(store, sessionId, "one"),
+      runTurn(store, sessionId, "failed", { end: "failed" }),
+      runTurn(store, sessionId, "!ls", { meta: { shell: true } }),
+      runTurn(store, sessionId, "a task ended", { meta: { notice: true } }),
+      runTurn(store, sessionId, "", { compaction: true, messages: [] }),
+      runTurn(store, sessionId, "two"),
+      runTurn(store, sessionId, "undone"),
+      runTurn(store, sessionId, "three"),
+    ]
+    store.sessionSink.append({ type: "turn.reverted", sessionId, turnId: runs[6]!.turnId })
+    const all = store.turns.list(sessionId)
+    expect(store.turns.after(sessionId, all[2]!.seq)).toEqual(all.slice(3))
+    expect(store.turns.after(sessionId, 0)).toEqual(all)
+    expect(store.turns.after(sessionId, all.at(-1)!.seq)).toEqual([])
+    const answered = all.filter((turn) => turn.itemId && turn.status === "completed" && !turn.notice && !turn.shell && !turn.reverted)
+    expect(answered.map((turn) => turn.preview)).toEqual(["one", "two", "three"])
+    expect(store.turns.answeredCount(sessionId)).toBe(3)
+    expect(store.turns.answeredLast(sessionId, 2)).toEqual(answered.slice(-2))
+    expect(store.turns.answeredLast(sessionId, 15)).toEqual(answered)
+  })
+
   test("the projection of a log written before it existed is built once when the store opens", () => {
     const { store, dir } = openTemp()
     const sessionId = newSession(store)
@@ -293,6 +338,19 @@ describe("file snapshots", () => {
     // The 20 newest turns once `next` started (itself included), minus the undone one; older ones and the undone one were dropped.
     expect(held).toEqual(turns.slice(4, -1).map((turn) => turn.turnId))
     expect(held.length).toBe(SNAPSHOT_TURNS_KEPT - 2)
+  })
+
+  test("a session shorter than the kept window keeps every snapshot; one whose turn is gone is dropped", () => {
+    const { store, dir } = openTemp()
+    const sessionId = newSession(store)
+    const turns = Array.from({ length: 3 }, (_, i) => runTurn(store, sessionId, `turn ${i}`))
+    for (const turn of turns) store.turns.files.captureBefore(sessionId, turn.turnId, "/repo/f.txt", { state: "absent" })
+    const raw = new Database(path.join(dir, "mendd.db"))
+    raw.query("INSERT INTO turn_files(session_id, turn_id, path, before_state) VALUES (?, 'trn_gone', '/repo/f.txt', 'absent')").run(sessionId)
+    raw.close()
+    runTurn(store, sessionId, "next")
+    expect(turns.every((turn) => store.turns.files.list(sessionId, turn.turnId).length === 1)).toBe(true)
+    expect(store.turns.files.list(sessionId, "trn_gone")).toEqual([])
   })
 
   test("per-call snapshots keep each call's before state, count their own bytes, and follow the turn's retention", () => {

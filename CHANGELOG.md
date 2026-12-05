@@ -71,6 +71,9 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
+- A chat that runs for hours no longer spends more on each new turn as it grows: the checks before and after a turn and the upkeep of its file snapshots read only the newest turns, and a compaction rewrites only the turns since the last one.
+- The data folder no longer grows through a long night of workflows and usage checks: the daemon's own status updates are kept only until the next one, and the ones older builds left behind are removed while MendCode is idle.
+- Typing and scrolling in a chat read far back no longer slows down as more of its history is loaded: the chat looks for its sub-agents only when something in it changed, not on every redraw.
 - A long chat with many pasted pictures no longer makes the terminal grow heavier as you read back through it: the pictures and history pages it has already shown are let go once they are out of sight.
 - The Active list keeps a chat for two hours after it stops working, drawn idle, instead of dropping it the moment it answers.
 - A chat that lives on the sync hub runs only on the hub; a device no longer starts it in a folder it does not have. When a chat's folder is missing on the machine that runs it, the error names the folder instead of asking to install Claude Code.

@@ -3886,7 +3886,9 @@ export async function startDaemon(options: DaemonOptions) {
       if (!straysSwept) { straysSwept = true; store.removeStrayBlobs() }
       const pruned = store.pruneSettledEvents(20)
       const sealed = store.sealSettledTurns(50)
-      return { complete: pruned.complete && sealed.complete }
+      // Global events from before each one was kept only until the next (a data folder from an older build).
+      const globals = store.pruneGlobalEvents(500)
+      return { complete: pruned.complete && sealed.complete && globals.complete }
     },
     warn: error => logLine("warn", `[DAEMON]: pruning settled session snapshots failed: ${error instanceof Error ? error.message : String(error)}`),
   })

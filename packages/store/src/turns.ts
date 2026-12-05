@@ -91,6 +91,11 @@ export function previewOf(text: string) {
   return [...text.replace(/\s+/g, " ").trim()].slice(0, TIMELINE_PREVIEW_CHARS).join("")
 }
 
+/** A turn of the user's own conversation that got its answer: what titles count and read (`answered`). */
+const ANSWERED = "item_id IS NOT NULL AND status = 'completed' AND notice = 0 AND shell = 0 AND reverted = 0"
+/** The turn still holds a count for the engine at JSON path `param` (missing means none held, also a count): a compaction has not dropped it yet. */
+const markKept = (param: string) => `coalesce(json_type(history, ${param}), '') != 'null'`
+
 const isShellTool = (tool: unknown) => typeof tool === "string" && /^shell(?::|$)/.test(tool)
 
 const END_STATUS = { "turn.completed": "completed", "turn.cancelled": "cancelled", "turn.interrupted": "interrupted", "turn.failed": "failed" } as const
@@ -166,18 +171,23 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
     status: db.query("UPDATE turns SET status = ? WHERE session_id = ? AND turn_id = ?"),
     reverted: db.query("UPDATE turns SET reverted = ? WHERE session_id = ? AND turn_id = ?"),
     list: db.query<TurnRow, [string]>("SELECT turn_id, seq, at, item_id, preview, status, reverted, shell, notice, compacted, shell_tool, history FROM turns_read WHERE session_id = ? ORDER BY seq"),
+    after: db.query<TurnRow, [string, number]>("SELECT turn_id, seq, at, item_id, preview, status, reverted, shell, notice, compacted, shell_tool, history FROM turns_read WHERE session_id = ? AND seq > ? ORDER BY seq"),
+    answeredCount: db.query<{ n: number }, [string]>(`SELECT COUNT(*) AS n FROM turns_read WHERE session_id = ? AND ${ANSWERED}`),
     covering: db.query<{ seq: number; reverted: number }, [string, number, number]>("SELECT seq, reverted FROM turns_read WHERE session_id = ?1 AND seq <= ?3 AND seq >= COALESCE((SELECT MAX(seq) FROM turns_read WHERE session_id = ?1 AND seq <= ?2), 0) ORDER BY seq"),
     one: db.query<TurnRow, [string, string]>("SELECT turn_id, seq, at, item_id, preview, status, reverted, shell, notice, compacted, shell_tool, history FROM turns_read WHERE session_id = ? AND turn_id = ?"),
     byItem: db.query<TurnRow, [string, string]>("SELECT turn_id, seq, at, item_id, preview, status, reverted, shell, notice, compacted, shell_tool, history FROM turns_read WHERE session_id = ? AND item_id = ?"),
     setHistory: db.query("UPDATE turns SET history = ? WHERE session_id = ? AND turn_id = ?"),
-    dropMarks: db.query("UPDATE turns SET history = json_set(history, ?, NULL) WHERE session_id = ? AND history IS NOT NULL"),
+    dropMarks: db.query(`UPDATE turns SET history = json_set(history, ?1, NULL) WHERE session_id = ?2 AND history IS NOT NULL AND ${markKept("?1")}`),
     clearStack: db.query("DELETE FROM undo_stack WHERE session_id = ?"),
     clearStash: db.query("DELETE FROM undone_messages WHERE session_id = ?"),
+    // Every turn start prunes the snapshots: each row's own turn is looked up by key (kept when it is not undone and starts at or after
+    // `keptFrom`), so the cost follows the few kept rows, never the length of the session.
+    keptFrom: db.query<{ seq: number }, [string, number]>("SELECT COALESCE((SELECT seq FROM turns_read WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2 - 1), 0) AS seq"),
     pruneFiles: db.query(
-      "DELETE FROM turn_files WHERE session_id = ?1 AND (turn_id IN (SELECT turn_id FROM turns_read WHERE session_id = ?1 AND reverted = 1) OR turn_id NOT IN (SELECT turn_id FROM turns_read WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2))",
+      "DELETE FROM turn_files WHERE session_id = ?1 AND NOT EXISTS (SELECT 1 FROM turns_read t WHERE t.session_id = ?1 AND t.turn_id = turn_files.turn_id AND t.reverted = 0 AND t.seq >= ?2)",
     ),
     pruneCalls: db.query(
-      "DELETE FROM turn_call_files WHERE session_id = ?1 AND (turn_id IN (SELECT turn_id FROM turns_read WHERE session_id = ?1 AND reverted = 1) OR turn_id NOT IN (SELECT turn_id FROM turns_read WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2))",
+      "DELETE FROM turn_call_files WHERE session_id = ?1 AND NOT EXISTS (SELECT 1 FROM turns_read t WHERE t.session_id = ?1 AND t.turn_id = turn_call_files.turn_id AND t.reverted = 0 AND t.seq >= ?2)",
     ),
     callInsert: db.query("INSERT OR IGNORE INTO turn_call_files(session_id, turn_id, item_id, path, before_state, before_content, before_mode, skip_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
     callList: db.query<CallRow, [string, string]>("SELECT item_id, path, before_state, before_content, before_mode, skip_reason FROM turn_call_files WHERE session_id = ? AND turn_id = ?"),
@@ -205,6 +215,12 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
     return Object.fromEntries(history.engines(sessionId).map((engine) => [engine, history.count(sessionId, engine)]))
   }
 
+  /** Drops the snapshots of undone turns and of turns older than the newest SNAPSHOT_TURNS_KEPT; returns how many rows went. */
+  function pruneSnapshots(sessionId: string): number {
+    const keptFrom = q.keptFrom.get(sessionId, SNAPSHOT_TURNS_KEPT)?.seq ?? 0
+    return q.pruneFiles.run(sessionId, keptFrom).changes + q.pruneCalls.run(sessionId, keptFrom).changes
+  }
+
   function startTurn(sessionId: string, turnId: string, seq: number, at: number, history: string | null) {
     q.insert.run(sessionId, turnId, seq, at, history)
   }
@@ -223,7 +239,7 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
         // Something new happened: nothing can be redone any more, and the snapshots of undone turns are dead weight.
         q.clearStack.run(event.sessionId)
         q.clearStash.run(event.sessionId)
-        prunedSinceSweep += q.pruneFiles.run(event.sessionId, SNAPSHOT_TURNS_KEPT).changes + q.pruneCalls.run(event.sessionId, SNAPSHOT_TURNS_KEPT).changes
+        prunedSinceSweep += pruneSnapshots(event.sessionId)
         if (prunedSinceSweep >= SWEEP_AFTER_ROWS) {
           prunedSinceSweep = 0
           sweepObjects()
@@ -296,6 +312,20 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
     list(sessionId: SessionId): TurnRecord[] {
       return q.list.all(sessionId).map(toRecord)
     },
+    /** The turns that started after event `seq`, oldest first: what a per-turn reader needs without reading the whole session. */
+    after(sessionId: SessionId, seq: number): TurnRecord[] {
+      return q.after.all(sessionId, seq).map(toRecord)
+    },
+    /** How many turns of the user's own conversation got their answer (a message of theirs, completed, not undone). */
+    answeredCount(sessionId: SessionId): number {
+      return q.answeredCount.get(sessionId)?.n ?? 0
+    },
+    /** The last `last` of those turns, oldest first. */
+    answeredLast(sessionId: SessionId, last: number): TurnRecord[] {
+      // Read only when a title is due (a few turns of a session's life): declared here, not with the per-turn queries.
+      return db.query<TurnRow, [string, number]>(`SELECT turn_id, seq, at, item_id, preview, status, reverted, shell, notice, compacted, shell_tool, history FROM turns_read WHERE session_id = ? AND ${ANSWERED} ORDER BY seq DESC LIMIT ?`)
+        .all(sessionId, last).map(toRecord).reverse()
+    },
     /** The turns covering events `fromSeq` to `toSeq` (the one started last at or before `fromSeq`, then every later one up to `toSeq`), oldest first: seq and whether undone. */
     covering(sessionId: SessionId, fromSeq: number, toSeq: number): Array<{ seq: number; reverted: boolean }> {
       return q.covering.all(sessionId, fromSeq, toSeq).map((row) => ({ seq: row.seq, reverted: row.reverted === 1 }))
@@ -315,8 +345,11 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
     },
     /** The engine's history was rewritten (compaction): the counts older turns recorded for it no longer point anywhere. */
     dropMarks(sessionId: SessionId, engine: string) {
-      for (const turn of q.list.all(sessionId)) input.writeTurn?.(sessionId, turn.turn_id)
-      q.dropMarks.run(`$."${engine.replaceAll('"', "")}"`, sessionId)
+      // Only turns that still hold a count change: those an earlier compaction dropped are neither copied nor written again.
+      const path = `$."${engine.replaceAll('"', "")}"`
+      const marked = db.query<{ turn_id: string }, [string, string]>(`SELECT turn_id FROM turns_read WHERE session_id = ?1 AND history IS NOT NULL AND ${markKept("?2")}`)
+      for (const turn of marked.all(sessionId, path)) input.writeTurn?.(sessionId, turn.turn_id)
+      q.dropMarks.run(path, sessionId)
     },
     files: {
       drop(sessionId: SessionId, turnId: string, path: string) {
