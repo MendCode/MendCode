@@ -86,6 +86,20 @@ describe("events", () => {
     if (start.type !== "item.started") throw new Error("missing start")
     expect([...store.recall.chunks(start)]).toEqual(["shell: ", text])
   })
+  test("a history loaded in slices is the history loaded at once, with a pause between slices once a slice has run its time", async () => {
+    const { store } = open()
+    const sessionId = ids("session")
+    store.createSession({ id: sessionId, directory: "/repo", title: "sliced" })
+    const history = Array.from({ length: 300 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `${i} ${codeText(rng, 4_000)}` }))
+    store.engineMessages.save(sessionId, "native", history)
+    let pauses = 0
+    expect(await store.engineMessages.loadSliced(sessionId, "native", async () => { pauses++ }, 8)).toEqual(store.engineMessages.load(sessionId, "native"))
+    // A slice of 0 ms pauses after every row; nothing stored, nothing to pause for.
+    pauses = 0
+    expect(await store.engineMessages.loadSliced(sessionId, "native", async () => { pauses++ }, 0)).toHaveLength(300)
+    expect(pauses).toBe(300)
+    expect(await store.engineMessages.loadSliced(ids("session"), "native", async () => { throw new Error("no rows, no pause") })).toEqual([])
+  })
   test("transcript and model tool content share one object, including after parent deletion and reopen", () => {
     const { store, dir } = open()
     const parent = ids("session")

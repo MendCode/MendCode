@@ -1,4 +1,4 @@
-import { estimateTokens, IMAGE_TOKENS, usageContext } from "@mendcode/protocol/wire"
+import { estimateTokens, IMAGE_TOKENS, redactSecretsSliced, usageContext } from "@mendcode/protocol/wire"
 import { explicitMemoryConsent, memoryWrite, restatesRequest } from "./memory-consent"
 import { condenseCommandOutput, limitToolOutput, pruneToolOutputs as pruneHistoryToolOutputs, redactedToolStream } from "./tool-output"
 import { recentImageReferences } from "./image-references"
@@ -13,6 +13,7 @@ import { AUTO_RECALL_CHARS, AUTO_RECALL_PREFIX, AUTO_RECALL_TURNS, notInHistory,
 import { contextFiles, readPaths } from "./context-files"
 import { toolOwner } from "./context-rent"
 import { checkpointContext, checkpointOf, compactionDeadline, fingerprint, NativeCompactionError, portableHistory, type CompactionCheckpoint } from "./compaction-checkpoint"
+import { breathe, historyFingerprint } from "./slices"
 import { acceptSummary, RESUME_GUIDANCE, summaryBody } from "./compaction-summary"
 import { type RunningProcess, assistantPhaseContext, buildCompactionPrompt, compactionTriggerContext, engineAnchor, imageAttachmentContext, languageContinuityContext, latestUserRequestContext, localRescueSummary, preservedTailSnapshotContext, recentOperationalContext, renderTranscript, resumeImageRefs, subagentTaskContext, todoContext, transcriptReferenceContext } from "./compaction-context"
 import type { CompactionConfig } from "@mendcode/protocol"
@@ -487,6 +488,11 @@ export function createNativeEngine(options: {
   promptPrefixTrace?(line: string): void
   /** Saves a session's full transcript (the engine redacts secrets first) before a portable compaction and returns the local path the summary points to; absent or undefined = no transcript reference. */
   transcript?(input: { sessionId: SessionId; generation: number; markdown: string }): Promise<string | undefined>
+  /**
+   * Awaited between the slices of work over a whole history (a compaction): the host's own yield, which may also wait while the
+   * user types (solo mode). Absent = `breathe`, one turn of the event loop.
+   */
+  pause?(): Promise<void>
   contextWindowFor?(sessionId: SessionId): number | undefined
   /** The user's own window for a session on a model (`/context-window`, else the model's `modelContext`): it wins over the model's, and over the provider's input limit. */
   contextWindowOverrideFor?(sessionId: SessionId, model: string | undefined): number | undefined
@@ -2702,8 +2708,12 @@ export function createNativeEngine(options: {
       if (input.idle && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
       const cwd = options.cwdFor(input.sessionId)
       await hooks?.prepare?.({ sessionId: input.sessionId, cwd })
+      // Every pass over the whole history below is its own slice, with a turn of the event loop between them: a terminal that hosts
+      // the daemon (solo mode) keeps drawing and reading keys while a long history is packed (slices.ts).
+      const pause = options.pause ?? breathe
       const messages = (await options.history.load(input.sessionId)) ?? []
       if (messages.length === 0) return { status: "ok", empty: true, note: "Nothing to compact: this model has not run a turn of this session yet." }
+      await pause()
       const config = compactionConfig()
       // The summariser is the main call's model unless the user gave the `compaction` role its own (or picked a model for this `/compact`):
       // that is a choice of another summariser, and its request stays as it was. A compaction while idle always runs on the main call's model.
@@ -2712,12 +2722,14 @@ export function createNativeEngine(options: {
         return (summariser?.model ?? options.provider.model) !== (sent.choice?.model ?? options.provider.model) || !input.selection?.model && fingerprint(summariser) !== fingerprint(modelFor(input.sessionId, "main"))
       }
       const sentHistory = last && asLastSent(messages, last)
+      if (last) await pause()
       let sharedOff: "no-call" | "native-strategy" | "other-model" | "history-changed" | "too-large" | "tool-call" | "empty" | "tool-call-cosplay" | "error" | undefined = !last ? "no-call" : config.strategy === "native" ? "native-strategy" : !input.idle && ownModel(last) ? "other-model" : !sentHistory ? "history-changed" : undefined
       if (input.idle && sharedOff) return { status: "ok" }
-      const original = fingerprint(messages)
+      const original = await historyFingerprint(messages, pause)
       const previous = checkpointOf(messages)
       const limits = limitsFor(input.sessionId)
       let selected = splitCompaction(messages, config, limits)
+      await pause()
       const method = config.portable_mode ?? "legacy"
       const meta = { compactionMethod: method as string, tailTurns: selected.tailTurns, tailTokens: historyTokens(selected.tail) }
       let summary = ""
@@ -2796,7 +2808,11 @@ export function createNativeEngine(options: {
           // The retained tail supplies intent/evidence but remains verbatim after installation.
           const source = pruneToolOutputs(portableHistory(method === "incremental" && selected.head.length ? selected.head : messages), config.prune !== false).messages
           const priorSummary = !previous?.native && messages[0]?.role === "user" && messages[0].content.startsWith(SUMMARY_PREFIX) ? summaryBody(messages[0].content) : undefined
-          const transcriptPath = await options.transcript?.({ sessionId: input.sessionId, generation: checkpoint.generation, markdown: redactSecrets(renderTranscript(portable, { sessionId: input.sessionId, generation: checkpoint.generation })).text }).catch(() => undefined)
+          await pause()
+          // The whole history as markdown, redacted a piece at a time: in one piece this was most of a long compaction's stall.
+          const transcriptPath = options.transcript ? await redactSecretsSliced(renderTranscript(portable, { sessionId: input.sessionId, generation: checkpoint.generation }), pause)
+            .then((redacted) => options.transcript!({ sessionId: input.sessionId, generation: checkpoint.generation, markdown: redacted.text })).catch(() => undefined) : undefined
+          await pause()
           const context = [
             ...latestUserRequestContext(portable),
             ...languageContinuityContext(portable),
@@ -2891,7 +2907,11 @@ export function createNativeEngine(options: {
           }
         }
         if (input.signal.aborted || !summary) return { status: "ok" }
-        if (fingerprint((await options.history.load(input.sessionId)) ?? []) !== original) throw new NativeCompactionError("stale", "History changed during compaction")
+        await pause()
+        const reloaded = (await options.history.load(input.sessionId)) ?? []
+        await pause()
+        if (await historyFingerprint(reloaded, pause) !== original) throw new NativeCompactionError("stale", "History changed during compaction")
+        await pause()
         const native = checkpoint.method === "native"
         const retained = portable.length - selected.tail.length
         const resumeImages = native ? [] : resumeImageRefs(portable.slice(0, Math.max(0, retained)), selected.tail)

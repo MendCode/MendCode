@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { redactEventText as redactFromIndex } from "../src"
-import { redactEventText, redactSecrets } from "../src/wire"
+import { redactEventText, redactSecrets, redactSecretsSliced, secretChunks } from "../src/wire"
 import { budgetMs } from "../../../scripts/test-budget"
 
 const alnum = (length: number) => "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0".repeat(Math.ceil(length / 30)).slice(0, length)
@@ -256,4 +256,32 @@ describe("redactEventText", () => {
   test("is exported from the package index as well as the wire entry", () => {
     expect(redactFromIndex).toBe(redactEventText)
   })
+})
+
+test("a long text redacted a piece at a time gives what the whole text gives, a private key cut across a piece boundary included", async () => {
+  const key = ["-----BEGIN PRIVATE KEY-----", ...Array.from({ length: 40 }, (_, i) => `MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${String(i).padStart(4, "0")}`), "-----END PRIVATE KEY-----"].join("\n")
+  const lines: string[] = []
+  for (let i = 0; i < 4_000; i++) {
+    lines.push(`line ${i}: plain words that say nothing secret at all`)
+    if (i % 500 === 7) lines.push("export OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789")
+    if (i % 900 === 3) lines.push(key)
+    if (i % 700 === 5) lines.push(`curl https://admin:hunter2hunter2@example.com/x -H "Authorization: Bearer abcdefghijklmnop123456"`)
+  }
+  const text = `${lines.join("\n")}\n`
+  // Pieces small enough that several cuts land inside a key block if they were not moved past it.
+  const pieces = secretChunks(text, 1_000)
+  expect(pieces.length).toBeGreaterThan(50)
+  expect(pieces.join("")).toBe(text)
+  for (const piece of pieces.slice(0, -1)) expect(piece.endsWith("\n")).toBe(true)
+  for (const piece of pieces) expect(piece.split("-----BEGIN ").length).toBe(piece.split("-----END ").length)
+  const whole = redactSecrets(text)
+  expect(whole.count).toBeGreaterThan(10)
+  expect(pieces.map((piece) => redactSecrets(piece).text).join("")).toBe(whole.text)
+  // The sliced form pauses between pieces and adds up the same count.
+  let pauses = 0
+  const sliced = await redactSecretsSliced(text, async () => { pauses++ })
+  expect(sliced).toEqual(whole)
+  expect(pauses).toBe(secretChunks(text).length)
+  // A short text is one piece and no pause.
+  expect(await redactSecretsSliced("TOKEN=abcdefghijk12345", async () => { throw new Error("no pause expected") })).toEqual(redactSecrets("TOKEN=abcdefghijk12345"))
 })

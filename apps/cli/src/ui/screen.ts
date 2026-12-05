@@ -155,6 +155,8 @@ export function createScreen(
     get cellPixels() { return geometry.value },
     resolveCellPixels(host?: CellPixels) { return geometry.resolve(host) },
     consumeTerminalInput(data: string) { return terminalMode.consume(geometry.consume(focus.consume(keyboard.consume(data)))) },
+    /** A key arrived: the frame collection due now waits until the keys rest (memory-governor.ts). */
+    noteInput() { governor.noteInput() },
     get keyboard() { return keyboard },
     /** One key as the sequence the app binds: with the keyboard protocol on, a `CSI u` key becomes `a`, `\r`, `\x03` or `\x1bq`; otherwise the key unchanged. */
     translateKey(seq: string, altBound?: (seq: string) => boolean) { return keyboard.translate(seq, altBound) },
@@ -229,6 +231,7 @@ export function createScreen(
       if (left) return
       entered = false
       left = true
+      governor.dispose()
       geometry.stop()
       const altPop = altKeyboard ? keyboard.alternate(false) : ""
       altKeyboard = false

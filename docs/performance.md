@@ -645,6 +645,54 @@ what is left is outside drawing: in the app process each applied delta triggers 
 applying the same events collects 20 times less, and an `fs.watch` alone does not reproduce it), plus the memory governor's full
 collection every eighth frame (`MENDCODE_GC_FRAMES=0` saves about 5 points of CPU and holds 40 MB more RSS). Neither was changed.
 
+### Fixed, solo terminal: typed keys that froze for a moment (2026-12-05)
+
+In solo mode the daemon shares the terminal's thread, so any synchronous piece of daemon work delays the echo of a key. Measured
+with a probe that hosts the daemon in-process on a copy of a large real store (900 MB), drives the real app and screen with a key
+every 60 ms (a clear of the prompt every 40 keys), and times each key from input to the frame that drew it, beside a 1 ms
+event-loop lag probe and every `Bun.gc` call. What held the thread:
+
+- packing a long context (`compact()` in `packages/engine-native/src/engine.ts`): the whole history read, hashed, rendered as a
+  transcript and run through `redactSecrets` in one go, about 900 ms on a 5.5 MB history (the redaction alone about 625 ms). The
+  arcade froze for that long;
+- the memory governor's full collection every eighth frame: 10 to 60 ms on a heap that is the daemon's too;
+- `pacedFrames` holding every frame at least 16 ms, a key's echo included;
+- the idle steps that prune and seal old history in one pass (the first `sealSettledTurns(50)` about 70 ms; `pruneGlobalEvents(500)`
+  up to 20 ms a call), and folding stored deltas 100 at a time;
+- copying hub chats: a page of up to 2,000 events, 6.5 ms at the median and 25 ms at most, back to back;
+- the session list's periodic refresh, whose daemon handlers take 75 to 100 ms on a large store.
+
+Changes: packing reads the history (`engineMessages.loadSliced`), hashes it (`historyFingerprint`, equal to `fingerprint`) and redacts
+the transcript (`redactSecretsSliced`, pieces of 32 KB cut at a line and never inside a PEM block) in slices of at most 8 ms with a
+`setImmediate` between them; a key's frame goes out at once and frames within 50 ms of a key wait at most 8 ms; a collection due
+while keys arrive becomes an asynchronous request and the full one runs once the keys rest 400 ms, or after three skipped ones;
+the idle steps do one small piece at a time (5 turns, 100 events, 20 deltas) and wait while keys arrive (`hosting.ts` `typing`);
+a sync round yields to the keys before it saves a page; the sidebar's refresh waits for the keys to rest. The sync round and the
+idle steps are now labelled in the loop watch, so a stall line names them.
+
+Base 5053c3db4 against the change, solo, from source with `nice -n 10`, 400 keys a run, 3 alternating rounds (ranges):
+
+| | base | change |
+|---|---|---|
+| key to frame, typing at rest, p50 / p95 | 19.7-24.7 / 29.7-33.3 ms | 7.5-9.8 / 12.4-14.4 ms |
+| key to frame, typing at rest, max | 76-137 ms | 85-113 ms |
+| loop stalls over 16 ms, typing at rest | 13-22 | 3-6 |
+| full collections in a run | 12-23 | 3-6 |
+| key to frame while pruning 130,000 events, p50 / p95 | 24.3-24.6 / 46.5-49.9 ms | 8.5-9.2 / 12.1-13.1 ms |
+| loop stalls over 16 ms while pruning | 86-92 | 4-7 |
+| that prune, start to end | 72 s | 110 s |
+| key to frame while a history page loads, p50 / p95 | 21.4-24.7 / 29.1-32.1 ms | 6.8-9.7 / 12.0-13.9 ms |
+| longest stall while packing a 5.5 MB / 3.6 MB history | 890 / 730 ms | 19 / 19 ms |
+| packing time, 5.5 MB / 3.6 MB | 1140 / 955 ms | 1190 / 1000 ms |
+| RSS after the run | 314-324 MB | 311-329 MB |
+| CPU over a typing run | 6.5-10.4 s | 7.5-10.1 s |
+| ready (solo host) | 974-1553 ms | 961-1266 ms |
+
+`scripts/perf.ts --source --mode solo --messages 1000`, alternating: RSS after scrolling and streaming 265-272 / 272-275 MB, first
+frame 437-445 / 429-446 ms, stream frame p95 6.5-7.0 / 2.0-2.1 ms. The change draws about 7% more frames while typing (each key gets
+its own) and the prune takes longer because it yields to the keys. The longest key is still about 100 ms: daemon command handlers
+on a large store (the session list, the bot list) run in one piece; they are next.
+
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 
 22 MB). `--bytecode` needs CommonJS output in Bun 1.3.13 and the entries use top-level await.
