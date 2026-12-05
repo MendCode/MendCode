@@ -544,6 +544,12 @@ Resident growth over the 100 calls +21.3 to +10.0 MB, peak footprint 83.7 to 70.
 
 Files have no backpressure, so a command that writes more than 256 MB to one stream is stopped (a runaway `yes` would otherwise fill the temporary directory until its timeout). Interactive PTY sessions and background tasks are unchanged.
 
+### Fixed, daemon and solo terminal: a long chat with many pictures
+
+the daemon kept the last 1,000 replies for retried commands, and a terminal that hosts it reads every picture in 96 KB chunks (about 128 KB of base64 per reply) and history in pages up to 256 KB: hundreds of those stayed for the rest of the session. Replies over 16 KB are now kept within 1 MiB of their own (`createRecentReplies` in `packages/daemon/src/daemon.ts`), so they never push out the answer of a command that changed something, and a reply is encoded once instead of twice. The terminal kept 32 pictures drawn at their cells' size whatever their size (about 2.5 MB each with Retina cells); it now keeps a screen of pixels and two of the largest pictures (`apps/cli/src/ui/app/image-cards.ts`), so pictures on screen are never decoded again and those far away are.
+
+Measured on a seeded solo session of 5,000 messages, a long tool output per turn and 150 distinct 1440x900 PNG screenshots, Ghostty's kitty protocol, 16x34 cells, reading 300 pages up at 120 ms a page (13 pictures drawn), then back down and streaming 600 deltas with a frame each (from source, medians of 3 alternating rounds, before / after): footprint at the end 202 / 154 MB, JS heap 123 / 60 MB, RSS 547 / 511 MB, CPU per delta 3.85 / 3.86 ms at the bottom and 4.40 / 4.26 ms after reading back, stream frame p95 10.4 / 9.7 ms. A 2-message session costs the same per delta (3.97 ms), so streaming does not grow with the history. `bun scripts/perf.ts --mode solo --messages 0` on the compiled builds (5 alternating rounds) is unchanged, as is the binary (73,275,488 bytes).
+
 ### Still open
 
 the transcript keeps every loaded event and block of the history it has scrolled through (`history`, `all`, `byItem`); at 10,000 messages that is about 20 MB of heap after a deep scroll, kept until the session changes.

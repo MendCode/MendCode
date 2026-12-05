@@ -310,6 +310,50 @@ const LOOP_READS: ReadonlySet<string> = new Set(["loop.list", "loop.templates", 
 export const MAX_CLIENT_BACKLOG_BYTES = 4 * 1024 * 1024
 const REPLAY_PAGE = 500
 const RECENT_COMMANDS = 1_000
+/** A reply above this many bytes (an attachment chunk, a page of events) is kept for retries in the byte-bounded part only. */
+export const RECENT_LARGE_REPLY_BYTES = 16 * 1024
+/** Bytes of large replies kept for retries: always at least the newest, since a frame is at most `MAX_FRAME_BYTES`. */
+export const RECENT_LARGE_BUDGET_BYTES = 1024 * 1024
+
+/**
+ * The answers to recent commands, by command, so a client that retries one (after a reconnect) gets the same answer instead of
+ * running it twice. Small answers (acks, ids) are kept by count. Large ones are kept within a byte budget of their own: a terminal
+ * hosting its daemon reads every picture it shows in 96 KB chunks and pages of history up to 256 KB, and keeping the last thousand
+ * of those held hundreds of MB of base64 text for the rest of the session. Only reads answer that large, and a read run again is
+ * harmless, so a large answer that left is no loss; a small one is never pushed out by them.
+ */
+export function createRecentReplies<T>({ count = RECENT_COMMANDS, largeBytes = RECENT_LARGE_REPLY_BYTES, budget = RECENT_LARGE_BUDGET_BYTES }: { count?: number; largeBytes?: number; budget?: number } = {}) {
+  const small = new Map<string, T>()
+  const large = new Map<string, { frame: T; bytes: number }>()
+  let largeTotal = 0
+  function forget(key: string) {
+    small.delete(key)
+    const old = large.get(key)
+    if (old) { large.delete(key); largeTotal -= old.bytes }
+  }
+  return {
+    set(key: string, frame: T, bytes: number) {
+      forget(key)
+      if (bytes <= largeBytes) {
+        small.set(key, frame)
+        if (small.size > count) small.delete(small.keys().next().value!)
+        return
+      }
+      large.set(key, { frame, bytes })
+      largeTotal += bytes
+      for (const [oldest, entry] of large) {
+        if (largeTotal <= budget || oldest === key) break
+        large.delete(oldest)
+        largeTotal -= entry.bytes
+      }
+    },
+    get(key: string): T | undefined {
+      return small.get(key) ?? large.get(key)?.frame
+    },
+    get size() { return small.size + large.size },
+    get largeBytes() { return largeTotal },
+  }
+}
 /** `storage.clean` without an age and without the retentionDays setting. */
 const DEFAULT_RETENTION_DAYS = 90
 /** Minutes a background sub-agent's approval waits for the user before it is rejected as timed out (`subagentApprovalTimeout`; 0 never). */
@@ -639,7 +683,7 @@ export async function startDaemon(options: DaemonOptions) {
   const idleGc = createIdleGc({ clock, busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0 })
   /** A session with something in flight that a restart or a reload would drop: a turn, or a compaction (which has no turn of its own). */
   const actorWorking = (actor: SessionActor) => { const now = actor.snapshot(); return Boolean(now.turnId) || now.foreground === "compacting" }
-  const recentCommands = new Map<string, Frame>()
+  const recentCommands = createRecentReplies<Frame>()
   const serverEventObservers = new Set<(event: import("@mendcode/protocol").RestServerEvent) => void>()
   const disposingDirectories = new Set<string>()
   let disposingGlobal = false
@@ -1846,7 +1890,8 @@ export async function startDaemon(options: DaemonOptions) {
   /** The global events a sync token hears: the live tail of a session, a workflow run and a sub-agent changing (each filtered below), and the daemon's own lifecycle notice. */
   const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.inbox", "workflow.changed", "task.changed", "server.lifecycle"])
   const LOCAL_TERMINAL_GLOBALS = new Set<string>(["voice.live", "extension.feedback", "children.waiting", "tui.control.request", "mflow.waiting"])
-  function send(connection: Connection, frame: Frame) {
+  /** `encoded`: the frame already encoded by the caller (a reply, measured before it is sent); only an unfiltered ack or error passes it. */
+  function send(connection: Connection, frame: Frame, encoded?: string) {
     // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
     if (connection.peer?.scope === "bot" && frame.kind === "global") return
     // A sync device follows a hub through `sync.tail` pushes and the two progress events below; nothing else the daemon broadcasts (loop prompts, settings, usage, other sessions' activity) is for it.
@@ -1864,7 +1909,7 @@ export async function startDaemon(options: DaemonOptions) {
       frame = { ...frame, body: rest }
     }
     if (connection.response) return connection.response(frame)
-    const bytes = encoder.encode(encodeFrame(frame))
+    const bytes = encoder.encode(encoded ?? encodeFrame(frame))
     connection.pending.push(bytes)
     connection.backlog += bytes.byteLength
     flush(connection)
@@ -3919,12 +3964,16 @@ export async function startDaemon(options: DaemonOptions) {
       ? { v: PROTOCOL_VERSION, kind: "ack", id: commandId as never, ...(result.result ? { result: result.result } : {}) }
       : { v: PROTOCOL_VERSION, kind: "error", id: commandId as never, error: { code: result.code, message: result.message } }
     // A reply the client would reject as oversized must become an explicit error, never a silent timeout.
-    const size = Buffer.byteLength(encodeFrame(frame))
-    if (size > MAX_FRAME_BYTES)
+    let encoded: string | undefined = encodeFrame(frame)
+    let size = Buffer.byteLength(encoded)
+    if (size > MAX_FRAME_BYTES) {
       frame = { v: PROTOCOL_VERSION, kind: "error", id: commandId as never, error: { code: "internal", message: `[DAEMON]: reply of ${size} bytes exceeds the ${MAX_FRAME_BYTES}-byte frame limit` } }
-    recentCommands.set(cacheKey(connection, commandId), frame)
-    if (recentCommands.size > RECENT_COMMANDS) recentCommands.delete(recentCommands.keys().next().value!)
-    send(connection, frame)
+      encoded = undefined
+      size = 0
+    }
+    recentCommands.set(cacheKey(connection, commandId), frame, size)
+    // The frame measured above is the one written: it is not encoded a second time.
+    send(connection, frame, encoded)
   }
 
   function subscribe(connection: Connection, sessionId: SessionId, afterSeq: number) {
