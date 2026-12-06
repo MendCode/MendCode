@@ -11,6 +11,10 @@ const REFUSED_RETRY_MS = 10 * 60_000
 const FIRST_LIST_WAIT_MS = 1_500
 /** Commands of a hub run that only the hub can do: the device says so instead of sending them. */
 const HUB_ONLY = new Set(["workflow.permissions", "workflow.retry-phase", "workflow.script"])
+/** Changes kept while the first list is read; more than this means the list itself is out of date and the next one asks again. */
+const MAX_ARRIVED = 500
+
+type ChangedFrame = { type?: string; workflow?: WorkflowSummary; deleted?: boolean }
 
 export type HubWorkflowsPorts = {
   hub: string
@@ -41,6 +45,23 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
   let note: string | undefined
   let retryAt = 0
   let priming: Promise<void> | undefined
+  /** `workflow.changed` frames that came while the first list was read: applied once it is in. */
+  const arrived: ChangedFrame[] = []
+
+  async function apply(body: ChangedFrame) {
+    if (!body.workflow) return
+    const current = runs.get(body.workflow.workflowId)
+    if (body.deleted) {
+      if (!current) return
+      runs.delete(body.workflow.workflowId)
+      ports.emit({ workflow: current, deleted: true })
+      return
+    }
+    if (current && current.updatedAt >= body.workflow.updatedAt && current.state === body.workflow.state) return
+    const run = await mark(body.workflow)
+    runs.set(run.workflowId, run)
+    ports.emit({ workflow: run })
+  }
 
   async function mark(summary: WorkflowSummary): Promise<WorkflowSummary> {
     if (!folders.has(summary.directory)) folders.set(summary.directory, await ports.local(summary.directory).catch(() => undefined))
@@ -71,7 +92,9 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
       for (const run of (reply.result?.workflows ?? []) as WorkflowSummary[]) runs.set(run.workflowId, await mark(run))
       primed = true
       note = undefined
-    })().finally(() => { priming = undefined })
+      // Changes the hub sent while the list was read and mapped are applied over it, in order: a run that ended meanwhile ends here too.
+      for (const body of arrived.splice(0)) await apply(body)
+    })().finally(() => { priming = undefined; arrived.length = 0 })
   }
 
   return {
@@ -104,6 +127,8 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
         return { ok: false, code: "forbidden", message: refusal(reply.error) }
       }
       const changed = reply.result?.workflow as WorkflowSummary | undefined
+      // `workflow.get` answers the whole run, not its summary: it is shown with this machine's folder but never replaces the listed summary.
+      if (command.type === "workflow.get" && changed?.workflowId === command.workflowId) return { ok: true, result: { ...reply.result, workflow: await mark(changed) } }
       if (changed?.workflowId === command.workflowId) {
         const run = await mark(changed)
         runs.set(run.workflowId, run)
@@ -112,20 +137,14 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
       }
       return { ok: true, ...(reply.result ? { result: reply.result } : {}) }
     },
-    /** A `workflow.changed` frame the hub sent on a connection this device keeps. Ignored until the list was asked for once. */
-    async changed(body: { type?: string; workflow?: WorkflowSummary; deleted?: boolean }) {
-      if (body.type !== "workflow.changed" || !body.workflow || !primed) return
-      const current = runs.get(body.workflow.workflowId)
-      if (body.deleted) {
-        if (!current) return
-        runs.delete(body.workflow.workflowId)
-        ports.emit({ workflow: current, deleted: true })
+    /** A `workflow.changed` frame the hub sent on a connection this device keeps. Ignored until the list was asked for once; kept while it is read. */
+    async changed(body: ChangedFrame) {
+      if (body.type !== "workflow.changed" || !body.workflow) return
+      if (!primed) {
+        if (priming && arrived.length < MAX_ARRIVED) arrived.push(body)
         return
       }
-      if (current && current.updatedAt >= body.workflow.updatedAt && current.state === body.workflow.state) return
-      const run = await mark(body.workflow)
-      runs.set(run.workflowId, run)
-      ports.emit({ workflow: run })
+      await apply(body)
     },
     /** The link to the hub ended: what was listed may be stale, so the next list asks again. */
     lost() { primed = false; retryAt = 0 },

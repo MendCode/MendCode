@@ -1066,6 +1066,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       status.connected = false; try { client?.close() } catch {} ; client = undefined
       return { ok: false as const, code: "forbidden", message: unreachable(what) }
     }
+    // Not a task of its parent's registry (a workflow task, a sub-agent of a sub-agent): the hub cancels it by its own session.
+    if (!reply.ok && outgoing.type === "task.status" && bare.type === "turn.cancel" && /no such (task|chat)/.test(reply.error.message)) {
+      try { reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(bare) } catch { return { ok: false as const, code: "forbidden", message: unreachable(what) } }
+    }
     if (!reply.ok) {
       const message = folderRefusal(hub, what, reply.error)
       if (bare.type !== "models.list" && hubLacksFolders(reply.error)) { readsRefusal = message; readsRefusedUntil = ports.now() + 10 * 60_000 }

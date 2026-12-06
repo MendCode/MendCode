@@ -170,7 +170,9 @@ export function createToolInheritance(input: { store: Pick<Store, "meta">; runLi
       const limits = stamped(id)
       if (!limits) return
       const current = runLimits.get(id)
-      const patch = { ...(limits.tools ? { tools: union(limits.tools) } : {}), excludeTools: union(current?.excludeTools, limits.excludeTools), ...(limits.offline ? { offline: true as const } : {}) }
+      // The stamp only narrows: an allow-list the session was given since (narrower) stays, intersected with the stamp's.
+      const tools = limits.tools ? current?.tools ? current.tools.filter((name) => limits.tools!.includes(name)) : union(limits.tools) : undefined
+      const patch = { ...(tools ? { tools } : {}), excludeTools: union(current?.excludeTools, limits.excludeTools), ...(limits.offline ? { offline: true as const } : {}) }
       configureRunLimits(runLimits, id, { ...patch, excludeTools: patch.excludeTools.length ? patch.excludeTools : null })
     },
     /**

@@ -82,6 +82,8 @@ export function syncRunRefusal(input: SyncRunFacts): string | undefined {
   }
   // An approval inside a sub-agent or workflow task is answered like the root chat's own, with the same limits (no saved rules or memories, checked below).
   if (command.type === "request.resolve" && !deviceMayFollow(input, command.sessionId) && !deviceMayFollow(input, input.rootOf(command.sessionId))) return "[SYNC]: no such chat on this machine"
+  // A workflow task or a nested sub-agent of such a chat is cancelled by its own session: none of them is a task of the root's registry.
+  if (command.type === "turn.cancel" && !input.isRoot(command.sessionId)) return deviceMayFollow(input, input.rootOf(command.sessionId)) ? undefined : "[SYNC]: no such chat on this machine"
   if (command.type === "session.control" && !["pause", "resume", "stop"].includes(command.action)) return "[SYNC]: a device may pause, resume or stop a chat on this machine"
   // A device picks the model of a chat on the hub, never the hub's defaults.
   if (command.type === "session.model.set" && (!command.sessionId || !command.choice)) return "[SYNC]: a device sets the model of one chat on this machine, not the defaults"

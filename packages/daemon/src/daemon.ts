@@ -5161,7 +5161,10 @@ export async function startDaemon(options: DaemonOptions) {
         }
         // A prompt a session's own shell sends to a chat carries the exclusions of the turn that ran the shell: `mendcode send` is not a way past `tell`'s exclusion.
         if (connection.agent?.sessionId && safe.type === "user.submit") {
-          const excluded = toolInheritance.carried(connection.agent.sessionId as SessionId)?.excludeTools
+          const carried = toolInheritance.carried(connection.agent.sessionId as SessionId)
+          // An allow-list or offline cannot ride on one prompt (a turn's options carry exclusions only): such a session's shell sends no prompt at all.
+          if (carried?.tools !== undefined || carried?.offline) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: this session runs with a tool allow-list or offline, so its shell cannot send a prompt to a chat; use `threads` from the session instead" })
+          const excluded = carried?.excludeTools
           if (excluded?.length) safe = { ...safe, turnOptions: { ...safe.turnOptions, excludeTools: [...new Set([...(safe.turnOptions?.excludeTools ?? []), ...excluded])] } }
         }
         // Only the submitted text grants resource reads; attached thread/PR/agent context does not.
