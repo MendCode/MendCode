@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
+import { splitScript } from "@mendcode/workflows"
 
 /**
  * Approval in plain words (docs/workflows.md). A `workflow_script` whose meta says `userApproval: true` starts without an approval
@@ -12,8 +13,11 @@ import path from "node:path"
 export type TypedMessage = { id: string; text: string; at: number }
 
 const APPROVES = /\b(apruebo|aprobad[oa]|autorizo|autorizad[oa]|luz verde|adelante|procede|proceed|approve|approved|go ahead|lgtm)\b/
-/** A question or a negation makes the message ambiguous ("no apruebo", "antes de aprobar...?", "espera"). */
-const DOUBT = /\?|¿|\b(no|nunca|tampoco|jamas|espera|esperate|wait|hold|not|never|don't|dont|cancel|cancela|stop|detente)\b/
+/**
+ * A question, a negation or a condition makes the message ambiguous ("no apruebo", "antes de aprobar...?", "espera", "I will approve
+ * after the review", "apruebo si pasa la revisión"): approval that waits on something, or that is only reported or promised, keeps the card.
+ */
+const DOUBT = /\?|¿|\b(no|nunca|tampoco|jamas|espera|esperate|wait|hold|not|never|don't|dont|cancel|cancela|stop|detente|if|when|once|unless|until|after|before|later|will|would|could|should|might|maybe|perhaps|i'll|ill|cuando|unless|salvo|excepto|hasta|despues de|luego de|antes de|primero|mas tarde|quiza\w*|tal vez|podria\w*|deberia\w*|voy a|vamos a|aprobare|autorizare|si (pasa|sale|funciona|esta|todo|no|el|la|los|las|hay|termina|revisas|revisan|lo|me))\b/
 const MAX_APPROVAL_CHARS = 500
 
 const plain = (text: string) => text.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
@@ -40,40 +44,32 @@ export function unnamedIrreversible(source: string, message: string): string[] {
   return IRREVERSIBLE.filter((entry) => entry.inScript.test(code) && !entry.named.test(said)).map((entry) => entry.what)
 }
 
-/** The text of the script's `export const meta = { ... }` literal: braces matched outside strings and comments. */
-function metaLiteral(source: string): string | undefined {
-  const head = /^\s*export\s+const\s+meta\s*=\s*\{/.exec(source)
-  if (!head) return undefined
-  let depth = 0
-  for (let index = head[0].length - 1; index < source.length; index++) {
-    const char = source[index]!
-    if (char === '"' || char === "'" || char === "`") {
-      for (index++; index < source.length && source[index] !== char; index++) if (source[index] === "\\") index++
-    } else if (char === "/" && source[index + 1] === "/") index = source.indexOf("\n", index) === -1 ? source.length : source.indexOf("\n", index)
-    else if (char === "/" && source[index + 1] === "*") index = source.indexOf("*/", index + 2) === -1 ? source.length : source.indexOf("*/", index + 2) + 1
-    else if (char === "{") depth++
-    else if (char === "}" && --depth === 0) return source.slice(head[0].length - 1, index + 1)
-  }
-  return undefined
+/** Whether `meta.userApproval` is `true` in the meta the script runs with: the same literal parse the start uses (comments skipped, the last of a repeated key wins). */
+export function optsIntoUserApproval(source: string): boolean {
+  const split = splitScript(source)
+  return split.ok && typeof split.meta === "object" && split.meta !== null && (split.meta as Record<string, unknown>).userApproval === true
 }
 
-/** Whether `meta.userApproval` is the literal `true`, read without running or parsing the script (the real parse still checks the whole meta at start). */
-export function optsIntoUserApproval(source: string): boolean {
-  const meta = metaLiteral(source)
-  if (!meta) return false
-  let depth = 0
-  // Only a top-level key counts: `userApproval: true` inside `budget: {...}` or a string does not.
-  for (let index = 0; index < meta.length; index++) {
-    const char = meta[index]!
-    if (char === '"' || char === "'" || char === "`") {
-      const start = index
-      for (index++; index < meta.length && meta[index] !== char; index++) if (meta[index] === "\\") index++
-      if (depth === 1 && meta.slice(start + 1, index) === "userApproval" && /^\s*:\s*true\b/.test(meta.slice(index + 1))) return true
-    } else if (char === "{" || char === "[") depth++
-    else if (char === "}" || char === "]") depth--
-    else if (depth === 1 && meta.startsWith("userApproval", index) && !/[\w$]/.test(meta[index - 1] ?? "") && /^\s*:\s*true\b/.test(meta.slice(index + "userApproval".length))) return true
+/**
+ * Whether every `check(...)` of the script runs a command written in it whole: a plain string literal, alone as the first argument.
+ * A command made at run time (`args.command`, a variable, `"git " + x`, a template with `${}`) cannot be named by any message, so it
+ * keeps the card. Text that only mentions `check(` in a prompt makes the same choice: the card is asked.
+ */
+export function commandsAreLiteral(source: string): boolean {
+  const call = /\bcheck\s*\(\s*/g
+  for (let found = call.exec(source); found; found = call.exec(source)) {
+    let index = found.index + found[0].length
+    const quote = source[index]
+    if (quote !== '"' && quote !== "'" && quote !== "`") return false
+    for (index++; index < source.length && source[index] !== quote; index++) {
+      if (source[index] === "\\") index++
+      else if (quote === "`" && source[index] === "$" && source[index + 1] === "{") return false
+    }
+    if (index >= source.length) return false
+    const after = /^\s*([,)])/.exec(source.slice(index + 1))
+    if (!after) return false
   }
-  return false
+  return true
 }
 
 /** A saved script's source (`workflows/<name>.js`, a later layer replacing an earlier one), read synchronously and bounded. */
@@ -95,7 +91,7 @@ export function savedScriptSource(layers: ReadonlyArray<{ dir: string }>, name: 
  */
 export function userApprovalFor(input: { source: string | undefined; latest: TypedMessage | undefined }): TypedMessage | undefined {
   const { source, latest } = input
-  if (!source || !latest || !optsIntoUserApproval(source)) return undefined
+  if (!source || !latest || !optsIntoUserApproval(source) || !commandsAreLiteral(source)) return undefined
   if (!approvesInPlainWords(latest.text)) return undefined
   return unnamedIrreversible(source, latest.text).length ? undefined : latest
 }

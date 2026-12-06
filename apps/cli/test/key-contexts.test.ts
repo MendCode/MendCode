@@ -63,6 +63,18 @@ describe("keybindings.json contexts and mouse", () => {
     expect(h.app.page).toBe("help")
   })
 
+  test("the palette owns its keys: a chat context that swallows x or remaps Enter does nothing there", async () => {
+    const h = await withFile({ "ctrl+g": "palette", contexts: { chat: { q: null, enter: "help" } } })
+    await h.key("\x07")
+    await h.key("q")
+    await h.key("z")
+    h.app.render()
+    // The palette's query took the swallowed key: "qz", not "z".
+    expect(h.text()).toContain("qz")
+    await h.key("\r")
+    expect(h.app.page).not.toBe("help")
+  })
+
   test("a context of another page does not act in the chat", async () => {
     const h = await withFile({ contexts: { changes: { y: "key:z" }, "page:board": { y: "key:z" } } })
     await h.key("y")
