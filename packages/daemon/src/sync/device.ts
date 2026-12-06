@@ -1227,6 +1227,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (row.state === "ok" && head && head.last_seq <= row.remoteSeq) return { sessionId, owner: hub, repaired: false }
     const page = await call({ op: "history", sessionId, after: 0 }, false) as TailPage
     if (!page.events.length) throw new SyncRefusal("invalid", `${hub} has no history of this session; this copy stays as it is`)
+    // The copy is deleted and made again with seqs it already had: a terminal showing it would stop hearing it, so none may.
+    if (head && ports.watched?.(sessionId)) throw new SyncRefusal("busy", "the chat is open in a terminal; switch that terminal to another chat, repair, then open it again")
     if (head && !ports.deleteSession(sessionId)) throw new SyncRefusal("busy", "a turn is running here or the session is shared; wait for it to end")
     for (const kid of ports.store.sessionChildren(sessionId)) if (rows.get(kid)?.role === "mirror") { ports.deleteSession(kid); drop(kid) }
     drop(sessionId)

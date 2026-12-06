@@ -7,7 +7,7 @@ import type { CellPixels } from "../pets/frames"
 import { cells, takeCells } from "../view/wrap"
 import { createMemoryGovernor, framesPerCollection } from "./memory-governor"
 import type { ImageLayer, ImagePlacement } from "./image-layer"
-import { activeTheme, colorDepth, sgr, type Line, type Theme } from "./theme"
+import { activeTheme, colorDepth, colorOverrides, sgr, type Line, type Theme } from "./theme"
 import { HYPERLINK_CLOSE, hyperlinkOpen, hyperlinksAllowed, safeLink } from "./hyperlink"
 
 /** A row as the escape string to write, plus how many cells it fills (≤ width; escapes and controls never pass). */
@@ -66,6 +66,7 @@ export function createScreen(
   /** A copy of the spans each row of `previous` was encoded from, at its width; trusted only while `previous` holds that row. */
   let drawnRows: Array<{ line: Line; width: number } | undefined> = []
   let drawnLook: Theme | undefined
+  let drawnColors: ReturnType<typeof colorOverrides> | undefined
   let drawnLinks = false
   let held: Line[] | undefined
   // Inline mode (--no-alt-screen): the chat lives in a region at the bottom of the normal screen and finished output
@@ -326,11 +327,13 @@ export function createScreen(
       const repaint = images?.repaintRows?.(wanted) ?? noRows
       // Empty unless the theme or the terminal's answer changed since the last frame.
       let out = inline ? "" : paintChange()
-      // The colours a row's names resolve to: another theme or link setting encodes every row again.
+      // The colours a row's names resolve to: another theme, per-role colours (`markdownColors`, a new object on every change) or link setting encodes every row again.
       const look = activeTheme()
-      if (look !== drawnLook || links !== drawnLinks) {
+      const colors = colorOverrides()
+      if (look !== drawnLook || colors !== drawnColors || links !== drawnLinks) {
         drawnRows = []
         drawnLook = look
+        drawnColors = colors
         drawnLinks = links
       }
       for (let y = 0; y < size.height; y++) {

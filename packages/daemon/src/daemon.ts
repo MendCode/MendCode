@@ -79,6 +79,7 @@ import { createPtyService, PtyError } from "./pty"
 import type { PtyDriver } from "./pty-native"
 import { createWorkspaces } from "./workspaces"
 import { existsSync, readFileSync, rmSync } from "node:fs"
+import { addTodayPast, readTodayPast } from "./today-past"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { defaultLocalTransport, localEndpointPath, removeLocalEndpoint, writeLocalEndpoint, type LocalTransport } from "@mendcode/client/local-endpoint"
 import { homedir } from "node:os"
@@ -323,12 +324,18 @@ export const RECENT_LARGE_BUDGET_BYTES = 1024 * 1024
  * of those held hundreds of MB of base64 text for the rest of the session. Only reads answer that large, and a read run again is
  * harmless, so a large answer that left is no loss; a small one is never pushed out by them.
  */
+/** Reads outside `READ_ONLY_COMMANDS` (they hold content a read-only token may not see) that are as safe to run twice. */
+const REREAD_SAFE: ReadonlySet<string> = new Set(["attachment.read", "settings.get", "changes.query", "changes.file", "file.view", "scratchpad.get", "prompt.history"])
+
 export function createRecentReplies<T>({ count = RECENT_COMMANDS, largeBytes = RECENT_LARGE_REPLY_BYTES, budget = RECENT_LARGE_BUDGET_BYTES }: { count?: number; largeBytes?: number; budget?: number } = {}) {
   const small = new Map<string, T>()
   const large = new Map<string, { frame: T; bytes: number }>()
+  /** Commands whose large answer was let go: they ran. A retry of one that changed something must not run it again (`dropped`). */
+  const gone = new Set<string>()
   let largeTotal = 0
   function forget(key: string) {
     small.delete(key)
+    gone.delete(key)
     const old = large.get(key)
     if (old) { large.delete(key); largeTotal -= old.bytes }
   }
@@ -346,11 +353,15 @@ export function createRecentReplies<T>({ count = RECENT_COMMANDS, largeBytes = R
         if (largeTotal <= budget || oldest === key) break
         large.delete(oldest)
         largeTotal -= entry.bytes
+        gone.add(oldest)
+        if (gone.size > count) gone.delete(gone.values().next().value!)
       }
     },
     get(key: string): T | undefined {
       return small.get(key) ?? large.get(key)?.frame
     },
+    /** Whether the command ran and its answer, too large to keep, was let go. */
+    dropped: (key: string) => gone.has(key),
     get size() { return small.size + large.size },
     get largeBytes() { return largeTotal },
   }
@@ -1118,7 +1129,10 @@ export async function startDaemon(options: DaemonOptions) {
    * in that folder asks, so `today.json` is read when such a session is listed and never for the others; older Today chats made in
    * a project folder keep listing under that project.
    */
-  const todayMark = (sessionId: SessionId, directory: string): { today?: true } => (directory === todayDirectory() && isTodaySession(sessionId) ? { today: true } : {})
+  /** Today chats older than the days `today.json` keeps (today-past.ts): read when a session of Today's folder is first listed. */
+  let todayPast: Set<string> | undefined
+  const pastToday = () => (todayPast ??= new Set(readTodayPast(options.dir)))
+  const todayMark = (sessionId: SessionId, directory: string): { today?: true } => (directory === todayDirectory() && (isTodaySession(sessionId) || pastToday().has(sessionId)) ? { today: true } : {})
   /** What a Today rule says of a memory proposed in `directory` with `category`: the most specific rule wins (project and kind, project, kind). */
   function todayMemoryRule(directory: string | undefined, category: string): "accept" | "decline" | undefined {
     const rules = todayPrefs().rules
@@ -2806,6 +2820,7 @@ export async function startDaemon(options: DaemonOptions) {
       dir: options.dir,
       now: () => clock.now(),
       prefs: { get: todayPrefs, set: (next) => { todayPrefsNow = next } },
+      retire: (sessionIds) => { todayPast = new Set(addTodayPast(options.dir, sessionIds)) },
       sessions: (since) => sessionAutomation.list({ roots: true, since, hideEmpty: true, limit: 120 }).map(brief),
       waiting: () => sessionAutomation.list({ roots: true, state: "waiting", limit: 30 }).map(brief),
       pending: () => {
@@ -4495,6 +4510,10 @@ export async function startDaemon(options: DaemonOptions) {
     }
     const cached = recentCommands.get(cacheKey(connection, command.id))
     if (cached && command.type !== "trace.configure") return send(connection, cached)
+    // A retry of a command that ran and whose large answer was let go: a read runs again, anything else could undo a newer change.
+    if (!cached && recentCommands.dropped(cacheKey(connection, command.id)) && !isReadOnlyCommand(command.type) && !REREAD_SAFE.has(command.type)) {
+      return reply(connection, command.id, { ok: false, code: "duplicate_command", message: "[DAEMON]: this command already ran and its answer was too large to keep; read the current state instead of sending it again" })
+    }
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
     // A sub-agent or workflow task of a hub chat that is not here yet is copied (read-only) the first time a terminal asks for it.
     if (syncOpenChild && !connection.peer && !connection.remoteAddress && (command.type === "client.subscribe" || command.type === "session.get" || command.type === "session.inspect" || command.type === "session.events") && !store.hasSession(command.sessionId)) await syncOpenChild(command.sessionId)
