@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
-import { splitScript } from "@mendcode/workflows"
+// The literal parse alone (a module with no imports): the workflows package itself stays out of the daemon's start.
+import { splitScript } from "@mendcode/workflows/script-source"
 
 /**
  * Approval in plain words (docs/workflows.md). A `workflow_script` whose meta says `userApproval: true` starts without an approval

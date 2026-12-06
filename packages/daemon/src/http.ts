@@ -210,7 +210,9 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
     const cursor = cursorValue === null ? 0 : Number(cursorValue)
     if (connect && (!Number.isSafeInteger(cursor) || cursor < -1 || cursorValue === "")) return json({ error: { code: "invalid_command", message: "Invalid PTY cursor" } }, 400)
     if (ticket) {
-      try { selected = resolveDirectory(request, url) } catch { return json({ error: { code: "target_mismatch", message: "Unknown workspace" } }, 403) }
+      // The same folders a terminal may open in (daemon.ts `pty.*`): a registered workspace or a project the daemon works in. The ticket still names its own terminal.
+      try { selected = resolveDirectory(request, url) } catch { selected = knownProject(request, url) }
+      if (!selected) return json({ error: { code: "target_mismatch", message: "Unknown workspace" } }, 403)
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: { code: "upgrade_required", message: "WebSocket required" } }, 426)
       peer = input.bridge.pty?.consume(selected, connect![1]!, ticket)
       if (!peer || !active(peer)) { backoff.fail(address); return json({ error: { code: "forbidden", message: "Invalid PTY ticket" } }, 403) }
@@ -221,8 +223,9 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
     if (request.method === "GET" && (url.pathname === "/doc" || url.pathname === "/openapi.json")) return json(httpOpenApi())
     let directory: string
     try { directory = selected ?? resolveDirectory(request, url) } catch {
-      // Listing and reading the sessions of a project the daemon already has sessions in needs no registered workspace; nothing else does (files, shells, writes).
-      const known = request.method === "GET" && SESSION_ROUTE.test(url.pathname) ? knownProject(request, url) : undefined
+      // Listing and reading the sessions of a project the daemon already has sessions in needs no registered workspace, and neither does a
+      // terminal there (the daemon applies the same rule to `pty.*`); nothing else does (files, writes).
+      const known = request.method === "GET" && SESSION_ROUTE.test(url.pathname) || url.pathname === "/pty" || url.pathname.startsWith("/pty/") ? knownProject(request, url) : undefined
       if (!known) return json({ error: { code: "target_mismatch", message: "unknown workspace or directory mismatch" } }, 403)
       directory = known
     }

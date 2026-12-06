@@ -17,7 +17,8 @@ Opt in with any one of these (the first present wins):
 | Setting | `"tuiCommand": "bun ~/my-tui/main.ts"` in `<data dir>/tui/profile.json` |
 
 `--tui builtin` (or `MENDCODE_TUI=builtin`) opens the built-in terminal for that run. Only these three, which are yours, can set
-it: a project's files never replace your terminal. `/doctor` in the built-in terminal says whether one is set.
+it: a project's files never replace your terminal. `/doctor` in the built-in terminal says whether one is set. `--safe-mode` and
+`--pure` leave the saved `tuiCommand` and `MENDCODE_TUI` out, so a broken program is always one flag away from the built-in terminal.
 
 MendCode starts the daemon if none runs, then runs your command line in the same terminal (stdin, stdout and stderr are yours),
 in the project folder, and exits with its exit code. It tells the program through the environment:
