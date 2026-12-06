@@ -11,6 +11,8 @@ export type SyncPorts = {
   dir: string
   store: Store
   now(): number
+  /** Folders whose direct subfolders may be clones of a project no chat used yet (default: the usual code folders of home). */
+  codeRoots?(): string[]
   /** A turn, queued work, an approval or a side chat is live for the session. */
   busy(sessionId: SessionId): boolean
   publish(event: SessionEvent): void
@@ -156,7 +158,7 @@ export function createSync(ports: SyncPorts) {
         }
         case "take": case "release": case "handoff": case "repair":
           if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
-          return device.control(input.action, input.sessionId)
+          return device.control(input.action, input.sessionId, input.code)
       }
     },
     async stop() { await device?.stop() },

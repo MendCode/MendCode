@@ -5,7 +5,10 @@ import type { SessionId } from "@mendcode/protocol"
 /** `mendcode sync …` (docs/sync.md): this machine's session sync with a saved remote, the hub. */
 export type SyncAutomation = {
   kind: "sync"
-  action: "enable" | "disable" | "status" | "now" | "take" | "release" | "handoff" | "repair" | "hub-off" | "parity" | "follow" | "look"
+  action: "enable" | "disable" | "status" | "now" | "take" | "release" | "handoff" | "repair" | "hub-off" | "parity" | "follow" | "look" | "move"
+  /** `move`: ignored folders that go along with the project's work, and a run that only says what it would do. */
+  withPaths?: string[]
+  dryRun?: boolean
   remote?: string
   id?: string
   tokenFile?: string
@@ -70,8 +73,17 @@ export function parseSyncAutomation(words: string[], flags: Map<string, string |
   }
 }
 
+export const MOVE_USAGE = "usage: move [ID] [--with PATH]... [--dry-run]"
+
+/** `mendcode move [ID]`: a chat and its project's work to the hub in one step (docs/sync.md#move-a-chat-to-the-hub). */
+export function parseMoveAutomation(words: string[], flags: Map<string, string | true>, repeated: Map<string, string[]>): SyncAutomation | { error: string } {
+  if (words.length > 1) return { error: MOVE_USAGE }
+  const withPaths = repeated.get("with") ?? []
+  return { kind: "sync", action: "move", ...(words[0] ? { id: words[0] } : {}), withPaths, dryRun: flags.has("dry-run") }
+}
+
 type Reply = { ok: true; result: Record<string, unknown> } | { ok: false; message: string; code: string }
-type Context = { dataDir: string; request(command: CommandInput): Promise<Reply>; result(data: Record<string, unknown>, human: string): number; fail(message: string, exit?: number): number }
+type Context = { dataDir: string; directory?: string; request(command: CommandInput): Promise<Reply>; result(data: Record<string, unknown>, human: string): number; fail(message: string, exit?: number): number }
 
 const time = (at: unknown) => typeof at === "number" && at > 0 ? new Date(at).toLocaleTimeString() : "never"
 
@@ -113,8 +125,46 @@ function parityText(result: Record<string, unknown>): string {
   return `${lines.join("\n")}\n`
 }
 
+/**
+ * `mendcode move [ID]`: the newest chat of this folder (or ID) goes to the hub with its project's work. The work goes on a branch of
+ * its own (`mend/wip-*`, never the user's branch), the hub checks it out beside its clone (cloning the project there when missing),
+ * and the chat is handed over to that folder. The copy here then follows the hub, as after `sync handoff`.
+ */
+async function move(command: SyncAutomation, ctx: Context, control: (input: Record<string, unknown>) => Promise<Reply>): Promise<number> {
+  let sessionId = command.id
+  let directory: string | undefined
+  if (sessionId) {
+    const got = await ctx.request({ type: "session.get", sessionId: sessionId as SessionId } as CommandInput)
+    if (!got.ok) return ctx.fail(got.message)
+    directory = (got.result.session as { directory?: string } | undefined)?.directory
+  } else {
+    const listed = await ctx.request({ type: "session.list", directory: ctx.directory ?? process.cwd(), roots: true, limit: 1 } as CommandInput)
+    if (!listed.ok) return ctx.fail(listed.message)
+    const newest = (listed.result.sessions as Array<{ sessionId: string; directory: string }> | undefined)?.[0]
+    if (!newest) return ctx.fail("no chat in this folder to move; pass its ID (mendcode session list)", 64)
+    sessionId = newest.sessionId
+    directory = newest.directory
+  }
+  if (!directory) return ctx.fail(`${sessionId} has no folder to move`)
+  const status = await control({ action: "status" })
+  if (!status.ok) return ctx.fail(status.message)
+  if (status.result.mode !== "device") return ctx.fail("sync with a hub is off on this machine: mendcode remote setup HOST --ssh USER@VPS --sync (or mendcode sync enable REMOTE)")
+  const lines: string[] = []
+  const { snapshotForMove } = await import("./remote-code")
+  let code
+  try { code = await snapshotForMove({ project: directory, withPaths: command.withPaths ?? [], dryRun: command.dryRun === true, lines }) }
+  catch (error) { return ctx.fail(`${(error as Error).message}; nothing was moved`) }
+  const hub = String(status.result.remote ?? "the hub")
+  if (command.dryRun) return ctx.result({ sessionId, dryRun: true }, `${[...lines, `Dry run: ${sessionId} would go to ${hub}${code ? "" : " without code"}. Nothing was moved.`].join("\n")}\n`)
+  const reply = await control({ action: "handoff", sessionId, ...(code ? { code: { url: code.url, project: { id: code.id, rel: code.rel }, branch: code.branch, sha: code.sha } } : {}) })
+  if (!reply.ok) return ctx.fail(`${[...lines, reply.message].join("\n")}${code ? `\nThe work stays pushed on ${code.branch}; run the same command again to finish.` : ""}`)
+  const there = typeof reply.result.directory === "string" ? ` in ${reply.result.directory}` : ""
+  return ctx.result(reply.result, `${[...lines, `${sessionId} moved to ${String(reply.result.owner)}${there}. It runs there now; the copy here follows it (mendcode sync take ${sessionId} brings it back).`].join("\n")}\n`)
+}
+
 export async function runSyncAutomation(command: SyncAutomation, ctx: Context): Promise<number> {
   const control = async (input: Record<string, unknown>) => ctx.request({ type: "sync.control", input } as CommandInput)
+  if (command.action === "move") return move(command, ctx, control)
   if (command.action === "parity") {
     const reply = await ctx.request({ type: "config.parity", input: { op: "run", ...(command.remote ? { remote: command.remote } : {}), ...(command.apply ? { apply: true } : {}), ...(command.allowFlagged?.length ? { allowFlagged: command.allowFlagged } : {}), ...(command.allowCode ? { allowCode: true } : {}) } } as CommandInput)
     if (!reply.ok) return ctx.fail(reply.message)

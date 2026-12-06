@@ -1,8 +1,13 @@
-import { existsSync } from "node:fs"
+import { existsSync, readdirSync } from "node:fs"
+import { homedir } from "node:os"
+import path from "node:path"
 import type { SyncProjectRef } from "@mendcode/protocol"
 import { applyPathRule, gitIdentity, invertPathRules, mapProject, type PathRule, type ProjectIdentity, type RemoteRepo } from "../project-identity"
 
 const MAX_KNOWN = 2000
+/** The usual folders of clones in a home folder, looked in for a project no chat has used yet. */
+export const CODE_FOLDERS = ["Code", "code", "projects", "Projects", "src", "work", "dev", "repos", "git"]
+export const homeCodeRoots = (home: string = homedir()) => CODE_FOLDERS.map((name) => path.join(home, name))
 /** A project of the other machine missing here makes the index look again, but not more often than this. */
 const RESCAN_MS = 60_000
 
@@ -10,7 +15,7 @@ const RESCAN_MS = 60_000
  * Where the projects of the other machine are on this one: an explicit `pathMap` rule, then a clone with the same git remote
  * (and the same path inside it), then the same path if it exists here. Identities are read from git once per folder and kept.
  */
-export function createProjectIndex(input: { directories: () => string[]; rules: readonly PathRule[]; now: () => number }) {
+export function createProjectIndex(input: { directories: () => string[]; rules: readonly PathRule[]; now: () => number; codeRoots?: () => string[] }) {
   const identities = new Map<string, Promise<ProjectIdentity>>()
   let repos: Promise<RemoteRepo[]> | undefined
   let scannedAt = 0
@@ -31,6 +36,22 @@ export function createProjectIndex(input: { directories: () => string[]; rules: 
     }
     return repos
   }
+  /**
+   * A clone no chat has used yet: a folder named like the repository directly inside one of the code folders (`~/Code/shop` for
+   * `github.com/org/shop`, any letter case), kept only when its git remote is that project. Only those few folders are read.
+   */
+  async function findInCodeRoots(id: string, rel: string): Promise<string | undefined> {
+    const name = id.split("/").at(-1)!.toLowerCase()
+    for (const root of input.codeRoots?.() ?? []) {
+      let entries: string[]
+      try { entries = readdirSync(root) } catch { continue }
+      for (const entry of entries.filter((candidate) => candidate.toLowerCase() === name)) {
+        const found = await identity(path.join(root, entry))
+        if (found.id === id && found.top) return rel ? path.join(found.top, rel) : found.top
+      }
+    }
+    return undefined
+  }
   return {
     /** How the other machine can find this folder's project. */
     async ref(directory: string): Promise<SyncProjectRef | undefined> {
@@ -48,6 +69,8 @@ export function createProjectIndex(input: { directories: () => string[]; rules: 
           const mapping = mapProject({ project, rules: [], repos: await localRepos(fresh), cloneMissing: false, cloneRoot: "" })
           if (mapping.directory !== undefined) return { directory: mapping.directory, mapped: true }
         }
+        const cloned = await findInCodeRoots(project.id, project.rel)
+        if (cloned) return { directory: cloned, mapped: true }
       }
       return { directory: remote.directory, mapped: existsSync(remote.directory) }
     },

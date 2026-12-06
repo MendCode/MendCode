@@ -75,3 +75,20 @@ test.skipIf(!canCompile)("right and double clicks, and a click into a text field
     { node: "search", hit: "search" },
   ])).toEqual([{ plan: "post" }, { plan: "post" }])
 })
+
+// The registry of held keys and buttons the real presses go through, with the release recorded instead of an event posted.
+test.skipIf(!canCompile)("whatever is still held when an action ends, fails or is cancelled is released in the reverse order of the presses", () => {
+  const cases = [
+    [{ hold: "shift" }, { hold: "a" }, { hold: "left button" }, { end: "failed" }],
+    [{ hold: "a" }, { release: true }, { hold: "b" }, { hold: "c" }, { release: true }, { end: "done" }],
+    [{ hold: "a" }, { hold: "b" }],
+    [{ end: "cancelled" }],
+  ]
+  const run = Bun.spawnSync([helper, "--held-plan"], { stdin: new TextEncoder().encode(cases.map((steps) => JSON.stringify({ steps })).join("\n") + "\n") })
+  expect(run.stdout.toString().trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+    { released: ["left button", "a", "shift"], held: 0 },
+    { released: ["a", "c", "b"], held: 0 },
+    { released: ["b", "a"], held: 0 },
+    { released: [], held: 0 },
+  ])
+})

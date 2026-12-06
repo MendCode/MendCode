@@ -26,6 +26,14 @@ const text = (max: number) => z.string().max(max)
 /** A project as both machines can name it: the normalized git remote and the path inside the repository. */
 export const SyncProjectRef = lazySchema(() => z.strictObject({ id: text(500).min(1), rel: text(4096) }))
 export type SyncProjectRef = z.infer<typeof SyncProjectRef>
+/** A project's work pushed to its own `mend/wip-*` branch (`mendcode move`): the git URL to clone it from, the branch and its commit. */
+export const SyncCodeSnapshot = lazySchema(() => z.strictObject({
+  url: z.string().min(1).max(2048).regex(/^[A-Za-z0-9@:/._~+-]+$/),
+  project: SyncProjectRef,
+  branch: z.string().regex(/^mend\/wip-[A-Za-z0-9._-]{1,150}$/),
+  sha: z.string().regex(/^[0-9a-f]{40}$/),
+}))
+export type SyncCodeSnapshot = z.infer<typeof SyncCodeSnapshot>
 
 export const SyncMemoryRow = lazySchema(() => z.strictObject({
   id: text(100).min(1),
@@ -64,12 +72,15 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("tail"), sessions: z.array(z.strictObject({ sessionId: SessionId, after: seq })).max(SYNC_TAIL_SESSIONS), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS), push: z.literal(true).optional() }),
   /**
    * New settled events of a session this device holds the lease of (`epoch`), or of a new session it hands to the hub
-   * (`create`). `base` is the hub's last seq as the device last saw it; anything else is a conflict.
+   * (`create`). `base` is the hub's last seq as the device last saw it; anything else is a conflict. `part`: the events open a turn
+   * longer than one page; the hub holds them (bounded, in memory) and stores them with the push that settles the turn. The first
+   * part starts right after `base`; each next one right after the previous. A hub built before `part` refuses the field.
    */
   z.strictObject({
     op: z.literal("push"), sessionId: SessionId, base: seq, epoch: seq, lastSeq: seq,
     create: z.strictObject({ title: text(500), createdAt: seq, directory: text(4096).min(1), project: SyncProjectRef.optional() }).optional(),
     events: z.array(z.record(z.string(), z.unknown())).min(1).max(SYNC_PAGE_EVENTS),
+    part: z.literal(true).optional(),
   }),
   z.strictObject({ op: z.literal("lease"), action: z.enum(["acquire", "renew", "release"]), sessionId: SessionId, epoch: seq.optional() }),
   z.strictObject({ op: z.literal("meta"), sessionId: SessionId, title: text(500).optional(), archived: z.boolean().optional(), pinned: z.boolean().optional() }),
@@ -93,6 +104,12 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
    * list and message them (`threads`). It replaces the device's earlier list; the hub keeps it in memory only.
    */
   z.strictObject({ op: z.literal("roster"), sessions: z.array(z.strictObject({ sessionId: SessionId, title: text(160), folder: text(120), state: text(40), permission: text(20), updatedAt: seq })).max(SYNC_ROSTER_SESSIONS) }),
+  /**
+   * Gets a project's snapshot ready on the hub for a chat handed over with it: the hub finds its clone (or clones it into a code
+   * folder of its home), fetches the branch and checks it out in a worktree of its own beside the clone. Answers at once
+   * `{ state: "working" }` while git runs, then `{ state: "ready", directory }` when asked again; a refusal names what failed.
+   */
+  z.strictObject({ op: z.literal("code"), snapshot: SyncCodeSnapshot }),
   /** How a message the hub pushed to this device's session (a `sync.inbox` frame) ended: the session's answer, or why it could not take it. */
   z.strictObject({ op: z.literal("inbox-reply"), requestId: text(80).min(1), ended: z.enum(["completed", "failed", "cancelled", "interrupted", "refused"]), answer: text(8000) }),
 ]))
@@ -101,6 +118,7 @@ export type SyncPeerInput = z.infer<typeof SyncPeerInput>
 /** This machine's own sync, local clients only: status, reload of `sync.json`, moving a session's lease, and copying a stopped hub chat afresh. */
 export const SyncControlInput = lazySchema(() => z.discriminatedUnion("action", [
   z.strictObject({ action: z.enum(["status", "reload", "now", "hub-off"]) }),
-  z.strictObject({ action: z.enum(["take", "release", "handoff", "repair"]), sessionId: SessionId }),
+  /** `code` (handoff only): the hub first gets this snapshot of the project (`mendcode move`) and the chat continues in it there. */
+  z.strictObject({ action: z.enum(["take", "release", "handoff", "repair"]), sessionId: SessionId, code: SyncCodeSnapshot.optional() }),
 ]))
 export type SyncControlInput = z.infer<typeof SyncControlInput>
