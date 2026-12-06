@@ -291,6 +291,8 @@ describe("the Active button", () => {
 
   test("with nothing active it says so, and the switch stays to go back", async () => {
     const h = searchApp({ profile: { sidebarActiveOnly: true } })
+    // Hours later: nothing works, and nothing worked lately either.
+    h.clock.at += 3 * 60 * MINUTE
     await until(h, "Nothing is working or waiting")
     expect(sidebarText(h)).toContain("Active")
     expect(sidebarText(h)).not.toContain("Docs pass")

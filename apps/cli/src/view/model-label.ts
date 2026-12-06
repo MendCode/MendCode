@@ -50,7 +50,11 @@ const tables = new WeakMap<object, Map<string, Entry>>()
 
 const providerOfId = (id: string) => /^([a-z][a-z0-9-]*):/i.exec(id)?.[1]
 const qualifierOf = (model: CatalogModel) => model.provider ?? model.engine ?? providerOfId(model.id) ?? "chatgpt"
-const headOf = (model: CatalogModel) => (model.name ?? "").split(" · ")[0]!.trim()
+/** A name is `Model` or `Model · server`; a harness's pick of another provider's model is `Provider · model · harness`, whose model is the middle part. */
+const headOf = (model: CatalogModel) => {
+  const parts = (model.name ?? "").split(" · ")
+  return (parts.length >= 3 ? parts[1]! : parts[0]!).trim()
+}
 /** The family is the name: a catalog's `Claude Opus 5.5` reads `Opus 5.5`, like the prettified id of the same model. */
 const labelOf = (model: CatalogModel) => {
   // The id an alias last resolved to names it better (`Opus 5.5` for `Claude Opus`) when it is a shape the prettifier knows.

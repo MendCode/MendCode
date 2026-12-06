@@ -257,3 +257,13 @@ test("the sub-agent open in the chat is marked and stays listed after it ended",
   expect(rows[0]).toMatch(/^   ├ Review/)
   expect(rows[1]).toMatch(/^   └▸Finished long ago.*done/)
 })
+
+test("a row's line says its model by name with the engine and effort, not the provider an ACP harness routes through", async () => {
+  const { modelLabel } = await import("../src/view/model-label")
+  const report = { models: [{ id: "acp:hub/claude-code:claude-sonnet-5-5", name: "Claude Code · claude-sonnet-5-5 · Hub harness" }] }
+  const running = task({ taskId: "tsk_run", state: "running", background: true, run: { model: "acp:hub/claude-code:claude-sonnet-5-5", engine: "claude", effort: "medium" } })
+  const { runSpans } = await import("../src/view/agents-strip")
+  const rows = renderAgentsStrip({ tasks: [running], run: (each) => (each.run ? runSpans(each.run, (id) => modelLabel(id, report), "·") : undefined), activity: () => undefined, now: NOW, width: 120, inset: 3, glyphs: glyphs({}), root: false, openHint: "" }).rows.map((line) => line.map((span) => span.text).join(""))
+  expect(rows.some((row) => row.includes("Sonnet 5.5 · claude · medium"))).toBe(true)
+  expect(rows.join("\n")).not.toContain("Code ·")
+})
