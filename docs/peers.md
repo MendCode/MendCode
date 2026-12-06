@@ -137,6 +137,10 @@ These rules replace that limit:
 - **Narrow reach.** Reading, searching, `stats`, `interrupt` and `merge_back` through `threads` stay inside the project (`sessions read=<exact id>` already read any project). `message` and `wait` name another project's session by its id as `list scope=all` prints it (short or full); a sub-agent session is not addressable. The Claude Code and Codex bridge ([thread MCP](thread-mcp.md)) stays inside one project, and `session.agent-command.create` from a client still refuses another project.
 - **Same limits.** The 3 waiting messages and 20 per hour are counted across projects too. A started session counts as one message, checked before the session exists so a refusal leaves nothing behind.
 
+### Sessions on connected devices
+
+On a [sync hub](sync.md#sessions-of-connected-devices), `threads list` also names the root sessions of the devices connected to it (a Mac paired with the hub): a second section, `Sessions on connected devices`, grouped under `@<device>` with each session's folder name there. `threads message` and `wait` reach one by its id as the list prints it, under the rules above: it asks the user every time outside full access, arrives marked `on another machine ("<hub>")` as an agent's, not the user's, goes only to a session whose permission mode is not above the sender's, and counts toward the same 3 waiting and 20 per hour. At most 3 messages from other machines wait in one device session. The session's final answer comes back as a notice. Its history stays on the device: `read` gives only the last answer to a message from here, and `search`, `interrupt`, `merge_back`, `start` do not apply to it. A device that is not connected is refused with that reason.
+
 ### `threads start`
 
 Use `threads start directory=<absolute folder> text=<first message> [title=<name>]` to open a new session in the folder. It sends the text as the first message, a peer message under the rules above.

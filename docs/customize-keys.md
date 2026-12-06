@@ -30,7 +30,7 @@ These rows remove a part outright:
 | `showTopbar` | the row above the session |
 | `panelHeader` | the right panel's first row |
 | `sidebarHeader` | the session list's title row |
-| `sidebarWorking` | the chip beside New chat that counts working sessions |
+| `sidebarWorking` | the live count and spinner on the Active button |
 | `showStatus` | the footer under the prompt |
 | `showTasks` | running sub-agents and background commands over the prompt |
 | `homeHeader` | the home screen's first row: folder, product, version |
@@ -291,9 +291,10 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `sidebarSections` | Sidebar sections |
 | `sidebarSide` | Sidebar side |
 | `sidebarHeader` | Sidebar header |
+| `sidebarButtons` | List buttons |
 | `sidebarNewChat` | New chat look |
 | `sidebarNewChatLabel` | New chat label |
-| `sidebarWorking` | Working chip |
+| `sidebarWorking` | Active live count |
 | `sidebarWidth` | Right bar width |
 | `panelStart` | Panel at start |
 | `panelNarrow` | Panel when narrow |

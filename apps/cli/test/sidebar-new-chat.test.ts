@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Line } from "../src/ui/theme"
-import { folderChoices, looksLikePath, renderNewChatPicker } from "../src/view/new-chat-picker"
+import { folderChoices, looksLikePath, renderNewChatBody } from "../src/view/new-chat-picker"
 import { CLICK_GUARD_MS, noteSidebarFrame, sidebarClickAllowed } from "../src/view/sidebar-window"
 
 const plain = (row: Line) => row.map((span) => span.text).join("")
@@ -29,40 +29,45 @@ describe("the folders a new chat can start in", () => {
   })
 })
 
-describe("the picker in the list's cells", () => {
-  const choices = folderChoices({ folders: FOLDERS, opened: "/work/app", query: "", home: HOME })
-  const draw = (over: Partial<Parameters<typeof renderNewChatPicker>[0]> = {}) => renderNewChatPicker({ title: "New chat in…", query: "", choices, selected: 0, width: 38, height: 16, ...over })
+describe("the picker's card body", () => {
+  const choices = folderChoices({ folders: FOLDERS, opened: "/work/app", query: "", home: HOME, browseRoot: "~/" })
+  const body = (over: Partial<Parameters<typeof renderNewChatBody>[0]> = {}) => renderNewChatBody({ devices: ["This computer"], device: 0, query: "", choices, selected: 0, inner: 60, room: 20, ...over })
 
-  test("exactly the list's size, the title, the field with the count, the picked row marked and the open folder named", () => {
-    const { rows } = draw()
-    const text = rows.map(plain)
-    expect(text).toHaveLength(16)
-    for (const row of text) expect(row).toMatch(/│$/)
-    expect(new Set(text.map((row) => row.length)).size).toBe(1)
-    expect(text[0]).toContain("New chat in…")
-    expect(text.some((row) => /^ +> .* 4 +│$/.test(row))).toBe(true)
-    expect(text.find((row) => row.includes("app"))).toMatch(/^ › app +open +│$/)
-    expect(text.join("\n")).toContain("/work/app")
+  test("the devices, the field with the count, the recent label, the folders with their parent, the picked path and the keys", () => {
+    const text = body().map((row) => plain(row).trimEnd())
+    expect(text[0]).toContain("This computer")
+    expect(text[1]).toMatch(/^> .* 5$/)
+    expect(text[2]).toBe("RECENT")
+    expect(text.find((row) => row.includes("app"))).toMatch(/^› app +\/work\/ +open$/)
+    expect(text.find((row) => row.includes("code/api"))).toMatch(/^ {2}code\/api +~\/code\/$/)
+    expect(text.join("\n")).toContain("Browse folders…")
+    expect(text.at(-1)).toContain("↵ start")
+    expect(text.at(-1)).not.toContain("tab device")
+    expect(text.at(-2)).toBe("/work/app")
   })
 
-  test("each folder row is a line to click, and the picked one stays in view in a list taller than the room", () => {
-    const { rows, hits } = draw({ selected: 2 })
-    expect(hits.map((hit) => hit.id)).toEqual(["pick:0", "pick:1", "pick:2", "pick:3"])
-    expect(plain(rows[hits[2]!.row]!)).toMatch(/^ › other\/api/)
+  test("a second device is a second tab with the key that moves between them", () => {
+    const text = body({ devices: ["This computer", "my-hub"], device: 1 }).map((row) => plain(row).trimEnd())
+    expect(text[0]).toMatch(/This computer\s+my-hub\s+tab device$/)
+    expect(text.at(-1)).toContain("tab device")
+    const filled = body({ devices: ["This computer", "my-hub"], device: 1 })[0]!.find((span) => span.text.includes("my-hub"))
+    expect(filled?.bg).toBe("element")
+  })
+
+  test("the list keeps a fixed height and the picked row stays in view in a list taller than the room", () => {
     const many = Array.from({ length: 40 }, (_, n) => `/repos/r${String(n).padStart(2, "0")}`)
-    const tall = renderNewChatPicker({ title: "New chat in…", query: "", choices: folderChoices({ folders: many, query: "", home: HOME }), selected: 35, width: 38, height: 12 })
-    expect(tall.rows).toHaveLength(12)
-    expect(tall.rows.map(plain).some((row) => /^ › r35/.test(row))).toBe(true)
-    expect(tall.hits.some((hit) => hit.id === "pick:35")).toBe(true)
-    expect(tall.hits.some((hit) => hit.id === "pick:0")).toBe(false)
+    const tall = renderNewChatBody({ devices: ["This computer"], device: 0, query: "", choices: folderChoices({ folders: many, query: "", home: HOME }), selected: 35, inner: 50, room: 14 })
+    expect(tall.length).toBeLessThanOrEqual(14)
+    expect(tall.map(plain).some((row) => /^› r35/.test(row))).toBe(true)
+    expect(tall.map(plain).some((row) => /^ {2}r00/.test(row))).toBe(false)
+    expect(body({ choices: choices.slice(0, 1) }).length).toBe(body().length)
   })
 
-  test("nothing to offer says what to do, and a bot's picker carries the bot in its title; ASCII draws no other glyph", () => {
-    expect(draw({ choices: [], query: "zzz" }).rows.map(plain).join("\n")).toContain("No folder matches · type a path")
-    expect(draw({ choices: [], query: "/zzz" }).rows.map(plain).join("\n")).toContain("No such directory")
-    expect(plain(draw({ title: "Chat with calm in…" }).rows[0]!)).toContain("Chat with calm in…")
-    // The key hint keeps `↵`, as the list's own hints do; the marks are plain.
-    for (const row of draw({ ascii: true, title: "New chat in..." }).rows.map(plain)) expect(row.replace(/│$/, "").replace("↵", "")).toMatch(/^[\x20-\x7e]*$/)
+  test("nothing to offer says what to do; a path says there is no such directory; ASCII draws no other glyph", () => {
+    expect(body({ choices: [], query: "zzz" }).map(plain).join("\n")).toContain("No folder matches · type a path")
+    expect(body({ choices: [], query: "/zzz" }).map(plain).join("\n")).toContain("No such directory")
+    expect(body({ choices: [] }).map(plain).join("\n")).toContain("No recent folder")
+    for (const row of body({ ascii: true, choices: [choices[0]!, choices[2]!] }).map(plain)) expect(row).toMatch(/^[\x20-\x7e]*$/)
   })
 })
 

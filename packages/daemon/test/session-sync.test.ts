@@ -572,6 +572,65 @@ test("a prompt to a mirrored hub chat runs on the hub; its approval is answered 
   sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
 })
 
+test("a session on the device messages a chat the hub owns: the message runs on the hub and the device's daemon keeps running", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  const here = path.join(tempDir("deviceroot"), "app")
+  let threadsPort: ((sessionId: SessionId) => { message(request: { sessionId: string; text: string; elsewhere?: boolean }): Promise<{ ok: boolean; message?: string }> }) | undefined
+  const device = await boot(pairDevice(hub.dir, hub.daemon.remotePort!, "laptop", undefined, { run: true, pathMap: [{ from: here, to: hubFolder }] }).dir, {
+    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 },
+    engine: ((context: { threads: typeof threadsPort }) => ((threadsPort = context.threads), echo())) as never,
+  })
+  await syncNow(device.client)
+  const local = await newSession(device.client, tempDir("local"))
+  expect(await device.client.send({ type: "session.permission.set", sessionId: local, mode: "full" })).toMatchObject({ ok: true })
+  const sent = await threadsPort!(local).message({ sessionId: seed, text: "hello from the laptop", elsewhere: true })
+  expect(sent.message ?? "").not.toContain("owned by")
+  await until(() => userTexts(events(hub.daemon, seed)).some((text) => text.includes("hello from the laptop")), "the message ran on the hub")
+  // The device's daemon still answers: writing the hub's chat here would have thrown outside any reply and stopped it.
+  expect(await device.client.send({ type: "session.list" } as never)).toMatchObject({ ok: true })
+})
+
+test("a session on the device that messages a hub chat gets the answer back as a notice, waits on it and reads it, and the waiting count drops", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  const here = path.join(tempDir("deviceroot"), "app")
+  type Threads = { message(request: { sessionId: string; text: string; elsewhere?: boolean }): Promise<{ ok: boolean; message?: string }>; wait(request: { sessionId: string; timeoutSeconds?: number; elsewhere?: boolean }): Promise<{ ok: boolean; output?: string; message?: string }>; read(request: { sessionId: string }): Promise<{ ok: boolean; output?: string; message?: string }> }
+  let threadsPort: ((sessionId: SessionId) => Threads) | undefined
+  const device = await boot(pairDevice(hub.dir, hub.daemon.remotePort!, "laptop", undefined, { run: true, pathMap: [{ from: here, to: hubFolder }] }).dir, {
+    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 },
+    engine: ((context: { threads: typeof threadsPort }) => ((threadsPort = context.threads), echo())) as never,
+  })
+  await syncNow(device.client)
+  const local = await newSession(device.client, tempDir("local"))
+  expect(await device.client.send({ type: "session.permission.set", sessionId: local, mode: "full" })).toMatchObject({ ok: true })
+  const replies = () => userTexts(events(device.daemon, local)).filter((text) => text.startsWith("[reply from session"))
+  const threads = threadsPort!(local)
+  // More messages than the limit of messages waiting for an answer: each answer must free its place.
+  for (const index of [1, 2, 3, 4, 5]) {
+    const sent = await threads.message({ sessionId: seed, text: `question ${index}`, elsewhere: true })
+    expect(sent).toMatchObject({ ok: true })
+    await until(async () => { await syncNow(device.client); return replies().length >= index }, `the answer to question ${index} came back as a notice`)
+    expect(replies().at(-1)).toContain(`re: [message from session ${local}`)
+  }
+  const waited = await threads.wait({ sessionId: seed, timeoutSeconds: 5, elsewhere: true })
+  expect(waited.output ?? waited.message).not.toContain("still running")
+  expect(waited.output).toContain("state=idle")
+  expect(waited.output).toContain("question 5")
+  const read = await threads.read({ sessionId: seed })
+  expect(read.ok).toBe(true)
+  expect(read.output).toContain("question 5")
+  // Only a session this one wrote to can be read from another project.
+  const stranger = await newSession(device.client, tempDir("stranger"))
+  expect((await threadsPort!(stranger).read({ sessionId: seed })).ok).toBe(false)
+}, 60_000)
+
 test("a plain sync token cannot run anything on the hub: the refusal names the hub and the way to allow it", async () => {
   const { hub, device, here, seed } = await runPair({ run: false })
   const created = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })
@@ -828,6 +887,22 @@ test("a chat started on the hub may name a model, which the hub checks against i
   expect(hub.daemon.store.sessionModel(seed)).toBeUndefined()
 })
 
+test("a device reads the model list of a hub chat from the hub, so the model shown is the one the hub runs, and a plain token keeps its own list", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  hub.daemon.store.setSessionModel(seed, { model: "hub-model", effort: "high" })
+  const listed = await device.client.send({ type: "models.list", sessionId: seed })
+  expect(listed).toMatchObject({ ok: true, result: { session: { model: "hub-model", effort: "high" } } })
+  // The defaults of the hub are not a device's to read: a list with no chat stays this machine's own.
+  const own = await device.client.send({ type: "models.list" })
+  expect(own).toMatchObject({ ok: true })
+  expect((own as { result?: { session?: unknown } }).result?.session).toBeUndefined()
+  const plain = await runPair({ run: false })
+  plain.hub.daemon.store.setSessionModel(plain.seed, { model: "hub-model" })
+  const fallback = await plain.device.client.send({ type: "models.list", sessionId: plain.seed })
+  expect(fallback).toMatchObject({ ok: true })
+  expect((fallback as { result?: { session?: unknown } }).result?.session).toBeUndefined()
+})
+
 test("starting on the hub or browsing its folders with a plain sync token names the run token, and with sync off asks for sync first", async () => {
   const { hub, device, hubFolder } = await runPair({ run: false })
   expect(await device.client.send({ type: "session.dirs", path: hubFolder })).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
@@ -859,4 +934,89 @@ test("a polled tail of several large chats answers within one frame and the rest
     for (const page of pages) { cursors.set(page.sessionId, page.events.at(-1)!.seq); if (!page.hasMore) seen.add(page.sessionId) }
   }
   expect(seen.size).toBe(ids.length)
+}, 60_000)
+
+type DeviceThreads = {
+  list(limit?: number, where?: Record<string, unknown>): { ok: boolean; output?: string; message?: string }
+  message(request: { sessionId: string; text: string; elsewhere?: boolean }): Promise<{ ok: boolean; output?: string; message?: string }>
+  wait(request: { sessionId: string; timeoutSeconds?: number; elsewhere?: boolean }): Promise<{ ok: boolean; output?: string; message?: string }>
+  read(request: { sessionId: string }): { ok: boolean; output?: string; message?: string } | Promise<{ ok: boolean; output?: string; message?: string }>
+  projectOf?(ref: string): string | undefined
+}
+/** A hub whose sessions use `threads`, and a plain-token device holding one session of its own (a Mac's, as far as the hub is concerned). */
+async function hubAndDevice(deviceEngine: () => EnginePort) {
+  let hubThreads: ((sessionId: SessionId) => DeviceThreads) | undefined
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: ((context: { threads: typeof hubThreads }) => ((hubThreads = context.threads), echo())) as never })
+  const deviceFolder = path.join(tempDir("deviceroot"), "studio")
+  mkdirSync(deviceFolder, { recursive: true })
+  const device = await boot(pairDevice(hub.dir, hub.daemon.remotePort!, "laptop").dir, { sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 }, engine: deviceEngine as never })
+  const mac = await newSession(device.client, deviceFolder)
+  expect(await device.client.send({ type: "session.permission.set", sessionId: mac, mode: "full" })).toMatchObject({ ok: true })
+  expect(await turn(device, mac, "first thing here")).toMatchObject({ ok: true })
+  const sender = await newSession(hub.client, hubFolder)
+  expect(await turn(hub, sender, "first")).toMatchObject({ ok: true })
+  const threads = hubThreads!(sender)
+  await syncNow(device.client)
+  await until(() => threads.list().output?.includes("@laptop") === true, "the hub lists the device's session")
+  return { hub, device, mac, sender, threads, setSenderMode: (mode: string) => hub.client.send({ type: "session.permission.set", sessionId: sender, mode } as never) }
+}
+const hubNotices = (hub: { daemon: Daemon }, sender: SessionId) => userTexts(events(hub.daemon, sender)).filter((text) => text.startsWith("[reply from session"))
+
+test("a session on the hub lists a connected device's sessions marked with the device, messages one, and its answer comes back as a notice", async () => {
+  const { hub, device, mac, sender, threads, setSenderMode } = await hubAndDevice(echo)
+  const listed = threads.list().output!
+  expect(listed).toContain("Sessions on connected devices")
+  expect(listed).toContain("@laptop")
+  expect(listed).toContain("studio")
+  expect(listed).toContain(mac.slice(-8))
+  // The device's list is its own; its transcript is not on the hub.
+  expect(hub.daemon.store.hasSession(mac)).toBe(false)
+  // Another machine's session needs the user's approval for each message, and the message never reaches a session above the sender's mode.
+  expect(threads.projectOf?.(mac)).toContain("laptop")
+  const refused = await threads.message({ sessionId: mac, text: "help me", elsewhere: true })
+  expect(refused.ok).toBe(false)
+  expect(refused.message).toContain("more authority")
+  expect(userTexts(events(device.daemon, mac)).some((text) => text.includes("help me"))).toBe(false)
+  expect(await setSenderMode("full")).toMatchObject({ ok: true })
+  const sent = await threads.message({ sessionId: mac.slice(-8), text: "help me with the sensor", elsewhere: true })
+  expect(sent.ok).toBe(true)
+  await until(() => userTexts(events(device.daemon, mac)).some((text) => text.startsWith(`[message from session ${sender}`) && text.includes("help me with the sensor") && text.includes("on another machine")), "the message reached the device's session")
+  await until(() => hubNotices(hub, sender).length === 1, "the answer came back to the hub's session")
+  expect(hubNotices(hub, sender)[0]).toContain(`[reply from session ${mac}`)
+  expect(hubNotices(hub, sender)[0]).toContain("on another machine")
+  expect(hubNotices(hub, sender)[0]).toContain("re: [message from session")
+  const waited = await threads.wait({ sessionId: mac, timeoutSeconds: 5, elsewhere: true })
+  expect(waited.output).toContain("help me with the sensor")
+  expect((await threads.read({ sessionId: mac })).output).toContain("Its history stays on laptop")
+}, 60_000)
+
+test("messages to a device keep the limits of local ones: three wait at once, a retry is not blocked after the answers, and a device that is away says so", async () => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const holding = () => ({
+    ...echo(),
+    async runTurn(input: { text: string; newItemId(): string; emit(event: unknown): void }) {
+      const itemId = input.newItemId()
+      input.emit({ type: "item.started", itemId, kind: "agent_message" })
+      if (input.text.includes("HOLD")) await gate
+      input.emit({ type: "item.completed", itemId, status: "ok", text: "done" })
+      return { status: "ok" }
+    },
+  }) as unknown as EnginePort
+  const { hub, device, mac, sender, threads, setSenderMode } = await hubAndDevice(holding)
+  expect(await setSenderMode("full")).toMatchObject({ ok: true })
+  for (const index of [1, 2, 3]) expect(await threads.message({ sessionId: mac, text: `HOLD ${index}`, elsewhere: true })).toMatchObject({ ok: true })
+  const fourth = await threads.message({ sessionId: mac, text: "HOLD 4", elsewhere: true })
+  expect(fourth.ok).toBe(false)
+  expect(fourth.message).toContain("3 messages are already waiting")
+  release()
+  await until(() => hubNotices(hub, sender).length === 3, "the three answers came back")
+  expect(await threads.message({ sessionId: mac, text: "after", elsewhere: true })).toMatchObject({ ok: true })
+  await until(() => hubNotices(hub, sender).length === 4, "a message after the answers goes through")
+  // The device leaves: its sessions are no longer listed and a message to one is refused.
+  await device.stop()
+  await until(() => threads.list().output?.includes("@laptop") === false, "the hub forgets the device that left", 15_000)
+  expect((await threads.message({ sessionId: mac, text: "anyone?", elsewhere: true })).ok).toBe(false)
 }, 60_000)

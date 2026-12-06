@@ -330,6 +330,13 @@ export function createSlash(ctx: AppContext, actions: {
         break
       }
       case "new": {
+        // In the chat `/new` asks where first: a card with the devices and the recent folders, whose first row is the open folder (↵ is the blank chat here).
+        // With no open folder to put first there is nothing to ask against, and it makes the blank chat as before.
+        if (state.page === "chat" && !input.screen.inline && input.directory && !parsed.args.trim()) {
+          state.sidebarBots ??= (await import("./sidebar-bots")).createSidebarBots(ctx)
+          await state.sidebarBots.newChatAnywhere({ switchSession, place: actions.placeNewSession })
+          break
+        }
         const reply = await input.send({ type: "session.create", directory: input.directory ?? "", title: "", reuseEmpty: true })
         if (reply.ok) {
           // The blank chat it reuses may be a bot's, opened and not yet written to: /new makes it a plain chat.
