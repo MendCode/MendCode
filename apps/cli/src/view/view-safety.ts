@@ -74,6 +74,7 @@ export function validArgFor(slot: ViewSlot, model: unknown, action: string, arg:
   switch (slot) {
     case "home": return action === "open" && typeof arg === "string" && (model as ViewModels["home"]).sessions.some((session) => session.id === arg)
     case "slash.menu": return action === "select" && index((model as ViewModels["slash.menu"]).items.length)
+    case "sidebar.top": return action === "working" && arg === undefined
     case "sessions.sidebar": return action === "open" && typeof arg === "string" && (model as ViewModels["sessions.sidebar"]).sessions.some((session) => session.sessionId === arg)
     case "notice": {
       const m = model as ViewModels["notice"]

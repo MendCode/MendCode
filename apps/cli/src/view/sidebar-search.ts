@@ -1,5 +1,6 @@
 import type { BotListReport, BotState, SessionSummary } from "@mendcode/protocol"
-import { glyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
+import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
+import { botStateMark } from "./bot-state-mark"
 import { botIcon } from "./bot-icon"
 import { fit, spread } from "./deck"
 import { relativeTime } from "./session-list"
@@ -330,7 +331,6 @@ function marked(label: string, query: string, room: number, fg: ColorName, bold:
 
 const STATE_WORD: Record<BotState, string> = { working: "working", idle: "idle", waiting: "waiting", problem: "problem" }
 const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
-const STATE_MARK: Record<BotState, readonly [string, string]> = { working: ["●", "*"], idle: ["◌", "o"], waiting: ["…", "~"], problem: ["!", "!"] }
 
 /** One result row: its mark (a session's state, a project's fold glyph, a bot's icon), the marked label and what it is on the right. */
 function resultRow(input: SearchDraw, item: number, inner: number, picked: boolean): Line {
@@ -347,14 +347,14 @@ function resultRow(input: SearchDraw, item: number, inner: number, picked: boole
     before = [{ ...symbol, text: `${symbol.text} ` }]
     right = [{ text: relativeTime(input.now, sessionActivityAt(summary)), fg: "muted" }]
   } else if (kind === KIND_PROJECT) {
-    before = [{ text: ascii ? "> " : "▸ ", fg: "muted" }]
+    before = [{ text: `${marksFor(ascii).fold} `, fg: "muted" }]
     right = [{ text: "project", fg: "muted" }]
   } else {
     const look = index.botLook[item] ?? {}
     const icon = botIcon({ name: label, shape: look.shape, color: look.color, ascii })
     before = [{ text: ascii ? `${icon.text} ` : icon.text, fg: icon.fg }]
     const state = index.botState[item] ?? "idle"
-    right = [{ text: `${ascii ? STATE_MARK[state][1] : STATE_MARK[state][0]} ${STATE_WORD[state]}`, fg: STATE_FG[state] }]
+    right = [{ text: `${botStateMark(state, marksFor(ascii))} ${STATE_WORD[state]}`, fg: STATE_FG[state] }]
   }
   const room = Math.max(3, inner - lineWidth(before) - lineWidth(right) - 2)
   return spread([...before, ...marked(label, input.query, room, "text", picked)], right, inner)
@@ -394,7 +394,7 @@ export function renderSidebarSearch(input: SearchDraw): { rows: Line[]; hits: Ar
     const picked = at === selected
     const isCurrent = index.id[item] === input.current
     hits.push({ row: body.length, id: index.id[item]! })
-    body.push({ line: resultRow(input, item, inner, picked), lead: picked ? [{ text: input.ascii ? ">" : "›", fg: "muted" }, { text: " " }] : isCurrent ? [{ text: "▌", fg: "primary" }, { text: " " }] : [{ text: "  " }], ...(picked ? { fill: true } : {}) })
+    body.push({ line: resultRow(input, item, inner, picked), lead: picked ? [{ text: marksFor(input.ascii).pick, fg: "muted" }, { text: " " }] : isCurrent ? [{ text: "▌", fg: "primary" }, { text: " " }] : [{ text: "  " }], ...(picked ? { fill: true } : {}) })
   }
   if (more && end === index.topCount) body.push({ line: [{ text: `+ ${index.hitCount - index.topCount} more · type to narrow`, fg: "muted" }] })
   while (body.length < height - detailRows) body.push({ line: [] })

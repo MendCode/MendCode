@@ -185,3 +185,9 @@ test("the prompt argument carries the short prompting guide", () => {
   const tool = createImageGenTool({ env: { OPENAI_API_KEY: "k" } })!
   expect((tool.args as unknown as { shape: { prompt: { description?: string } } }).shape.prompt.description).toContain("exact text in quotes")
 })
+
+test("a credential source that refuses says why in its own words", async () => {
+  const api = createImageApi({ settings: cfg(), subscriptionHeaders: async () => { throw new Error("pet images need an OpenAI API key") }, fetch: async () => image() })
+  const result = await api({ prompt: "Icon", count: 1, size: "1024x1024", references: [], signal: new AbortController().signal })
+  expect(result).toMatchObject({ ok: false, message: "pet images need an OpenAI API key" })
+})

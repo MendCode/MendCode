@@ -261,8 +261,16 @@ export const WorkflowScriptMeta = lazySchema(() => z.strictObject({
   contract: z.union([WorkflowContract, WorkflowName]).optional(),
   permission: Permission.optional(),
   maxConcurrent: z.number().int().min(1).max(16).optional(),
+  /** Opt-in: a start the user's own latest message approves in plain words needs no approval card (docs/workflows.md, "Approval in plain words"). */
+  userApproval: z.boolean().optional(),
 }))
 export type WorkflowScriptMeta = z.infer<typeof WorkflowScriptMeta>
+
+/** The line the run view and the session show for an approval the user gave in their own words (their real text, quoted). */
+export const workflowApprovalLine = (text: string) => {
+  const quoted = text.replace(/\s+/g, " ").trim()
+  return `Aprobado por tu mensaje: «${quoted.length > 150 ? `${quoted.slice(0, 149)}…` : quoted}»`
+}
 
 export const WORKFLOW_SCRIPT_MAX_BYTES = 48 * 1024
 export const WORKFLOW_SCRIPT_MAX_AGENTS = 200
@@ -464,6 +472,8 @@ export const WorkflowScriptState = lazySchema(() => z.strictObject({
   phase: z.string().max(80).optional(),
   logCount: z.number().int().nonnegative(),
   logs: z.array(z.string().max(200)).max(10),
+  /** One line per approval the user gave in their own words ("Aprobado por tu mensaje: «…»"), recorded by the host from a real user message. */
+  approvals: z.array(z.string().max(200)).max(8).optional(),
   result: z.string().max(4_000).optional(),
   error: z.string().max(500).optional(),
   budget: WorkflowScriptBudget.optional(),
@@ -561,6 +571,7 @@ export const WorkflowScriptSummary = lazySchema(() => z.strictObject({
   counts: z.strictObject({ pending: z.number().int().nonnegative(), running: z.number().int().nonnegative(), done: z.number().int().nonnegative(), failed: z.number().int().nonnegative() }),
   omitted: z.number().int().nonnegative(),
   logs: z.array(z.string().max(200)).max(10),
+  approvals: z.array(z.string().max(200)).max(8).optional(),
   result: z.string().max(500).optional(),
   error: z.string().max(500).optional(),
   /** How the script says it ended, when its result is an object with a `state` (`merge-ready`, `draft`, `blocked`) and maybe a `reason`. */
@@ -746,6 +757,7 @@ function summarizeScript(run: WorkflowRun): { summary: WorkflowScriptSummary; li
       counts: { pending: count("pending"), running: count("running", "needs_input"), done: count("done"), failed: count("failed") },
       omitted: run.tasks.length - listed.length,
       logs: host.logs,
+      ...(host.approvals?.length ? { approvals: host.approvals } : {}),
       ...(host.result ? { result: host.result.slice(0, 500) } : {}),
       ...(host.error ? { error: host.error } : {}),
       ...(outcome ? { outcome } : {}),

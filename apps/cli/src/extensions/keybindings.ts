@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from "node:path"
 import { KEYBINDINGS_FILE } from "@mendcode/extension-api"
 import type { TuiActions } from "@mendcode/extension-api"
-import { actionLabel, createBindings, KEY_ACTIONS, LEADER_KEY, type Bindings, type Bound, type BindingAction, type KeyAction, type KeyOverride } from "../ui/keymap"
+import { actionLabel, createBindings, KEY_ACTIONS, KEY_CONTEXTS, LEADER_KEY, MOUSE_GESTURES, type Bindings, type ContextEntry, type MouseGesture, type Bound, type BindingAction, type KeyAction, type KeyOverride } from "../ui/keymap"
 
 /**
  * `<dataDir>/keybindings.json`: `{ "<key>": "<action>" | null }`. Keys are `ctrl+g`, `alt+x`, `f2`, `pgup`…,
@@ -89,7 +89,80 @@ export function parseAction(value: string): BindingAction | undefined {
 
 /** One valid line of the file: where the key is and what it does (`null`: unbound). */
 export type KeybindingEntry = { spec: string; target: KeyTarget; action: BindingAction | null }
-export type KeybindingFile = { entries: KeybindingEntry[]; problems: string[] }
+/** One key of a context (`contexts` in the file) and one mouse gesture (`mouse`). */
+export type ContextKeyEntry = { context: string; spec: string; seqs: string[]; entry: ContextEntry }
+export type MouseEntry = { gesture: MouseGesture; action: BindingAction }
+export type KeybindingFile = { entries: KeybindingEntry[]; problems: string[]; contexts?: ContextKeyEntry[] | undefined; mouse?: MouseEntry[] | undefined }
+
+/** A key inside a context: a plain character (`j`, `[`), enter, esc, tab, space or backspace as well as every global key name; a context may take the keys the global map reserves. */
+function contextKey(spec: string): KeySpec {
+  const plain: Record<string, string> = { enter: "\r", return: "\r", esc: "\x1b", escape: "\x1b", tab: "\t", space: " ", backspace: "\x7f" }
+  const named = plain[spec.toLowerCase()]
+  if (named) return { ok: true, target: { kind: "direct", seqs: [named], label: spec } }
+  if ([...spec].length === 1 && spec > " " && spec !== "\x7f") return { ok: true, target: { kind: "direct", seqs: [spec], label: spec } }
+  return parseKeySpec(spec)
+}
+
+const CONTEXT_NAME = /^page:[\w.:-]+$/
+
+/** The `contexts` object: `{ "<context>": { "<key>": "<action>" | "key:<name>" | null } }`; bad names, keys and actions are reported and skipped. */
+function parseContexts(value: unknown, problems: string[]): ContextKeyEntry[] {
+  const out: ContextKeyEntry[] = []
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    problems.push(`${KEYBINDINGS_FILE}: contexts must be an object of context names`)
+    return out
+  }
+  for (const [context, keys] of Object.entries(value)) {
+    if (!(KEY_CONTEXTS as readonly string[]).includes(context) && !CONTEXT_NAME.test(context)) {
+      problems.push(`${KEYBINDINGS_FILE}: unknown context "${context}" (${KEY_CONTEXTS.join(", ")} or page:<id>)`)
+      continue
+    }
+    if (typeof keys !== "object" || keys === null || Array.isArray(keys)) {
+      problems.push(`${KEYBINDINGS_FILE}: context ${context} must be an object of "key": "action"`)
+      continue
+    }
+    for (const [spec, target] of Object.entries(keys)) {
+      const parsed = contextKey(spec)
+      if (!parsed.ok || parsed.target.kind !== "direct") {
+        problems.push(`${KEYBINDINGS_FILE}: ${context}: ${parsed.ok ? `${spec} is a chord; a context key is one key` : parsed.error}`)
+        continue
+      }
+      if (target === null) {
+        out.push({ context, spec, seqs: parsed.target.seqs, entry: { kind: "ignore" } })
+        continue
+      }
+      if (typeof target === "string" && target.startsWith("key:")) {
+        const replay = contextKey(target.slice(4))
+        if (replay.ok && replay.target.kind === "direct") out.push({ context, spec, seqs: parsed.target.seqs, entry: { kind: "key", seq: replay.target.seqs[0]! } })
+        else problems.push(`${KEYBINDINGS_FILE}: ${context}: ${spec}: ${replay.ok ? "key: needs one key" : replay.error}`)
+        continue
+      }
+      const action = typeof target === "string" ? parseAction(target) : undefined
+      if (action) out.push({ context, spec, seqs: parsed.target.seqs, entry: { kind: "action", action } })
+      else problems.push(`${KEYBINDINGS_FILE}: ${context}: unknown action ${JSON.stringify(target)} for ${spec}`)
+    }
+  }
+  return out
+}
+
+/** The `mouse` object: `{ "<gesture>": "<action>" }`. */
+function parseMouse(value: unknown, problems: string[]): MouseEntry[] {
+  const out: MouseEntry[] = []
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    problems.push(`${KEYBINDINGS_FILE}: mouse must be an object of "gesture": "action"`)
+    return out
+  }
+  for (const [gesture, target] of Object.entries(value)) {
+    if (!(MOUSE_GESTURES as readonly string[]).includes(gesture)) {
+      problems.push(`${KEYBINDINGS_FILE}: unknown mouse gesture "${gesture}" (${MOUSE_GESTURES.join(", ")})`)
+      continue
+    }
+    const action = typeof target === "string" ? parseAction(target) : undefined
+    if (action) out.push({ gesture: gesture as MouseGesture, action })
+    else problems.push(`${KEYBINDINGS_FILE}: unknown action ${JSON.stringify(target)} for ${gesture}`)
+  }
+  return out
+}
 
 /** Parses the file's text; invalid keys and actions are reported and skipped, the rest still applies. */
 export function parseKeybindings(text: string): KeybindingFile {
@@ -102,7 +175,11 @@ export function parseKeybindings(text: string): KeybindingFile {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return { entries: [], problems: [`${KEYBINDINGS_FILE}: expected an object of "key": "action"`] }
   const entries: KeybindingEntry[] = []
   const problems: string[] = []
+  let contexts: ContextKeyEntry[] | undefined
+  let mouse: MouseEntry[] | undefined
   for (const [spec, value] of Object.entries(json)) {
+    if (spec === "contexts") { contexts = parseContexts(value, problems); continue }
+    if (spec === "mouse") { mouse = parseMouse(value, problems); continue }
     if (spec === "leader") {
       const parsed = typeof value === "string" ? parseKeySpec(value) : undefined
       if (value === "ctrl+x") entries.push({ spec, target: { kind: "leader-key", seq: LEADER_KEY, label: value }, action: null })
@@ -124,7 +201,7 @@ export function parseKeybindings(text: string): KeybindingFile {
     if (!action) problems.push(`${KEYBINDINGS_FILE}: unknown action ${JSON.stringify(value)} for ${spec}`)
     else entries.push({ spec, target: parsed.target, action })
   }
-  return { entries, problems }
+  return { entries, problems, ...(contexts?.length ? { contexts } : {}), ...(mouse?.length ? { mouse } : {}) }
 }
 
 /** Reads `<dataDir>/keybindings.json` when it exists; no file is no entries and no problems. */
@@ -173,7 +250,7 @@ export type ExtensionKey ={ spec: string; run: (actions: TuiActions) => void; ow
  * The effective bindings: the defaults, then the file, then extension keys (which win). A key that is set or
  * unset leaves every table, so `ctrl+o: "dock"` replaces the default meaning of ctrl+o and `null` frees it.
  */
-export function buildBindings(input: { file?: readonly KeybindingEntry[]; extensions?: readonly ExtensionKey[] }): { bindings: Bindings; problems: string[] } {
+export function buildBindings(input: { file?: readonly KeybindingEntry[]; contexts?: readonly ContextKeyEntry[]; mouse?: readonly MouseEntry[]; extensions?: readonly ExtensionKey[] }): { bindings: Bindings; problems: string[] } {
   const bindings = createBindings()
   const problems: string[] = []
   const free = (target: KeyTarget) => {
@@ -230,5 +307,14 @@ export function buildBindings(input: { file?: readonly KeybindingEntry[]; extens
     set(parsed.target, { run: key.run, owner: key.owner, label: parsed.target.label })
   }
   if (overrides.length) bindings.overrides = overrides
+  if (input.contexts?.length) {
+    bindings.contexts = new Map()
+    for (const { context, seqs, entry } of input.contexts) {
+      const keys = bindings.contexts.get(context) ?? new Map<string, ContextEntry>()
+      for (const seq of seqs) keys.set(seq, entry)
+      bindings.contexts.set(context, keys)
+    }
+  }
+  if (input.mouse?.length) bindings.mouse = new Map(input.mouse.map(({ gesture, action }) => [gesture, action]))
   return { bindings, problems }
 }
