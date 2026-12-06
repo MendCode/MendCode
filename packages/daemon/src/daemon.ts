@@ -4622,6 +4622,8 @@ export async function startDaemon(options: DaemonOptions) {
           return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error) })
         }
       case "session.create": {
+        // `hub: true` is taken off when the chat is sent to the hub: here it means no hub took it (sync off, or a client that is not this machine's own).
+        if (command.hub === true) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a chat on the hub needs sync on this machine (`mendcode sync`); nothing was created here" })
         if (!connection.remoteAddress && !connection.peer) void publishGraphGate(command.directory)
         if ((connection.remoteAddress || connection.peer) && command.choice && ["opencode", "cursor"].includes(command.choice.model.split(":")[0]!)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: this engine runs local tools and is local only" })
         let selectedAgent = command.agent
