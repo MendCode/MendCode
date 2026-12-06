@@ -40,6 +40,8 @@ const JITTER_MS = 1500
 const SAFETY_MS = 60_000
 /** A list that failed is asked again this soon (jittered), not at the slow safety refresh; what it showed before stays meanwhile. */
 const RETRY_MS = 5_000
+/** The list's own refreshes wait this long after the last key. */
+export const KEYS_REST_MS = 400
 const DURING_MAX = 200
 /** The pushed sessions a list keeps (the cap `events.ts` gives this terminal's own list). */
 const PUSHED_MAX = 500
@@ -287,6 +289,15 @@ export function createSidebarBots(ctx: AppContext) {
   function pump() {
     if (!live() || !shown()) return stopTimer()
     const at = now()
+    // Asking for every folder's sessions and the bots is tens of milliseconds of the daemon's time on a large store, the same thread
+    // when the terminal hosts it: while keys arrive, the refresh waits for them to rest.
+    const rest = (state.keyAt ?? Number.NEGATIVE_INFINITY) + KEYS_REST_MS - at
+    if (rest > 0) {
+      stopTimer()
+      timer = setTimeout(() => { timer = undefined; pump() }, rest)
+      timer.unref?.()
+      return
+    }
     if (stale || (botsOn() && !botsLoaded && !loadingBots) || (allProjects() && !othersLoaded && !loadingOthers)) loadAll()
     else if (safetyAt !== undefined && at >= safetyAt) loadAll(false)
     else if (botsDueAt !== undefined && at >= botsDueAt && !loadingBots) void loadBots().catch(() => undefined)

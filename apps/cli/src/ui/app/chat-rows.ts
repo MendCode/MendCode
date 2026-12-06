@@ -18,6 +18,7 @@ import { botsShown } from "./bots-gate"
 import { frameBottom as frameBottomEdge, frameSides, frameTop } from "../../view/agent-frame"
 import { DOCK_HEIGHT } from "../../view/dock"
 import { textWidth, truncateEnd } from "../../view/wrap"
+import { graphemes } from "../../view/editor"
 import { leaderHint, LEADER_TIMEOUT_MS } from "../keymap"
 import type { SlotContext } from "@mendcode/extension-api"
 import type { BarModel } from "@mendcode/extension-api/views"
@@ -112,7 +113,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const last = blocks[lastAt]
     if (!last || visible.length === 0 || visible.some((line) => line.itemId === last.itemId)) return undefined
     const topId = visible.find((line) => line.itemId !== undefined)?.itemId
-    const topAt = topId === undefined ? -1 : blocks.findIndex((block) => block.itemId === topId)
+    const topAt = topId === undefined ? -1 : state.transcript.blockIndex(topId as ItemId)
     if (topAt < lastAt) return undefined
     if (stuck?.text === last.text && stuck.width === width) return stuck.row
     const text = readableText(last.text, { quotes: false }).replace(/\s+/g, " ").trim()
@@ -314,7 +315,7 @@ export function createChatRows(ctx: AppContext, actions: {
     state.promptView = promptWindow({ previous: state.promptView, cursorAt, cursor: editor.cursorOffset, rows: editorRows, total: visual.length })
     const firstRow = state.promptView.top
     const shown = visual.slice(firstRow, firstRow + editorRows)
-    const cursorText = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(visual[cursorAt]!.text)].slice(0, editor.cursorOffset - visual[cursorAt]!.start).map((cell) => cell.segment).join("")
+    const cursorText = graphemes(visual[cursorAt]!.text).slice(0, editor.cursorOffset - visual[cursorAt]!.start).join("")
     const replacement = !asking && !state.shellMode ? state.ext?.prompt({ ...slotContext(width, editorRows), text: editor.text, lines: shown.map((line) => line.text), cursor: { row: cursorAt - firstRow, col: textWidth(cursorText) } }) : undefined
     const rawReplacement = !asking && !replacement && !state.shellMode ?state.ext?.slot("prompt.replace", slotContext(width, editorRows))?.slice(0, editorRows) : undefined
     // The prompt's own selection (shift-arrows) or the one dragged with the mouse.
@@ -509,7 +510,7 @@ export function createChatRows(ctx: AppContext, actions: {
     state.mentionPopupArea = mentionActive ? { top: popupTop, first: popupWindowStart(state.mentionResults.length, mentionSelected, popupRowsMax), count: popup.length } : undefined
     const cursorRow = bodyEnd + above.length + popup.length + promptTop.length + Math.max(0, Math.min(shown.length - 1, cursorAt - firstRow))
     const current = visual[cursorAt]!
-    const before = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, editor.cursorOffset - current.start).map((s) => s.segment).join("")
+    const before = graphemes(current.text).slice(0, editor.cursorOffset - current.start).join("")
     const placements = drawPet({ rows, bottom: topbar.length + body.length, floor: sheet.length === 0 && above.length === (working ? 1 : 0) + agentRows.length ? bodyEnd + above.length : topbar.length + body.length, top: topbar.length, width, shown: petShown && !lifted && !(home && homeMascot.drawn) })
     // The start screen's pet mascot, where the terminal draws pictures: over the blank cells the home reserved for it.
     if (home && !inlineBody && !cleared) placements.push(...homeMascot.placement(topbar.length).filter((placement) => placement.row + placement.rows <= topbar.length + body.length))

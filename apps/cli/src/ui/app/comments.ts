@@ -524,8 +524,10 @@ export function createComments(ctx: AppContext, actions: {
     const below: Line[] = []
     if (!enabled() && !store.modal) return { above, below }
     const profile = state.tuiProfile
-    const names = keys()
     const reply = store.reply
+    // Nothing to show (the usual frame): the key names are not looked up at all.
+    if (!reply && !store.count) return { above, below }
+    const names = keys()
     if (reply) {
       const unit = reply.units[reply.index]!
       above.push(replyBar({ index: reply.index, total: reply.units.length, unit, width, options: optionsOf(reply).length > 0, letters: letters(), keys: names }, g))
