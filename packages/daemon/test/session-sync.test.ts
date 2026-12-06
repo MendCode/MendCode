@@ -866,6 +866,13 @@ test("a hub chat whose copy holds events written on the device is refused, and s
   const refused = await device.client.send({ type: "user.submit", sessionId: seed, text: "run here?", attachments: [] })
   expect(refused).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining(`mendcode sync repair ${seed}`) } })
 
+  // A terminal showing the copy would stop hearing it once it is made again: repair waits until none has it open.
+  const viewer = createClient({ socketPath: device.daemon.socketPath, name: "viewer" })
+  await viewer.connect()
+  await viewer.send({ type: "client.subscribe", sessionId: seed, afterSeq: 0 } as never)
+  expect(await control(device.client, "repair", seed)).toMatchObject({ ok: false, error: { message: expect.stringContaining("open in a terminal") } })
+  await viewer.send({ type: "client.unsubscribe", sessionId: seed } as never)
+  viewer.close()
   expect(await control(device.client, "repair", seed)).toMatchObject({ ok: true, result: { repaired: true, lastSeq: hub.daemon.store.lastSeq(seed) } })
   expect(hubLast(hub, seed)).toEqual(hubBefore)
   sameElsewhere(events(device.daemon, seed), hubBefore)
