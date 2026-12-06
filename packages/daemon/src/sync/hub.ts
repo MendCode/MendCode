@@ -348,6 +348,11 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         if (job.state === "failed") throw new SyncRefusal("invalid", job.reason)
         return job
       }
+      case "notice": {
+        root(input.sessionId)
+        if (!ports.notice) throw new SyncRefusal("invalid", "this hub takes no notices")
+        return { queueId: await ports.notice(input.sessionId, input.text, input.delivery) ?? null }
+      }
       case "file-put": {
         root(input.sessionId)
         return (uploads ??= (await import("./uploads")).createUploads(ports.dir)).put(holder, input)

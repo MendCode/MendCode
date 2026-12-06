@@ -3373,10 +3373,7 @@ export async function startDaemon(options: DaemonOptions) {
       if ("ok" in safe) throw new Error(safe.message)
       return safe.text
     },
-    notify: async (sessionId, text, delivery) => {
-      const remote = await submitToOwner(sessionId, text)
-      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
-    },
+    notify: (sessionId, text, delivery) => noticeToOwner(sessionId, text, delivery),
     submit: async (sessionId, text) => {
       const remote = await submitToOwner(sessionId, text)
       if (remote.held) return remote.queueId
@@ -3397,6 +3394,17 @@ export async function startDaemon(options: DaemonOptions) {
     const done = await forward(command)
     if (!done.ok) throw new Error(`${refusal} (${done.message.replace(/^\[SYNC\]: /, "")})`)
     return { held: true, queueId: done.result?.queueId as QueueId | undefined }
+  }
+  /**
+   * A notice (a session's message, or the answer to one) for a session here, or for a chat another machine owns: there it is queued as a
+   * notice too, so it neither ends a cancel the user made nor interrupts a running turn, as `notify` does here.
+   */
+  async function noticeToOwner(sessionId: SessionId, text: string, delivery?: "queue" | "steer"): Promise<QueueId | undefined> {
+    const refusal = syncGuard?.(sessionId, "queue.added")
+    if (!refusal) return actorFor(sessionId)?.notify(text, undefined, false, delivery)
+    const sent = syncNotice?.(sessionId, text, delivery)
+    if (!sent) throw new Error(refusal)
+    try { return await sent } catch (error) { throw new Error(`${refusal} (${(error instanceof Error ? error.message : String(error)).replace(/^\[SYNC\]: /, "")})`) }
   }
   sessionObservers.push(agentCommands.observe)
   // A message to a chat the hub owns is answered there: its turn start and end come back as copied events, and the sender's notice and waiting count follow them.
@@ -3473,10 +3481,7 @@ export async function startDaemon(options: DaemonOptions) {
     create: (request) => sessionStarter.start(request),
     info: (sessionId) => store.sessionInfo(sessionId),
     state: (sessionId) => foregroundOf(sessionId) ?? "idle",
-    notify: async (sessionId, text, delivery) => {
-      const remote = await submitToOwner(sessionId, text)
-      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
-    },
+    notify: (sessionId, text, delivery) => noticeToOwner(sessionId, text, delivery),
   })
   sessionObservers.push(peers.observe)
   sessionObservers.push(mflowHooks.observe)
@@ -4093,6 +4098,8 @@ export async function startDaemon(options: DaemonOptions) {
   /** Set once sync has loaded: a prompt to a session another machine owns is refused before it is queued, with that machine's name. */
   let syncGuard: import("./sync").Sync["guard"] | undefined
   let syncRoute: import("./sync").Sync["route"] | undefined
+  /** Set with sync: a notice for a chat the hub owns, queued on the hub as a notice (never as the user's prompt). */
+  let syncNotice: import("./sync").Sync["notice"] | undefined
   let syncFocus: import("./sync").Sync["focus"] | undefined
   /** Set with `syncRoute`: the hub's name and folder of a chat the hub owns, which lists and the footer show. */
   let syncHubOf: import("./sync").Sync["hubOf"] | undefined
@@ -4114,6 +4121,7 @@ export async function startDaemon(options: DaemonOptions) {
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
+    syncNotice = service.notice
     syncFocus = service.focus
     syncHubWorkflows = service.workflows
     syncOpenChild = service.openChild
@@ -4174,13 +4182,16 @@ export async function startDaemon(options: DaemonOptions) {
       if (syncGuard?.(message.to, "queue.added")) return { ok: false, message: "that session is not on this machine" }
       return peers.receive(message, reply)
     },
+    notice: async (sessionId, text, delivery) => {
+      // Only a chat this machine writes takes it; one a device holds now is refused like its prompts.
+      const refusal = syncGuard?.(sessionId, "queue.added")
+      if (refusal) throw new Error(refusal)
+      return actorFor(sessionId)?.notify(text, undefined, false, delivery)
+    },
     remoteReply: ({ from, session, title, device, answer, ended }) => {
-      threads.noteAnswer(session, answer)
+      threads.noteAnswer(from, session, answer)
       const text = redactSecrets(peerReply({ to: session as SessionId, title, answer, ended, machine: device })).text
-      void (async () => {
-        const remote = await submitToOwner(from, text)
-        if (!remote.held) await actorFor(from)?.notify(text, undefined, false)
-      })().catch(() => undefined)
+      void noticeToOwner(from, text).catch(() => undefined)
     },
     followMs: options.sync?.followMs ?? 10 * 60_000,
     parity: async ({ remote }) => {
@@ -7417,6 +7428,8 @@ export async function startDaemon(options: DaemonOptions) {
         if (!connection.peer || connection.peer.readOnly || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: session sync needs a remote sync or full token" })
         // Writing a file into this machine's folders is more than syncing sessions: it takes a run or full token.
         if (command.input.op === "file-put" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: copying a file to this machine needs a token made with `remote token create --sync --run`" })
+        // A notice starts a turn on a chat here, like a prompt: a run or full token.
+        if (command.input.op === "notice" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a message to a chat on this machine needs a token made with `remote token create --sync --run`" })
         // Cloning and checking out a project here runs git with this machine's access: the same run or full token.
         if (command.input.op === "code" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: getting a project's code ready on this machine needs a token made with `remote token create --sync --run`" })
         try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run") }) }
