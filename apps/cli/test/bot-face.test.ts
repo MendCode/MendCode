@@ -7,6 +7,7 @@ import { encodeImagePng } from "../../../packages/tools/src/pet-png"
 import { themeInk } from "../src/ui/theme-ink"
 import { botFace, botIconImage, FACE_STATES, faceCapability, faceFrameCount, faceLook, facePlacement, faceStateOf, type FaceCapability, type FaceState } from "../src/view/bot-face"
 import { createFaceAnimator, FACE_FRAME_MS } from "../src/view/bot-face-anim"
+import { pixelFace } from "../src/view/bot-face-pixels"
 import { loadBotAvatar, MAX_AVATAR_BYTES, MAX_AVATAR_SIDE } from "../src/view/bot-avatar"
 import { THEMES } from "../src/themes"
 import { sgr } from "../src/ui/theme"
@@ -504,6 +505,19 @@ describe("the text face is pixel art made of half blocks", () => {
     const colors = new Set(face.lines.slice(0, 4).flat().flatMap((span) => [span.fgHex, span.bgHex]).filter(Boolean))
     expect([...colors].sort()).toEqual([palette.colors.success, themeInk(palette).dark].sort())
     expect(face.lines[0]![0]).toEqual({ text: " " })
+  })
+
+  test("no eye or mouth pixel touches the outside, so the outline of every shape stays whole", () => {
+    for (const shape of BOT_SHAPES) for (const state of FACE_STATES) for (const eyes of ["round", "diamond", "square"] as const) for (const mouth of ["smile", "flat", "small"] as const) {
+      for (let frame = 0; frame < faceFrameCount(state); frame++) {
+        const grid = pixelFace({ shape, eyes, mouth, state, frame })
+        const empty = (x: number, y: number) => (grid[y]?.[x] ?? 0) === 0
+        grid.forEach((row, y) => row.forEach((pixel, x) => {
+          if (pixel === 2) expect([empty(x - 1, y), empty(x + 1, y), empty(x, y - 1), empty(x, y + 1)]).toEqual([false, false, false, false])
+        }))
+        expect(grid.flat().filter((pixel) => pixel === 2).length).toBeGreaterThanOrEqual(3)
+      }
+    }
   })
 
   test("the eyes and mouth styles of the name change the pixels", () => {

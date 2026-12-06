@@ -131,7 +131,7 @@ describe("the bot page draws the face", () => {
 
   test("the face and the state word are drawn beside the identity, as half-block pixel art", () => {
     const text = page("working", {}).text()
-    expect(text).toContain("▀▀███▀▀") // the bottom row of a circle
+    expect(text).toContain("▀█████▀") // the bottom row of a circle
     expect(text).toContain("working")
     for (const needle of ["calm", "mendcode", "A calm reviewer", "gpt-6-luna", "smart", "Chrome"]) expect(text).toContain(needle)
   })
