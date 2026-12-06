@@ -222,8 +222,9 @@ export function createPageKeys(ctx: AppContext, actions: {
       await actions.sessionTree.key(key)
     } else if (state.page === "text") {
       // The F4 detail of an actionable notice: Enter is the button, and it runs the notice's action after going back.
-      const offered = key === "\r" && state.commandOutputReturn && state.commandOutput?.action && state.noticeAction?.label === state.commandOutput.action ? state.noticeAction : undefined
+      const offered = key === "\r" && state.commandOutputReturn ? state.shownNoticeAction : undefined
       if (offered) {
+        state.shownNoticeAction = undefined
         await actions.sessionNav.textKey("\x1b")
         offered.run()
       } else if (!await actions.reposKey(key)) await actions.sessionNav.textKey(key)
