@@ -45,6 +45,30 @@ describe("api.settingsRow kind text", () => {
     expect(store.__ext!.sets).toBe(1)
   })
 
+  test("a long text value is edited whole, and ←→ move from a text row to the next row", async () => {
+    const { dataDir, write } = layout()
+    const long = "x".repeat(70) + "-tail"
+    write("data/extensions/t.ts", extension("t", `
+      globalThis.__ext.name = ${JSON.stringify(long)}
+      globalThis.__ext.flag = false
+      api.settingsRow({ id: "name", label: "Deploy name", kind: "text", maxLength: 120, get: () => globalThis.__ext.name, set: (value) => { globalThis.__ext.name = value } })
+      api.settingsRow({ id: "flag", label: "Flag", kind: "toggle", get: () => globalThis.__ext.flag, set: (value) => { globalThis.__ext.flag = value } })
+    `))
+    const h = await appHarness({ dataDir, width: 120, height: 40 })
+    await h.start()
+    await h.type("/customize")
+    await h.key("\r")
+    await h.key("/")
+    await h.type("Extension rows")
+    await h.key("\r")
+    await h.key("\r")
+    await h.key("\r")
+    expect(store.__ext!.name).toBe(long)
+    await h.key("\x1b[C")
+    await h.key("\r")
+    expect(store.__ext!.flag).toBe(true)
+  })
+
   test("a row that is neither toggle, choice nor text is refused at load", async () => {
     const { dataDir, write } = layout()
     write("data/extensions/t.ts", extension("t", `api.settingsRow({ id: "x", label: "X", kind: "number", get: () => "1", set() {} })`))
