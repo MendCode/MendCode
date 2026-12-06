@@ -11,7 +11,16 @@ type Reply = { ok: true; result?: Record<string, unknown> } | { ok: false; code:
 type TimerHandle = { cancel(): void }
 type Resolved = { plan: WorkflowPlan; receipt?: WorkflowRevisionReceipt; packageRoot?: string } | { problems: string[] }
 /** Who is asking: script workflows run code, so only a local client (not a remote address or an authenticated peer) may start or change one. `origin` is set by the daemon, never by a client. */
-export type WorkflowAccess = { local: boolean; origin?: WorkflowScriptOrigin }
+export type WorkflowAccess = {
+  local: boolean
+  origin?: WorkflowScriptOrigin
+  /**
+   * What the asker's tool limits do to a run (docs/remote.md, "What a peer's turn starts"). `start` limits the root of a run the command makes, for good.
+   * `touch` adds them to the sessions a run already has when the command makes it work again (a retry, a verify); `untouch` is the machine's own user doing
+   * the same, which takes a peer's touch away. Pausing, resuming, stopping, approving and rejecting never call any of them.
+   */
+  limits?: { start?: (rootSessionId: SessionId) => void; touch?: (sessionId: SessionId) => void; untouch?: (sessionId: SessionId) => void }
+}
 const LOCAL: WorkflowAccess = { local: true }
 /** The model's own tools: a script it writes is `model`-origin and always goes through the tool's approval. */
 const MODEL: WorkflowAccess = { local: true, origin: "model" }
@@ -66,6 +75,10 @@ export function createWorkflowsHost(options: {
   clock: { now(): number; setTimer(ms: number, callback: () => void): TimerHandle }
   ids: Parameters<typeof import("@mendcode/workflows").createWorkflowService>[0]["ids"]
   layersFor(directory: string): ExtensionLayer[]
+  /** What a turn's workflow tools add to the runs they start or control: the limits that turn has (none: undefined). */
+  /** Why a run's sessions hold tool limits ("limited: started from <token>"), for the mark clients show. */
+  limitedBy?(rootSessionId: SessionId): string | undefined
+  limitsFor?(sessionId: SessionId): NonNullable<WorkflowAccess["limits"]> | undefined
   /** The daemon's data directory: hidden from script hosts. */
   dataDir?: string
   /** Whether project files in this directory may run code (`trustedToolDirs`); absent means never. */
@@ -98,6 +111,11 @@ export function createWorkflowsHost(options: {
   /** Tells the session that started a run how it ended (completed, failed or blocked). */
   notifyOrigin?(sessionId: SessionId, text: string): void
 }) {
+  /** The run as clients see it, with why its sessions hold tool limits when they do. */
+  const summarize = (run: WorkflowRun): WorkflowSummary => {
+    const limitedBy = options.limitedBy?.(run.rootSessionId)
+    return limitedBy ? { ...summarizeWorkflow(run), limitedBy } : summarizeWorkflow(run)
+  }
   let service: WorkflowService | undefined
   let disposed = false
   let loading: Promise<WorkflowService> | undefined
@@ -118,7 +136,7 @@ export function createWorkflowsHost(options: {
     if (deleted) return void lastStates.delete(run.workflowId)
     lastStates.set(run.workflowId, run.state)
     if (!run.originSessionId || !options.notifyOrigin || previous === undefined || previous === run.state || !["completed", "failed", "blocked"].includes(run.state)) return
-    options.notifyOrigin(run.originSessionId, endNotice(summarizeWorkflow(run)))
+    options.notifyOrigin(run.originSessionId, endNotice(summarize(run)))
   }
 
   /** Leading edge now; later changes in the window collapse into one trailing push. */
@@ -128,16 +146,16 @@ export function createWorkflowsHost(options: {
     if (deleted) {
       windows.get(run.workflowId)?.timer.cancel()
       windows.delete(run.workflowId)
-      return options.emit({ type: "workflow.changed", workflow: summarizeWorkflow(run), deleted: true })
+      return options.emit({ type: "workflow.changed", workflow: summarize(run), deleted: true })
     }
     const window = windows.get(run.workflowId)
     if (window) return void (window.pending = run)
-    options.emit({ type: "workflow.changed", workflow: summarizeWorkflow(run) })
+    options.emit({ type: "workflow.changed", workflow: summarize(run) })
     const open = (): TimerHandle =>
       options.clock.setTimer(WORKFLOW_CHANGED_COALESCE_MS, () => {
         const current = windows.get(run.workflowId)
         if (!current?.pending) return void windows.delete(run.workflowId)
-        options.emit({ type: "workflow.changed", workflow: summarizeWorkflow(current.pending) })
+        options.emit({ type: "workflow.changed", workflow: summarize(current.pending) })
         delete current.pending
         current.timer = open()
       })
@@ -304,7 +322,7 @@ export function createWorkflowsHost(options: {
         if (command.action === "budget" && !command.budget) return fail("invalid_command", "give at least one cap: agents, tokens, usd or minutes")
         if (command.action === "update" && !command.script) return fail("invalid_command", "give the edited script")
         const result = command.action === "budget" ? workflows.script.budget(command.workflowId, command.budget) : workflows.script.update(command.workflowId, command.script!, command.args)
-        return "error" in result ? fail("busy", result.error) : { ok: true, result: { workflow: summarizeWorkflow(result.run) } }
+        return "error" in result ? fail("busy", result.error) : { ok: true, result: { workflow: summarize(result.run) } }
       }
       if (command.type === "workflow.definitions") return { ok: true, result: { definitions: (await savedPlans()).list(command.directory, command.limit) } }
       if (command.type === "workflow.revision.get") {
@@ -337,7 +355,7 @@ export function createWorkflowsHost(options: {
         if ("problems" in resolved) return fail("invalid_command", resolved.problems.join("; "))
         const workflows = await load()
         const previous = command.startKey ? workflows.list(command.directory).find((run) => run.startKey === command.startKey) : undefined
-        if (previous) return { ok: true, result: { workflow: summarizeWorkflow(previous) } }
+        if (previous) return { ok: true, result: { workflow: summarize(previous) } }
         // A script's agents are not known until it runs: it counts as changing the directory when its source asks for work agents.
         const hasWork = resolved.plan.script ? SCRIPT_WORK.test(resolved.plan.script.source) : resolved.plan.tasks.some((task) => task.kind === "agent" && task.mode === "work" || task.kind === "map" && task.map.taskTemplate.mode === "work")
         const clash = workflows.list(command.directory).find(holdsDirectory)
@@ -345,14 +363,14 @@ export function createWorkflowsHost(options: {
         const permission = workflowPermission(resolved.plan, command)
         const receipt = resolved.receipt ?? (await savedPlans()).save({ directory: command.directory, plan: resolved.plan, source: "session-generated", saved: false })
         try {
-          const run = workflows.create({ plan: receipt.plan, planHash: receipt.planHash, definitionId: receipt.definitionId, revisionId: receipt.revisionId, revision: receipt.revision, name: receipt.definition.name, directory: command.directory, permission, ...(resolved.packageRoot ? { packageRoot: resolved.packageRoot } : {}), ...(command.originSessionId ? { originSessionId: command.originSessionId } : {}), ...(command.startKey ? { startKey: command.startKey } : {}), ...(command.loopId ? { loopId: command.loopId } : {}), ...(command.loopRunId ? { loopRunId: command.loopRunId } : {}) })
-          return { ok: true, result: { workflow: summarizeWorkflow(run), estimate: await estimateOf(resolved.plan) } }
+          const run = workflows.create({ ...(access.limits?.start ? { restrictRoot: access.limits.start } : {}), plan: receipt.plan, planHash: receipt.planHash, definitionId: receipt.definitionId, revisionId: receipt.revisionId, revision: receipt.revision, name: receipt.definition.name, directory: command.directory, permission, ...(resolved.packageRoot ? { packageRoot: resolved.packageRoot } : {}), ...(command.originSessionId ? { originSessionId: command.originSessionId } : {}), ...(command.startKey ? { startKey: command.startKey } : {}), ...(command.loopId ? { loopId: command.loopId } : {}), ...(command.loopRunId ? { loopRunId: command.loopRunId } : {}) })
+          return { ok: true, result: { workflow: summarize(run), estimate: await estimateOf(resolved.plan) } }
         } catch (error) { return fail("busy", error instanceof Error ? error.message : String(error)) }
       }
       // Reads need no service when nothing was ever started: the store has the rows.
       if (command.type === "workflow.list") {
         const runs = service ? service.list(command.directory) : options.store.all().filter((run) => !command.directory || sameFolder(run.directory, command.directory))
-        const newest = runs.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, command.limit ?? runs.length).map(summarizeWorkflow)
+        const newest = runs.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, command.limit ?? runs.length).map(summarize)
         // Every project's runs together outgrow one frame: the newest that fit are sent and the rest are counted, never an error.
         let room = MAX_FRAME_BYTES - 8_192
         let fits = 0
@@ -371,9 +389,15 @@ export function createWorkflowsHost(options: {
       const workflows = await load()
       const run = workflows.get(command.workflowId)
       if (!run) return fail("target_mismatch", "unknown workflow")
+      // Whatever this command starts again (a retry, a resume, an approved task) runs under the asker's limits, never freer than that.
+      // A retried task keeps its session, so a retry or a verify limits the sessions the run already has, not only the ones it makes.
+      const works = command.type === "workflow.permissions" || command.type === "workflow.retry-phase" || command.type === "workflow.control" && (command.action === "retry" || command.action === "verify")
+      if (works && access.limits) {
+        for (const sessionId of [run.rootSessionId, ...run.tasks.flatMap((task) => (task.sessionId ? [task.sessionId] : [])), ...run.verifications.flatMap((round) => (round.audit ? [round.audit.sessionId] : []))]) { access.limits.touch?.(sessionId); access.limits.untouch?.(sessionId) }
+      }
       if (command.type === "workflow.permissions" || command.type === "workflow.retry-phase") {
         const result = command.type === "workflow.permissions" ? workflows.permissions(command.workflowId, command) : workflows.control(command.workflowId, "retry-phase", command)
-        return "error" in result ? fail("busy", result.error) : { ok: true, result: { workflow: summarizeWorkflow(result.run) } }
+        return "error" in result ? fail("busy", result.error) : { ok: true, result: { workflow: summarize(result.run) } }
       }
       if (command.action === "delete") {
         // Sessions go first: a run whose session cannot be removed stays listed.
@@ -383,7 +407,7 @@ export function createWorkflowsHost(options: {
       }
       const result = workflows.control(command.workflowId, command.action, { ...(command.taskId ? { taskId: command.taskId } : {}), ...(command.reason ? { reason: command.reason } : {}) })
       if ("error" in result) return fail("busy", result.error)
-      return { ok: true, result: command.action === "delete" ? {} : { workflow: summarizeWorkflow(result.run) } }
+      return { ok: true, result: command.action === "delete" ? {} : { workflow: summarize(result.run) } }
   }
 
   return {
@@ -406,7 +430,8 @@ export function createWorkflowsHost(options: {
           return summary ? { problems, detail: `${previewDetail(summary)}${summary.estimate ? `\nExpected: ${summary.estimate.line}${summary.estimate.notice ? `\n${summary.estimate.notice}` : ""}` : ""}` } : { problems }
         },
         async start(plan, extra) {
-          const reply = await handle({ type: "workflow.start", directory, plan: plan as WorkflowPlanInput, originSessionId: sessionId }, MODEL)
+          const limits = options.limitsFor?.(sessionId)
+          const reply = await handle({ type: "workflow.start", directory, plan: plan as WorkflowPlanInput, originSessionId: sessionId }, limits ? { ...MODEL, limits } : MODEL)
           if (!reply.ok) return { ok: false, message: reply.message.replace(/^\[WORKFLOWS\]: /, "") }
           const workflow = reply.result!.workflow as WorkflowSummary
           if (extra?.approvedBy) service?.recordApproval(workflow.workflowId, extra.approvedBy)
@@ -416,12 +441,12 @@ export function createWorkflowsHost(options: {
         async status(workflowId) {
           const runs = (workflowId ? [service?.get(workflowId as WorkflowId) ?? options.store.all().find((run) => run.workflowId === workflowId)] : (service?.list(directory) ?? options.store.all()).slice(0, 5)).filter((run): run is WorkflowRun => run !== undefined && run.directory === directory)
           if (!runs.length) return workflowId ? `unknown workflow ${workflowId}` : "no workflows in this project"
-          return runs.map((run) => statusReceipt(summarizeWorkflow(run))).join("\n\n")
+          return runs.map((run) => statusReceipt(summarize(run))).join("\n\n")
         },
         async previewControl(workflowId) {
           const run = service?.get(workflowId as WorkflowId) ?? options.store.all().find((entry) => entry.workflowId === workflowId)
           if (!run || run.directory !== directory) return "unknown workflow in this project"
-          return `${statusReceipt(summarizeWorkflow(run))}\n\n${previewDetail(summaryOf(run.plan, run.permission))}`
+          return `${statusReceipt(summarize(run))}\n\n${previewDetail(summaryOf(run.plan, run.permission))}`
         },
         async save(plan, extra = {}) {
           const reply = await handle({ type: "workflow.save", directory, plan: plan as WorkflowPlanInput, ...extra }, MODEL)
@@ -436,7 +461,8 @@ export function createWorkflowsHost(options: {
         async control(workflowId, action, extra = {}) {
           const run = service?.get(workflowId as WorkflowId) ?? options.store.all().find((entry) => entry.workflowId === workflowId)
           if (!run || run.directory !== directory) return { ok: false, message: "unknown workflow in this project" }
-          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...extra })
+          const limits = options.limitsFor?.(sessionId)
+          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...extra }, limits ? { ...LOCAL, limits } : LOCAL)
           return reply.ok ? { ok: true, output: action === "delete" ? `Deleted workflow ${workflowId}` : statusReceipt(reply.result!.workflow as WorkflowSummary) } : { ok: false, message: reply.message }
         },
       }

@@ -4,6 +4,7 @@ import { SPINNER_FRAMES } from "./tool-card"
 import { clip, fit } from "./deck"
 import { kvList, page, pageChrome, section, type PageStatus, type PageTab } from "./page"
 import { shortenMiddle, truncateEnd } from "./session-list"
+import { hubBadge } from "./session-label"
 import { formatElapsed, todayTimeOrDateTime } from "./time"
 import { textWidth, wrap } from "./wrap"
 
@@ -793,6 +794,7 @@ function listLine(row: Exclude<Row, { kind: "heading" }>, input: { width: number
   } else if (row.kind === "pack") {
     const runs = row.entry.runs
     name = `${runs[0]!.name} ${lit.times}${runs.length}`
+    name += hubBadge(runs[0]!).map((span) => span.text).join("")
     mark = worst(runs.map(markOf))
     status = row.entry.kind === "batch" ? batchStatus(runs) : statusOf(runs[0]!)
     // A batch takes as long as its slowest run.
@@ -802,6 +804,7 @@ function listLine(row: Exclude<Row, { kind: "heading" }>, input: { width: number
   } else {
     // A run alone at the top level stands for its item: the item names the row, the workflow follows.
     name = row.depth === 0 && row.run.subject ? `${row.run.subject} ${glyphs.sep} ${row.run.name}` : row.run.name
+    name += hubBadge(row.run).map((span) => span.text).join("")
     mark = markOf(row.run)
     status = statusOf(row.run)
     time = runElapsed(row.run, now)
@@ -1115,7 +1118,7 @@ function headerRow(run: WorkflowSummary, input: { width: number; now: number; gl
   const { width, now, glyphs } = input
   const mark = markSpan(markOf(run), glyphs)
   const state = run.state === "completed" && runView(run).outcome ? { label: runView(run).outcome!.word, fg: runView(run).outcome!.tone as ColorName } : STATE[run.state]
-  const left: Line = [{ text: "  " }, mark, { text: " " }, { text: run.name, fg: "text", bold: true }, ...(run.subject ? [{ text: ` ${glyphs.sep} ${run.subject}`, fg: "text" as const }] : [])]
+  const left: Line = [{ text: "  " }, mark, { text: " " }, { text: run.name, fg: "text", bold: true }, ...hubBadge(run), ...(run.subject ? [{ text: ` ${glyphs.sep} ${run.subject}`, fg: "text" as const }] : [])]
   return spread(left, [{ text: state.label, fg: state.fg }, { text: ` ${glyphs.sep} ${run.state === "verifying" ? "in review" : runElapsed(run, now)}`, fg: "muted" }], width)
 }
 
@@ -1124,6 +1127,8 @@ function progressRow(run: WorkflowSummary, view: RunView, width: number, glyphs:
   const sep = ` ${glyphs.sep} `
   const parts: Span[] = []
   const add = (text: string, fg: ColorName = "muted") => parts.push(...(parts.length ? [{ text: sep, fg: "muted" as const }] : []), { text, fg })
+  // A remote client started or retried this run and its sessions hold that client's tool limits.
+  if (run.limitedBy) add(run.limitedBy, "warning")
   if (view.position) add(`phase ${view.position.index} of ${view.position.total}`)
   if (run.script) add(`${run.script.usage.agents} of ${run.script.budget.agents ?? "-"} agents`)
   else if (run.tasks.length) add(`${run.tasks.filter((task) => task.state === "done").length} of ${plural(run.tasks.length, "task")} done`)

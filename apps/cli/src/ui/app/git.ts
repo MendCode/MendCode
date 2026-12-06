@@ -327,7 +327,7 @@ export function createGit(ctx: AppContext, deps: { loadChanges(reload?: boolean)
 
   async function review() {
     const view = state.gitCommit!
-    const reply = await input.send({ type: "git.commit", directory: directory(), message: view.editor.text, paths: gitCommitSelection(view).paths, preview: true })
+    const reply = await input.send({ type: "git.commit", directory: directory(), message: view.editor.text, paths: gitCommitSelection(view).paths, preview: true, ...(state.sessionId ? { sessionId: state.sessionId } : {}) })
     if (!state.gitCommit) return
     state.gitCommit = reply.ok ? { ...state.gitCommit, stage: "review", plan: (reply.result as GitCommitReport).plan, notice: undefined } : { ...state.gitCommit, notice: noticeOf(reply.error.message) }
   }
@@ -337,7 +337,7 @@ export function createGit(ctx: AppContext, deps: { loadChanges(reload?: boolean)
     const selection = gitCommitSelection(view)
     state.gitCommit = { ...view, stage: "running" }
     requestFrame()
-    const reply = await input.send({ type: "git.commit", directory: directory(), message: view.editor.text, paths: selection.paths })
+    const reply = await input.send({ type: "git.commit", directory: directory(), message: view.editor.text, paths: selection.paths, ...(state.sessionId ? { sessionId: state.sessionId } : {}) })
     if (!state.gitCommit) return
     if (!reply.ok) {
       state.gitCommit = { ...state.gitCommit, stage: "edit", plan: undefined, focus: "files", notice: noticeOf(reply.error.message) }
