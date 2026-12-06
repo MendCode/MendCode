@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
+import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, type QueueId, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
@@ -1285,6 +1285,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     },
     routes,
     forward,
+    /** A notice for a chat the hub owns, queued there as a notice (a session's message or the answer to one); its queue id there. */
+    /** Undefined, like `routes`, for a chat that is not a working copy of the hub's (a stopped copy never sends anything). */
+    notice(sessionId: SessionId, text: string, delivery?: "queue" | "steer"): Promise<QueueId | undefined> | undefined {
+      const row = rows.get(sessionId)
+      if (row?.role !== "mirror" || row.state !== "ok" || isChild(sessionId)) return undefined
+      return call({ op: "notice", sessionId, text, ...(delivery ? { delivery } : {}) }, false).then((done) => ((done as { queueId?: string | null }).queueId ?? undefined) as QueueId | undefined)
+    },
     openChild,
     workflows,
     upload,
