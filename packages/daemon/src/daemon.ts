@@ -450,7 +450,7 @@ export type EngineExtensions = DaemonExtensions & { hooks: EngineHooks; prompts:
 
 export type DaemonOptions = RemoteListenerOptions & {
   /** Session sync timings (tests shorten them): a device's round interval, a lease's length and how long an idle held session waits before it goes back to the hub. */
-  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number; codeRoots?: string[] }
+  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number; codeRoots?: string[]; roundRequests?: number }
   /**
    * `descendants`: every local client that descends from this process is agent-origin unless the user opened its terminal
    * here. On for the real daemon; off by default so a host that starts its own clients (tests, embeddings) is not refused.
@@ -4140,7 +4140,7 @@ export async function startDaemon(options: DaemonOptions) {
     return result
   }
   const syncPorts = (): import("./sync").SyncPorts => ({
-    dir: options.dir, store, now: () => clock.now(), ...(options.sync?.codeRoots ? { codeRoots: () => options.sync!.codeRoots! } : {}), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
+    dir: options.dir, store, now: () => clock.now(), ...(options.sync?.codeRoots ? { codeRoots: () => options.sync!.codeRoots! } : {}), ...(options.sync?.roundRequests ? { roundRequests: options.sync.roundRequests } : {}), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
     pause: yieldToKeys, watch: (label) => loopWatch.begin(label),
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
     watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
