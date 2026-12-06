@@ -13,7 +13,7 @@ import { toolDesignNames, toolDesignOf } from "./tool-design"
 import { TIMESTAMP_PLACES } from "./tui-profile"
 import { overlayRule } from "./status-line"
 import { statusItems } from "./status-items"
-import { COMPACTION_PANELS, DENSITIES, DEFAULT_TUI_PROFILE, HEADING_STYLES, HOME_ALIGNS, HOME_INPUTS, LOGO_SIZES, HOME_LAYOUTS, HOME_PANELS, LOGO_KINDS, MASCOT_SIZES, PET_SIZES, MARKDOWN_COLORS_MAX, MARKDOWN_COPY_HINTS, PROMPT_CHROMES, SIDEBAR_LAYOUTS, SIDEBAR_MODES, SIDEBAR_PROJECTS, SIDEBAR_PROJECTS_FROM, TABLE_STYLES, normalizeSidebarSections, normalizeMarkdownColors, normalizeAscii, normalizeLogoText, normalizeProductName, normalizePromptGlyphs, normalizeActivityMap, normalizeActivityParts, normalizeStatParts, normalizeScrollbarGlyphs, normalizeFooterText, footerRowsText, parseFooterRowsText, parseQuotaRefreshText, quotaRefreshEditText, type TuiProfile } from "./tui-profile"
+import { COMPACTION_PANELS, DENSITIES, DEFAULT_TUI_PROFILE, HEADING_STYLES, HOME_ALIGNS, HOME_INPUTS, LOGO_SIZES, HOME_LAYOUTS, HOME_PANELS, LOGO_KINDS, MASCOT_SIZES, PET_SIZES, MARKDOWN_COLORS_MAX, MARKDOWN_COPY_HINTS, PROMPT_CHROMES, SIDEBAR_LAYOUTS, SIDEBAR_MODES, SIDEBAR_NEW_CHATS, SIDEBAR_PROJECTS, SIDEBAR_PROJECTS_FROM, TABLE_STYLES, normalizeSidebarSections, normalizeMarkdownColors, normalizeAscii, normalizeLogoText, normalizeProductName, normalizePromptGlyphs, normalizeActivityMap, normalizeActivityParts, normalizeStatParts, normalizeScrollbarGlyphs, normalizeFooterText, footerRowsText, parseFooterRowsText, parseQuotaRefreshText, quotaRefreshEditText, type TuiProfile } from "./tui-profile"
 import { IMAGE_MODES } from "../pets/detect"
 import { ALT_LABELS, QUOTA_COLORS, QUOTA_VIEWS, CODE_MAP_CARDS, DIFF_VIEWS, TOOL_DENSITIES, TOOL_LAYOUTS, TOOL_LAYOUT_NAMES, toolLayoutOf, KEY_PROTOCOLS, OPTION_KEYS, COMMENT_CHIP_STYLES, COMMENT_CHIPS, COMMENT_HINTS, COMMENT_KEYS, COMMENT_MODES, COMMENT_SENT_LAYOUTS } from "./tui-profile"
 import { FILE_OPENERS } from "./links"
@@ -44,10 +44,11 @@ import { CUSTOMIZE_ROWS, GROUPS, LABELS, type CustomizeRow } from "./customize-r
 export { CUSTOMIZE_ROWS, GROUPS, LABELS, type CustomizeRow }
 type GroupTitle = (typeof GROUPS)[number]["title"]
 const GROUP_OF = new Map<CustomizeRow, { group: GroupTitle; part: string }>(GROUPS.flatMap((group) => group.parts.flatMap((part) => part.rows.map((row) => [row, { group: group.title, part: part.title }] as const))))
-export type CustomizePageState = { row: number; typing?: string; error?: string; module?: number; view?: number; /** The hidden project picked under "Hidden projects". */ hidden?: number; menu?: SlashEditorState; search?: PageSearch }
+export type CustomizePageState = { row: number; typing?: string; error?: string; module?: number; view?: number; /** The extension row picked under "Extension rows". */ ext?: number; /** The hidden project picked under "Hidden projects". */ hidden?: number; menu?: SlashEditorState; search?: PageSearch }
 
 /** What the page knows besides the profile: the view's mode (the full view draws default footer rows) and an extension that draws the footer. */
-export type CustomizeFacts = { mode?: PresentationMode; footerExtension?: string; /** `experimental.bots` is on: the sidebar's bot rows are listed. */ bots?: boolean }
+export type ExtRowFact = { id: string; label: string; section: string; kind: string; value: string; maxLength?: number }
+export type CustomizeFacts = { mode?: PresentationMode; /** The rows extensions added (`api.settingsRow`): the "Extension rows" row lists them and is hidden without any. */ extRows?: readonly ExtRowFact[]; footerExtension?: string; /** A bot exists (or the sidebar sections are set): the sidebar's bot rows are listed. */ bots?: boolean }
 
 /** The footer rows that draw the footer now (the user's, a preset's, or the full view's default), or none while one row does. */
 const footerRowsNow = (profile: TuiProfile, facts: CustomizeFacts) => footerRowsOf({ mode: facts.mode ?? "balanced", profile, list: undefined })
@@ -70,6 +71,7 @@ export function rowShown(row: CustomizeRow, profile: TuiProfile, facts: Customiz
   if (row === "homeAlign") return profile.homeLayout !== "split" && profile.homeInput === "bottom"
   if (row === "logoSize") return kind !== "none" && profile.homeLayout !== "split"
   if (row === "homeRightPanel") return profile.homePanel
+  if (row === "extRows") return (facts.extRows?.length ?? 0) > 0
   if (row === "homeTips") return HOME_TIPS.length > 0
   if (row === "placeholderText") return profile.showPlaceholder
   if ((part === "Footer" || part === "Segments" || part === "Quota") && row !== "showStatus" && !profile.showStatus) return false
@@ -110,7 +112,7 @@ function nextShown(from: number, delta: number, profile: TuiProfile, facts: Cust
 
 /** Rows that hold a whole number: ←→ step it (Enter types it), within the bounds the profile accepts. `auto` is 0 below `min`. */
 const NUMBER_ROWS: Partial<Record<CustomizeRow, { min: number; max: number; step: number; auto?: true }>> = {
-  imageWaitSpeed: { min: 80, max: 5000, step: 20 }, pasteSummaryMinChars: { min: 1, max: 100_000, step: 100 }, draftRetentionDays: { min: 0, max: 3650, step: 1 },
+  imageWaitSpeed: { min: 80, max: 5000, step: 20 }, pasteSummaryMinChars: { min: 1, max: 100_000, step: 100 }, draftRetentionDays: { min: 0, max: 3650, step: 1 }, toastSeconds: { min: 0, max: 60, step: 1 },
   wheelLines: { min: 1, max: 20, step: 1 }, sidebarPreviewCount: { min: 1, max: 50, step: 1 }, sidebarProjectCount: { min: 1, max: 30, step: 1, auto: true }, sidebarRecentDays: { min: 0, max: 365, step: 1 }, sidebarWidth: { min: 32, max: 80, step: 2, auto: true },
   commentHintSeconds: { min: 1, max: 60, step: 1 }, commentCollapse: { min: 6, max: 40, step: 1 }, commentMax: { min: 1, max: 9, step: 1 },
 }
@@ -124,11 +126,11 @@ function stepNumber(row: CustomizeRow, value: number, backwards: boolean): numbe
 export type UiModule = { name: string; enabled: boolean; errors: string[] }
 /** One view slot as the Views section lists it: who draws it, how it behaves, whether the user switched it off. */
 export type UiView = { slot: ViewSlot; label: string; owner: string; disabled: boolean; tripped: boolean; strikes: number; calls: number; avgMs: number; lastError?: string }
-export type CustomizeAction = { type: "none" } | { type: "close" } | { type: "set"; patch: Partial<TuiProfile> } | { type: "open"; command: string } | { type: "pet" } | { type: "reset" } | { type: "toggleExtension"; name: string } | { type: "exportLook" } | { type: "toggleView"; slot: ViewSlot } | { type: "resetView"; slot: ViewSlot } | { type: "scaffoldView"; slot: ViewSlot }
+export type CustomizeAction = { type: "none" } | { type: "close" } | { type: "set"; patch: Partial<TuiProfile> } | { type: "open"; command: string } | { type: "pet" } | { type: "reset" } | { type: "toggleExtension"; name: string } | { type: "exportLook" } | { type: "toggleView"; slot: ViewSlot } | { type: "resetView"; slot: ViewSlot } | { type: "scaffoldView"; slot: ViewSlot } | { type: "setSetting"; id: string; value: string } | { type: "stepSetting"; id: string }
 const NONE: CustomizeAction = { type: "none" }
 export const createCustomizePageState = (): CustomizePageState => ({ row: 0 })
 const rowAt = (state: CustomizePageState) => CUSTOMIZE_ROWS[Math.max(0, Math.min(state.row, CUSTOMIZE_ROWS.length - 1))]!
-const TEXT_ROWS = new Set<CustomizeRow>(["imageWaitSpeed", "quotaRefresh", "footerRows", "footerText", "userIcon", "assistantIcon", "userLead", "assistantLead", "username", "statusLeft", "statusRight", "statusColors", "pasteSummaryMinChars", "draftRetentionDays", "logoText", "customAscii", "productName", "promptLead", "statusSeparator", "titleTemplate", "tagline", "promptGlyphs", "activityStates", "activityMessages", "doneSymbol", "wheelLines", "sidebarWidth", "markdownColors", "activityParts", "topbarStats", "jumpText", "scrollbarGlyphs", "placeholderText", "assistantName"])
+const TEXT_ROWS = new Set<CustomizeRow>(["imageWaitSpeed", "reasoningLabel","quotaRefresh", "footerRows", "footerText", "userIcon", "assistantIcon", "userLead", "assistantLead", "username", "statusLeft", "statusRight", "statusColors", "pasteSummaryMinChars", "draftRetentionDays", "logoText", "customAscii", "productName", "promptLead", "statusSeparator", "titleTemplate", "tagline", "promptGlyphs", "activityStates", "activityMessages", "doneSymbol", "wheelLines", "toastSeconds", "sidebarWidth", "markdownColors", "activityParts", "topbarStats", "jumpText", "scrollbarGlyphs", "placeholderText", "assistantName"])
 /** The Comments rows that are typed (numbers, glyphs, the keys, the wording), with what each may hold. */
 const COMMENT_TEXT_ROWS = ["commentHintSeconds", "commentCollapse", "commentMax", "commentMarkGlyph", "commentReplyKeys", "commentTemplate", "commentEntry"] as const
 for (const row of COMMENT_TEXT_ROWS) TEXT_ROWS.add(row)
@@ -156,7 +158,7 @@ const CHOICES: Partial<Record<CustomizeRow, readonly string[]>> = {
   promptStatus: ["off", "border"],
   attachmentChips: ["inline", "above", "both"],
   timestamps: TIMESTAMP_PLACES,
-  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], activityPlacement: ["transcript", "above", "inside", "off"],
+  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], toastPosition: ["prompt", "corner"], activityPlacement: ["transcript", "above", "inside", "off"],
   turnNotify: ["off", "osc9", "osc777"],
   notifyWhen: ["unfocused", "always"],
   idleReturn: ["off", "30m", "1h", "3h"],
@@ -167,7 +169,7 @@ const CHOICES: Partial<Record<CustomizeRow, readonly string[]>> = {
   messageRenderer: ["plain", "markdown", "full"], submitScroll: ["bottom", "clear"], presentation: ["auto", "raw", "minimal", "mendcode", "balanced", "full"], reasoning: ["auto", "hidden", "collapsed", "expanded"], toolOutput: ["auto", "collapsed", "expanded"], toolDensity: TOOL_DENSITIES, codeMapCard: CODE_MAP_CARDS, diffView: DIFF_VIEWS,
   logoKind: LOGO_KINDS, logoSize: LOGO_SIZES, homeAlign: HOME_ALIGNS, mascotSize: MASCOT_SIZES, petSize: PET_SIZES, logoFont: LOGO_FONTS, homeLayout: HOME_LAYOUTS, homeInput: HOME_INPUTS, homeRightPanel: HOME_PANELS, density: DENSITIES,
   promptBorder: ["auto", "single", "rounded", "double", "ascii"],
-  promptChrome: PROMPT_CHROMES, sidebar: SIDEBAR_MODES, sidebarProjects: SIDEBAR_PROJECTS, sidebarProjectsFrom: SIDEBAR_PROJECTS_FROM, sidebarLayout: SIDEBAR_LAYOUTS, sidebarSide: ["left", "right"], panelStart: ["remember", "shown", "hidden"], panelNarrow: ["hide", "sheet"], images: IMAGE_MODES, fileOpener: FILE_OPENERS, pathClick: ["auto", "panel", "editor"],
+  promptChrome: PROMPT_CHROMES, sidebar: SIDEBAR_MODES, sidebarProjects: SIDEBAR_PROJECTS, sidebarProjectsFrom: SIDEBAR_PROJECTS_FROM, sidebarNewChat: SIDEBAR_NEW_CHATS, sidebarLayout: SIDEBAR_LAYOUTS, sidebarSide: ["left", "right"], panelStart: ["remember", "shown", "hidden"], panelNarrow: ["hide", "sheet"], images: IMAGE_MODES, fileOpener: FILE_OPENERS, pathClick: ["auto", "panel", "editor"],
 }
 
 /** The widest the label column gets: the longest label, up to 25 cells. */
@@ -187,6 +189,7 @@ function textPatch(row: CustomizeRow, text: string, profile: TuiProfile): Partia
   if (row === "pasteSummaryMinChars") return { pasteSummaryMinChars: Number(text) }
   if (row === "imageWaitSpeed") return { imageWaitSpeed: Number(text) }
   if (row === "draftRetentionDays") return { draftRetentionDays: Number(text) }
+  if (row === "toastSeconds") return { toastSeconds: Number(text) }
   if (row === "wheelLines") return { wheelLines: Number(text) }
   if (row === "sidebarWidth") return { sidebarWidth: Number(text) }
   if (row === "sidebarPreviewCount") return { sidebarPreviewCount: Number(text) }
@@ -223,6 +226,10 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     if (key === "\x1b") return { state: { row: state.row }, action: NONE }
     if (key === "\x7f" || key === "\b") return { state: { ...state, typing: state.typing.slice(0, -1) }, action: NONE }
     if (key === "\r") {
+      if (row === "extRows") {
+        const item = (facts.extRows ?? [])[Math.min(state.ext ?? 0, (facts.extRows?.length ?? 1) - 1)]
+        return { state: { row: state.row, ...(state.ext !== undefined ? { ext: state.ext } : {}) }, action: item ? { type: "setSetting", id: item.id, value: state.typing } : NONE }
+      }
       if ((row === "statusLeft" || row === "statusRight") && state.typing.trim() && state.typing.split(",").some((name) => !STATUS_BUILTINS.includes(name.trim() as (typeof STATUS_BUILTINS)[number]))) return { state: { ...state, error: "Unknown status segment" }, action: NONE }
       if (row === "statusColors" && state.typing.trim()) {
         try {
@@ -242,6 +249,7 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
       if (row === "markdownColors" && state.typing.trim() && parseMarkdownColors(state.typing).error) return { state: { ...state, error: `Use { "mdHeading1": "#rrggbb" }: ${parseMarkdownColors(state.typing).error}` }, action: NONE }
       if ((COMMENT_TEXT_ROWS as readonly string[]).includes(row) && state.typing && (tuiProblems(textPatch(row, state.typing, profile)).length || ((row === "commentHintSeconds" || row === "commentCollapse" || row === "commentMax") && !/^\d+$/.test(state.typing)))) return { state: { ...state, error: COMMENT_TEXT_HELP[row as (typeof COMMENT_TEXT_ROWS)[number]] }, action: NONE }
       if (row === "draftRetentionDays" && (!/^\d+$/.test(state.typing) || tuiProblems({ draftRetentionDays: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 0..3650 (0 keeps drafts)" }, action: NONE }
+      if (row === "toastSeconds" && (!/^\d+$/.test(state.typing) || tuiProblems({ toastSeconds: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 0..60 (0 keeps notices until dismissed)" }, action: NONE }
       if (row === "wheelLines" && (!/^\d+$/.test(state.typing) || tuiProblems({ wheelLines: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 1..20" }, action: NONE }
       if (row === "sidebarSections" && tuiProblems({ sidebarSections: state.typing.trim() }).length) return { state: { ...state, error: "Use projects, bots, sessions in order, none, or leave empty" }, action: NONE }
       if (row === "sidebarPreviewCount" && (!/^\d+$/.test(state.typing) || tuiProblems({ sidebarPreviewCount: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 1..50" }, action: NONE }
@@ -259,7 +267,7 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     }
     if (row === "customAscii" && (key === "\x0a" || key === "\x1b\r")) return { state: { ...state, typing: `${state.typing}\n` }, action: NONE }
     if ((row === "customAscii" ? /^[^\x00-\x09\x0b-\x1f\x7f-\x9f]+$/u : /^[^\x00-\x1f\x7f-\x9f]+$/u).test(key)) {
-      const max = (COMMENT_TEXT_ROWS as readonly string[]).includes(row) ? COMMENT_TEXT_MAX[row as (typeof COMMENT_TEXT_ROWS)[number]] : row === "markdownColors" ? MARKDOWN_COLORS_MAX : row === "footerRows" ? 600 : row === "footerText" ? 2000 : row === "quotaRefresh" ? 200 : row === "statusColors" ? 4096 : row === "statusLeft" || row === "statusRight" ? 256 : row === "username" ? 64 : row === "activityStates" || row === "activityMessages" ? 16_000 : row === "tagline" ? 80 : row === "placeholderText" ? 120 : row === "assistantName" ? 32 : row === "promptGlyphs" ? 12 : row === "activityParts" ? 256 : row === "topbarStats" ? 128 : row === "jumpText" ? 40 : row === "scrollbarGlyphs" ? 2 : row === "doneSymbol" ? 2 : row === "customAscii" ? 1452 : row === "logoText" ? LOGO_TEXT_MAX[profile.logoFont] : row === "titleTemplate" ? 180 : row === "promptLead" ? 12 : row === "statusSeparator" ? 8 : 32
+      const max = row === "extRows" ? (facts.extRows ?? [])[Math.min(state.ext ?? 0, (facts.extRows?.length ?? 1) - 1)]?.maxLength ?? 80 : (COMMENT_TEXT_ROWS as readonly string[]).includes(row) ? COMMENT_TEXT_MAX[row as (typeof COMMENT_TEXT_ROWS)[number]] : row === "markdownColors" ? MARKDOWN_COLORS_MAX : row === "footerRows" ? 600 : row === "footerText" ? 2000 : row === "quotaRefresh" ? 200 : row === "statusColors" ? 4096 : row === "statusLeft" || row === "statusRight" ? 256 : row === "username" ? 64 : row === "activityStates" || row === "activityMessages" ? 16_000 : row === "tagline" ? 80 : row === "placeholderText" ? 120 : row === "assistantName" ? 32 : row === "promptGlyphs" ? 12 : row === "activityParts" ? 256 : row === "topbarStats" ? 128 : row === "jumpText" || row === "reasoningLabel" ? 40 : row === "scrollbarGlyphs" ? 2 : row === "doneSymbol" ? 2 : row === "customAscii" ? 1452 : row === "logoText" ? LOGO_TEXT_MAX[profile.logoFont] : row === "titleTemplate" ? 180 : row === "promptLead" ? 12 : row === "statusSeparator" ? 8 : 32
       return { state: { ...state, typing: (state.typing + key).slice(0, max) }, action: NONE }
     }
     return { state, action: NONE }
@@ -282,6 +290,17 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     return { state: next === state.row ? state : { row: next, ...(state.view !== undefined ? { view: state.view } : {}), ...(state.search ? { search: state.search } : {}) }, action: NONE }
   }
   const backwards = ["\x1b[D", "\x1bOD", "h"].includes(key)
+  // Extension rows: ←→ pick a row, enter turns a toggle over or moves a choice to its next value (the extension keeps the value).
+  if (row === "extRows") {
+    const rows = facts.extRows ?? []
+    if (!rows.length) return { state, action: NONE }
+    const at = Math.min(state.ext ?? 0, rows.length - 1)
+    const item = rows[at]!
+    if (item.kind === "text") return key === "\r" ? { state: { ...state, typing: item.value === "?" ? "" : item.value }, action: NONE } : { state, action: NONE }
+    if (key === "\r" || key === " ") return { state, action: { type: "stepSetting", id: item.id } }
+    if (backwards || ["\x1b[C", "\x1bOC", "l"].includes(key)) return { state: { ...state, ext: (at + (backwards ? -1 : 1) + rows.length) % rows.length }, action: NONE }
+    return { state, action: NONE }
+  }
   // Views: ←→ pick a slot, enter switches its custom view off or on, r clears its faults (and its switch).
   if (row === "views" || row === "viewScaffold") {
     const picked = views[Math.min(state.view ?? 0, Math.max(0, views.length - 1))]
@@ -608,6 +627,7 @@ export function customizePreview(input: { profile: TuiProfile; preview: Customiz
 function rowValue(field: CustomizeRow, profile: TuiProfile, input: CustomizeInput): string {
   if (field === "graphIndex") return `${input.graphIndex ?? "auto"} · git repos under 10,000 files`
   if (field === "replyLanguage") return input.replyLanguage && input.replyLanguage !== "auto" ? input.replyLanguage : "auto · your latest message"
+  if (field === "extRows") return `${input.facts?.extRows?.length ?? 0} rows`
   if (field === "views") return `${(input.views ?? []).filter((view) => view.owner !== "built-in").length} custom`
   if (field === "viewScaffold") return "enter writes a starter"
   if (field === "slashCommands") return "enter edit"
@@ -667,6 +687,7 @@ function rowNotes(field: CustomizeRow, profile: TuiProfile, input: CustomizeInpu
     case "imageWaitPreset": return [muted(IMAGE_WAIT_PRESETS.join(", ")), muted(profile.imageWaitArt.length ? `Yours: ${profile.imageWaitArt.map((art) => art.name).join(", ")}` : "Your own: imageWaitArt in tui/profile.json")]
     case "activitySound": return [muted(profile.activitySound === "off" ? "Silent" : profile.activitySound === "pulse" ? "Pulse on completion or approval" : "Hum while working; pulse when done")]
     case "views": return [muted("←→ slot · enter on/off · r clears its faults")]
+    case "extRows": return [muted("←→ row · enter changes it (the extension keeps the value)")]
     case "extensions": return [muted("←→ module · enter on/off")]
     case "sidebarHiddenProjects": return [muted(profile.sidebarHiddenProjects.length ? "←→ project · enter brings it back" : "Press x on a project's row in the sidebar to hide it here")]
     default: return NUMBER_ROWS[field] ? [muted("←→ change · enter type a value")] : []
@@ -747,6 +768,9 @@ export function renderCustomizePage(input: CustomizeInput): Line[] {
             rows.push([{ text: `${here ? "  ›" : "   "} ${view.slot.padEnd(slotWidth)}  ${view.owner.padEnd(ownerWidth)}  `, fg: here ? "primary" : "text" }, { text: [status, timing].filter(Boolean).join(" · "), fg: view.tripped ? "error" : "muted" }])
             if (view.lastError && here) rows.push([{ text: `    ${view.lastError}`, fg: "error" }])
           }
+        }
+        if (field === "extRows") for (const [index, item] of (input.facts?.extRows ?? []).entries()) {
+          rows.push([{ text: `${selected && index === Math.min(state.ext ?? 0, (input.facts?.extRows?.length ?? 1) - 1) ? "  ›" : "   "} ${truncateEnd(`${item.section}: ${item.label}`, Math.max(8, choicesWidth - 14))}  `, fg: "text" }, { text: selected && index === Math.min(state.ext ?? 0, (input.facts?.extRows?.length ?? 1) - 1) && state.typing !== undefined ? `${state.typing}_` : item.value, fg: item.value === "on" ? "success" : "muted" }])
         }
         if (field === "sidebarHiddenProjects") for (const [index, directory] of profile.sidebarHiddenProjects.entries()) {
           rows.push([{ text: `${selected && index === Math.min(state.hidden ?? 0, profile.sidebarHiddenProjects.length - 1) ? "  ›" : "   "} ${truncateEnd(directory, Math.max(8, choicesWidth - 6))}`, fg: "text" }])

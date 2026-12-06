@@ -77,18 +77,22 @@ describe("attachment.read", () => {
     expect(await client.send({ type: "attachment.read", sessionId, sha256: attachment.sha256, offset: BIG.length + 1 } as never)).toMatchObject({ ok: false, error: { code: "invalid_command" } })
   })
 
-  test("a remote client never reads session attachments, and the command is not read-only", async () => {
+  test("a remote client with a full or run token reads the session's attachments; read-only and sync-only tokens do not; the command is not read-only", async () => {
     const { dir, daemon, client, session } = await boot()
     const sessionId = await session()
     const pasted = await client.send({ type: "attachment.clipboard" })
     const attachment = (pasted.ok ? pasted.result!.attachment : undefined) as { sha256: string; bytes: number; mime: string }
     await client.send({ type: "user.submit", sessionId, text: "mine", attachments: [attachment] } as never)
-    const token = remoteTokens(dir).create({ name: "full", readOnly: false }).token
-    const remote = createClient({ name: "remote", remote: { hostname: "127.0.0.1", port: daemon.remotePort!, token } })
-    await remote.connect()
-    cleanups.push(() => remote.close())
-    const reply = await remote.send({ type: "attachment.read", sessionId, sha256: attachment.sha256 } as never)
-    expect(!reply.ok ? reply.error.code : "").toBe("forbidden")
+    const tokens = remoteTokens(dir)
+    const as = async (token: string) => {
+      const remote = createClient({ name: "remote", remote: { hostname: "127.0.0.1", port: daemon.remotePort!, token }, reconnect: false })
+      await remote.connect()
+      cleanups.push(() => remote.close())
+      return remote.send({ type: "attachment.read", sessionId, sha256: attachment.sha256 } as never)
+    }
+    expect(await as(tokens.create({ name: "full" }).token)).toMatchObject({ ok: true, result: { sha256: attachment.sha256, offset: 0 } })
+    expect(await as(tokens.create({ name: "run", sync: true, run: true }).token)).toMatchObject({ ok: true })
+    for (const token of [tokens.create({ name: "watch", readOnly: true }).token, tokens.create({ name: "syncer", sync: true }).token]) expect(await as(token)).toMatchObject({ ok: false, error: { code: "forbidden" } })
     expect(isReadOnlyCommand("attachment.read")).toBe(false)
   })
 

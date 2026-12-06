@@ -45,6 +45,7 @@ import { normalizeHomeMascot, SIDEBAR_MODES, type SidebarMode, type TuiProfile }
 import { PRESENTATION_MODES, type PresentationMode } from "../../view/transcript"
 import { SELECTABLE_PERMISSION_MODES } from "./constants"
 import { keyText } from "../key-labels"
+import { botsShown } from "./bots-gate"
 import { customizeRow } from "../lazy-pages"
 
 export function createSlash(ctx: AppContext, actions: {
@@ -187,7 +188,7 @@ export function createSlash(ctx: AppContext, actions: {
     if (requested === "") {
       const { width } = input.screen.size
       // With bots on the icons column shows from the normal breakpoint, so it counts as shown there.
-      if (sidebarVisible({ mode: state.tuiProfile.sidebar, width: state.settingsNow.experimental?.bots === true && width >= BREAKPOINTS.normal ? BREAKPOINTS.wide : width, minimal: false })) return setSidebar("hidden")
+      if (sidebarVisible({ mode: state.tuiProfile.sidebar, width: botsShown(state) && width >= BREAKPOINTS.normal ? BREAKPOINTS.wide : width, minimal: false })) return setSidebar("hidden")
       if (width < BREAKPOINTS.wide) return say(`the sidebar needs ${BREAKPOINTS.wide} columns`, "warning")
       return setSidebar("auto")
     }

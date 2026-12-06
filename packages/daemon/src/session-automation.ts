@@ -23,7 +23,7 @@ function fileDiff(file: ReturnType<Store["turns"]["files"]["list"]>[number]) {
 
 /** Defensive redaction for metadata and older events which predate secret capture. */
 export function sanitizeSession<T>(value: T): T {
-  return redactValue(value, { keys: /^(?:api[_-]?key|authorization|password|credential|secret|access[_-]?token|refresh[_-]?token|private[_-]?key|cookie)$/i })
+  return redactValue(value, { keys: /^(?:api[_-]?key|authorization|password|credential|secret|access[_-]?token|refresh[_-]?token|private[_-]?key|cookie)$/i, memo: true })
 }
 
 export function createSessionAutomation(input: {

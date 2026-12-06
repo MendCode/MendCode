@@ -42,6 +42,7 @@ import { boxPanel } from "../../view/deck"
 import { createCacheClock } from "./cache-clock"
 import { usageInForce } from "./usage-in-force"
 import { noteSidebarFrame, OWN_INPUT_MS, type SidebarScroll } from "../../view/sidebar-window"
+import { botsShown } from "./bots-gate"
 
 /** The shortest terminal that gives the full view's footer its second row (docs/layout.md "Footer by tier"). */
 const DETAIL_ROW_MIN_HEIGHT = 24
@@ -59,11 +60,13 @@ export function createChrome(ctx: AppContext, actions: {
   agentSubtasks: ReturnType<typeof createAgents>["agentSubtasks"]
   changeProfile: (patch: Partial<TuiProfile>, options?: { session?: boolean }) => void
   footerSlots: (width: number) => { left?: Line; right?: Line; replace?: Line; rows?: Array<{ left?: Line; right?: Line; replace?: Line }> } | undefined
+  /** An extension's `ext:<id>` footer segment or session figure (`api.footerSegment`, `api.stat`); empty when none is registered. */
+  extPart: (kind: "footer" | "stat", id: string, width: number) => Line
 }) {
   const { input, state, now, editor, stateLabels: STATE_LABEL, permissionLabels: PERMISSION_LABEL, say, requestFrame, glyphs: g, quotas, codegraph } = ctx
   /** Children waiting for approval whose card is not in the open session: the footer says so and `/approvals` goes there. */
   const childrenWaitingElsewhere = () => [...state.childWaiting].reduce((sum, [launcher, waiting]) => sum + (launcher === state.sessionId ? 0 : waiting.total), 0)
-  const { loadBranch, ensureScratch, secretTail, agentSubtasks, changeProfile, footerSlots } = actions
+  const { loadBranch, ensureScratch, secretTail, agentSubtasks, changeProfile, footerSlots, extPart } = actions
   const cacheClock = createCacheClock({ send: (command) => input.send(command), requestFrame })
 
   /** The agent title (kept live by `session.activity`), else the title of the session's own listed summary. */
@@ -90,7 +93,7 @@ export function createChrome(ctx: AppContext, actions: {
     // v1's session container pads two cells on each side.
     const room = width - PROMPT_MARGIN * 2
     // The stat parts the profile places in the bar (`topbarStats`), drawn by the registry like every other surface.
-    const topbarStats = state.tuiProfile.topbarStats ? partsLine(state.tuiProfile.topbarStats.split(","), ctx.stats.read(), { quiet: true }) : []
+    const topbarStats = state.tuiProfile.topbarStats ? partsLine(state.tuiProfile.topbarStats.split(","), ctx.stats.read(), { quiet: true, ext: (id) => extPart("stat", id, room) }) : []
     const bar = {
       path: !state.tuiProfile.showProject ? "" : input.remote ? `remote ${input.remote.host}${input.remote.readOnly ? " · read-only" : ""}` : chatFolder(openSummary(), input.directory) ?? "",
       hideProject: !state.tuiProfile.showProject,
@@ -203,7 +206,7 @@ export function createChrome(ctx: AppContext, actions: {
       } else {
         const sessions = multi.sessions()
         const drawn = multi.draw({ height, icons: sidebarKindNow(input.screen.size.width) === "icons", unread: unreadSessions(sessions), ...sidebarMotion(), ascii: asciiMarks(), header: state.tuiProfile.sidebarHeader, scroll: sidebarScrollNow() })
-        state.sidebarHits = drawn.hits.map((hit) => ({ row: hit.row, sessionId: hit.id, ...(hit.fold ? { fold: hit.fold } : {}), ...(hit.plus ? { plus: hit.plus } : {}) }))
+        state.sidebarHits = drawn.hits.map((hit) => ({ row: hit.row, sessionId: hit.id, ...(hit.fold ? { fold: hit.fold } : {}), ...(hit.plus ? { plus: hit.plus } : {}), ...(hit.work ? { work: hit.work } : {}) }))
         state.sidebarImages = drawn.images
         return drawn.lines
       }
@@ -414,6 +417,13 @@ export function createChrome(ctx: AppContext, actions: {
       quotas: [...quotas.values()], quotaStyle: footerQuotaStyle({ profile: state.tuiProfile, builtIn: rowsNow().builtIn }), now: now(), notice: "",
       usage: state.transcript.sessionUsage, jobs, sandbox, calls: state.transcript.recentCalls,
       stats: ctx.stats.read(),
+      // Extension hooks, read only by the segments that need them: an `ext:<id>` entry, and a `footer.quota` view while one is installed.
+      extSegment: (id, room) => extPart("footer", id, room),
+      ...(ctx.views.hasCustom("footer.quota") ? { quotaView: (provider, room) => {
+        const windows = ctx.usage.read().quota.filter((reading) => provider === undefined || reading.provider === provider)
+        const drawn = ctx.views.custom("footer.quota", { ...(provider !== undefined ? { provider } : {}), windows }, { width: room, height: 1 })
+        return drawn?.lines[0]?.length ? drawn.lines[0] : undefined
+      } } : {}),
       ...(state.transcript.sessionCost !== undefined ? { spentMicros: state.transcript.sessionCost } : {}),
       ...(state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       // Priority processing is a setting of the daemon's own providers: the mark shows when this model is served by one, and says `n/a` when it is not.
@@ -700,8 +710,8 @@ export function createChrome(ctx: AppContext, actions: {
   // ─── Sidebar layout ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   const rightWanted = () => panelWanted(state) || fileInSlot(state)
-  const botsOn = () => state.settingsNow.experimental?.bots === true
-  /** The left list is drawn by the bots module: bots on, or every project's sessions asked for. */
+  const botsOn = () => botsShown(state)
+  /** The left list is drawn by the bots module: a bot exists, or every project's sessions asked for. */
   const multiWanted = () => (botsOn() || state.tuiProfile.sidebarProjects === "all") && !ctx.views.hasCustom("sessions.sidebar")
   // A custom `sessions.sidebar` view draws the classic full-width list: the bots' icon column (and its narrower reservation) is not for it.
   const botsSidebar = () => botsOn() && !ctx.views.hasCustom("sessions.sidebar")

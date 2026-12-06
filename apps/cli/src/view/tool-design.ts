@@ -42,6 +42,8 @@ export type ToolDesign = {
     /** Rows of a finished command's output a collapsed card shows. */
     rows: number
   }
+  /** A glyph per tool kind (`read`, `shell`, `grep`, `mcp__server__tool`) over the built-in ones, as `[unicode, ascii]`; kinds not listed keep theirs. Used when `header.mark` is `kind`. */
+  glyphs: Readonly<Record<string, DesignGlyph>>
   colors: {
     /** The resting (finished, successful) colour of the header's mark and of the rule; unset, the status colours them. */
     mark?: ColorName
@@ -68,11 +70,15 @@ export const DEFAULT_TOOL_DESIGN: ToolDesign = {
   rail: { kind: "line", glyph: ["│", "|"] },
   diff: { tint: "row", numbers: true, signs: true },
   output: { rows: 6 },
+  glyphs: {},
   colors: { label: "muted", target: "text", number: "muted", added: "success", removed: "error", addedBg: "diffAddedBg", removedBg: "diffRemovedBg", output: "muted" },
 }
 
 const MAX_OUTPUT_ROWS = 20
-const SECTIONS = ["label", "description", "header", "rail", "diff", "output", "colors"] as const
+const SECTIONS = ["label", "description", "header", "rail", "diff", "output", "glyphs", "colors"] as const
+/** A tool kind in `glyphs`: a built-in name or an MCP / extension tool name. */
+const KIND = /^[a-z][a-z0-9_.-]{0,63}$/i
+const MAX_GLYPH_KINDS = 64
 const FIELDS: Readonly<Record<string, readonly string[]>> = {
   header: ["mark", "bullet", "call", "label"],
   rail: ["kind", "glyph"],
@@ -137,6 +143,16 @@ export function parseToolDesign(name: string, json: unknown): { design: ToolDesi
     problems.push(`${where}: expected text of at most ${max} characters`)
     return fallback
   }
+  const kinds: Record<string, DesignGlyph> = {}
+  if (json.glyphs !== undefined && !isRecord(json.glyphs)) problems.push("glyphs: expected an object { <tool kind>: glyph | [glyph, ascii glyph] }")
+  else if (isRecord(json.glyphs)) {
+    const entries = Object.entries(json.glyphs)
+    if (entries.length > MAX_GLYPH_KINDS) problems.push(`glyphs: at most ${MAX_GLYPH_KINDS} tool kinds`)
+    for (const [kind, value] of entries.slice(0, MAX_GLYPH_KINDS)) {
+      if (!KIND.test(kind)) problems.push(`glyphs.${kind}: not a tool kind name`)
+      else kinds[kind] = glyph(`glyphs.${kind}`, value, ["o", "o"])
+    }
+  }
   const header = part("header")
   const rail = part("rail")
   const diff = part("diff")
@@ -154,6 +170,7 @@ export function parseToolDesign(name: string, json: unknown): { design: ToolDesi
     rail: { kind: oneOf("rail.kind", rail.kind, ["line", "branch", "none"], base.rail.kind), glyph: glyph("rail.glyph", rail.glyph, base.rail.glyph) },
     diff: { tint: oneOf("diff.tint", diff.tint, ["row", "code", "none"], base.diff.tint), numbers: flag("diff.numbers", diff.numbers, base.diff.numbers), signs: flag("diff.signs", diff.signs, base.diff.signs) },
     output: { rows },
+    glyphs: kinds,
     colors: { ...(mark ? { mark } : {}), ...(rule ? { rule } : {}), label: shade("label"), target: shade("target"), number: shade("number"), added: shade("added"), removed: shade("removed"), addedBg: shade("addedBg"), removedBg: shade("removedBg"), output: shade("output") },
   }
   if (design.diff.tint === "none" && !design.diff.signs) problems.push("diff: with tint none the signs are what tells an added line from a removed one; keep signs true")

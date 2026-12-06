@@ -91,6 +91,17 @@ describe("a second terminal's session list follows the first's changes", () => {
     expect(pushed.at(-1)).toMatchObject({ type: "session.removed", sessionId: id })
   })
 
+  test("a blank chat from a terminal's new chat reaches the other terminal with its first message", async () => {
+    const h = await boot()
+    h.heard.b.length = 0
+    const id = await h.create("", { reuseEmpty: true })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(h.heard.b.filter((e) => "sessionId" in e && e.sessionId === id)).toEqual([])
+    await h.a.send({ type: "user.submit", sessionId: id, text: "hello", attachments: [] })
+    await until(() => h.heard.b.some((e) => e.type === "session.activity" && e.sessionId === id))
+    expect(h.heard.b.find((e) => e.type === "session.activity" && e.sessionId === id)).toMatchObject({ directory: expect.stringContaining("repo") })
+  })
+
   test("a blank chat no terminal heard of is deleted without a word", async () => {
     const h = await boot()
     const id = await h.create("", { reuseEmpty: true })

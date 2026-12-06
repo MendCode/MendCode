@@ -9,7 +9,7 @@ import { IMAGE_MODES, type ImageMode } from "../pets/detect"
 import { FILE_OPENERS, type FileOpener } from "./links"
 import { PROCESS_MODES, type ProcessMode } from "../process-modes"
 import { GLYPH_CHOICES, type GlyphChoice } from "../ui/theme"
-import { SIDEBAR_SECTION_IDS, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
+import { SIDEBAR_SECTION_IDS, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, isStatPartName, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
 import { DEFAULT_TOOL_DESIGN_NAME, parseMarkdownColors, TIMESTAMP_PLACES, TOOL_DESIGN_NAME, TOOL_RAIL_DEFAULT, toolRailProblems } from "@mendcode/protocol/wire"
 import { SLASH_LAYOUTS, slashProfileProblems, type SlashLayout, type SlashGroup, type SlashPreference } from "@mendcode/protocol/wire"
 import { DEFAULT_IMAGE_WAIT_CANVAS, DEFAULT_IMAGE_WAIT_INTERVAL, IMAGE_WAIT_COLORS, IMAGE_WAIT_LIMITS, IMAGE_WAIT_MODES, normalizeImageWaitArt, normalizeImageWaitCanvas, imageWaitPresetNames, type ImageWaitArt, type ImageWaitCanvas, type ImageWaitColor, type ImageWaitMode } from "./image-wait"
@@ -42,6 +42,8 @@ export const SIDEBAR_PROJECTS = ["auto", "folder", "all"] as const
 export type SidebarProjects = (typeof SIDEBAR_PROJECTS)[number]
 /** Whose projects the all-projects list shows: the ones you typed in, or every one. */
 export const SIDEBAR_PROJECTS_FROM = ["you", "all"] as const
+export const SIDEBAR_NEW_CHATS = ["button", "row"] as const
+export type SidebarNewChat = (typeof SIDEBAR_NEW_CHATS)[number]
 export type { SidebarProjectsFrom } from "./sidebar-projects"
 import type { SidebarProjectsFrom } from "./sidebar-projects"
 export const MAX_HIDDEN_PROJECTS = 200
@@ -169,6 +171,8 @@ export type TuiProfile = {
   compactionPanel: (typeof COMPACTION_PANELS)[number]
   compactionProgress: boolean
   compactionScratchpad: boolean
+  /** Esc on an arcade game during a compaction lets go of the keys but the game stays, also once the compaction ends, until it is closed. */
+  compactionArcadeStay: boolean
   disabledUiExtensions: string[]
   /** View slots the user switched off: their custom views are skipped and the built-in draws (docs/views.md). */
   disabledViews: string[]
@@ -188,6 +192,12 @@ export type TuiProfile = {
   jumpHint: "right" | "center" | "left" | "off"
   /** Its text; `{n}` is the rows that arrived while scrolled up, `{key}` the End hint. Empty is the default text. */
   jumpText: string
+  /** Seconds an info or success notice stays (a warning 1.6 times as long); 0 keeps every notice until dismissed. */
+  toastSeconds: number
+  /** Where a notice shows in the chat: the row above the prompt, or floating in the top right corner as on a page. */
+  toastPosition: "prompt" | "corner"
+  /** The word that heads a reasoning block: one word for both states, or `running|done` (`Pondering|Pondered`). Empty is `Thinking|Thought`. */
+  reasoningLabel: string
   /** Where the working row (spinner, phase, elapsed) sits: its own row in the transcript, over the prompt's top rule, inside the prompt's first row, or not at all. */
   activityPlacement: "transcript" | "above" | "inside" | "off"
   /** The parts it shows, in order (`ACTIVITY_PARTS`); a part the old `show*` toggles switch off stays hidden. */
@@ -385,6 +395,8 @@ export type TuiProfile = {
   logoSize: (typeof LOGO_SIZES)[number]
   homeTips: boolean
   homeFooter: boolean
+  /** The chat's footer rows under a full page (Sessions, Workflows, Settings…); off, a page keeps its whole height and its own hint line. */
+  pageFooter: boolean
   /** The home screen's first row (the project folder, the product name, the runtime version); off gives the row to the logo. */
   homeHeader: boolean
   /** The home screen's panel under the logo: the session list, or the actions (`homeRightPanel`); off leaves the logo alone. */
@@ -395,6 +407,10 @@ export type TuiProfile = {
   placeholderText: string
   /** The left session list's first row ("Sessions" and the focus key); off gives the row to the sessions. */
   sidebarHeader: boolean
+  /** The chip beside the sidebar's New chat button that counts the sessions working now (a spinner and a number); a click lists just those. Off leaves the button alone. */
+  sidebarWorking: boolean
+  /** How the sidebar's New chat shows: a `button` (filled in the theme's colors, lit while it has focus) or the quiet `row` it used to be. */
+  sidebarNewChat: SidebarNewChat
   /** The running sub-agents and background commands listed over the prompt; off leaves them to /tasks and ctrl+t. */
   showTasks: boolean
   /** Opt-in Jobs panel in the balanced/full dock; minimal draws no dock. */
@@ -470,6 +486,8 @@ export type TuiProfile = {
   glyphs: GlyphChoice
   /** How many processes this terminal uses. `daemon` always uses a separate detached daemon. `auto` (default; `solo` is the same) hosts the daemon in the terminal's own process when none is running (it exits, or hands over to a detached daemon, when the terminal closes): less RAM, but a hard-killed terminal interrupts its running turn, and the first frame is slower. Every tier's bundle is `auto`. Applies at the next launch; `--process` and `MENDCODE_PROCESS` override it (docs/performance.md). */
   processMode: ProcessMode
+  /** A program that replaces the built-in terminal (docs/build-your-own-tui.md); empty keeps the built-in one. `--tui CMD` and `MENDCODE_TUI` override it. */
+  tuiCommand: string
   usageWidgets: UsageWidgetId[]
   usageWeatherEnabled: boolean
   usageWeatherRegion: string
@@ -507,6 +525,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   compactionPanel: "panel",
   compactionProgress: true,
   compactionScratchpad: true,
+  compactionArcadeStay: true,
   disabledUiExtensions: [],
   disabledViews: [],
   promptContext: "focus",
@@ -519,6 +538,9 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   scrollbarGlyphs: "",
   jumpHint: "right",
   jumpText: "",
+  toastSeconds: 5,
+  toastPosition: "prompt",
+  reasoningLabel: "",
   activityPlacement: "transcript",
   activityParts: ACTIVITY_PARTS_DEFAULT,
   activityStyle: "inline",
@@ -656,11 +678,14 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   logoSize: "large",
   homeTips: false,
   homeFooter: false,
+  pageFooter: false,
   homeHeader: true,
   homePanel: true,
   showPlaceholder: true,
   placeholderText: "",
   sidebarHeader: true,
+  sidebarWorking: true,
+  sidebarNewChat: "button",
   showTasks: true,
   dockJobs: false,
   usageClock: true,
@@ -704,6 +729,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   processMode: "auto",
   usageWidgets: [],
   usageWeatherEnabled: false,
+  tuiCommand: "",
   usageWeatherRegion: "",
   tutorialDone: "",
   imageWait: "animated",
@@ -836,7 +862,7 @@ export function parseFooterRowsText(text: string): string[][] {
 
 export function normalizeStatParts(raw: unknown): string {
   if (typeof raw !== "string" || raw.length > 128) return ""
-  return raw.split(",").map((name) => name.trim()).filter((name, index, all) => (STAT_PART_IDS as readonly string[]).includes(name) && all.indexOf(name) === index).join(",")
+  return raw.split(",").map((name) => name.trim()).filter((name, index, all) => isStatPartName(name) && all.indexOf(name) === index).join(",")
 }
 
 /** Bounded data-only activity overrides; invalid JSON keeps the last/default map. */
@@ -894,6 +920,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     compactionPanel: oneOf(COMPACTION_PANELS, source.compactionPanel) ?? "panel",
     compactionProgress: bool("compactionProgress"),
     compactionScratchpad: bool("compactionScratchpad"),
+    compactionArcadeStay: bool("compactionArcadeStay"),
     promptContext: oneOf(["minimal", "focus", "guide", "full", "custom"] as const, source.promptContext) ?? "focus",
     presentation: oneOf(["auto", "raw", "mendcode", "minimal", "balanced", "full"] as const, source.presentation) ?? "auto",
     messageRenderer: source.messageRenderer === "rich" ? "full" : oneOf(["plain", "markdown", "full"] as const, source.messageRenderer) ?? "full",
@@ -905,6 +932,9 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     scrollbarGlyphs: normalizeScrollbarGlyphs(source.scrollbarGlyphs),
     jumpHint: oneOf(["right", "center", "left", "off"] as const, source.jumpHint) ?? "right",
     jumpText: oneLine(source.jumpText, 40),
+    toastSeconds: boundedInt(source.toastSeconds, 0, 60, 5),
+    toastPosition: oneOf(["prompt", "corner"] as const, source.toastPosition) ?? "prompt",
+    reasoningLabel: oneLine(source.reasoningLabel, 40),
     activityPlacement: oneOf(["transcript", "above", "inside", "off"] as const, source.activityPlacement) ?? "transcript",
     activityParts: normalizeActivityParts(source.activityParts),
     activityStyle: oneOf(ACTIVITY_STYLES, source.activityStyle) ?? "inline",
@@ -1041,11 +1071,14 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     logoSize: oneOf(LOGO_SIZES, source.logoSize) ?? DEFAULT_TUI_PROFILE.logoSize,
     homeTips: typeof source.homeTips === "boolean" ? source.homeTips : DEFAULT_TUI_PROFILE.homeTips,
     homeFooter: typeof source.homeFooter === "boolean" ? source.homeFooter : DEFAULT_TUI_PROFILE.homeFooter,
+    pageFooter: bool("pageFooter"),
     homeHeader: bool("homeHeader"),
     homePanel: bool("homePanel"),
     showPlaceholder: bool("showPlaceholder"),
     placeholderText: oneLine(source.placeholderText, 120),
     sidebarHeader: bool("sidebarHeader"),
+    sidebarWorking: bool("sidebarWorking"),
+    sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
     showTasks: bool("showTasks"),
     dockJobs: bool("dockJobs"),
     usageClock: bool("usageClock"),
@@ -1089,6 +1122,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     processMode: oneOf(PROCESS_MODES, source.processMode) ?? DEFAULT_TUI_PROFILE.processMode,
     usageWidgets: normalizeUsageWidgets(source.usageWidgets),
     usageWeatherEnabled: bool("usageWeatherEnabled"),
+    tuiCommand: oneLine(source.tuiCommand, 500),
     usageWeatherRegion: oneLine(source.usageWeatherRegion, 120),
     tutorialDone: typeof source.tutorialDone === "string" ? source.tutorialDone.replace(/[^a-z0-9,-]/g, "").slice(0, 400) : "",
     ...imageWaitKeys(source),

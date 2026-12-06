@@ -8,7 +8,7 @@ import type { ModelMessage } from "@mendcode/engine-native"
 import { createWorkspaces } from "./workspaces"
 import { createWorktreeManager } from "./worktrees"
 import { readGitBranch } from "./git-branch"
-import { defaultBranch, projectGit, projectGitRoot, ProjectRestError } from "./project-git"
+import { defaultBranch, fastGitMain, projectGit, projectGitRoot, ProjectRestError } from "./project-git"
 import { createRestWorktrees } from "./worktree-rest"
 import { createWorktreeGc, type WorktreeScope } from "./worktree-gc"
 import { normalizeReplay } from "./sync-replay"
@@ -66,7 +66,8 @@ export function createProjectRest(input: {
     const association = catalog.workspaces.find((item) => item.directory === canonical)
     const associated = association && catalog.projects.find((item) => item.id === association.projectID)
     if (associated) return structuredClone(associated)
-    const git = await projectGitRoot(canonical, signal)
+    const fast = fastGitMain(canonical)
+    const git = fast === undefined ? await projectGitRoot(canonical, signal) : fast
     const root = git?.main ?? canonical
     const id = `proj_${hash(root)}`
     const known = catalog.projects.find((item) => item.id === id)
@@ -84,6 +85,7 @@ export function createProjectRest(input: {
     save(project)
     return structuredClone(project)
   }
+  const looked = new Map<string, number>()
   async function workspaceList(project: ProjectRestInfo, signal?: AbortSignal) {
     const result: RestWorkspaceInfo[] = []
     for (const native of input.workspaces().list()) {
@@ -266,7 +268,14 @@ export function createProjectRest(input: {
     switch (request.operation) {
       case "list": {
         const dirs = [input.defaultDirectory, ...input.workspaces().list().map((item) => item.directory), ...input.store.listSessions({ limit: 500, roots: false, archived: true }).map((session) => session.directory)]
-        for (const dir of new Set(dirs)) if (existsSync(dir)) await current(dir, signal)
+        // A folder looked at in the last 30 s is not looked at again: the catalog already holds its project.
+        const now = Date.now()
+        for (const dir of new Set(dirs)) {
+          if (now - (looked.get(dir) ?? 0) < 30_000 || !existsSync(dir)) continue
+          await current(dir, signal)
+          looked.set(dir, now)
+        }
+        if (looked.size > 2_048) looked.clear()
         return { projects: catalog.projects.map((item) => structuredClone(item)) }
       }
       case "current": return { project }

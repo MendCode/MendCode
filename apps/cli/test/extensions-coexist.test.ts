@@ -54,6 +54,27 @@ describe("terminal runtime", () => {
     runtime.dispose()
   })
 
+  test("replaces: true on a command or a page is listed as a replacement of the built-in; without it, or for a page that is no built-in, nothing is replaced", async () => {
+    const temp = sandbox()
+    temp.write("data/extensions/swap.ts", extension("swap", `
+      api.command("help", "My help", () => {}, { replaces: true })
+      api.command("usage", "Not allowed", () => {})
+      api.page("git", { title: "My git", render: () => [] }, { replaces: true })
+      api.page("nothing-like-it", { title: "N", render: () => [] }, { replaces: true })`))
+    const runtime = createExtensionRuntime({ redraw() {}, reservedCommands: new Set(["help", "usage", "git"]) })
+    await runtime.load(discoverExtensions({ dataDir: temp.dataDir, directory: temp.project }))
+    expect(runtime.replacements()).toEqual([{ kind: "command", name: "/help", owner: "swap" }, { kind: "page", name: "/git", owner: "swap" }])
+    expect(runtime.registrations()[0]!.commands).toEqual(["/help (replaces the built-in)"])
+    expect(runtime.registrations()[0]!.pages).toEqual(["git (replaces the built-in)"])
+    expect(runtime.hasCommand("git")).toBe(true)
+    expect(runtime.hasCommand("usage")).toBe(false)
+    expect(runtime.problems.map((problem) => problem.message)).toEqual([expect.stringContaining("/usage is built in"), expect.stringContaining("no built-in page of that name")])
+    const opened: string[] = []
+    expect(runtime.runCommand("git", "", { openPage: (id: string) => opened.push(id) } as never)).toBe(true)
+    expect(opened).toEqual(["git"])
+    runtime.dispose()
+  })
+
   test("a syntax error or a missing import is a failure found before importing, and the fixed file loads on the next revision", async () => {
     const temp = sandbox()
     const file = temp.write("data/extensions/look.ts", extension("look", `api.slot("footer.replace", () => [[{ text: "ONE" }]])`))

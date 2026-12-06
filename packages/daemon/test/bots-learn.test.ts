@@ -14,7 +14,7 @@ const start = async (options: Parameters<typeof boot>[0] = {}, on = true) => {
   harnesses.push(h)
   put(path.join(h.dir, "agents", "calm.md"), bot())
   put(path.join(h.dir, "agents", "other.md"), bot("You are the other bot."))
-  if (on) await h.client.send({ type: "settings.set", patch: { experimental: { bots: true } } })
+  if (!on) await h.client.send({ type: "settings.set", patch: { experimental: { bots: false } } })
   return h
 }
 async function open(h: NativeHarness, input: { agent?: string; title: string; mode?: "ask" | "full" }) {

@@ -29,20 +29,56 @@ export function continuationTurnOptions(options: TurnOptions | undefined, restri
   return restricted ? remoteTurnOptions(options) : options
 }
 
-/** Whether a full-access remote client may run turns on this engine key: the host lists "pi", "acp" (every configured agent) or "acp:<agent>" in the local-only `remoteEngines` setting. Nothing is listed by default. */
+/** Whether a full-access remote client may run turns on this engine key: the host lists "pi", "opencode", "cursor", "acp" (every configured agent) or "acp:<agent>" in the local-only `remoteEngines` setting. Nothing is listed by default. */
 export function remoteEngineAllowed(allowed: readonly string[] | undefined, engine: string): boolean {
   if (!allowed?.length) return false
   return allowed.includes(engine) || engine.startsWith("acp:") && allowed.includes("acp")
 }
 
-const LOCAL_ONLY_NOTE = "[DAEMON]: this engine runs local tools and is local only"
+/**
+ * Stable codes for what a remote client may not do. The code is the first thing in the refusal's message, `[REMOTE:<code>]: <reason>`,
+ * so a client matches on it instead of on the words (the error frame itself has no extra field: older clients reject unknown ones).
+ * Codes are never renamed or reused; a new refusal gets a new code (docs/remote.md, "Refusal codes").
+ */
+export const REMOTE_REFUSAL = {
+  memory_local_only: "memory is read and written on the machine it belongs to; local only",
+  bots_edit_local_only: "making, editing and teaching bots is local only (bots hold connector logins and persistent instructions); listing them is allowed",
+  git_commit_requires_full_token: "commits run git and the repository's hooks; a full token may commit, a sync or run token may not",
+  git_folder_unknown: "commits are made only in a project folder this daemon already works in",
+  git_push_local_only: "push, publish and pull requests use this machine's own git and gh logins and the network; local only",
+  git_init_local_only: "initializing a repository is local only",
+  engine_local_only: "this engine runs its own tools on the host and is not listed in the host's remoteEngines setting",
+  engine_acp_not_listed: "this ACP agent runs local tools; the host lists it (or acp) in remoteEngines to allow it",
+  engine_pi_not_listed: "pi runs local tools; the host lists it in remoteEngines to allow it",
+  pty_disabled: "PTY disabled: terminals are off on this daemon; the host turns them on with server.pty in remote.json",
+  pty_folder_unknown: "terminals open only in a registered workspace or a project folder this daemon already works in",
+  pty_requires_full_token: "Full token required: a read-only or sync token cannot open terminals",
+  run_token_scope: "a sync or run token sends only the commands its scope lists",
+} as const
+export type RemoteRefusalCode = keyof typeof REMOTE_REFUSAL
 
-/** Why a remote client may not run a turn on this model, or undefined. Opencode and Cursor are never remote; pi and ACP agents run only when the host lists them (ACP agents also for `directLocal`). */
+/** The message of a remote refusal: `[REMOTE:code]: reason`. */
+export function remoteRefusal(code: RemoteRefusalCode): string {
+  return `[REMOTE:${code}]: ${REMOTE_REFUSAL[code]}`
+}
+
+/** The stable code at the start of a refusal message, or undefined. */
+export function remoteRefusalCode(message: string): RemoteRefusalCode | undefined {
+  const code = /^\[REMOTE:([a-z_]+)\]/.exec(message)?.[1]
+  return code && code in REMOTE_REFUSAL ? code as RemoteRefusalCode : undefined
+}
+
+/** A peer that may act on the host: a full token or a `--sync --run` token. Read-only, plain sync and bot tokens are not. */
+export function runCapablePeer(peer: { readOnly: boolean; scope?: "sync" | "sync-run" | "bot" | undefined } | undefined): boolean {
+  return peer !== undefined && !peer.readOnly && (peer.scope === undefined || peer.scope === "sync-run")
+}
+
+/** Why a remote client may not run a turn on this model, or undefined. Pi, opencode, Cursor and ACP agents run only when the host lists them in `remoteEngines` (ACP agents also for `directLocal`). */
 export function remoteEngineRefusal(input: { engine: string | undefined; model: string; allowed: readonly string[] | undefined; directLocal?: boolean }): string | undefined {
   const { engine, model, allowed, directLocal } = input
-  if (engine === "opencode" || engine === "cursor") return LOCAL_ONLY_NOTE
-  if (engine === "pi") return remoteEngineAllowed(allowed, "pi") ? undefined : `${LOCAL_ONLY_NOTE}; the host lists it in remoteEngines to allow it`
+  if (engine === "opencode" || engine === "cursor") return remoteEngineAllowed(allowed, engine) ? undefined : remoteRefusal("engine_local_only")
+  if (engine === "pi") return remoteEngineAllowed(allowed, "pi") ? undefined : remoteRefusal("engine_pi_not_listed")
   // The machine's own user at the loopback port (full token, no tunnel in between) runs ACP agents like a local terminal does.
-  if (model.startsWith("acp:")) return directLocal || remoteEngineAllowed(allowed, model.split("/")[0]!) ? undefined : "[DAEMON]: ACP agents run local tools and are local only; the host lists them in remoteEngines to allow them"
+  if (model.startsWith("acp:")) return directLocal || remoteEngineAllowed(allowed, model.split("/")[0]!) ? undefined : remoteRefusal("engine_acp_not_listed")
   return undefined
 }

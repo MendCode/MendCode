@@ -43,6 +43,6 @@ export function b59Harness(width = 100, height = 30) {
     chat.emit({ type: next === "cancelled" ? "turn.cancelled" : "turn.completed", turnId, ...(next === "cancelled" ? { by: "user" } : {}) })
     chat.emit({ type: "foreground.state", state: "idle" })
   }
-  const profile = (patch: Partial<Pick<TuiProfile, "compactionStyle" | "compactionPanel" | "compactionProgress" | "compactionScratchpad" | "presentation">>) => h.app.onGlobal({ type: "tui.changed", gseq: 0, at: NOW, profile: patch })
+  const profile = (patch: Partial<Pick<TuiProfile, "compactionStyle" | "compactionPanel" | "compactionProgress" | "compactionScratchpad" | "compactionArcadeStay" | "presentation">>) => h.app.onGlobal({ type: "tui.changed", gseq: 0, at: NOW, profile: patch })
   return { ...h, dataDir, events, chat, begin, finish, profile }
 }

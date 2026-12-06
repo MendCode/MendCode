@@ -128,7 +128,7 @@ test("all ten widgets render real scoped state in a full-width grid with no empt
   const h = harness({ width: 180, height: 50, profile: { sidebar: "hidden", usageWidgets: [...USAGE_WIDGET_IDS], usageWeatherEnabled: true, usageWeatherRegion: "Example City" } })
   await h.type("/usage\r")
   for (const label of ["Token mix", "Response load", "Subscription usage", "Peak pressure", "Clock", "Weather", "Status", "Outcome signals", "Most used tools", "Agents & models", "14 changed files", "6 sessions with changes", "Retained snapshots only", "42 turns"]) expect(all(h)).toContain(label)
-  expect(h.text().at(-2)!.trimEnd()).toEndWith("┘")
+  expect(h.text().at(-1)!.trimEnd()).toEndWith("┘")
   await h.app.onKey("s")
   expect(all(h)).toContain("Scope project")
   await h.app.onKey("s")
