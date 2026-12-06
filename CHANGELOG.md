@@ -10,6 +10,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 ### New
+- `mendcode move` moves a chat to the sync hub with its project's work in one step: the work goes on a branch of its own (your branch is not touched), the hub clones the project if it lacks it and checks the work out beside its clone, and the chat continues there. `--with DIR` takes ignored folders such as plans along.
 - The session list's top is one row of buttons with an icon each: New chat, and the Active button on its right (a spinner while sessions work, their number; a click, `w` or `ctrl+x A` switches between all and active sessions, and it names itself while on). Active shows only the sessions working or waiting for you, follows them as they start and finish, stays until you switch back (saved between runs), and the prompt keeps the keyboard. The row is a list in the profile (`sidebarButtons`, `newChat,active` by default): reorder or drop buttons, set `|icon|label` on each, add any key action as a button (`usage`, `command:<name>`, `action:<id>`), and extensions add their own with `api.sidebarButton` (`ext:<id>`). The older settings keep working.
 - A session on the sync hub can list and message the sessions of a connected device with `threads` (marked `@<device>`, with the same approval, permission and waiting limits as a message to another project), and the device session's answer comes back to the hub session as a notice.
 - The session list has an Active switch under New chat (`ctrl+x A`, `w` in the list, or a click): it shows only the sessions working or waiting for you, stays until you switch back, follows sessions as they start and finish, and the prompt keeps the keyboard. The choice is saved between runs. The chip beside New chat now flips it instead of opening a search.
@@ -35,6 +36,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - Extensions can send actionable notices: `api.toast(text, { level, action: { label, command } })` (a terminal extension may pass `{ label, run }`) adds a button. Enter on the notice, a click, `F6` (the last one) or Enter in its `F4` detail runs it; it never runs without your key or click.
 - A remote client with a full token or a `--sync --run` token can list and edit the queue of a chat, read the attachments a chat holds, and, where the host turned terminals on, open terminals; a full token can also commit in a project folder the daemon works in. Sync-only and read-only tokens stay refused. What stays local (memory, bots, push and pull requests, engines the host does not list) is refused with a stable `[REMOTE:<code>]` message, listed in the remote docs.
 - `remoteEngines` also accepts `opencode` and `cursor`. Claude Code and Codex turns from a remote client no longer need the thread bridge off; they run without it.
+- Computer use refuses a click, drag or scroll when the window was resized or moved to a display with another scale since it was observed, and asks to observe again (`WINDOW_CHANGED`).
+- Computer use actions and keys now say they were sent (not that they worked) and whether another app came to the front while they ran.
+- Every computer use error now ends with the one thing to do next (observe again, use another action, do not repeat, or what to ask the user).
+- Computer use releases any key or mouse button it still holds, newest first, when an action fails or is cancelled, so none stays pressed in the app.
+- Computer use results say how an action reached the app (the element's own action, an event posted to the app, or the real keyboard as a last resort) and whether it disturbed anything.
 
 ### Changed
 
@@ -72,6 +78,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
+- A chat with a very long turn now reaches the sync hub (the turn goes in parts) instead of staying only on this machine.
+- Handing a chat to the sync hub finds a clone of its project in the hub's code folders (`~/Code`, `~/projects`…) even when no chat there has used it yet.
 - Typing no longer freezes for a moment while the terminal runs the daemon itself: each key is drawn at once, before streaming output or a game frame, and background work (packing a long context, pruning and sealing old history, copying hub chats) runs in short slices that wait while you type; the session list refreshes once you stop. Packing a long context no longer stalls the arcade.
 - The terminal uses much less CPU while an answer streams, most of all on a wide screen with the side panels open: the galaxy, the footer and the top bar are no longer rebuilt for every word, unchanged rows are not encoded again, and a screen that is costly to draw gets fewer frames a second instead of a busy core.
 - A Claude Code turn that lost the network no longer stays stuck after it comes back: a `claude` that stopped making progress is restarted and the turn resumes on its own, a turn waits out an outage of any length instead of giving up, and a long tool run or long think is never cut.

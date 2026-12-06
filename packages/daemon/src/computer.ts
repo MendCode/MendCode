@@ -4,6 +4,7 @@ import path from "node:path"
 import { ComputerCaptureInput, ComputerKeyInput, ComputerObserveInput, type ComputerCaptureMetadata, type ComputerObserveReport, type SessionId } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
 import { fail, runCommand, type ComputerPort, type CommandRunner, type ToolResult } from "@mendcode/tools"
+import { withNext } from "./computer-advice"
 import { createMacAccessibility, type ComputerAccessibility } from "./computer-accessibility"
 import { createComputerSessions } from "./computer-sessions"
 import { createNativeComputer } from "./computer-native"
@@ -185,7 +186,7 @@ export function createComputerControl(store: Store, dir: string, options: Comput
             const { unchangedFrom: previous, computerSessionBootstrapAvailable, ...facts } = metadata
             return { title, output: JSON.stringify(metadata), meta: { ...facts, computerSessionBootstrapAvailable: computerSessionBootstrapAvailable === true, ...(previous ? { unchangedFrom: previous } : {}) }, truncated: false, isError: false, images: [{ mime: "image/png", bytes }] }
           } catch (error) {
-            return fail({ title, message: signal.aborted ? "cancelled" : error instanceof Error ? error.message : "Computer capture failed" })
+            return fail({ title, message: signal.aborted ? "cancelled" : withNext(error instanceof Error ? error.message : "Computer capture failed") })
           } finally { if (reserved) { busy.delete(sessionId); semantic.endCapture() } }
         },
         async key(raw, abort): Promise<ToolResult> {
@@ -199,13 +200,19 @@ export function createComputerControl(store: Store, dir: string, options: Comput
             // Consume before awaiting: concurrent approved keys cannot reuse the same observation.
             captures.delete(input.captureID)
             semantic.consume(input.captureID)
+            let before: import("@mendcode/protocol").ComputerTarget | undefined, after: import("@mendcode/protocol").ComputerTarget | undefined
             await semantic.inputLease(signal, async () => {
+              before = await accessibility.foreground(signal).catch(() => undefined)
               if (accessibility.navigation) await accessibility.indicator(signal, () => accessibility.navigation!(capture.pid, input.key, signal))
               else await command(["/usr/bin/osascript", "-e", KEY_SCRIPT, String(capture.pid), String(KEY_CODES[input.key])], signal)
+              after = await accessibility.foreground(signal).catch(() => undefined)
             })
-            return { title, output: JSON.stringify({ captureID: input.captureID, key: input.key, pressed: true }), meta: { captureID: input.captureID, key: input.key }, truncated: false, isError: false }
+            const front = before && after ? { foregroundChanged: before.pid !== after.pid || before.bundleID !== after.bundleID } : {}
+            // The last rung of the ladder, and the only one that is the real keyboard: used only when the helper cannot post the key to the app.
+            const rung = accessibility.navigation ? { method: "posted_event", disruption: "event_to_app" } : { method: "system_keyboard", disruption: "real_keyboard_to_the_app_in_front" }
+            return { title, output: JSON.stringify({ captureID: input.captureID, key: input.key, pressed: true, sent: true, ...rung, ...front }), meta: { captureID: input.captureID, key: input.key }, truncated: false, isError: false }
           } catch (error) {
-            return fail({ title, message: signal.aborted ? "cancelled" : error instanceof Error ? error.message : "Computer key failed" })
+            return fail({ title, message: signal.aborted ? "cancelled" : withNext(error instanceof Error ? error.message : "Computer key failed") })
           }
         },
       }

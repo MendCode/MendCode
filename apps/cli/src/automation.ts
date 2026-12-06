@@ -32,10 +32,10 @@ import { THEME_USAGE, parseTheme, type ThemeAutomation } from "./theme-args"
 import { CONFIG_BUNDLE_USAGE, parseConfigBundle, type ConfigBundleAutomation } from "./config-bundle-args"
 import { AGENT_USAGE, BOT_USAGE, parseAgent, type AgentAutomation } from "./agent-args"
 import { parseTransferExport, parseTransferImport, TRANSFER_EXPORT_USAGE, TRANSFER_IMPORT_USAGE, type TransferImport } from "./session-transfer-args"
-import { parseSyncAutomation } from "./sync-automation"
+import { parseMoveAutomation, parseSyncAutomation } from "./sync-automation"
 import { jobAliases } from "./job-aliases"
 import { indexText, tidyHelp } from "./help-index"
-import { SYNC_HELP, BACKLOG_HELP, CONTEXT_HELP, CONTROL_PLANE_HELP, GENERATE_HELP, PLUGIN_HELP, AREA_HELP, CUSTOMIZE_HELP, PROMPT_HELP, RECIPE_HELP, STATS_HELP, STORAGE_HELP, USAGE_HELP } from "./help-text"
+import { SYNC_HELP, MOVE_HELP, BACKLOG_HELP, CONTEXT_HELP, CONTROL_PLANE_HELP, GENERATE_HELP, PLUGIN_HELP, AREA_HELP, CUSTOMIZE_HELP, PROMPT_HELP, RECIPE_HELP, STATS_HELP, STORAGE_HELP, USAGE_HELP } from "./help-text"
 import { DOCS_USAGE } from "./docs-args"
 import { loopAliases, parseLoopAutomation, isLoopAutomation, runLoopAutomation, type LoopAutomation } from "./loop-automation"
 import { WORKTREE_USAGE, parseWorktree, type WorktreeAutomation } from "./worktree-args"
@@ -58,13 +58,13 @@ export const SCHEMA = "mendcode.cli"
 /** `denied` is retained for compatibility; `session send` now leaves unapproved requests pending. */
 export const EXIT = { ok: 0, failed: 1, stopped: 2, timeout: 3, needsInput: 4, denied: 5, usage: 64 } as const
 
-export const NAMES = ["backlog", "session", "memory", "loop", "workflow", "usage", "storage", "profile", "package", "recipe", "area", "customize", "control-plane", "tui", "help", "stats", "prompt", "context", "status", "doctor", "debug", "generate", "completion", "export", "import", "worktree", "workflows", "packages", "profiles", "marketplace", "runtime", "plugin", "plugins", "plug", "plugin-auth", "db", "tsm", "github", "pr", "mflow", "console", "share", "login", "logout", "switch", "orgs", "open", "sync"] as const
+export const NAMES = ["backlog", "session", "memory", "loop", "workflow", "usage", "storage", "profile", "package", "recipe", "area", "customize", "control-plane", "tui", "help", "stats", "prompt", "context", "status", "doctor", "debug", "generate", "completion", "export", "import", "worktree", "workflows", "packages", "profiles", "marketplace", "runtime", "plugin", "plugins", "plug", "plugin-auth", "db", "tsm", "github", "pr", "mflow", "console", "share", "login", "logout", "switch", "orgs", "open", "sync", "move"] as const
 const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "contract", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code", "hub"])
 /** `workflow list` shows the newest this many runs unless `--limit` says otherwise. */
 const WORKFLOW_LIST_LIMIT = 50
 const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir", "look"])
 /** Flags that may be given several times; their values are collected in order. */
-const REPEAT_FLAGS = new Set(["check", "file", "glob", "include", "exclude", "path-map", "allow-flagged"])
+const REPEAT_FLAGS = new Set(["check", "file", "glob", "include", "exclude", "path-map", "allow-flagged", "with"])
 const DEFAULT_LIST_LIMIT = 50
 const DEFAULT_USAGE_DAYS = 30
 const NAME_CHARS = 60
@@ -346,6 +346,7 @@ export const USAGE: Record<string, string> = {
   theme: THEME_USAGE,
   "config-bundle": CONFIG_BUNDLE_USAGE,
   sync: SYNC_HELP,
+  move: MOVE_HELP,
   agent: AGENT_USAGE,
   bot: BOT_USAGE,
   export: TRANSFER_EXPORT_USAGE,
@@ -542,6 +543,10 @@ export function parseAutomation(argv: string[]): ParseResult {
   }
   if (name === "sync") {
     const parsed = parseSyncAutomation(positionals.slice(1), flags, repeated)
+    return "error" in parsed ? bad(parsed.error) : ok(parsed)
+  }
+  if (name === "move") {
+    const parsed = parseMoveAutomation(positionals.slice(1), flags, repeated)
     return "error" in parsed ? bad(parsed.error) : ok(parsed)
   }
   if (name === "control-plane" && sub === "project") {
@@ -1678,7 +1683,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     case "sync": {
       const { runSyncAutomation } = await import("./sync-automation")
       const { envDataDir } = await import("./launcher")
-      return runSyncAutomation(command, { dataDir: path.resolve(command.dir ?? envDataDir()), request: daemon, result, fail })
+      return runSyncAutomation(command, { dataDir: path.resolve(command.dir ?? envDataDir()), directory: deps.cwd ?? process.cwd(), request: daemon, result, fail })
     }
     case "session.export": case "session.import": {
       const { createSessionTransferAutomation } = await import("./session-transfer-automation")

@@ -34,4 +34,5 @@ export const ComputerCaptureMetadata = lazySchema(() => z.strictObject({
 }))
 export type ComputerCaptureMetadata = z.infer<typeof ComputerCaptureMetadata>
 export type ComputerCaptureReport = ComputerCaptureMetadata & { image?: z.infer<typeof BlobRef> }
-export type ComputerKeyReport = ComputerKeyInput & { pressed: true }
+/** `sent` is all that is known: the key was posted. `foregroundChanged` says whether another app came to the front meanwhile. */
+export type ComputerKeyReport = ComputerKeyInput & { pressed: true; sent: true; method: "posted_event" | "system_keyboard"; disruption: string; foregroundChanged?: boolean }

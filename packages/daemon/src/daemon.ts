@@ -450,7 +450,7 @@ export type EngineExtensions = DaemonExtensions & { hooks: EngineHooks; prompts:
 
 export type DaemonOptions = RemoteListenerOptions & {
   /** Session sync timings (tests shorten them): a device's round interval, a lease's length and how long an idle held session waits before it goes back to the hub. */
-  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number }
+  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number; codeRoots?: string[] }
   /**
    * `descendants`: every local client that descends from this process is agent-origin unless the user opened its terminal
    * here. On for the real daemon; off by default so a host that starts its own clients (tests, embeddings) is not refused.
@@ -4132,7 +4132,7 @@ export async function startDaemon(options: DaemonOptions) {
     return result
   }
   const syncPorts = (): import("./sync").SyncPorts => ({
-    dir: options.dir, store, now: () => clock.now(), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
+    dir: options.dir, store, now: () => clock.now(), ...(options.sync?.codeRoots ? { codeRoots: () => options.sync!.codeRoots! } : {}), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
     pause: yieldToKeys, watch: (label) => loopWatch.begin(label),
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
     watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
@@ -7417,6 +7417,8 @@ export async function startDaemon(options: DaemonOptions) {
         if (!connection.peer || connection.peer.readOnly || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: session sync needs a remote sync or full token" })
         // Writing a file into this machine's folders is more than syncing sessions: it takes a run or full token.
         if (command.input.op === "file-put" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: copying a file to this machine needs a token made with `remote token create --sync --run`" })
+        // Cloning and checking out a project here runs git with this machine's access: the same run or full token.
+        if (command.input.op === "code" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: getting a project's code ready on this machine needs a token made with `remote token create --sync --run`" })
         try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run") }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
       }

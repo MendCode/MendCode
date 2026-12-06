@@ -33,7 +33,17 @@ A chat the hub owns is marked as such on the device, because its folder here is 
 
 A refused prompt says which machine owns the session and the command that moves it. `mendcode sync release ID` hands a taken session back (it also happens by itself after 10 idle minutes). `handoff ID` copies a session made here to the hub, which owns it from then on; this machine keeps a mirror. Neither moves a session while a turn runs.
 
-A chat the hub owns never runs on this machine, even when copying it stopped on an error (`mendcode sync status` shows the reason): a prompt, or a message from another session, is refused with a line naming the hub. The copy is tried again when the hub changes the chat, from where it stopped. A copy that holds events written on this machine cannot take the hub's next ones: `mendcode sync repair ID` deletes it here and copies it afresh from the hub (the hub's chat is only read). A restart never writes to a copy: its turn ends on the hub, and the end comes with the next copy; compaction while idle leaves copies to the hub. An attachment the hub no longer holds is left out of the copy with a note instead of stopping it. A turn too large to copy stays as it is.
+A chat the hub owns never runs on this machine, even when copying it stopped on an error (`mendcode sync status` shows the reason): a prompt, or a message from another session, is refused with a line naming the hub. The copy is tried again when the hub changes the chat, from where it stopped. A copy that holds events written on this machine cannot take the hub's next ones: `mendcode sync repair ID` deletes it here and copies it afresh from the hub (the hub's chat is only read). A restart never writes to a copy: its turn ends on the hub, and the end comes with the next copy; compaction while idle leaves copies to the hub. An attachment the hub no longer holds is left out of the copy with a note instead of stopping it. A turn longer than one page goes in parts; only one beyond 16 MiB stays as it is.
+
+### Move a chat to the hub
+
+`mendcode move` moves the newest chat of the current folder (or `mendcode move ID`) to the hub together with its project's work, in one step:
+
+1. The work goes to a branch of its own on the project's git remote (`mend/wip-*`): changes, new files and, with `--with DIR` (repeatable), ignored folders such as plans or test data. Your branch, index and files are not touched; credentials and files over 5 MiB stay behind and are named. A checkout with no changes still sends HEAD, so a commit that was never pushed gets there.
+2. The hub finds its clone of the project (by git remote, also a clone in one of its code folders), or clones it into the first code folder of its home, fetches the branch and checks it out beside the clone (`<clone>-<commit>`), leaving the clone's own branch alone.
+3. The chat is handed over to that folder (as `sync handoff`, long turns included), and continues there; the copy here follows it. `mendcode sync take ID` brings it back.
+
+It needs sync with a hub and a token made with `remote token create --sync --run`, because the hub runs git with its own access. `--dry-run` says what would move and moves nothing. When a step fails, nothing is handed over; the pushed branch stays, and the same command finishes the move.
 
 A lease lasts a minute and is renewed while this machine is online. If this machine stops or loses the network, the lease ends and the hub writes the session again. When this machine comes back:
 
@@ -44,6 +54,7 @@ A lease lasts a minute and is renewed while this machine is online. If this mach
 
 - Sessions: every event, at the same sequence numbers on both machines; a retry or a repeated round stores nothing twice. A device copies a hub turn while it runs (see [Live streaming](#live-streaming)); a device's own turns travel to the hub only once finished. Title, archive and pin go both ways. Mirrors cover sessions updated in the last 30 days. Usage statistics stay with the machine that ran the turn.
 - Attachments: copied in 128 KiB pieces, hash-checked; one over 8 MiB stays on its machine and the session shows a note.
+- Long turns: a turn longer than one page goes to the hub in parts, which the hub holds and stores together once the turn is settled; only a turn beyond 16 MiB or 20,000 events stays on its machine.
 - Memories (`--no-memories` to skip): user and project memories, newest edit wins, deletes travel.
 - Preference settings (`--no-settings` to skip): the same ones the [config bundle](config-bundle.md) moves; the hub wins a conflict.
 
@@ -173,7 +184,7 @@ A device that follows no hub chat now keeps the one idle wait that a device with
 
 ## Projects
 
-A session's folder is matched by the project's normalized git remote plus the path inside the repository, the same way [`--migrate-sessions`](remote.md#one-command-for-a-vps-remote-setup) does: `/Users/me/code/app/pkg` here and `/home/me/src/app/pkg` on the hub are one project when both clones have the same `origin`. `pathMap` rules (`--path-map LOCAL=HUB`) cover folders that are not git clones. A handoff whose project the hub does not have is refused with the reason; clone it there and try again. A mirror whose project this machine lacks keeps the hub's path. A new chat in that folder runs on the hub when the token allows it ([Running on the hub](#running-on-the-hub)), and is refused naming the hub otherwise.
+A session's folder is matched by the project's normalized git remote plus the path inside the repository, the same way [`--migrate-sessions`](remote.md#one-command-for-a-vps-remote-setup) does: `/Users/me/code/app/pkg` here and `/home/me/src/app/pkg` on the hub are one project when both clones have the same `origin`. `pathMap` rules (`--path-map LOCAL=HUB`) cover folders that are not git clones. A clone that no chat has used yet is still found when it sits directly in one of the hub's code folders (`~/Code`, `~/code`, `~/projects`, `~/src`, `~/work`, `~/dev`, `~/repos`, `~/git`) under the repository's name, in any letter case. A handoff whose project the hub does not have is refused with the reason; clone it there and try again. A mirror whose project this machine lacks keeps the hub's path. A new chat in that folder runs on the hub when the token allows it ([Running on the hub](#running-on-the-hub)), and is refused naming the hub otherwise.
 
 ## Limits and load
 
