@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { sha256Hex } from "../src/checksum"
 import { UpgradeError } from "../src/errors"
 import { runningInstallPath } from "../src/install"
-import { get, smokeRun, type GithubAccess } from "../src/io"
+import { get, nodeFs, smokeRun, type GithubAccess } from "../src/io"
 import type { UpgradePorts } from "../src/ports"
 import { runUpgrade, type UpgradeRequest } from "../src/upgrade"
 import { fakePorts, LINUX_X64, release, REPO, tempDir } from "./helpers"
@@ -137,5 +137,48 @@ describe("data directory", () => {
     const box = installed("old")
     await runUpgrade(box.request(), fakePorts([release({ tag: "v1.1.0", binaries: linux("new") })]).ports)
     expect(readdirSync(box.dataDir).sort()).toEqual(["upgrade-recovery.json", "upgrade.json"])
+  })
+})
+
+describe("one installed program, several data directories", () => {
+  test("an upgrade naming another data directory is refused while the first holds the installed program, and nothing of it is touched", async () => {
+    const box = installed("one")
+    const held = await nodeFs.lock(box.installDir, "install.lock")
+    const refused = await runUpgrade(box.request({ dataDir: path.join(box.temp.dir, "other-data") }), fakePorts([release({ tag: "v1.1.0", binaries: linux("two") })]).ports).then(() => undefined, (error: UpgradeError) => error)
+    expect(refused?.code).toBe("busy")
+    expect(text(box.program)).toBe("one")
+    expect(existsSync(`${box.program}.new`)).toBe(false)
+    await held()
+    await runUpgrade(box.request(), fakePorts([release({ tag: "v1.1.0", binaries: linux("two") })]).ports)
+    expect(text(box.program)).toBe("two")
+    expect(existsSync(path.join(box.installDir, "install.lock"))).toBe(false)
+  })
+
+  test("a rollback holds the installed program too", async () => {
+    const box = installed("v0")
+    await runUpgrade(box.request(), fakePorts([release({ tag: "v1.1.0", binaries: linux("v1") })]).ports)
+    await runUpgrade(box.request({ currentVersion: "1.1.0" }), fakePorts([release({ tag: "v1.2.0", binaries: linux("v2", "1.2.0") })]).ports)
+    const held = await nodeFs.lock(box.installDir, "install.lock")
+    const refused = await runUpgrade(box.request({ rollback: true, repo: "" }), fakePorts([]).ports).then(() => undefined, (error: UpgradeError) => error)
+    expect(refused?.code).toBe("busy")
+    expect(text(box.program)).toBe("v2")
+    await held()
+  })
+
+  test("links left at the staging and backup names are replaced, never written through to the files they point at", async () => {
+    const box = installed("old")
+    const victimNext = path.join(box.temp.dir, "victim-next")
+    const victimPrev = path.join(box.temp.dir, "victim-prev")
+    writeFileSync(victimNext, "keep next")
+    writeFileSync(victimPrev, "keep prev")
+    symlinkSync(victimNext, `${box.program}.new`)
+    symlinkSync(victimPrev, `${box.program}.prev`)
+    await runUpgrade(box.request(), fakePorts([release({ tag: "v1.1.0", binaries: linux("new") })]).ports)
+    expect(text(victimNext)).toBe("keep next")
+    expect(text(victimPrev)).toBe("keep prev")
+    expect(text(box.program)).toBe("new")
+    expect(lstatSync(box.program).isSymbolicLink()).toBe(false)
+    expect(lstatSync(`${box.program}.prev`).isSymbolicLink()).toBe(false)
+    expect(text(`${box.program}.prev`)).toBe("old")
   })
 })
