@@ -7,9 +7,23 @@ import type { UpgradeFs } from "./ports"
 import { BIN_NAME, EXECUTABLE_MODE } from "./settings"
 import { PROGRAM_NAME } from "@mendcode/program"
 
-export function binPaths(dataDir: string) {
+/**
+ * The executables an upgrade manages. By default they live in `<dataDir>/bin`; `installPath` (the compiled program that runs, or
+ * the one the installer put on PATH) puts them beside that program instead, so the command the user types is the one replaced.
+ */
+export function binPaths(dataDir: string, installPath?: string) {
+  if (installPath) return { dir: path.dirname(installPath), current: installPath, next: `${installPath}.new`, prev: `${installPath}.prev` }
   const dir = path.join(dataDir, "bin")
   return { dir, current: path.join(dir, BIN_NAME), next: path.join(dir, `${BIN_NAME}.new`), prev: path.join(dir, `${BIN_NAME}.prev`) }
+}
+
+/**
+ * The installed program a POSIX `upgrade` replaces: the running compiled binary, with symlinks resolved so a link is never replaced
+ * by a file. Undefined when `mendcode` runs from source (no compiled program to replace): the data directory's `bin` is used then.
+ */
+export function runningInstallPath({ runningBinary, realpath = realpathSync }: { runningBinary?: string | undefined; realpath?: (file: string) => string }) {
+  if (!runningBinary) return undefined
+  try { return realpath(runningBinary) } catch { return runningBinary }
 }
 
 /** The name the managed executables had before (`bin/mendcode-next`, `.prev`); an install from then is moved to the new names. */
@@ -57,14 +71,16 @@ async function guarded<T>(step: string, run: () => Promise<T>) {
  * Stages the binary as `mendcode.new`, keeps the running one as `.prev` and renames the new one over
  * `mendcode`. The command exists with complete content at every moment; a failure leaves it untouched.
  */
-export async function installBinary({ fs, dataDir, bytes }: { fs: UpgradeFs; dataDir: string; bytes: Uint8Array }) {
-  const paths = binPaths(dataDir)
-  await guarded("cannot create the bin directory", () => fs.mkdir(paths.dir))
+export async function installBinary({ fs, dataDir, bytes, installPath, smoke }: { fs: UpgradeFs; dataDir: string; bytes: Uint8Array; installPath?: string | undefined; smoke?: ((file: string) => Promise<void>) | undefined }) {
+  const paths = binPaths(dataDir, installPath)
+  await guarded(`cannot create ${paths.dir}`, () => fs.mkdir(paths.dir))
   try {
-    await guarded("cannot stage the new binary", async () => {
+    await guarded(`cannot stage the new binary in ${paths.dir} (is the folder writable and the disk not full?)`, async () => {
       await fs.writeFile(paths.next, bytes)
       await fs.chmod(paths.next, EXECUTABLE_MODE)
     })
+    // The staged program must start before it can take the command's place; a download that cannot run here leaves everything as it was.
+    if (smoke) await smoke(paths.next)
     await guarded("cannot keep the previous binary", async () => {
       if (!(await fs.exists(paths.current))) return
       await fs.copyFile(paths.current, paths.prev)
@@ -98,7 +114,7 @@ export function windowsInstallPath({ runningBinary, env }: { runningBinary?: str
  * (removed at the next start of the new program), then the staged file takes its name. When the second rename fails the
  * first is undone, so `target` is always a complete program.
  */
-export async function installWindowsBinary({ fs, target, bytes, sha256 }: { fs: UpgradeFs; target: string; bytes: Uint8Array; sha256: string }) {
+export async function installWindowsBinary({ fs, target, bytes, sha256, smoke }: { fs: UpgradeFs; target: string; bytes: Uint8Array; sha256: string; smoke?: ((file: string) => Promise<void>) | undefined }) {
   const staged = `${target}.new`
   const old = replacedExecutable(target)
   let aside = false
@@ -107,6 +123,7 @@ export async function installWindowsBinary({ fs, target, bytes, sha256 }: { fs: 
     await guarded("cannot stage the new executable", () => fs.writeFile(staged, bytes))
     const onDisk = await guarded("cannot read back the staged executable", () => fs.readBytes(staged))
     if (sha256Hex(onDisk) !== sha256) throw new UpgradeError("checksum-mismatch", `the staged ${path.basename(target)} does not match the verified SHA256; nothing was replaced`)
+    if (smoke) await smoke(staged)
     if (await fs.exists(target)) {
       await guarded(`cannot clear ${old}: a program replaced earlier is still running, close it and run upgrade again`, () => fs.remove(old))
       await guarded(`cannot move ${target} aside`, () => fs.rename(target, old))
@@ -132,16 +149,18 @@ export async function refreshInstallReceipt({ fs, target, sha256 }: { fs: Upgrad
   const legacy = path.join(dir, LEGACY_INSTALL_RECEIPT)
   const text = (await fs.readText(current)) ?? (await fs.readText(legacy))
   const receipt = text === undefined ? undefined : parseInstallReceipt(text)
-  if (!receipt || receipt.binary !== WINDOWS_EXE) return false
-  await fs.writeFile(`${current}.tmp`, new TextEncoder().encode(`schema=mendcode.install.v1\nbinary=${WINDOWS_EXE}\nsha256=${sha256}\n${receipt.tier ? `tier=${receipt.tier}\n` : ""}`))
+  const name = target.split(/[\\/]/).pop()
+  // The receipt names the program it belongs to (`mendcode` or `mendcode.exe`); one for another file is left alone.
+  if (!receipt || receipt.binary !== name) return false
+  await fs.writeFile(`${current}.tmp`, new TextEncoder().encode(`schema=mendcode.install.v1\nbinary=${name}\nsha256=${sha256}\n${receipt.tier ? `tier=${receipt.tier}\n` : ""}`))
   await fs.rename(`${current}.tmp`, current)
   await fs.remove(legacy)
   return true
 }
 
 /** Swaps `mendcode` and `.prev`, so a second rollback goes forward again. */
-export async function rollbackBinary({ fs, dataDir }: { fs: UpgradeFs; dataDir: string }) {
-  const paths = binPaths(dataDir)
+export async function rollbackBinary({ fs, dataDir, installPath }: { fs: UpgradeFs; dataDir: string; installPath?: string | undefined }) {
+  const paths = binPaths(dataDir, installPath)
   if (!(await fs.exists(paths.prev))) throw new UpgradeError("no-previous", `nothing to roll back: ${paths.prev} does not exist`)
   try {
     await guarded("cannot roll back", async () => {

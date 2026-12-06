@@ -78,7 +78,7 @@ Only verified ownership permits removal:
 | Installation | Ownership check |
 |---|---|
 | Managed binary | When the database is verified, `<data dir>/bin/mendcode[.exe]`, `.prev` and `.new` belong to the upgrade contract. |
-| POSIX/PowerShell installer | Installers now write `.mendcode-install` beside `mendcode[.exe]`, containing its exact basename and SHA256. Only a matching receipt permits removing that binary. |
+| POSIX/PowerShell installer | Installers now write `.mendcode-install` beside `mendcode[.exe]`, containing its exact basename and SHA256. Only a matching receipt permits removing that binary; its `.prev` and `.new` beside it go with it. |
 | Development wrapper | `~/.local/bin/mendcode` written by `scripts/install-dev.sh`: removed only when it matches that script's exact marker and shape. `MENDCODE_BIN_DIR` selects its directory. |
 
 Since `--tier`, the install receipt also contains the starting tier as a fourth `tier=` line. Uninstall accepts it but does not need it; see [releases](release.md#starting-tier).

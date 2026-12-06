@@ -22,11 +22,11 @@ export async function writeRecovery(fs: UpgradeFs, dir: string, record: Recovery
   await fs.writeFile(`${target}.tmp`, new TextEncoder().encode(JSON.stringify(record) + "\n"))
   await fs.rename(`${target}.tmp`, target)
 }
-export async function verifyRecovery(fs: UpgradeFs, dir: string) {
+export async function verifyRecovery(fs: UpgradeFs, dir: string, installPath?: string) {
   const record = await readRecovery(fs, dir)
   if (!record?.previous) throw new UpgradeError("no-previous", "no verified rollback identity; use external recovery for legacy installations")
   if (record.previous.schema.version !== record.current.schema.version || record.previous.schema.fingerprint !== record.current.schema.fingerprint) throw new UpgradeError("no-previous", "retained executable schema compatibility differs; use external recovery (data is never restored)")
-  const paths = binPaths(dir)
+  const paths = binPaths(dir, installPath)
   for (const [target, identity] of [[paths.current, record.current], [paths.prev, record.previous]] as const) {
     if (sha256Hex(await fs.readBytes(target)) !== identity.sha256) throw new UpgradeError("checksum-mismatch", "retained executable identity changed; rollback refused")
   }
