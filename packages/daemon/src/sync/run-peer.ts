@@ -6,18 +6,21 @@ export const SYNC_TOKEN_REFUSAL = "[SYNC]: a sync token only syncs sessions; to 
  * What a `scope: "sync-run"` token may send besides `hello` and `sync.peer` (docs/sync.md, "Running on the hub"): start a chat in a
  * folder this daemon already works in, send a prompt (with its attachments) to one of its root sessions, cancel the turn, answer its approvals, act on its queue
  * (send now, steer, drop, edit, move), with the images, PDFs and pasted text it carries (uploaded first), move one of its root sessions to another folder inside the ones it works in (`session.cd`) and
- * list the subfolders of such a folder (`session.dirs`, names only). The device sees the result through the mirror. Nothing else: no
+ * list the subfolders of such a folder (`session.dirs`, names only, also with no chat, from the hub's default folder), and change the model of one of its root chats
+ * (`session.model.set`; a new chat may also start on a model, which the hub checks against its own list). The device sees the result through the mirror. Nothing else: no
  * shell, no files, settings, permission changes, sub-agents or memory.
  */
-const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs"])
+const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set"])
 
 export function syncRunRefusal(input: { command: Command; sessionDirectory(sessionId: string): string | undefined; isRoot(sessionId: string): boolean; knownFolder(directory: string): boolean; /** Whether the hub already holds this blob whole (a device uploads a prompt's attachments first). */ blobStored(sha256: string, bytes: number): boolean }): string | undefined {
   const { command } = input
   if (!RUN_COMMANDS.has(command.type)) return SYNC_TOKEN_REFUSAL
   if (command.type === "session.create") {
-    if (command.parentId || command.agent || command.choice || command.title) return "[SYNC]: a chat started from a device has no parent, agent, model or title of its own"
+    if (command.parentId || command.agent || command.title) return "[SYNC]: a chat started from a device has no parent, agent or title of its own"
     return input.knownFolder(command.directory) ? undefined : "[SYNC]: that folder is not a project of this machine"
   }
+  // A device picks the model of a chat on the hub, never the hub's defaults.
+  if (command.type === "session.model.set" && (!command.sessionId || !command.choice)) return "[SYNC]: a device sets the model of one chat on this machine, not the defaults"
   if ("sessionId" in command && command.sessionId !== undefined) {
     if (!input.sessionDirectory(command.sessionId) || !input.isRoot(command.sessionId)) return "[SYNC]: no such chat on this machine"
   }

@@ -26,7 +26,7 @@ export function createEmptySessions(input: { db: Database; agents: () => string[
   }
 
   /** The SQL condition (and its parameters) that selects the empty sessions of the table aliased `s`. */
-  function condition(alias = "s", options: { anyModel?: boolean } = {}) {
+  function condition(alias = "s", options: { anyModel?: boolean; explicit?: boolean } = {}) {
     const agents = input.agents()
     const agentIn = agents.length ? ` OR ${alias}.agent IN (${agents.map(() => "?").join(", ")})` : ""
     const sql = [
@@ -34,7 +34,7 @@ export function createEmptySessions(input: { db: Database; agents: () => string[
       `${alias}.lifecycle IS NULL AND ${alias}.fanout IS NULL${options.anyModel ? "" : ` AND ${alias}.model IS NULL AND ${alias}.effort IS NULL AND ${alias}.model_options IS NULL`} AND ${alias}.active_turn IS NULL`,
       `(${alias}.agent IS NULL${agentIn})`,
       `NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_id = ${alias}.id)`,
-      `NOT EXISTS (SELECT 1 FROM meta WHERE meta.key = '${EXPLICIT_SESSION_KEY}' || ${alias}.id)`,
+      `${options.explicit ? "" : "NOT "}EXISTS (SELECT 1 FROM meta WHERE meta.key = '${EXPLICIT_SESSION_KEY}' || ${alias}.id)`,
       `NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ${alias}.id AND e.type != 'session.created' AND NOT (e.type = 'session.permission' AND e.seq = 2))`,
       ...referencing().map((table) => `NOT EXISTS (SELECT 1 FROM "${table}" t WHERE t.session_id = ${alias}.id)`),
     ].join(" AND ")
@@ -43,9 +43,9 @@ export function createEmptySessions(input: { db: Database; agents: () => string[
 
   return {
     condition,
-    /** The empty sessions, newest first; `directory` limits them to one project. */
-    list(options: { directory?: string } = {}): EmptySession[] {
-      const { sql, params } = condition()
+    /** The empty sessions, newest first; `directory` limits them to one project. `explicit` lists the ones an API client made on purpose instead (a chat whose first turn failed), `anyModel` lets a chosen model (a bot's) pass. */
+    list(options: { directory?: string; anyModel?: boolean; explicit?: boolean } = {}): EmptySession[] {
+      const { sql, params } = condition("s", options)
       return db
         .query<{ id: string; directory: string; created_at: number; updated_at: number }, Array<string>>(`SELECT s.id, s.directory, s.created_at, s.updated_at FROM sessions s WHERE ${sql}${options.directory ? " AND s.directory = ?" : ""} ORDER BY MAX(s.updated_at, s.created_at) DESC, s.id DESC`)
         .all(...params, ...(options.directory ? [options.directory] : []))

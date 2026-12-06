@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync, statSync } from "node:fs"
-import { link, open, unlink } from "node:fs/promises"
+import { open, rename } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import { MAX_SYNC_BLOB_CHUNK_BYTES, type SyncPeerInput } from "@mendcode/protocol"
@@ -45,29 +45,19 @@ export function createUploads(dir: string) {
       try { await handle.write(chunk) } finally { await handle.close() }
       const received = input.offset + chunk.byteLength
       if (received < input.size) return { received, stored: false }
-      const final = await publish(part, folder, name)
+      const final = free(folder, name)
+      await rename(part, final)
       return { received, stored: true, path: final }
     },
   }
 }
 
-/**
- * Gives the finished partial file its final name: `name`, or `stem-2.ext`, `stem-3.ext`… when the folder already has it (an earlier
- * message keeps pointing at its own file). A hard link never replaces a file, so two uploads finishing together under one name take
- * different ones.
- */
-async function publish(part: string, folder: string, name: string): Promise<string> {
+/** `name`, or `stem-2.ext`, `stem-3.ext`… when the folder already has it: an earlier message keeps pointing at its own file. */
+function free(folder: string, name: string): string {
   const ext = path.extname(name)
   const stem = name.slice(0, name.length - ext.length)
   for (let n = 1; ; n++) {
     const candidate = path.join(folder, n === 1 ? name : `${stem}-${n}${ext}`)
-    try {
-      await link(part, candidate)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue
-      throw error
-    }
-    await unlink(part)
-    return candidate
+    try { statSync(candidate) } catch { return candidate }
   }
 }

@@ -9,7 +9,7 @@ export const RestModel = lazySchema(() => z.strictObject({ providerID: z.string(
 /** Rules for this session only, evaluated after settings and agent rules (last match wins); `[]` clears them. */
 export const RestSessionPermission = lazySchema(() => z.array(PermissionRule).max(500))
 export const RestSessionUpdate = lazySchema(() => z.strictObject({ title: z.string().min(1).max(200).optional(), permission: RestSessionPermission.optional(), time: z.strictObject({ archived: timestamp.nullable().optional() }).optional() }))
-export const RestSessionCreate = lazySchema(() => z.strictObject({ title: z.string().max(200).optional(), parentID: SessionId.optional(), agent: z.string().min(1).max(100).optional(), model: RestModel.optional(), permission: RestSessionPermission.optional() }))
+export const RestSessionCreate = lazySchema(() => z.strictObject({ title: z.string().max(200).optional(), parentID: SessionId.optional(), agent: z.string().min(1).max(100).optional(), model: RestModel.optional(), permission: RestSessionPermission.optional(), reuseEmpty: z.boolean().optional() }))
 const partId = z.string().min(1).max(200).optional()
 const partMetadata = { id: partId, metadata: z.record(z.string(), z.unknown()).optional() }
 /** A file part is a `data:` URL (images, PDFs, small text): the daemon never reads a local path or URL for a REST client. */
