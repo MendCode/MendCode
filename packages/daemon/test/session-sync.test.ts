@@ -228,6 +228,11 @@ test("a resent push is an exact retry (stored once); a stale base is a conflict;
   const epoch = syncDb.query<{ epoch: number }, [string]>("SELECT epoch FROM sync_sessions WHERE session_id = ?").get(id)!.epoch
   syncDb.close()
   const push = (input: Record<string, unknown>) => raw.send({ type: "sync.peer", input: { op: "push", sessionId: id, epoch, lastSeq: tail.at(-1)!.seq, events: tail, ...input } } as never)
+  // The end of a turn whose opening pages the hub does not hold (it restarted, or let them go) is not stored as if it were whole.
+  const before = events(hub.daemon, id).length
+  const ending = tail.slice(tail.findIndex((event) => event.type === "item.completed"))
+  expect(await push({ base, events: ending })).toMatchObject({ ok: false, error: { message: expect.stringContaining("went missing") } })
+  expect(events(hub.daemon, id).length).toBe(before)
   expect(await push({ base })).toMatchObject({ ok: true, result: { stored: tail.length } })
   const stored = events(hub.daemon, id).length
   expect(await push({ base })).toMatchObject({ ok: true, result: { stored: 0 } })
@@ -371,6 +376,31 @@ test("a turn longer than one history page reaches the hub in parts, stored whole
   expect(status.sessions.find((session) => session.sessionId === id)).toMatchObject({ state: "ok" })
   same(events(device.daemon, id), events(hub.daemon, id))
   expect(await control(device.client, "release", id)).toMatchObject({ ok: true })
+})
+
+test("a turn that needs more requests than one round allows still reaches the hub: each round goes on from the parts already sent", async () => {
+  const hub = await startHub()
+  const project = tempDir("project")
+  const id = await newSession(hub.client, project)
+  await turn(hub, id, "on the hub")
+  const big = (() => ({
+    async runTurn(input: { text: string; newItemId(): string; emit(event: unknown): void }) {
+      for (let part = 0; part < 14; part++) {
+        const itemId = input.newItemId()
+        input.emit({ type: "item.started", itemId, kind: "agent_message" })
+        input.emit({ type: "item.completed", itemId, status: "ok", text: "x".repeat(60_000) })
+      }
+      return { status: "ok" }
+    },
+    needsCompaction: () => false,
+    compact: async () => ({ status: "ok" }),
+  }) as unknown as EnginePort)
+  const device = await boot(pairDevice(hub.dir, hub.daemon.remotePort!).dir, { engine: big, sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000, roundRequests: 6 } })
+  await syncNow(device.client)
+  expect(await control(device.client, "take", id)).toMatchObject({ ok: true })
+  await turn(device, id, "a long one")
+  for (let round = 0; round < 30 && (hub.daemon.store.lastSeq(id) ?? 0) < (device.daemon.store.lastSeq(id) ?? 0); round++) await syncNow(device.client)
+  same(events(device.daemon, id), events(hub.daemon, id))
 })
 
 /** A bare remote, a clone on "this machine" with work pushed to a mend/wip branch (what `mendcode move` does first), and its snapshot. */

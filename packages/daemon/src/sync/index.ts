@@ -47,6 +47,8 @@ export type SyncPorts = {
   followMs: number
   log(message: string): void
   tickMs: number
+  /** How many hub requests one background round may make (64 when absent). */
+  roundRequests?: number
   leaseMs: number
   idleReleaseMs: number
   /** Awaited before each page of a copied chat is stored: lets keys and frames run first, and waits while the user types (solo mode). */
