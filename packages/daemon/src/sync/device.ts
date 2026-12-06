@@ -627,6 +627,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       const directory = live.get(page.sessionId)?.directory ?? ports.store.sessionDirectory(page.sessionId) ?? ""
       await pull({ sessionId: page.sessionId, cseq: 0, directory, lastSeq: Number.MAX_SAFE_INTEGER }, true, page, false)
     }).catch((error: unknown) => {
+      // Stopping closes the store under a copy in flight: that failure is the stop itself, with nothing left to log into.
+      if (stopped) return
       if (!roundError(error)) ports.log(`[SYNC]: a live chat was not copied: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
       retargetTail?.()
     })
@@ -1303,6 +1305,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await round?.catch(() => {})
       await following.running
       await tailing
+      await pushChain
       try { client?.close() } catch {}
       client = undefined
     },
