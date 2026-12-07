@@ -386,6 +386,9 @@ function userBrowserDetail(args: Record<string, unknown>) {
   if (args.action === "allow_site") return `allow MendCode to open and use ${clip(args.origin, 200)} in your browser's MendCode tab group`
   if (args.action === "open") return `your browser: open ${clip(args.url, 300)} in the MendCode tab group (background)`
   if (args.action === "type") return `your browser: type ${JSON.stringify(clip(args.text, 120))} into ${clip(args.selector, 120)}${args.submit ? " and press Enter" : ""}`
+  if (args.action === "organize_tabs") return "your browser: reorganize your own tabs (groups, order, pins, closing) after saving a snapshot you can undo"
+  if (args.action === "undo_tabs") return "your browser: restore your tabs to the snapshot saved before the last change"
+  if (args.action === "bookmark_tabs") return `your browser: move tabs into the bookmarks folder ${clip(args.folder, 200)}${args.close ? " and close them" : ""}`
   if (args.action === "click") return `your browser: click ${clip(args.selector, 120)} in a MendCode tab`
   return `your browser ${String(args.action)}`
 }
