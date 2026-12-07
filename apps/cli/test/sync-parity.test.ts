@@ -84,3 +84,24 @@ test("follow on and off change only the follow key of sync.json and reload sync"
     expect(off.out.join("")).toContain("sync is off on this machine")
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+test("sync look turns groups of the terminal look on or off and changes only the look key of sync.json", async () => {
+  expect(command(["sync", "look"])).toMatchObject({ action: "look", look: ["theme", "pet", "names", "layout"] })
+  expect(command(["sync", "look", "theme,pet"])).toMatchObject({ look: ["theme", "pet"] })
+  expect(command(["sync", "look", "off"])).toMatchObject({ look: [] })
+  expect(command(["sync", "enable", "vps", "--look", "pet"])).toMatchObject({ action: "enable", look: ["pet"] })
+  expect(command(["sync", "enable", "vps"])).toMatchObject({ look: [] })
+  for (const argv of [["sync", "look", "sound"], ["sync", "status", "--look", "pet"], ["sync", "enable", "vps", "--look"]]) expect([argv, parseAutomation(argv).ok]).toEqual([argv, false])
+  const dir = mkdtempSync(path.join(tmpdir(), "mend-look-cli-"))
+  try {
+    const file = path.join(dir, "sync.json")
+    writeFileSync(file, JSON.stringify({ remote: "vps", tokenFile: path.join(dir, "t"), pathMap: [], memories: true, settings: false }), { mode: 0o600 })
+    const { ctx, sent, out } = harness({ mode: "device" }, dir)
+    await runSyncAutomation({ kind: "sync", action: "look", look: ["theme", "pet"] } as SyncAutomation, ctx as never)
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ remote: "vps", settings: false, look: ["theme", "pet"] })
+    expect(sent).toEqual([{ type: "sync.control", input: { action: "reload" } }])
+    expect(out.join("")).toContain("theme, pet")
+    await runSyncAutomation({ kind: "sync", action: "look", look: [] } as SyncAutomation, ctx as never)
+    expect(JSON.parse(readFileSync(file, "utf8")).look).toBeUndefined()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

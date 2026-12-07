@@ -26,6 +26,11 @@ export type PickRequest = {
   /** The name of the sync hub this machine works with, asked only when some listed folder is not on this machine. */
   hubName?(): Promise<string | undefined>
   start(directory: string): Promise<void>
+  /**
+   * A sync hub whose token can run chats: `Browse <name>…` switches the picker to the hub's own folders (its known projects, then any folder
+   * typed or walked into, listed by the hub), and Enter starts the chat there on `model`. `list` rejects with the hub's reason.
+   */
+  hubStart?: { name: string; folders: readonly string[]; model?: string; list(path: string): Promise<{ directory: string; names: string[] }>; start(directory: string): Promise<void> }
 }
 
 const QUERY_MAX = 300
@@ -46,6 +51,11 @@ export function createNewChatPicker(ctx: AppContext) {
   /** Incremented by every query, so a directory read that finishes after a newer key is dropped. */
   let generation = 0
   let hub: { name: string; folders: ReadonlySet<string> } | undefined
+  /** Browsing the hub's folders (`Browse <hub>…`): the field lists what the hub lists, and Enter starts the chat on the hub. */
+  let hubMode = false
+  /** The hub's home folder, learned from its first listing, so `~/` and `←` mean the hub's. */
+  let hubHome = "/"
+  const hubListings = new Map<string, Promise<{ directory: string; names: string[] } | undefined>>()
   let browseRoot: string | undefined
   /** The directory a `+ create folder` row waits to make, after its first Enter. */
   let confirming: string | undefined
@@ -54,7 +64,53 @@ export function createNewChatPicker(ctx: AppContext) {
   const listings = new Map<string, Promise<string[]>>()
   const gits = new Map<string, Promise<boolean>>()
 
-  const browsing = () => request !== undefined && !request.remote && looksLikePath(query)
+  const browsing = () => request !== undefined && (!request.remote || hubMode) && looksLikePath(query)
+  const homeNow = () => hubMode ? hubHome : request?.home ?? ""
+  const titleNow = () => !request ? "" : hubMode && request.hubStart ? `New chat on ${request.hubStart.name} in…${request.hubStart.model ? ` · ${request.hubStart.model}` : ""}` : request.title
+  /** The hub's listing of a directory as typed, asked once per press and kept while the picker is open; a refusal is said once and lists nothing. */
+  function hubListing(directory: string) {
+    let found = hubListings.get(directory)
+    if (!found) {
+      if (hubListings.size >= MAX_CACHED) hubListings.clear()
+      found = request!.hubStart!.list(directory || "~/").then((listed) => {
+        if (directory.startsWith("~") && listed.directory) hubHome = directory.replace(/\/+$/, "") === "~" ? listed.directory : hubHome
+        return listed
+      }, (error) => { say(error instanceof Error ? error.message.replace(/^\[[A-Z]+\]: /, "") : "the hub could not list that folder", "warning"); return undefined })
+      hubListings.set(directory, found)
+    }
+    return found
+  }
+  /** What the typed path offers from the hub's disk, as `browse` does from this one (no git marks, no folder to create). */
+  async function browseHub(typed: string) {
+    const { head, partial } = parseBrowse(typed)
+    const listed = await hubListing(head)
+    if (!listed) return { prefixed: [] as string[], found: {} }
+    const { ranked, prefixCount } = rankNames({ names: listed.names, partial })
+    const shown = ranked.slice(0, MAX_SHOWN)
+    return {
+      prefixed: ranked.slice(0, prefixCount),
+      found: {
+        ...(!partial ? { typedDirectory: listed.directory } : listed.names.includes(partial) ? { typedDirectory: join(listed.directory, partial) } : {}),
+        completions: shown.map((name) => ({ directory: join(listed.directory, name), typed: `${head}${name}/` })),
+        prefixCount,
+      },
+    }
+  }
+  async function enterHub() {
+    if (!request?.hubStart) return
+    hubMode = true
+    hubListings.clear()
+    hubHome = "/"
+    hub = { name: request.hubStart.name, folders: new Set(request.hubStart.folders) }
+    await setQuery("~/")
+  }
+  async function leaveHub() {
+    hubMode = false
+    hubListings.clear()
+    hub = undefined
+    await setQuery("")
+    if (request) void markHub(request).catch(() => {})
+  }
   const listing = (directory: string) => {
     let found = listings.get(directory)
     if (!found) {
@@ -115,14 +171,19 @@ export function createNewChatPicker(ctx: AppContext) {
     const mine = ++generation
     const typed = query.trim()
     let next: FolderChoice[]
-    if (looksLikePath(typed) && !from.remote) {
+    if (hubMode && from.hubStart) {
+      const read = looksLikePath(typed) ? await browseHub(typed) : undefined
+      if (mine !== generation || request !== from) return
+      prefixed = read?.prefixed ?? []
+      next = folderChoices({ folders: from.hubStart.folders, query: typed, home: hubHome, hub, ...(read?.found ?? {}) })
+    } else if (looksLikePath(typed) && !from.remote) {
       const read = await browse(typed, from)
       if (mine !== generation || request !== from) return
       prefixed = read.prefixed
       next = folderChoices({ folders: from.folders, opened: from.folders[0], query: typed, home: from.home, ...read.found })
     } else {
       prefixed = []
-      next = folderChoices({ folders: from.folders, opened: from.folders[0], query: typed, home: from.home, hub, browseRoot })
+      next = folderChoices({ folders: from.folders, opened: from.folders[0], query: typed, home: from.home, hub, browseRoot, ...(from.hubStart && !from.remote ? { hubStart: from.hubStart.name } : {}) })
     }
     choices = next
     const named = focus === undefined ? -1 : choices.findIndex((choice) => choice.typed !== undefined && lastSegment(choice.directory) === focus)
@@ -154,6 +215,8 @@ export function createNewChatPicker(ctx: AppContext) {
     if (!request) before = { focus: state.sidebarFocus === true, selected: state.sidebarSelected }
     request = next
     hub = undefined
+    hubMode = false
+    hubListings.clear()
     browseRoot = next.remote ? undefined : usualRoot({ folders: next.folders, home: next.home })
     state.sidebarFocus = true
     void setQuery("")
@@ -169,6 +232,8 @@ export function createNewChatPicker(ctx: AppContext) {
     choices = []
     prefixed = []
     hub = undefined
+    hubMode = false
+    hubListings.clear()
     confirming = undefined
     listings.clear()
     gits.clear()
@@ -190,6 +255,7 @@ export function createNewChatPicker(ctx: AppContext) {
     if (!from) return
     const typed = query.trim()
     const choice = choices[selected]
+    if (choice?.enterHub) return void await enterHub()
     if (choice?.kind === "browse") return void await setQuery(choice.typed ?? "~/")
     if (choice?.kind === "create") {
       if (confirming !== choice.directory) {
@@ -204,8 +270,9 @@ export function createNewChatPicker(ctx: AppContext) {
     } else confirming = undefined
     const directory = choice?.directory ?? (from.remote && typed.startsWith("/") ? typed : undefined)
     if (!directory) return say(looksLikePath(typed) ? "that is not a directory" : "no folder picked · type a name or a path", "warning")
+    const onHub = hubMode && from.hubStart !== undefined
     close(false)
-    await from.start(directory)
+    await (onHub ? from.hubStart!.start(directory) : from.start(directory))
   }
 
   /** A click on a row. */
@@ -235,7 +302,7 @@ export function createNewChatPicker(ctx: AppContext) {
     const arrow = APPLICATION_ARROWS[key] ?? key
     const waiting = confirming !== undefined
     if (key !== "\r") confirming = undefined
-    if (key === "\x1b" || key === "\x03") { if (waiting) requestFrame(); else close(true) }
+    if (key === "\x1b" || key === "\x03") { if (waiting) requestFrame(); else if (hubMode && key === "\x1b") await leaveHub(); else close(true) }
     else if (arrow === "\x1b[A" || key === "\x10") selected = choices.length ? (selected - 1 + choices.length) % choices.length : 0
     else if (arrow === "\x1b[B" || key === "\x0e") selected = choices.length ? (selected + 1) % choices.length : 0
     else if (key === "\r") await start()
@@ -255,12 +322,12 @@ export function createNewChatPicker(ctx: AppContext) {
       const next = enterTarget(choices[selected])
       if (next !== undefined) await setQuery(next)
     } else if (arrow === "\x1b[D") {
-      const up = browsing() ? goUp({ typed: query, home: request.home }) : undefined
+      const up = browsing() ? goUp({ typed: query, home: homeNow() }) : undefined
       if (up !== undefined) await setQuery(up, lastSegment(query))
     } else if (key === "\x7f" || key === "\b") {
-      if (!query) close(true)
+      if (!query) { if (hubMode) await leaveHub(); else close(true) }
       else {
-        const erased = browsing() ? eraseBack({ typed: query, home: request.home }) : undefined
+        const erased = browsing() ? eraseBack({ typed: query, home: homeNow() }) : undefined
         if (erased !== undefined) await setQuery(erased, lastSegment(query))
         else await setQuery(Array.from(query).slice(0, -1).join(""))
       }
@@ -285,7 +352,7 @@ export function createNewChatPicker(ctx: AppContext) {
     if (!request) return undefined
     if (!state.sidebarFocus || state.page !== "chat") return void close(false)
     const waiting = confirming !== undefined && choices[selected]?.kind === "create" && choices[selected]?.directory === confirming
-    const drawn = renderNewChatPicker({ title: request.title, query, choices, selected, width: options.width, height: options.height, ascii: options.ascii, confirming: waiting, browsing: browsing() })
+    const drawn = renderNewChatPicker({ title: titleNow(), query, choices, selected, width: options.width, height: options.height, ascii: options.ascii, confirming: waiting, browsing: browsing() })
     return { lines: drawn.rows, hits: drawn.hits }
   }
 

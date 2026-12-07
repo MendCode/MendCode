@@ -4,7 +4,7 @@ import { parseTransferExport, type TransferExport } from "./session-transfer-arg
 export type SessionSelection = { agent?: string; model?: string; variant?: string; effort?: ReasoningEffort; /** `--fast`: the session's fast mode on (what `/fast` turns on). */ fast?: boolean }
 export type SessionAutomation =
   | { kind: "session.list"; all: boolean; allProjects?: boolean; limit: number; project?: string; state?: string; active?: boolean; since?: number; search?: string; agent?: string; model?: string; archived?: boolean }
-  | ({ kind: "session.create"; title: string; parent?: string } & SessionSelection)
+  | ({ kind: "session.create"; title: string; parent?: string; hub?: true } & SessionSelection)
   | { kind: "session.get" | "session.status" | "session.delete"; id: string }
   | { kind: "session.inspect"; id: string; limit: number; summary?: boolean }
   | { kind: "session.stats"; id: string }
@@ -50,6 +50,7 @@ export function parseSession(sub: string | undefined, rest: string[], flags: Map
   const ok = (command: SessionAutomation) => ({ command })
   try {
     if (!sub) throw new Error("session needs a command")
+    if (flags.has("hub") && sub !== "create") throw new Error("--hub is only valid for session create")
     if (flags.has("archived") && sub !== "list") throw new Error("--archived is only valid for session list")
     if (flags.has("restore") && sub !== "archive") throw new Error("--restore is only valid for session archive")
     const selection: SessionSelection = { ...(str("agent") ? { agent: str("agent")! } : {}), ...(str("model") ? { model: str("model")! } : {}), ...(str("variant") ? { variant: str("variant")! } : {}), ...(str("effort") ? { effort: str("effort") as ReasoningEffort } : {}), ...(flags.get("fast") === true ? { fast: true } : {}) }
@@ -74,7 +75,8 @@ export function parseSession(sub: string | undefined, rest: string[], flags: Map
       }
       case "create":
         if (rest.length) throw new Error("session create takes no arguments")
-        return ok({ kind: "session.create", title: str("title") ?? "", ...selection, ...(str("parent") ? { parent: str("parent")! } : {}) })
+        if (flags.has("hub") && (str("parent") || selection.agent || str("title"))) throw new Error("--hub starts a plain chat on the hub: no --parent, --agent or --title")
+        return ok({ kind: "session.create", title: str("title") ?? "", ...selection, ...(str("parent") ? { parent: str("parent")! } : {}), ...(flags.has("hub") ? { hub: true as const } : {}) })
       case "send": {
         const text = rest.slice(1).join(" ").trim()
         if (!id || (!text && !str("command") && !repeated.get("file")?.length)) throw new Error('session send needs <id> and "text", --file or --command')

@@ -185,3 +185,21 @@ test("R6 session.init keeps the requested message id, and a reused id is refused
   const created = RestSessionDto.parse(await (await h.request(`/session/${session.id}`)).json())
   expect(created.id).toBe(session.id)
 })
+
+test("an assistant message carries the context its turn's last call left, apart from the tokens its calls summed", async () => {
+  const h = await boot(), session = await h.create("context"), store = h.daemon.store
+  const turnId = ids("turn"), user = ids("item"), answer = ids("item")
+  store.sessionSink.append({ type: "turn.started", sessionId: session.id, turnId, queueId: ids("queue") })
+  store.sessionSink.append({ type: "item.started", sessionId: session.id, turnId, itemId: user, kind: "user_message" })
+  store.sessionSink.append({ type: "item.completed", sessionId: session.id, itemId: user, status: "ok", text: "go" })
+  store.sessionSink.append({ type: "item.started", sessionId: session.id, turnId, itemId: answer, kind: "agent_message" })
+  store.sessionSink.append({ type: "item.completed", sessionId: session.id, itemId: answer, status: "ok", text: "done" })
+  store.sessionSink.append({ type: "usage.recorded", sessionId: session.id, turnId, provider: "claude", model: "claude-opus-5-5", input: 128, output: 175_306, reasoning: 0, cacheRead: 8_434_194, cacheWrite: 1_271_597, context: 98_571, contextWindow: 1_000_000, compactAt: 250_000 })
+  store.sessionSink.append({ type: "turn.completed", sessionId: session.id, turnId })
+  const rows = await (await h.request(`/session/${session.id}/message`)).json() as Array<{ info: Record<string, any>; parts: Array<Record<string, any>> }>
+  for (const row of rows) RestMessageDto.parse(row)
+  const reply = rows.find((row) => row.info.role === "assistant")!
+  expect(reply.info.tokens).toMatchObject({ input: 128, output: 175_306, cache: { read: 8_434_194, write: 1_271_597 } })
+  expect(reply.info.context).toEqual({ tokens: 98_571, window: 1_000_000, compactAt: 250_000 })
+  expect(reply.parts.find((part) => part.type === "step-finish")?.context).toEqual({ tokens: 98_571, window: 1_000_000, compactAt: 250_000 })
+})

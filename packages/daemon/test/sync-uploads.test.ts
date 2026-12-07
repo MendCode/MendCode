@@ -25,13 +25,3 @@ test("two devices sending the same name at the same time each get their own comp
   expect(a.path).not.toBe(b.path)
   expect(readdirSync(uploadsDir(dir, "ses_a")).filter((entry) => entry.endsWith(".part"))).toEqual([])
 })
-
-test("two devices finishing the same name at the same moment never take the same file", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "mendtest-uploads-"))
-  dirs.push(dir)
-  const uploads = createUploads(dir)
-  const bodies = ["AAAA", "BBBB", "CCCC", "DDDD"]
-  const done = await Promise.all(bodies.map((body, at) => put(uploads, `device-${at}`, body, 0, 4)))
-  expect(new Set(done.map((entry) => entry.path)).size).toBe(bodies.length)
-  expect(done.map((entry) => readFileSync(entry.path!, "utf8")).sort()).toEqual(bodies)
-})

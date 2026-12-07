@@ -1,4 +1,5 @@
-import type { BotListReport, ExternalBotInfo, SessionId, SessionSummary } from "@mendcode/protocol"
+import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
+import type { PickRequest } from "./new-chat-picker"
 import { botChatsName, botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, isBotChatsId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold } from "../../view/sidebar-multi"
 import { createProjectProbe, eligibleDirectory, FRESH_MS, type ProjectInspection } from "../../view/sidebar-projects"
 import { markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
@@ -567,6 +568,7 @@ export function createSidebarBots(ctx: AppContext) {
       base: openedDirectory() || home,
       home,
       remote: Boolean(input.remote),
+      ...(host === undefined && !input.remote ? hubStartOf(deps) : {}),
       hubFolders: new Set(sessions().filter((session) => session.hub !== undefined && session.archivedAt === undefined && probe.eligible(session.directory)).map((session) => probe.canonical(session.directory))),
       // Asked only when a listed folder is not on this machine: the hub whose project it is, for the mark beside it.
       async hubName() {
@@ -585,6 +587,30 @@ export function createSidebarBots(ctx: AppContext) {
       },
     })
     requestFrame()
+  }
+
+  /**
+   * The sync hub the picker may browse and start chats on (docs/sync.md, "Start on the hub"): known from the chats it owns that this machine holds
+   * (their `hub` and `hubDirectory`), so nothing is asked of the daemon to open the picker. The chat runs on the model of the open chat.
+   */
+  function hubStartOf(deps: SidebarDeps): { hubStart?: NonNullable<PickRequest["hubStart"]> } {
+    const owned = sessions().filter((session) => session.hub !== undefined && session.archivedAt === undefined)
+    const name = owned[0]?.hub
+    if (!name) return {}
+    const model = state.effectiveModel
+    return {
+      hubStart: {
+        name,
+        folders: [...new Set(owned.flatMap((session) => session.hubDirectory ? [session.hubDirectory] : []))],
+        ...(model ? { model: model.model } : {}),
+        async list(path) {
+          const reply = await input.send({ type: "session.dirs", path })
+          if (!reply.ok) throw new Error(reply.error.message)
+          return reply.result as { directory: string; names: string[] }
+        },
+        start: (directory) => startFolderChat(directory, deps, { hub: true, ...(model ? { choice: model } : {}) }),
+      },
+    }
   }
 
   /** A row of what a bot does in its own app: that session's messages, to read (ui/app/bot-activity.ts, loaded by the first one opened). */
@@ -751,10 +777,10 @@ export function createSidebarBots(ctx: AppContext) {
   }
 
   /** A blank chat in that folder (the one `/new` opens, reused while empty); the folder is this terminal's from then on. A folded project stays folded. */
-  async function startFolderChat(directory: string, deps: SidebarDeps) {
+  async function startFolderChat(directory: string, deps: SidebarDeps, extra: { hub?: true; choice?: ModelChoice } = {}) {
     state.sidebarFocus = false
     release()
-    const created = await input.send({ type: "session.create", directory, title: "", reuseEmpty: true })
+    const created = await input.send({ type: "session.create", directory, title: "", reuseEmpty: true, ...extra })
     const sessionId = created.ok ? created.result?.sessionId : undefined
     if (typeof sessionId !== "string") return void fail(created.ok ? "the session was not created" : created.error.message)
     await releaseChat(sessionId as SessionId)

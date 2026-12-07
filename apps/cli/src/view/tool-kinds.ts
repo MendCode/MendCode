@@ -427,6 +427,19 @@ export function webCard(c: CardContext): Line[] | undefined {
   return [head, ...webLines({ info, ctx: c.body, ...(c.brief ? { rows: BRIEF_ROWS.web } : {}) })]
 }
 
+/** Claude Code's search answers `Web search results for query: "…"` and a `Links: [{"title","url"}]` line: the titles it found, or undefined for any other text. */
+function claudeSearchLinks(lines: readonly string[]): string[] | undefined {
+  const line = lines.find((entry) => entry.startsWith("Links: ["))
+  if (!line) return undefined
+  try {
+    const parsed: unknown = JSON.parse(line.slice("Links: ".length))
+    if (!Array.isArray(parsed)) return undefined
+    return parsed.map((link: { title?: unknown; url?: unknown }) => String(link?.title || link?.url || "").trim()).filter(Boolean)
+  } catch {
+    return undefined
+  }
+}
+
 /** `Web search "query"  8 results`; `full` adds the result titles. */
 export function searchCard(c: CardContext): Line[] | undefined {
   const { input } = c
@@ -436,8 +449,9 @@ export function searchCard(c: CardContext): Line[] | undefined {
   const target = hosted ? (lines[0] ?? "") : `"${c.detail}"`
   if (c.failed) return failure({ c, head: header(c, { label: "Web search", target }, false), lines })
   if (c.running) return live(c, { label: "Web search", target })
-  const count = typeof input.meta?.results === "number" ? input.meta.results : Number(/^(\d+) results?/.exec(lines[0] ?? "")?.[1] ?? 0)
-  const titles = lines.filter((line) => /^\d+\. /.test(line))
+  const links = claudeSearchLinks(lines)
+  const count = typeof input.meta?.results === "number" ? input.meta.results : links ? links.length : Number(/^(\d+) results?/.exec(lines[0] ?? "")?.[1] ?? 0)
+  const titles = links ? links.map((title, at) => `${at + 1}. ${title}`) : lines.filter((line) => /^\d+\. /.test(line))
   const head = header(c, { label: "Web search", target, ...(hosted ? {} : { facts: [count ? plural(count, "result") : "no results"] }) })
   if (c.level === "summary" || !titles.length) return [head]
   if (c.level === "full") return [head, ...pagedLines({ lines, c, tone: "muted" })]

@@ -9,31 +9,25 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
-## v0.0.21-beta.3 - 2026-11-29
+### Changed
 
-Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+- Context and cache figures of Claude Code sessions stay on screen: a long turn no longer hides them until it ends, and after Claude Code compacts they show the size the history became. Over the local HTTP API an assistant message carries `context` (tokens, window and compaction point of its last call), apart from `tokens`, which stays the turn's spend.
+- Over the local HTTP API, bots (ACP agents such as Hermes profiles) list under their own provider with their own name and the model they really run, a turn that names a bot makes it the chat's model, and the machine's own user can run bot turns with a full token at the loopback port. A session of the same project, or one of its worktrees, reads by id from any of its folders, the error for another project names the folder, and a known project lists its sessions without being a registered workspace.
+- A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
+### New
 
-### Fixed
-
-- On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
-- A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
-- Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.
-- A daemon service definition edited by hand with unquoted `--listen`, `--tls-cert` and `--tls-key` words keeps its remote listener when the service is reinstalled.
-- `mendcode storage --move-dir` also moves the folder stored in saved workflow definitions.
-
-### Known limitations
-
-- A message written while the previous one is still uploading a file can take that file.
-
-## v0.0.21-beta.2 - 2026-11-29
-
-Workflows and sync get most of this release. Say `fanout` and the model writes and runs a workflow for it, workflows show their expected cost first, `/workflows` gains run-again, save, filter and a Saved tab, and a live run view shows each agent working. A chat running on a sync hub streams as the hub writes it, forwards Esc, steer, drop and edit, holds an action while the hub is away, and follows `/cd`; `sync parity` and `sync enable --follow` keep a hub level with this machine. Hermes bots list their own chats, MendCode runs on Bun 1.4.5, and several fixes land for project profiles, the Linux service and long chats. Chats on a sync hub stream and copy at once, pictures in the transcript and pasted screenshots show far faster, a long prompt scrolls inside its box, pasting images and files works on a Mac, and the daemon no longer stops answering for chats synced from a Linux hub.
+- List, read and resume the chats an ACP agent keeps itself (`acp.chats`), send files and audio to bots whose agent declares it takes them, and ask `POST /session` to reuse an empty chat (`reuseEmpty`) so a refused first message no longer leaves blank chats behind.
+- Start a chat on the sync hub in one step: `+ New chat…` › `Browse <hub>…` lists the hub's own folders and projects, and Enter starts the chat there on the model of your open chat. `mendcode session create --hub [--dir PATH] [--model ID]` does the same from the command line, and `/model` on a chat the hub owns changes its model on the hub.
+- `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
 
-- `remote setup HOST --sync --run` replaces a sync token left by an earlier setup without `--run`, instead of reporting it as already there.
-- A saved workflow typed as `/name` in a fresh terminal starts, and it no longer erases a draft you wrote or opened while it started.
-- `/workflows save` and `workflow save-run` only accept names that can run as `/<name>` (no dots).
+- An approval or question in a session nobody has open (a bot, an ACP agent, an HTTP client's chat) no longer holds its turn for ever: it is rejected with a reason after 10 minutes (`unattendedApprovalTimeout`, 0 waits for ever), a session a terminal or phone watches keeps waiting, and an ACP agent that gives up on a request takes its approval card with it.
+- The Galaxy panel's code mode no longer slows the daemon on big projects: its code overview is drawn once for every panel that asks at the same time, kept for a few seconds and refreshed in the background, and the project is checked by a separate process instead of the daemon.
+- The code graph autopilot's log line now says "N files changed, new or gone against M indexed", so a project that grew since it was indexed no longer reads like a wrong count.
+- Opening a long session through the HTTP sessions API (the desktop app, scripts) no longer freezes the daemon: a page of messages, the todo list and the session summary read only the newest turns and answer at once.
+- The HTTP message history always returns the end of the chat: without `order` or `limit` it gives the newest messages that fit and trims from the old side, `order=desc&limit=N` gives the N newest, and a descending cursor keeps its order in `X-Older-Cursor`, `X-Newer-Cursor`, `X-Next-Cursor` and `Link`; `before` and `after` accept it too.
+- A web search run by Claude shows how many results it found and their titles, instead of always saying "no results".
 
 ## v0.0.21 - 2026-11-27
 
@@ -41,7 +35,7 @@ Workflows and sync get most of this release. Say `fanout` and the model writes a
 
 ### Upgrade notes
 
-- Same code as v0.0.21-beta.3.
+- Same code as v0.0.21-beta.1.
 
 ## v0.0.21-beta.1 - 2026-11-27
 
