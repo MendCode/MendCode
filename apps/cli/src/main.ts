@@ -1223,6 +1223,7 @@ let lastInputAt = Date.now()
 const stdinText = new TextDecoder()
 process.stdin.on("data", (data: Buffer) => {
   lastInputAt = Date.now()
+  soloHost?.noteInput()
   const text = stdinText.decode(data, { stream: true })
   if (!text) return
   if (!crash.onInput(text)) void app?.onInput(text)

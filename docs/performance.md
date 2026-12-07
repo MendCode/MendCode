@@ -607,6 +607,92 @@ rounds, medians): p50 1.27 / 1.21 ms, p95 4.06 / 3.25 ms (the machine was shared
 for 1,500 synthetic turns (3 alternating rounds): JS heap 47.2 / 47.5 MB, CPU per turn 38.4 / 39.1 ms, footprint 131 / 137 MB,
 all within the spread of the runs (footprint 127 to 184 MB).
 
+### Fixed, solo terminal: CPU while an answer streams (2026-12-05)
+
+A live solo terminal used 35 to 47% of a core while a long Claude session streamed. Measured with a probe that hosts the daemon
+in-process on the faux engine, seeds a session with 60 tool calls (so the galaxy has nodes), and streams 600 answer deltas at 60 a
+second into the real app and screen; `--panels` turns on the session list, the right sidebar and its orbit, clock and activity
+widgets on the full tier. Where a frame went (wall time per part): the screen encoding every row, the running block laid out three
+times (`totalLines`, `viewport`, the block count), `panelSession` rebuilt for every delta, `renderOrbit`, the footer pack and the top
+bar, and an `Intl.Segmenter` built per frame. Changes:
+
+- the running block's rows are kept for one synchronous pass (`transcript.ts` `keepLive`); `toolsRevision` moves with everything but
+  answer and reasoning text, and keys the galaxy's snapshot and the sub-agent list; `blockIndex` replaces a `findIndex` per frame;
+- the galaxy, footer, top bar and clock are rebuilt only when their inputs change (`frame-memo.ts` `keepLast`);
+- the screen skips encoding a row whose spans equal what it encoded last time (`sameSpans`), invalidated with `previous`, the theme or
+  the link setting;
+- `pacedFrames` folds every request made while a frame waits into it, and stretches the gap to six times the recent frame cost, at
+  most `FRAME_GAP_MAX_MS` (50 ms), so a costly screen gets 20 to 30 frames a second instead of more CPU;
+- settled markdown is memoized from 240 characters (was 1,200).
+
+Base b3dc9f614 against the change, 5 alternating rounds, medians [range], from source with `nice -n 10`:
+
+| | bottom 200x50 base | change | panels 260x70 base | change |
+|---|---|---|---|---|
+| CPU while streaming | 45.0% [43-48] | 37.1% [30-42] | 56.1% [55-57] | 46.1% [45-47] |
+| CPU per delta | 7.58 ms | 6.26 ms | 9.45 ms | 7.77 ms |
+| frames in 10 s | 292 | 280 | 291 | 231 |
+| render per frame | 6.29 ms | 4.00 ms | 9.29 ms | 7.47 ms |
+| frame p95 | 15.2 ms | 11.7 ms | 14.1 ms | 12.5 ms |
+| bytes per second | 312 KB | 310 KB | 607 KB | 582 KB |
+| CPU at rest (10 s) | 0.40% | 0.36% | 2.58% | 2.35% |
+| RSS | 255 MB | 251 MB | 277 MB | 277 MB |
+| footprint | 126 [119-134] | 127 [124-130] | 126 [119-139] | 132 [127-139] |
+| start-up | 310 ms | 309 ms | 310 ms | 309 ms |
+
+Bytes per frame rise with panels (21 to 25 KB) because fewer frames carry the same changes; bytes per second fall. About half of
+what is left is outside drawing: in the app process each applied delta triggers a JSC eden collection (about 1 ms; a bare script
+applying the same events collects 20 times less, and an `fs.watch` alone does not reproduce it), plus the memory governor's full
+collection every eighth frame (`MENDCODE_GC_FRAMES=0` saves about 5 points of CPU and holds 40 MB more RSS). Neither was changed.
+
+### Fixed, solo terminal: typed keys that froze for a moment (2026-12-05)
+
+In solo mode the daemon shares the terminal's thread, so any synchronous piece of daemon work delays the echo of a key. Measured
+with a probe that hosts the daemon in-process on a copy of a large real store (900 MB), drives the real app and screen with a key
+every 60 ms (a clear of the prompt every 40 keys), and times each key from input to the frame that drew it, beside a 1 ms
+event-loop lag probe and every `Bun.gc` call. What held the thread:
+
+- packing a long context (`compact()` in `packages/engine-native/src/engine.ts`): the whole history read, hashed, rendered as a
+  transcript and run through `redactSecrets` in one go, about 900 ms on a 5.5 MB history (the redaction alone about 625 ms). The
+  arcade froze for that long;
+- the memory governor's full collection every eighth frame: 10 to 60 ms on a heap that is the daemon's too;
+- `pacedFrames` holding every frame at least 16 ms, a key's echo included;
+- the idle steps that prune and seal old history in one pass (the first `sealSettledTurns(50)` about 70 ms; `pruneGlobalEvents(500)`
+  up to 20 ms a call), and folding stored deltas 100 at a time;
+- copying hub chats: a page of up to 2,000 events, 6.5 ms at the median and 25 ms at most, back to back;
+- the session list's periodic refresh, whose daemon handlers take 75 to 100 ms on a large store.
+
+Changes: packing reads the history (`engineMessages.loadSliced`), hashes it (`historyFingerprint`, equal to `fingerprint`) and redacts
+the transcript (`redactSecretsSliced`, pieces of 32 KB cut at a line and never inside a PEM block) in slices of at most 8 ms with a
+`setImmediate` between them; a key's frame goes out at once and frames within 50 ms of a key wait at most 8 ms; a collection due
+while keys arrive becomes an asynchronous request and the full one runs once the keys rest 400 ms, or after three skipped ones;
+the idle steps do one small piece at a time (5 turns, 100 events, 20 deltas) and wait while keys arrive (`hosting.ts` `typing`);
+a sync round yields to the keys before it saves a page; the sidebar's refresh waits for the keys to rest. The sync round and the
+idle steps are now labelled in the loop watch, so a stall line names them.
+
+Base 5053c3db4 against the change, solo, from source with `nice -n 10`, 400 keys a run, 3 alternating rounds (ranges):
+
+| | base | change |
+|---|---|---|
+| key to frame, typing at rest, p50 / p95 | 19.7-24.7 / 29.7-33.3 ms | 7.5-9.8 / 12.4-14.4 ms |
+| key to frame, typing at rest, max | 76-137 ms | 85-113 ms |
+| loop stalls over 16 ms, typing at rest | 13-22 | 3-6 |
+| full collections in a run | 12-23 | 3-6 |
+| key to frame while pruning 130,000 events, p50 / p95 | 24.3-24.6 / 46.5-49.9 ms | 8.5-9.2 / 12.1-13.1 ms |
+| loop stalls over 16 ms while pruning | 86-92 | 4-7 |
+| that prune, start to end | 72 s | 110 s |
+| key to frame while a history page loads, p50 / p95 | 21.4-24.7 / 29.1-32.1 ms | 6.8-9.7 / 12.0-13.9 ms |
+| longest stall while packing a 5.5 MB / 3.6 MB history | 890 / 730 ms | 19 / 19 ms |
+| packing time, 5.5 MB / 3.6 MB | 1140 / 955 ms | 1190 / 1000 ms |
+| RSS after the run | 314-324 MB | 311-329 MB |
+| CPU over a typing run | 6.5-10.4 s | 7.5-10.1 s |
+| ready (solo host) | 974-1553 ms | 961-1266 ms |
+
+`scripts/perf.ts --source --mode solo --messages 1000`, alternating: RSS after scrolling and streaming 265-272 / 272-275 MB, first
+frame 437-445 / 429-446 ms, stream frame p95 6.5-7.0 / 2.0-2.1 ms. The change draws about 7% more frames while typing (each key gets
+its own) and the prune takes longer because it yields to the keys. The longest key is still about 100 ms: daemon command handlers
+on a large store (the session list, the bot list) run in one piece; they are next.
+
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 
 22 MB). `--bytecode` needs CommonJS output in Bun 1.3.13 and the entries use top-level await.
