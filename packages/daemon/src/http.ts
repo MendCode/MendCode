@@ -1,5 +1,7 @@
 import { Command, type HttpServerConfig, MAX_FRAME_BYTES, PROTOCOL_VERSION, createIdFactory, parseCommand, type Frame, type RestServerEvent } from "@mendcode/protocol"
-import { realpathSync, statSync } from "node:fs"
+import { realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { randomBytes, timingSafeEqual } from "node:crypto"
+import path from "node:path"
 import { isLoopbackHost } from "@mendcode/protocol/wire"
 import { remoteBackoff, remoteTokens } from "./remote"
 import { createWorkspaces } from "./workspaces"
@@ -19,11 +21,30 @@ import { DEV_VERSION } from "@mendcode/program"
 /** `loopback`: the request came straight from this machine (see `directLoopback`); it is set per request, never stored with the token. */
 export type HttpPeer = { name: string; hash: string; readOnly: boolean; loopback?: boolean }
 const FORWARDING_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "cf-connecting-ip", "cf-ray", "true-client-ip", "via", "tailscale-user-login"]
+/** The file in the data folder (owner-only) holding the key a local HTTP client sends in `LOCAL_KEY_HEADER`; a new one at each start. */
+export const LOCAL_KEY_FILE = "http-local.key"
+export const LOCAL_KEY_HEADER = "x-mendcode-local"
+
+/** Writes a fresh local key, readable only by the machine's user who runs the daemon, and returns it. */
+function writeLocalKey(dir: string): string {
+  const key = randomBytes(32).toString("hex")
+  const target = path.join(dir, LOCAL_KEY_FILE)
+  const staged = `${target}.${process.pid}.tmp`
+  writeFileSync(staged, `${key}\n`, { mode: 0o600 })
+  renameSync(staged, target)
+  return key
+}
+
 /**
  * Whether a request is the machine's own user at the loopback port, not a tunnel or proxy that reaches it: the socket peer is
- * loopback, no proxy header says otherwise and the Host names a loopback address. Used only to let ACP agents run their local tools.
+ * loopback, no proxy header says otherwise, the Host names a loopback address, and it carries the key of `LOCAL_KEY_FILE`. A TCP
+ * tunnel that adds no header and sends `Host: localhost` passes every test but the last: only a process of the user can read the
+ * file. Used only to let ACP agents run their local tools.
  */
-export function directLoopback(request: Request, address: string): boolean {
+export function directLoopback(request: Request, address: string, localKey: string): boolean {
+  const sent = request.headers.get(LOCAL_KEY_HEADER)
+  // The key is 64 hex digits: anything else (non-ASCII included, whose bytes would not match its length) is simply not local.
+  if (!sent || !/^[0-9a-f]{64}$/.test(sent) || !timingSafeEqual(Buffer.from(sent), Buffer.from(localKey))) return false
   if (!isLoopbackHost(address.startsWith("::ffff:") ? address.slice(7) : address)) return false
   if (FORWARDING_HEADERS.some((name) => request.headers.has(name))) return false
   const host = request.headers.get("host")
@@ -79,6 +100,7 @@ export function httpOpenApi() {
 
 export function createHttpAdapter(input: { dir: string; directory: string; config: HttpServerConfig; bridge: HttpBridge; buildId?: string | undefined; web?: string | undefined; workspaces?: ReturnType<typeof createWorkspaces> }) {
   const tokens = remoteTokens(input.dir)
+  const localKey = writeLocalKey(input.dir)
   const backoff = remoteBackoff()
   const workspaces = input.workspaces ?? createWorkspaces(input.dir, input.directory)
   const ids = createIdFactory()
@@ -210,19 +232,22 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
     const cursor = cursorValue === null ? 0 : Number(cursorValue)
     if (connect && (!Number.isSafeInteger(cursor) || cursor < -1 || cursorValue === "")) return json({ error: { code: "invalid_command", message: "Invalid PTY cursor" } }, 400)
     if (ticket) {
-      try { selected = resolveDirectory(request, url) } catch { return json({ error: { code: "target_mismatch", message: "Unknown workspace" } }, 403) }
+      // The same folders a terminal may open in (daemon.ts `pty.*`): a registered workspace or a project the daemon works in. The ticket still names its own terminal.
+      try { selected = resolveDirectory(request, url) } catch { selected = knownProject(request, url) }
+      if (!selected) return json({ error: { code: "target_mismatch", message: "Unknown workspace" } }, 403)
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: { code: "upgrade_required", message: "WebSocket required" } }, 426)
       peer = input.bridge.pty?.consume(selected, connect![1]!, ticket)
       if (!peer || !active(peer)) { backoff.fail(address); return json({ error: { code: "forbidden", message: "Invalid PTY ticket" } }, 403) }
     } else peer = authenticate(request, address)
-    if (peer && !peer.readOnly && directLoopback(request, address)) peer = { ...peer, loopback: true }
+    if (peer && !peer.readOnly && directLoopback(request, address, localKey)) peer = { ...peer, loopback: true }
     if (!peer) return new Response(JSON.stringify({ error: { code: "unauthorized", message: "token required" } }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="MendCode", charset="UTF-8"' } })
     if (url.pathname === "/" && request.method === "GET" && input.web) return new Response(input.web, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ${url.protocol === "https:" ? "wss" : "ws"}://${url.host}; base-uri 'none'; frame-ancestors 'none'` } })
     if (request.method === "GET" && (url.pathname === "/doc" || url.pathname === "/openapi.json")) return json(httpOpenApi())
     let directory: string
     try { directory = selected ?? resolveDirectory(request, url) } catch {
-      // Listing and reading the sessions of a project the daemon already has sessions in needs no registered workspace; nothing else does (files, shells, writes).
-      const known = request.method === "GET" && SESSION_ROUTE.test(url.pathname) ? knownProject(request, url) : undefined
+      // Listing and reading the sessions of a project the daemon already has sessions in needs no registered workspace, and neither does a
+      // terminal there (the daemon applies the same rule to `pty.*`); nothing else does (files, writes).
+      const known = request.method === "GET" && SESSION_ROUTE.test(url.pathname) || url.pathname === "/pty" || url.pathname.startsWith("/pty/") ? knownProject(request, url) : undefined
       if (!known) return json({ error: { code: "target_mismatch", message: "unknown workspace or directory mismatch" } }, 403)
       directory = known
     }

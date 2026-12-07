@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
+import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, type QueueId, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
@@ -98,6 +98,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   const busyOnHub = new Set<string>()
   let recent: string[] | undefined
   const held: Array<{ command: Command; at: number }> = []
+  /** A long turn's parts the hub already holds, by chat, for the push from `base` under `epoch`: the next round goes on from them (pushTail). */
+  const carries = new Map<string, { base: number; epoch: number; events: SessionEvent[]; bytes: number }>()
   const uploaded = new Set<string>()
   const partials = new Map<string, Buffer[]>()
 
@@ -319,8 +321,22 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const project = create ? await projects.ref(head.directory) : undefined
     const creating = create ? { create: { title: head.title, createdAt: head.created_at, directory: hubDirectory ?? projects.toRemote(head.directory), ...(project ? { project } : {}) } } : {}
     // The opening pages of a turn longer than one page, already held by the hub; the push that settles the turn stores them all.
-    let held: SessionEvent[] = []
-    let heldBytes = 0
+    // They outlive the round (a round has a request budget, a long turn may need more): the next round goes on from the last part.
+    const carried = carries.get(row.sessionId)
+    const resumes = carried !== undefined && carried.base === row.remoteSeq && carried.epoch === row.epoch
+    if (!resumes) carries.delete(row.sessionId)
+    let held: SessionEvent[] = resumes ? carried.events : []
+    let heldBytes = resumes ? carried.bytes : 0
+    let resumed = resumes
+    /** The hub lost the parts a later round goes on from (it restarted, or let them go): start the turn over, once. */
+    const startOver = (error: unknown) => {
+      if (!resumed || !(error instanceof SyncRefusal) || error.code !== "conflict" || !/went missing/.test(error.message)) return false
+      carries.delete(row.sessionId)
+      held = []
+      heldBytes = 0
+      resumed = false
+      return true
+    }
     for (let first = create; ;) {
       if (head.last_seq <= row.remoteSeq && !first) return
       const page = localPage(row.sessionId, held.at(-1)?.seq ?? row.remoteSeq)!
@@ -339,8 +355,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         try {
           await call({ op: "push", sessionId: row.sessionId, base: row.remoteSeq, epoch: row.epoch, lastSeq: page.events.at(-1)!.seq, ...creating, part: true, events: page.events as unknown as Array<Record<string, unknown>> })
         } catch (error) {
+          if (startOver(error)) continue
           // A hub built before parts (or one that cannot hold this turn) never will: the copy stays here, as before.
           if (error instanceof SyncRefusal && error.code === "invalid") {
+            carries.delete(row.sessionId)
             const note = `one of its turns is too large to copy to ${hub}; this copy stays only here`
             save({ ...row, state: "unsyncable", note })
             throw new SyncRefusal("invalid", note)
@@ -348,16 +366,24 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           throw error
         }
         held = [...held, ...page.events]
+        carries.set(row.sessionId, { base: row.remoteSeq, epoch: row.epoch, events: held, bytes: heldBytes })
         continue
       }
       const events = page.events.slice(0, count)
       await uploadBlobs(events)
       const complete = count === page.events.length && !page.hasMore
-      const result = await call({
-        op: "push", sessionId: row.sessionId, base: row.remoteSeq, epoch: row.epoch, lastSeq: complete ? head.last_seq : events.at(-1)!.seq,
-        ...creating,
-        events: events as unknown as Array<Record<string, unknown>>,
-      }) as { lastSeq: number; epoch: number }
+      let result: { lastSeq: number; epoch: number }
+      try {
+        result = await call({
+          op: "push", sessionId: row.sessionId, base: row.remoteSeq, epoch: row.epoch, lastSeq: complete ? head.last_seq : events.at(-1)!.seq,
+          ...creating,
+          events: events as unknown as Array<Record<string, unknown>>,
+        }) as { lastSeq: number; epoch: number }
+      } catch (error) {
+        if (startOver(error)) continue
+        throw error
+      }
+      carries.delete(row.sessionId)
       held = []
       heldBytes = 0
       save({ ...row, remoteSeq: result.lastSeq, epoch: result.epoch, leaseUntil: ports.now() + ports.leaseMs })
@@ -627,6 +653,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       const directory = live.get(page.sessionId)?.directory ?? ports.store.sessionDirectory(page.sessionId) ?? ""
       await pull({ sessionId: page.sessionId, cseq: 0, directory, lastSeq: Number.MAX_SAFE_INTEGER }, true, page, false)
     }).catch((error: unknown) => {
+      // Stopping closes the store under a copy in flight: that failure is the stop itself, with nothing left to log into.
+      if (stopped) return
       if (!roundError(error)) ports.log(`[SYNC]: a live chat was not copied: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
       retargetTail?.()
     })
@@ -876,7 +904,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
 
   async function runRound() {
-    budget = ROUND_REQUESTS
+    budget = ports.roundRequests ?? ROUND_REQUESTS
     rounds++
     // A stall of the event loop during a round names it (loop-watch.ts).
     const watched = ports.watch?.("sync.round")
@@ -1064,6 +1092,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       status.connected = false; try { client?.close() } catch {} ; client = undefined
       return { ok: false as const, code: "forbidden", message: unreachable(what) }
     }
+    // Not a task of its parent's registry (a workflow task, a sub-agent of a sub-agent): the hub cancels it by its own session.
+    if (!reply.ok && outgoing.type === "task.status" && bare.type === "turn.cancel" && /no such (task|chat)/.test(reply.error.message)) {
+      try { reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(bare) } catch { return { ok: false as const, code: "forbidden", message: unreachable(what) } }
+    }
     if (!reply.ok) {
       const message = folderRefusal(hub, what, reply.error)
       if (bare.type !== "models.list" && hubLacksFolders(reply.error)) { readsRefusal = message; readsRefusedUntil = ports.now() + 10 * 60_000 }
@@ -1195,6 +1227,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (row.state === "ok" && head && head.last_seq <= row.remoteSeq) return { sessionId, owner: hub, repaired: false }
     const page = await call({ op: "history", sessionId, after: 0 }, false) as TailPage
     if (!page.events.length) throw new SyncRefusal("invalid", `${hub} has no history of this session; this copy stays as it is`)
+    // The copy is deleted and made again with seqs it already had: a terminal showing it would stop hearing it, so none may.
+    if (head && ports.watched?.(sessionId)) throw new SyncRefusal("busy", "the chat is open in a terminal; switch that terminal to another chat, repair, then open it again")
     if (head && !ports.deleteSession(sessionId)) throw new SyncRefusal("busy", "a turn is running here or the session is shared; wait for it to end")
     for (const kid of ports.store.sessionChildren(sessionId)) if (rows.get(kid)?.role === "mirror") { ports.deleteSession(kid); drop(kid) }
     drop(sessionId)
@@ -1283,6 +1317,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     },
     routes,
     forward,
+    /** A notice for a chat the hub owns, queued there as a notice (a session's message or the answer to one); its queue id there. */
+    /** Undefined, like `routes`, for a chat that is not a working copy of the hub's (a stopped copy never sends anything). */
+    notice(sessionId: SessionId, text: string, delivery?: "queue" | "steer"): Promise<QueueId | undefined> | undefined {
+      const row = rows.get(sessionId)
+      if (row?.role !== "mirror" || row.state !== "ok" || isChild(sessionId)) return undefined
+      return call({ op: "notice", sessionId, text, ...(delivery ? { delivery } : {}) }, false).then((done) => ((done as { queueId?: string | null }).queueId ?? undefined) as QueueId | undefined)
+    },
     openChild,
     workflows,
     upload,
@@ -1303,6 +1344,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await round?.catch(() => {})
       await following.running
       await tailing
+      await pushChain
       try { client?.close() } catch {}
       client = undefined
     },

@@ -160,6 +160,8 @@ export type AppState = {
   commandOutput?: { title: string; message: string; hint?: string; action?: string }
   /** The latest actionable notice (`api.toast` with an `action`): it runs only from the user's Enter, click, F6 or the F4 detail's Enter. */
   noticeAction?: { label: string; run: () => void } | undefined
+  /** The action of the notice the F4 detail shows, taken when it opened: its Enter runs this one, never a notice that came after. */
+  shownNoticeAction?: { label: string; run: () => void } | undefined
   /** The screen row of the actionable notice in the last frame, for a click (0-based). */
   noticeArea?: { row: number } | undefined
   /** Pages opened from another page, newest last: esc on the child goes back to the parent (ui/app/page-back.ts). */

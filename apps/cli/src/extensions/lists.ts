@@ -11,7 +11,8 @@ import { clean, themeLines } from "./sanitize"
 type Guard = <T>(entry: { owner: string; disabled?: boolean }, what: string, work: () => T) => T | undefined
 
 export type ProvidedEntry = { id: string; title: string; description: string; keywords: string }
-export type SettingRowView = { id: string; owner: string; label: string; section: string; kind: "toggle" | "choice" | "text"; choices: readonly string[]; value: string; maxLength: number }
+/** `value` is what the row shows (cut for the screen); `text`, on a text row, is the whole value an edit starts from. */
+export type SettingRowView = { id: string; owner: string; label: string; section: string; kind: "toggle" | "choice" | "text"; choices: readonly string[]; value: string; maxLength: number; text?: string }
 export type HelpSectionView = { title: string; rows: ReadonlyArray<readonly [string, string]> }
 
 const MAX_PROVIDED = 100
@@ -137,7 +138,8 @@ export function createLists(options: { guard: Guard; fail(message: string): neve
       return settingRows.filter((entry) => !entry.disabled).map(({ owner, row }) => {
         const value = options.guard({ owner }, `settings row ${row.id}`, () => row.get())
         const shown = row.kind === "toggle" ? (value === true ? "on" : "off") : typeof value === "string" ? text(value, row.kind === "text" ? 60 : 30) : "?"
-        return { id: row.id, owner, label: text(row.label, 40), section: text(row.section ?? owner, 30), kind: row.kind, choices: row.kind === "choice" ? row.choices!.map((choice) => text(choice, 30)) : ["off", "on"], value: shown, maxLength: maxOf(row) }
+        const whole = row.kind === "text" && typeof value === "string" ? { text: clean(value).slice(0, maxOf(row)) } : {}
+        return { id: row.id, owner, label: text(row.label, 40), section: text(row.section ?? owner, 30), kind: row.kind, choices: row.kind === "choice" ? row.choices!.map((choice) => text(choice, 30)) : ["off", "on"], value: shown, maxLength: maxOf(row), ...whole }
       })
     },
     /** Hands a typed line to a text row's `set` (cut to the row's `maxLength`). */

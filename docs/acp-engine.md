@@ -119,7 +119,7 @@ Remote/peer clients cannot edit `acpAgents`. A full-token remote client can run 
 
 ### Over HTTP, bots and the agent's own chats
 
-An HTTP client with a full token that reaches the daemon's loopback port itself (the machine's own user: no forwarding header, no foreign `Host`, so not a tunnel) runs ACP turns without `remoteEngines`; every other HTTP or remote client still needs the host to list the agent. Read-only tokens never run turns.
+An HTTP client with a full token that reaches the daemon's loopback port itself (the machine's own user: no forwarding header, no foreign `Host`, and the header `x-mendcode-local` set to the key in the data folder's `http-local.key`, a file only that user can read and that changes at each daemon start, so not a tunnel) runs ACP turns without `remoteEngines`; every other HTTP or remote client still needs the host to list the agent. Read-only tokens never run turns.
 
 `GET /provider` lists ACP agents under one provider, `acp` (name "Bots"), apart from the ChatGPT models. A bot from a connector (a Hermes profile) carries `name` (its own display name) and `bot: { agent, origin, name, model }` with the model the profile really runs; sessions on a bot report `model.providerID: "acp"`, and a prompt may still name the bot with `openai` or `chatgpt` as older builds did. A turn that names an ACP bot (`selection.model`) makes it the session's model.
 

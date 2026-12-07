@@ -511,7 +511,7 @@ Not rebindable: enter, esc, tab, `ctrl+c`, `ctrl+x`, editing keys, `a`/`s`/`d` a
 
 ### Contexts and the mouse
 
-Two more entries of `keybindings.json` change what a key or a gesture does only where you are. Both are read once at start and on a keymap change, and cost nothing when the file has neither.
+Two more entries of `keybindings.json` change what a key or a gesture does only where you are. Both are read once at start and on a keymap change, and cost nothing when the file has neither. What owns the keyboard on its own (an extension modal, the command palette, the prompt search, the scratch pad, the compaction arcade) is in no context: a `chat` mapping never takes its keys.
 
 ```json
 {

@@ -91,7 +91,7 @@ type Message =
   | { kind: "engine.request"; turnId: TurnId; request: EngineRequest; resolve(resolution: EngineResolution): void }
   | { kind: "engine.done"; turnId: TurnId; phase: Phase; outcome: TurnOutcome }
   | { kind: "engine.permission"; turnId: TurnId; mode: PermissionMode }
-  | { kind: "notice"; text: string; queueId?: QueueId; idleOnly?: boolean; delivery?: "queue" | "steer"; rides?: boolean; unless?: () => boolean; recordOnly?: boolean; reply(queueId: QueueId | undefined): void }
+  | { kind: "notice"; text: string; queueId?: QueueId; idleOnly?: boolean; delivery?: "queue" | "steer"; rides?: boolean; unless?: () => boolean; recordOnly?: boolean; turnOptions?: TurnInput["turnOptions"]; reply(queueId: QueueId | undefined): void }
   | { kind: "steer"; steering: Steering; reply(started: boolean): void }
   | { kind: "compact.idle"; reply(started: boolean): void }
   | { kind: "engine.queue"; turnId: TurnId; userOnly?: boolean; whileTools?: boolean; reply(entry: QueuedMessage | undefined): void }
@@ -959,9 +959,11 @@ export function createSessionActor(options: SessionActorOptions) {
         // A notice nobody waits on that asks to join the running turn keeps its place in the queue, and stays a plain notice when the
         // turn cannot take it: a turn that ends before its next boundary leaves the order and the policy a queued notice always had.
         const joins = message.delivery === "steer" && message.rides === true
-        const delivery: QueueDelivery | undefined = message.delivery === "steer" ? (active ? (steerable() ? "steer" : joins ? undefined : "queue") : undefined) : message.delivery
+        // A notice with turn options of its own (a remote client's limits) runs as its own turn: it never steers into one that has others.
+        const ownTurn = !message.recordOnly && message.turnOptions !== undefined && Object.keys(message.turnOptions).length > 0
+        const delivery: QueueDelivery | undefined = ownTurn ? (message.delivery ? "queue" : undefined) : message.delivery === "steer" ? (active ? (steerable() ? "steer" : joins ? undefined : "queue") : undefined) : message.delivery
         // A recorded notice is a turn with `noReply`: shown and kept like any notice, never answered by a model.
-        const recorded = message.recordOnly ? { turnOptions: { noReply: true as const } } : {}
+        const recorded = message.recordOnly ? { turnOptions: { noReply: true as const } } : ownTurn ? { turnOptions: message.turnOptions } : {}
         const entry: QueueEntry = { queueId, text: message.text, attachments: [], notice: true, ...recorded, ...(delivery ? { delivery } : {}), ...(message.rides ? { rides: true as const, at: options.clock.now() } : {}), ...(message.unless ? { unless: message.unless } : {}) }
         if (delivery === "steer" && !joins) placeSteered(entry)
         else queue.push(entry)
@@ -1107,8 +1109,8 @@ export function createSessionActor(options: SessionActorOptions) {
      * `unless`: asked just before the notice would be read; true means the model already has its news (it read the task's exit itself), and the notice is dropped.
      * The `queueId` of a notice that still waits in the queue replaces that notice's text in place (its place and delivery stay).
      */
-    notify(text: string, queueId?: QueueId, idleOnly = false, delivery?: "queue" | "steer", rides = false, unless?: () => boolean) {
-      return new Promise<QueueId | undefined>((reply) => post({ kind: "notice", text, ...(queueId ? { queueId } : {}), ...(idleOnly ? { idleOnly } : {}), ...(delivery ? { delivery } : {}), ...(rides ? { rides } : {}), ...(unless ? { unless } : {}), reply }))
+    notify(text: string, queueId?: QueueId, idleOnly = false, delivery?: "queue" | "steer", rides = false, unless?: () => boolean, turnOptions?: TurnInput["turnOptions"]) {
+      return new Promise<QueueId | undefined>((reply) => post({ kind: "notice", text, ...(queueId ? { queueId } : {}), ...(idleOnly ? { idleOnly } : {}), ...(delivery ? { delivery } : {}), ...(rides ? { rides } : {}), ...(unless ? { unless } : {}), ...(turnOptions ? { turnOptions } : {}), reply }))
     },
     /**
      * A system notice nobody answers (the PR reviewer's news): it is shown in the transcript and stored like `notify`'s, in order with
