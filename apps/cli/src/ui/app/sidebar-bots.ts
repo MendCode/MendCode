@@ -452,6 +452,7 @@ export function createSidebarBots(ctx: AppContext) {
       ...(state.sidebarFocus && state.sidebarSelected ? { selected: state.sidebarSelected } : {}),
       focused: state.sidebarFocus === true,
       newChat: state.tuiProfile.sidebarNewChat,
+      style: state.tuiProfile.sidebarStyle,
       newChatLabel: state.tuiProfile.sidebarNewChatLabel,
       working: state.tuiProfile.sidebarWorking,
       buttons: state.tuiProfile.sidebarButtons,

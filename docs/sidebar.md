@@ -16,6 +16,20 @@ To hide a project by hand, put the list in focus, pick its group row (the header
 
 The list is ranked by the last message you sent in each project's sessions (`lastHumanAt`; a session you never wrote in counts from when it was made), then the number of sessions in the last 14 days, newest first. Opening or selecting a chat, reading it, typing a draft in it, an agent that works or a reply that arrives never moves a group or a session: only a message you send does, or a new session. A project already ranked keeps its place until that time moves by a minute or more. The opened project and the projects with a session that works or waits always show, wherever they rank. By default (`sidebarProjectCount` 0, `/customize` › Top & side › Projects shown, auto) the list fills the sidebar's height, at least six projects; a number from 1 to 30 caps it instead (the opened and busy projects count toward it). The rest sit behind one row, `+ N more projects`; Enter or a click on it reveals the next eight in the same ranking (the cursor moves to the first one that appeared and the row keeps counting the rest), and once every project shows the row reads `show fewer` and folds them away again. Every shown group starts open; Space, Enter or a click anywhere on its row folds or opens it (kept in memory only) and does nothing else. A folded group shows how many of its sessions work or wait, and carries the open session's bar when it holds it.
 
+### The look: quiet or classic
+
+`sidebarStyle` (`/customize` › Sidebar & panel › Sidebar look) picks how this list draws. The default, `quiet`:
+
+- Project names are bold while their sessions show; section labels (`Bots`, `Projects`) and the `N more`/`N older` rows stay muted. Session titles read in the body color, their ages and the projects' counts end in one muted column on the right.
+- A title is cut after its last whole word when one ends near the cut, a long project name keeps both ends (`telemetry-ind…standard`).
+- An idle session has no mark; only a state worth seeing (working, waiting for you, unread, failed) takes the cell before its title.
+- A project whose chats run on a sync hub shows one `@` before its count instead of the hub's name; its rows carry the `@` only when the project mixes local and hub chats. The hub's name is in the top bar once the chat is open.
+- No row ends in `+` until the keyboard is on it: the selected project or bot shows its `+` (and only then a click on it starts a chat). `n` works as before, and New chat is always on the top row.
+- The open session's row is filled while the keyboard is elsewhere; while the list has the keyboard only the selected row is filled.
+- A project starts folded unless it is the opened folder, holds the open session, has a session working or waiting, or was used in the last 24 hours; a fold or open by hand wins. With the automatic count, past six folded projects the rest wait behind `N more projects`. Open groups stand apart by one blank row; folded ones stack.
+
+`classic` keeps the earlier look: every group open, a `+` on every project and bot, the hub's name on each row. The one-folder list (bots off, `sidebarProjects: folder`) and the icons column draw the same in both.
+
 ### New chat
 
 Nothing starts a chat by accident: a header only folds. A chat starts from a `+`.
@@ -67,6 +81,7 @@ Once a bot exists the list also holds the bots (hide them with `sidebarSections`
 | `sidebarSections` | the sections shown and their order, a comma list of `projects`, `bots`, `sessions` (the opened folder's sessions with no bot, shown when `projects` is not) and `sidebar:<id>` (a section an extension draws, see [views](views.md#sidebarid)); `none` hides all; empty takes the layout's own, followed by the sections extensions added. Choosing a layout clears it |
 | `sidebarButtons` | the buttons on the top row, in order: `newChat`, `active`, `ext:<id>` (an extension's) or any key action; `none` hides the row; default `newChat,active` (see [The button row](#the-button-row)) |
 | `sidebarNewChatLabel` | the words on the New chat button or row; empty keeps `New chat` (at most 24 characters) |
+| `sidebarStyle` | `quiet` (the default) or `classic`: see [The look](#the-look-quiet-or-classic) |
 | `sidebarWorking` | the Active button's live count and spinner; off keeps it a still dot with no number |
 
 ### The button row
