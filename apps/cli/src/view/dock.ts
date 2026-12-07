@@ -1,4 +1,4 @@
-import type { ColorName, Line } from "../ui/theme"
+import { glyph, type ColorName, type Glyphs, type Line } from "../ui/theme"
 import { beside, clip, fit, boxPanel } from "./deck"
 import { formatElapsed } from "./time"
 import { textWidth, wrap } from "./wrap"
@@ -18,11 +18,16 @@ export const DOCK_HEIGHT = 10
 /** Rows under a panel's header: the height minus the header and the bottom padding. */
 export const DOCK_BODY_ROWS = DOCK_HEIGHT - 5
 const BODY_ROWS = DOCK_BODY_ROWS
-const TODO_MARK: Record<TodoStatus, { glyph: string; fg: ColorName }> = {
-  done: { glyph: "✓", fg: "muted" },
-  in_progress: { glyph: "▸", fg: "warning" },
-  cancelled: { glyph: "×", fg: "error" },
-  pending: { glyph: "□", fg: "text" },
+const TODO_MARK: Record<TodoStatus, { glyph: keyof Glyphs; fg: ColorName }> = {
+  done: { glyph: "ok", fg: "muted" },
+  in_progress: { glyph: "fold", fg: "warning" },
+  cancelled: { glyph: "cross", fg: "error" },
+  pending: { glyph: "box", fg: "text" },
+}
+/** A todo's mark in the running glyph set (`✓ ▸ × □`; the set decides how each looks) and its color. */
+export function todoMark(status: TodoStatus): { glyph: string; fg: ColorName } {
+  const mark = TODO_MARK[status]
+  return { glyph: glyph(mark.glyph), fg: mark.fg }
 }
 
 /** The `todo` tool's checklist text (`[x] done`, `[~] in progress`, `[ ] pending`, `[-] cancelled`) as items. */
@@ -57,7 +62,7 @@ function todosBody(todos: readonly TodoItem[], width: number): Line[] {
   const rows: Line[] = []
   let shown = 0
   for (const todo of ordered) {
-    const mark = TODO_MARK[todo.status]
+    const mark = todoMark(todo.status)
     const lines = wrap(`${todo.priority ? `${todo.priority} · ` : ""}${todo.text}`, Math.max(2, width - 2))
     const room = BODY_ROWS - rows.length
     const fits = lines.length <= room && (shown === ordered.length - 1 || lines.length < room)
@@ -156,7 +161,7 @@ function jobRow(job: DockJob, width: number, now: number | undefined): Line {
   const ok = job.status === "completed" || job.status === "exited" && (job.exitCode ?? 0) === 0
   const tone: ColorName = active ? "warning" : ok ? "muted" : "error"
   const room = Math.max(1, width - 2 - textWidth(status) - 2)
-  return [{ text: active ? "• " : ok ? "✓ " : "× ", fg: tone }, ...fit([{ text: job.command.replace(/\s+/g, " ").trim(), fg: "text" }], room), { text: "  " }, { text: status, fg: tone }]
+  return [{ text: `${active ? glyph("running") : ok ? glyph("ok") : glyph("cross")} `, fg: tone }, ...fit([{ text: job.command.replace(/\s+/g, " ").trim(), fg: "text" }], room), { text: "  " }, { text: status, fg: tone }]
 }
 
 function jobsBody(jobs: readonly DockJob[], width: number, now: number | undefined): Line[] {

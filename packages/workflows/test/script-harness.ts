@@ -1,5 +1,5 @@
 import { createIdFactory, type QueueId, type SessionEvent, type SessionId, type TurnId, type WorkflowId, type WorkflowRun } from "@mendcode/protocol"
-import { buildScriptPlan, createWorkflowService, validatePlan, type ScriptHostPort, type ScriptJournalPort, type ScriptMergePort } from "../src"
+import { buildScriptPlan, createWorkflowService, validatePlan, type ScriptHostPort, type ScriptJournalPort, type ScriptMergePort, type ScriptUserMessages } from "../src"
 import { createInProcessScriptHost } from "../src/script-inprocess"
 import type { CheckRunner } from "@mendcode/loops"
 
@@ -51,7 +51,7 @@ export type Responder = (prompt: string, info: { sessionId: SessionId; turn: num
  * answered by `responder` (or held, for tests that decide when a task ends). Pass the same `saved`/`rows` to a second harness to
  * simulate a daemon restart.
  */
-export function scriptHarness(options: { saved?: Map<WorkflowId, WorkflowRun>; rows?: Map<string, string>; clock?: ReturnType<typeof scriptClock>; responder?: Responder; host?: ScriptHostPort; runCheck?: CheckRunner; checkExit?: (argv: string[], cwd?: string, stdin?: string) => number | Promise<number>; /** What a check prints (default "ok" or "failing"). */ checkOutput?: (argv: string[], exitCode: number) => string; /** Route per-run-worktree tasks to `/worktrees/<task>` like the daemon's router. */ worktrees?: boolean; /** No script host and no journal: what a daemon without isolation looks like. */ bare?: boolean; /** The git side of worktree results (a fake in most tests). */ merge?: ScriptMergePort } = {}) {
+export function scriptHarness(options: { saved?: Map<WorkflowId, WorkflowRun>; rows?: Map<string, string>; clock?: ReturnType<typeof scriptClock>; responder?: Responder; host?: ScriptHostPort; runCheck?: CheckRunner; checkExit?: (argv: string[], cwd?: string, stdin?: string) => number | Promise<number>; /** What a check prints (default "ok" or "failing"). */ checkOutput?: (argv: string[], exitCode: number) => string; /** Route per-run-worktree tasks to `/worktrees/<task>` like the daemon's router. */ worktrees?: boolean; /** No script host and no journal: what a daemon without isolation looks like. */ bare?: boolean; /** The git side of worktree results (a fake in most tests). */ merge?: ScriptMergePort; /** What the person typed (the daemon's record of origin `tui` messages). */ userMessages?: ScriptUserMessages } = {}) {
   const clock = options.clock ?? scriptClock()
   const ids = createIdFactory({ now: clock.now })
   const saved = options.saved ?? new Map<WorkflowId, WorkflowRun>()
@@ -75,6 +75,7 @@ export function scriptHarness(options: { saved?: Map<WorkflowId, WorkflowRun>; r
     store: { all: () => [...saved.values()], save: (run) => void saved.set(run.workflowId, JSON.parse(JSON.stringify(run))), remove: (id) => void saved.delete(id) },
     ...(options.bare ? {} : { scriptHost: host, journal }),
     ...(options.merge ? { merge: options.merge } : {}),
+    ...(options.userMessages ? { userMessages: options.userMessages } : {}),
     // Like the daemon's router: a task in a per-run worktree runs in its own directory.
     ...(options.worktrees ? { prepareTask: async (_run: WorkflowRun, spec: { id: string; workspace?: { mode?: string } }, execution: Record<string, unknown>) => (spec.workspace?.mode === "per-run-worktree" ? { ...execution, directory: `/worktrees/${spec.id}` } : execution) } as never : {}),
     createSession(input) {
@@ -133,12 +134,12 @@ export function scriptHarness(options: { saved?: Map<WorkflowId, WorkflowRun>; r
     turns.delete(sessionId)
     await settle()
   }
-  const start = (source: string, args?: Record<string, unknown>, directory = "/fake/project") => {
+  const start = (source: string, args?: Record<string, unknown>, directory = "/fake/project", originSessionId?: SessionId) => {
     const built = buildScriptPlan({ source, args, origin: "inline" })
     if (!built.ok) throw new Error(built.problems.join("; "))
     const checked = validatePlan(built.plan)
     if (!checked.ok) throw new Error(checked.problems.join("; "))
-    return service.create({ plan: checked.plan, planHash: "0".repeat(64), directory, permission: "edits" })
+    return service.create({ plan: checked.plan, planHash: "0".repeat(64), directory, permission: "edits", ...(originSessionId ? { originSessionId } : {}) })
   }
   const get = (run: WorkflowRun) => service.get(run.workflowId)!
   const header = (meta: string) => `export const meta = ${meta}\n`

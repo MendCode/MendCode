@@ -298,7 +298,7 @@ export type WorkflowPort = {
   /** Problems (empty when the plan can start) and, when valid, the approval text: tasks, every check command, applied permission. */
   preview(plan: unknown): Promise<{ problems: string[]; detail?: string }>
   /** `estimate` is what the run is expected to use (agents, tokens, cost, time), `notice` the large-run line when it applies. */
-  start(plan: unknown): Promise<{ ok: true; workflowId: string; name: string; tasks: number; estimate?: string; notice?: string } | { ok: false; message: string }>
+  start(plan: unknown, extra?: { /** "Aprobado por tu mensaje: «…»", recorded in the run view when the user approved in their own words. */ approvedBy?: string | undefined }): Promise<{ ok: true; workflowId: string; name: string; tasks: number; estimate?: string; notice?: string } | { ok: false; message: string }>
   /** A bounded receipt of one run, or of this project's recent runs. */
   status(workflowId?: string): Promise<string>
   previewControl?(workflowId: string): Promise<string>

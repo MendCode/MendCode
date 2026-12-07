@@ -28,7 +28,12 @@ export type ActivityPart = (typeof ACTIVITY_PARTS)[number]
 /** The sections of the left sidebar (`sidebarSections`, experimental bots): the folders' sessions, the bots, and the sessions that belong to no bot. */
 export const SIDEBAR_SECTION_IDS = ["projects", "bots", "sessions"] as const
 /** The names in `text` (a comma list) that are not sidebar sections; `none` alone is the empty list. */
-export const unknownSidebarSections = (text: string): string[] => text.trim() === "none" ? [] : text.split(",").map((name) => name.trim()).filter((name) => name && !(SIDEBAR_SECTION_IDS as readonly string[]).includes(name))
+export const unknownSidebarSections = (text: string): string[] => text.trim() === "none" ? [] : text.split(",").map((name) => name.trim()).filter((name) => name && !isSidebarSection(name))
+/** A section an extension adds to the left sidebar: `sidebar:<id>` (the slot of the same name draws it). */
+export const SIDEBAR_EXTENSION_SECTION = /^sidebar:[A-Za-z0-9_-]{1,32}$/
+export const isSidebarSection = (name: string): boolean => (SIDEBAR_SECTION_IDS as readonly string[]).includes(name) || SIDEBAR_EXTENSION_SECTION.test(name)
+/** The longest `sidebarSections` list. */
+export const SIDEBAR_SECTIONS_MAX = 192
 /** What the row shows without any setting: `tps` and `queue` are opt-in. */
 export const ACTIVITY_PARTS_DEFAULT = "spinner,verb,elapsed,stalled,model,tokens,interrupt"
 /** How the activity status lays its parts out: `inline` is `⠋ Generating… (2m 53s · ↓ 4.3k tokens)`, `classic` one run of parts with blanks between. */
@@ -62,6 +67,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "scrollbarGlyphs": "",
   "jumpHint": "right",
   "jumpText": "",
+  "sidebarNewChatLabel": "",
   "toastSeconds": 5,
   "toastPosition": "prompt",
   "reasoningLabel": "",
@@ -501,7 +507,7 @@ export function tuiProblems(raw: unknown): string[] {
     else if (key === "imageWaitArt" && ((value as unknown[]).length > 16 || JSON.stringify(value).length > 200_000 || (value as unknown[]).some((art) => !art || typeof art !== "object" || typeof (art as { name?: unknown }).name !== "string" || !Array.isArray((art as { frames?: unknown }).frames) && typeof (art as { static?: unknown }).static !== "string" && !Array.isArray((art as { static?: unknown }).static)))) problems.push("imageWaitArt: expected up to 16 presets { name, frames | static, fit?, align? }")
     else if (key === "pasteSummaryMinChars" &&(!Number.isInteger(value) || Number(value) < 1 || Number(value) > 100000)) problems.push("pasteSummaryMinChars: expected integer 1..100000")
     else if ((key === "statusLeft" || key === "statusRight") && String(value).split(",").some((name) => name.trim() && !["mode", "model", "provider", "reasoning", "variant", "context", "permissionMode", "commandsHint", "agentsHint", "quota"].includes(name.trim()))) problems.push(`${key}: unknown status segment`)
-    else if (key === "sidebarSections" && (unknownSidebarSections(value as string).length || String(value).length > 64)) problems.push(`sidebarSections: expected a comma list of ${SIDEBAR_SECTION_IDS.join(", ")}, none, or empty for the layout's own`)
+    else if (key === "sidebarSections" && (unknownSidebarSections(value as string).length || String(value).length > SIDEBAR_SECTIONS_MAX)) problems.push(`sidebarSections: expected a comma list of ${SIDEBAR_SECTION_IDS.join(", ")} or sidebar:<id> (a section an extension draws), none, or empty for the layout's own`)
     else if (key === "activityParts" && (unknownActivityParts(value as string).length || String(value).length > 256)) problems.push(`activityParts: expected a comma list of ${ACTIVITY_PARTS.join(", ")}`)
     else if (key === "activityTokens" && (unknownActivityTokens(value as string).length || String(value).length > 32)) problems.push(`activityTokens: expected a comma list of ${ACTIVITY_TOKEN_PARTS.join(", ")}, or empty`)
     else if (key === "topbarStats" && (unknownStatParts(value as string).length || String(value).length > 128)) problems.push(`topbarStats: expected a comma list of ${STAT_PART_IDS.join(", ")}`)
@@ -510,6 +516,7 @@ export function tuiProblems(raw: unknown): string[] {
     else if (key === "diffContext" && (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 6)) problems.push("diffContext: expected integer 0..6")
     else if (key === "diffLineRows" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 50)) problems.push("diffLineRows: expected integer 1..50")
     else if (key === "jumpText" &&String(value).length > 40) problems.push("jumpText: at most 40 characters")
+    else if (key === "sidebarNewChatLabel" && String(value).length > 24) problems.push("sidebarNewChatLabel: at most 24 characters")
     else if (key === "reasoningLabel" && String(value).length > 40) problems.push("reasoningLabel: at most 40 characters")
     else if (key === "commentHintSeconds" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 60)) problems.push("commentHintSeconds: expected integer 1..60")
     else if (key === "commentCollapse" && (!Number.isInteger(value) || Number(value) < 6 || Number(value) > 40)) problems.push("commentCollapse: expected integer 6..40")

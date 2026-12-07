@@ -198,6 +198,12 @@ export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame" | "
   },
   // The footer draws its quota windows itself (footer-quota.ts) and asks the slot first; this entry only completes the table.
   "footer.quota": () => [],
+  // The left list's top row is drawn by sidebar-multi.ts, which asks `custom` first; this entry only completes the table.
+  "sidebar.top": () => [],
+  // The right panel draws the galaxy itself (panel-orbit.ts) and asks this slot first; this entry only completes the table.
+  "panel.galaxy": () => [],
+  // The chat draws the pet itself (Mend or a sprite pack, chat-rows.ts) and asks this slot first.
+  pet: () => [],
   home: (m) => {
     const lines = renderHome({ ...(m as unknown as HomeInput), width: m.width, height: m.height, now: m.now, ...(m.extra?.below ? { below: m.extra.below as Line[] } : {}), ...(m.extra?.mascot ? { mascot: m.extra.mascot as NonNullable<HomeInput["mascot"]> } : {}), ...(m.extra?.prompt ? { prompt: m.extra.prompt as NonNullable<HomeInput["prompt"]> } : {}), ...(m.extra?.bots ? { bots: m.extra.bots as NonNullable<HomeInput["bots"]> } : {}) })
     return { lines, hits: homeHits(lines, m.sessions) }

@@ -305,7 +305,7 @@ export function renderSetupPage(input: {
   const labels: Partial<Record<SetupRow, string>> = { homeLayout: "Welcome mode", homeRightPanel: "Split panel", logoKind: "Home logo", promptContext: "Prompt context" }
   const issues = checks.filter((check) => check.tone === "warn" || check.tone === "error").length
   const checkTitle = `Checks${issues ? ` · ${issues} issue${issues === 1 ? "" : "s"}` : ""}`
-  let checkLines: Line[] = checks.map((check) => [{ text: `${check.tone === "error" ? "!" : check.tone === "ok" ? "✓" : "·"} `, fg: TONE[check.tone] }, { text: `${check.label.padEnd(8)} `, fg: "muted" }, { text: check.text, fg: "text" }])
+  let checkLines: Line[] = checks.map((check) => [{ text: `${check.tone === "error" ? defaultGlyphs().warn : check.tone === "ok" ? defaultGlyphs().ok : defaultGlyphs().idleDot} `, fg: TONE[check.tone] }, { text: `${check.label.padEnd(8)} `, fg: "muted" }, { text: check.text, fg: "text" }])
   let focus = 0
   const choices: Line[] = []
   SETUP_ROWS.forEach((row, index) => {

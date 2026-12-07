@@ -168,7 +168,7 @@ Nothing an extension does can fail a frame.
 | `welcome.below` | `view/home.ts` `renderHome` (`below`) | Rows under the home's centered block (at most 8). |
 | `prompt.above` / `prompt.below` | `ui/app.ts` `chatRows` (`promptSlotRows`), `view/prompt-chrome.ts` `slotRows` | Up to 3 rows directly above / below the prompt box (1 row under 20 screen rows, none under 14). |
 | `prompt.replace` | `app/chat-rows.ts` | Replaces the input's rendered rows; use `api.prompt.replace` to supply an explicit cursor too. |
-| `sidebar:<id>` | Right sidebar `extension:<id>` widget | Renders one custom widget at its available width. Add it with the `sidebar` tool or `/sidebar edit`; an unregistered slot shows unavailable. |
+| `sidebar:<id>` | Right sidebar `extension:<id>` widget; the left list when `sidebarSections` names it | Renders one custom widget at its available width. Add it with the `sidebar` tool or `/sidebar edit`; an unregistered slot shows unavailable. To add a section to the left list use `api.view("sidebar:<id>", render)` ([views](views.md#sidebarid)); the left list draws a slot of that name only where `sidebarSections` lists it. |
 | `working.after` | `app/chat-rows.ts` working row | Adds the first row of each extension to the end of the working row (spinner, phase, elapsed), in the room left; nothing is added when there is none. |
 | `working.replace` | `ui/app.ts` `workingRow`, `view/working-row.ts` `renderWorkingReplacement` | Replaces the spinner row whenever it would show (first line only; the `[esc again to interrupt]` hint is kept). |
 
@@ -508,6 +508,28 @@ The prompt's own defaults (`palette` to `scroll.down`) keep their conditions on 
 
 Not rebindable: enter, esc, tab, `ctrl+c`, `ctrl+x`, editing keys, `a`/`s`/`d` and `1`–`3` on approvals, `!`, arrows in the prompt.
 
+### Contexts and the mouse
+
+Two more entries of `keybindings.json` change what a key or a gesture does only where you are. Both are read once at start and on a keymap change, and cost nothing when the file has neither.
+
+```json
+{
+  "contexts": {
+    "chat": { "f7": "command:review", "y": "key:z", "x": null },
+    "changes": { "w": "key:q" },
+    "file": { "j": "key:down" },
+    "vim": { "ctrl+n": "key:j" },
+    "page:board": { "n": "action:board.new" }
+  },
+  "mouse": { "wheel-right": "agent.next", "wheel-left": "agent.previous", "middle-click": "palette" }
+}
+```
+
+- **Contexts:** `chat` (the chat page), `file` (the open file has the keyboard, or the file page), `vim` (vim's normal mode, in the chat), `changes` (the Changes page: its keys are those of `view/changes-keys.ts`) and `page:<id>` (an extension page). Inside a context a key may be a plain character (`j`, `[`), `enter`, `esc`, `tab`, `space`, `backspace` or any name above, and may take keys the global map reserves.
+- **Value:** an action (the same names as above, `command:`, `page:`, `modal:`, `action:`), `"key:<name>"` (the key acts as if you had typed that one, so a page's own key can be moved) or `null` (the key does nothing there). A context key wins over the global key in that context. In the chat, `vim` and `file` are looked at before `chat`.
+- **Mouse gestures:** `right-click`, `middle-click`, `wheel-left`, `wheel-right`, `click:topbar` (a left press on the first row) and `click:footer` (on the last row). A bound gesture runs its action instead of its default (a bound `right-click` replaces `rightClickPaste`); it never acts under a modal, the palette or the keymap editor. Gestures need the terminal's mouse reporting, which is on by default.
+- Unknown contexts, gestures, keys and actions are reported as `keybindings.json` problems (`/extensions`) and skipped; the rest applies.
+
 ### `api.key(key, run)`
 
 Use the same key names, or a raw sequence. `run(actions)` gets `TuiActions`. An invalid key is reported and ignored.
@@ -655,7 +677,7 @@ A page with sections is drawn in the room they leave, so none of its own rows is
 | `openPage(id)` | Opens a page |
 | `openModal(id)`, `closeModal()` | Opens or closes a modal |
 | `openFile(path, lines?)` | Opens a workspace file in the [file viewer](file-viewer.md), at `{ from, to? }` |
-| `toast(text, tone?)` | Shows a toast |
+| `toast(text, tone?)` | Shows a toast. `toast(text, { level?, action? })` with `action: { label, command }` or `{ label, run }` makes it actionable: Enter on it, a click, `F6` or Enter in its F4 detail runs it (see [notices](commands.md#notices)); it never runs on its own |
 | `comments` | Comment actions below |
 
 For `openFile`, a path outside the workspace, a missing file or a folder is refused with a toast and nothing is read.
@@ -959,6 +981,8 @@ api.footerSegment("mood", (ctx) => [{ text: ctx.state === "working" ? "busy" : "
 api.stat("calls", (stats) => `${stats.calls} calls`)
 api.view("footer.quota", (input) => [[{ text: input.windows.map((w) => `${w.window} ${w.leftPercent}%`).join(" · "), fg: "accent" }]])
 ```
+
+The galaxy and the pet are open the same way: the `panel.galaxy` view slot draws the right panel's galaxy card from the graph's plain nodes and edges, and the `pet` view slot draws the corner pet from its phase (`idle`, `running`, `waiting`...); both fall back to the built-in drawing when you return `undefined`. The galaxy's Focus, Recent and Top cards are widget types of their own (`/panel widget focus`). See [views](views.md#panelgalaxy).
 
 ### Replace a built-in command or page
 

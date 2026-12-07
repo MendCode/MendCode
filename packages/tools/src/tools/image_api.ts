@@ -56,8 +56,10 @@ export function createImageApi(input: {
         headers = credentials.headers
         base = (cfg.base_url ?? credentials.baseUrl).replace(/\/+$/, "")
       }
-    } catch {
-      return { ok: false, message: "ChatGPT sign-in unavailable or expired; sign in with /connect chatgpt" }
+    } catch (error) {
+      // The credential source says what is missing and how to fix it for its own caller (a pet image needs an API key, not a /connect sign-in).
+      const why = error instanceof Error ? error.message.replace(/\s+/g, " ").trim().slice(0, 300) : ""
+      return { ok: false, message: why || "ChatGPT sign-in unavailable or expired; sign in with /connect chatgpt" }
     }
     const secrets = [...Object.values(headers), ...Object.values(headers).map((value) => value.replace(/^Bearer\s+/i, ""))]
     const operation = request.references.length ? "edits" : "generations"

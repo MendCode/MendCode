@@ -161,7 +161,7 @@ export function botFace({ name, shape, color, state: asked, size, capability, fr
   const cols = size === "card" ? CARD_COLS : ICON_COLS
   const rows = size === "card" ? FACE_ROWS : 1
   const body = (capability.theme ?? activeTheme()).colors[role]
-  const palette = { body, pen: penFor(body) }
+  const palette = { body, pen: penFor(body, capability.theme ?? activeTheme()) }
   const text: Line[] = ascii
     ? size === "card"
       ? cardCells({ shape: look.shape, state, eyes: look.eyes, mouth: look.mouth, frame }).map((cells) => spansOf({ cells, role }))
