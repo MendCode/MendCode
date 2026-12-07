@@ -53,12 +53,12 @@ test("a prompt's tools map removes tools for that turn only and never adds one",
   expect((await t.prompt({ tools: { probe: false, read: true } })).status).toBe(200)
   const first = t.h.requests[0]!.tools.map((tool) => tool.name)
   expect(first).not.toContain("probe")
-  expect(first).not.toContain("task")
+  expect(first).toContain("task") // Offered: its children inherit the exclusions (peer-task-inherit.test.ts).
   expect(first).toContain("read")
   expect((await t.prompt({})).status).toBe(200)
   const second = t.h.requests[1]!.tools.map((tool) => tool.name)
   expect(second).toContain("probe")
-  expect(second).not.toContain("task") // Remote tool restrictions cannot be bypassed by delegation.
+  expect(second).toContain("task") // A remote prompt keeps its restrictions: task is offered and its children inherit them (peer-task-inherit.test.ts).
   await say(t.h, t.sessionId, "local turn")
   expect(t.h.requests[2]!.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["probe", "task"]))
 })

@@ -1,4 +1,5 @@
 import type { createSession } from "./session"
+import { hubNote } from "../../view/hub-notes"
 import type { createTranscriptActions } from "./transcript-actions"
 import type { createScratch } from "./scratch"
 import { runBacklogCommand } from "./backlog"
@@ -286,6 +287,9 @@ export function createSlash(ctx: AppContext, actions: {
     ctx.toasts.dismiss()
     state.notice = ""
     await loadPage(slashPage(parsed.command.name))
+    // With a hub chat open, what the command still does on this machine's own data says so in one line.
+    const hubLine = hubNote(parsed.command.name, (state.sessions.find((listed) => listed.sessionId === state.sessionId) ?? state.paletteSessions.find((listed) => listed.sessionId === state.sessionId))?.hub)
+    if (hubLine) state.notice = hubLine
     switch (parsed.command.name) {
       case "queue":
         await actions.queueCommand(parsed.args)

@@ -7,6 +7,7 @@ import type { AppContext } from "./context"
 
 export function createWorkflows(ctx: AppContext) {
   const { input, state, requestFrame, report, say, fail } = ctx
+  let lastHubNote: string | undefined
 
   /**
    * Asks the daemon for the runs of the page's scope. The page never waits on it: while the page has no list yet it draws the
@@ -37,7 +38,7 @@ export function createWorkflows(ctx: AppContext) {
       }
       requestFrame()
     }
-    const reply = await input.send({ type: "workflow.list", ...(scope === "project" ? { directory: input.directory ?? "" } : {}) })
+    const reply = await input.send({ type: "workflow.list", hubs: true, ...(scope === "project" ? { directory: input.directory ?? "" } : {}) })
     if (reply.ok) {
       const runs = (reply.result?.workflows ?? []) as WorkflowSummary[]
       state.workflowsSeen[scope] = runs
@@ -45,6 +46,10 @@ export function createWorkflows(ctx: AppContext) {
       state.workflows = runs
       const omitted = Number(reply.result?.omitted ?? 0)
       if (omitted > 0) say(`${omitted} older workflow${omitted === 1 ? " is" : "s are"} not listed; the newest are shown`, "info")
+      // The hub's runs could not be listed (its link, its token, its build): said once per reason, not at every refresh.
+      const hubNote = ((reply.result?.hubs ?? []) as Array<{ note: string }>)[0]?.note
+      if (hubNote && hubNote !== lastHubNote) say(hubNote, "info")
+      lastHubNote = hubNote
       state.workflowsLoaded = true
       state.workflowsError = ""
     } else if (state.workflowsState.scope === scope) {
@@ -69,7 +74,7 @@ export function createWorkflows(ctx: AppContext) {
    * Claude Code, instead of the empty chat that only holds its tasks. False when the session is no run's root (a task opens as a chat).
    */
   async function openWorkflowOf(sessionId: SessionId): Promise<boolean> {
-    const reply = await input.send({ type: "workflow.list" })
+    const reply = await input.send({ type: "workflow.list", hubs: true })
     if (!reply.ok) return false
     const runs = (reply.result?.workflows ?? []) as WorkflowSummary[]
     const at = runs.findIndex((run) => run.rootSessionId === sessionId)

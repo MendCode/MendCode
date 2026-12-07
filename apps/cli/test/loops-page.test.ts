@@ -102,6 +102,12 @@ describe("formatting", () => {
 })
 
 describe("renderLoopsPage", () => {
+  test("a loop a remote client made or edited says so in its detail", () => {
+    const lines = plain(render([loop({ limitedBy: "limited: edited from phone" })], { selected: 0, scope: "project" }, 120))
+    expect(lines.some((row) => row.includes("limited: edited from phone"))).toBe(true)
+    expect(plain(render([loop()], { selected: 0, scope: "project" }, 120)).some((row) => row.includes("limited:"))).toBe(false)
+  })
+
   test.each([[60, 20], [100, 30], [160, 45], [180, 50], [220, 60], [50, 6], [60, 1]])("panel grid fits %ix%i on both tabs", (width, height) => {
     for (const tab of [0, 1]) for (const selected of [0, 3, 20]) {
       const lines = render(sample, { selected, scope: "project", tab }, width, height)
