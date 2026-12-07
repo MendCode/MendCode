@@ -58,3 +58,30 @@ test("a sub-agent's call in the chat shows what it was asked bright, like a comm
   expect(asked.bold).toBe(true)
   expect(row.spans.find((span) => span.text === "agent")?.fg).not.toBe("text")
 })
+
+test("the sub-agent list follows every change to the transcript though it is not searched again on every frame", () => {
+  const transcript = createTranscript()
+  let seq = 0
+  const ev = (patch: Record<string, unknown>) => transcript.apply({ sessionId, seq: ++seq, at: 1_000 + seq, ...patch } as SessionEvent)
+  const second = "itm_01M7C3T9P0JHRKP0"
+  const ids = () => transcript.agentThreads().map((thread) => `${thread.description}:${thread.status}`)
+  ev({ type: "turn.started", turnId, queueId: "que_01M7C3T9P0JHRKM1" })
+  for (let i = 0; i < 50; i++) {
+    const itemId = `itm_01M7C3T9P0JHRK${String(i).padStart(2, "0")}`
+    ev({ type: "item.started", turnId, itemId, kind: "tool_call", meta: { tool: "shell: ls" } })
+    ev({ type: "item.completed", itemId, status: "ok", text: "a" })
+  }
+  expect(ids()).toEqual([])
+  ev({ type: "item.started", turnId, itemId: call, kind: "tool_call", meta: { tool: "agent Approvals", subagent: true, agent: "general-purpose" } })
+  expect(ids()).toEqual(["Approvals:running"])
+  // Asked again with nothing new: the same answer.
+  expect(ids()).toEqual(["Approvals:running"])
+  ev({ type: "item.completed", itemId: call, status: "ok", text: "done", meta: { tool: "agent Approvals", subagent: true, agent: "general-purpose" } })
+  expect(ids()).toEqual(["Approvals:ok"])
+  ev({ type: "item.started", turnId, itemId: second, kind: "tool_call", meta: { tool: "agent Review", subagent: true, agent: "general-purpose" } })
+  expect(ids()).toEqual(["Approvals:ok", "Review:running"])
+  ev({ type: "turn.completed", turnId })
+  // An undone turn hides its calls, and its sub-agents leave the list with them.
+  ev({ type: "turn.reverted", turnId })
+  expect(ids()).toEqual([])
+})
