@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { liveCreateArgs, liveFile, parseCodeCommand, parseMutagenList, readLive, runCode, runGit, type CodeCommand, type CodeDeps, type MutagenRunner } from "../src/remote-code"
+import { liveCreateArgs, liveFile, parseCodeCommand, parseMutagenList, readLive, runCode, runGit, snapshotForMove, type CodeCommand, type CodeDeps, type MutagenRunner } from "../src/remote-code"
 import type { SshRunner } from "../src/remote-setup"
 
 const dirs: string[] = []
@@ -351,4 +351,47 @@ test("parseMutagenList reads names, status, conflicts and the last error", () =>
   const parsed = parseMutagenList(text)
   expect(parsed.get("a")).toEqual({ status: "Watching for changes", conflicts: false })
   expect(parsed.get("b")).toEqual({ status: "Halted on error", conflicts: true, error: "boom" })
+})
+
+/** The fixture's origin under a hosted URL (git rewrites it to the bare folder), as a real project's remote looks. */
+async function hosted() {
+  const fixtureRepo = await fixture()
+  await g(fixtureRepo.work, "config", `url.${fixtureRepo.origin}.insteadOf`, "https://example.com/org/app.git")
+  await g(fixtureRepo.work, "remote", "set-url", "origin", "https://example.com/org/app.git")
+  return fixtureRepo
+}
+
+test("move's snapshot takes an ignored folder asked for with --with, still without credentials, and names the branch for the hub", async () => {
+  const { origin, work } = await hosted()
+  writeFileSync(path.join(work, ".gitignore"), "node_modules\n.agents\n")
+  await g(work, "commit", "-qam", "ignore plans")
+  mkdirSync(path.join(work, ".agents", "plan"), { recursive: true })
+  writeFileSync(path.join(work, ".agents", "plan", "PLAN.md"), "# plan\n")
+  writeFileSync(path.join(work, ".agents", ".env"), "TOKEN=abc\n")
+  mkdirSync(path.join(work, "node_modules"))
+  writeFileSync(path.join(work, "node_modules", "x.js"), "x")
+  const lines: string[] = []
+  const snapshot = (await snapshotForMove({ project: work, withPaths: [".agents"], dryRun: false, lines }))!
+  expect(snapshot).toMatchObject({ url: "https://example.com/org/app.git", id: "example.com/org/app", rel: "", branch: expect.stringMatching(/^mend\/wip-main-/) })
+  const files = (await g(origin, "ls-tree", "-r", "--name-only", snapshot.sha)).split("\n")
+  expect(files).toContain(".agents/plan/PLAN.md")
+  expect(files).not.toContain(".agents/.env")
+  expect(files).not.toContain("node_modules/x.js")
+  expect(lines.join("\n")).toContain(".agents/.env (looks like a credential)")
+  expect(await g(work, "status", "--porcelain")).toBe("")
+})
+
+test("move's snapshot of a clean checkout still pushes HEAD on its own branch, so the hub gets it even if it was never pushed", async () => {
+  const { origin, work } = await hosted()
+  writeFileSync(path.join(work, "a.txt"), "local only\n")
+  await g(work, "commit", "-qam", "never pushed")
+  const head = await g(work, "rev-parse", "HEAD")
+  const snapshot = (await snapshotForMove({ project: work, withPaths: [], dryRun: false, lines: [] }))!
+  expect(snapshot.sha).toBe(head)
+  expect(await g(origin, "rev-parse", `refs/heads/${snapshot.branch}`)).toBe(head)
+})
+
+test("move's snapshot refuses a --with folder outside the repository and moves nothing", async () => {
+  const { work } = await hosted()
+  await expect(snapshotForMove({ project: work, withPaths: ["../elsewhere"], dryRun: false, lines: [] })).rejects.toThrow("is not inside the repository")
 })

@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs"
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
@@ -346,7 +346,7 @@ test("an attachment of exactly the size limit finishes over several rounds inste
   expect(Buffer.from(device.daemon.store.readBlob(limit.sha256))).toEqual(Buffer.from(hub.daemon.store.readBlob(limit.sha256)))
 })
 
-test("a turn longer than one history page cannot be pushed whole: the copy is marked as staying on this machine instead of retrying forever", async () => {
+test("a turn longer than one history page reaches the hub in parts, stored whole once the turn is settled", async () => {
   const hub = await startHub()
   const project = tempDir("project")
   const id = await newSession(hub.client, project)
@@ -368,8 +368,85 @@ test("a turn longer than one history page cannot be pushed whole: the copy is ma
   expect(await control(device.client, "take", id)).toMatchObject({ ok: true })
   await turn(device, id, "a long one")
   const status = await syncNow(device.client)
-  expect(status.sessions.find((session) => session.sessionId === id)).toMatchObject({ state: "unsyncable", note: expect.stringContaining("too large to copy") })
-  expect(await control(device.client, "release", id)).toMatchObject({ ok: false, error: { message: expect.stringContaining("too large to copy") } })
+  expect(status.sessions.find((session) => session.sessionId === id)).toMatchObject({ state: "ok" })
+  same(events(device.daemon, id), events(hub.daemon, id))
+  expect(await control(device.client, "release", id)).toMatchObject({ ok: true })
+})
+
+/** A bare remote, a clone on "this machine" with work pushed to a mend/wip branch (what `mendcode move` does first), and its snapshot. */
+function movedProject() {
+  const root = tempDir("move")
+  const git = (cwd: string, ...args: string[]) => {
+    const done = Bun.spawnSync(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdout: "pipe", stderr: "pipe" })
+    if (done.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${done.stderr.toString()}`)
+    return done.stdout.toString().trim()
+  }
+  const origin = path.join(root, "app.git")
+  const work = path.join(root, "laptop", "app")
+  git(root, "init", "-q", "--bare", "-b", "main", origin)
+  mkdirSync(work, { recursive: true })
+  git(work, "init", "-q", "-b", "main")
+  writeFileSync(path.join(work, "a.txt"), "one\n")
+  git(work, "add", ".")
+  git(work, "commit", "-q", "-m", "first")
+  git(work, "remote", "add", "origin", origin)
+  git(work, "push", "-q", "origin", "main")
+  writeFileSync(path.join(work, "a.txt"), "two\n")
+  git(work, "commit", "-q", "-am", "work")
+  const sha = git(work, "rev-parse", "HEAD")
+  git(work, "push", "-q", "origin", `${sha}:refs/heads/mend/wip-main-1`)
+  return { root, work, snapshot: { url: origin, project: { id: "example.com/org/app", rel: "" }, branch: "mend/wip-main-1", sha } }
+}
+
+test("a chat moved with its project's code continues on the hub in a checkout of that code, the hub's code folder holding the clone", async () => {
+  const { root, work, snapshot } = movedProject()
+  const codeRoot = path.join(root, "hub-home", "Code")
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS, codeRoots: [codeRoot] } })
+  const device = await startDevice(pairDevice(hub.dir, hub.daemon.remotePort!, "laptop", undefined, { run: true }).dir)
+  const id = await newSession(device.client, work)
+  await turn(device, id, "work here")
+  const moved = await device.client.send({ type: "sync.control", input: { action: "handoff", sessionId: id, code: snapshot } } as never)
+  const checkout = path.join(codeRoot, `app-${snapshot.sha.slice(0, 7)}`)
+  expect(moved).toMatchObject({ ok: true, result: { owner: "hub", directory: checkout } })
+  expect(hub.daemon.store.sessionDirectory(id)).toBe(checkout)
+  expect(readFileSync(path.join(checkout, "a.txt"), "utf8")).toBe("two\n")
+  expect(readFileSync(path.join(codeRoot, "app", "a.txt"), "utf8")).toBe("one\n")
+  expect(turnsDone(hub.daemon, id)).toBe(1)
+})
+
+test("moving a chat with code needs a run token: a sync token is refused before anything is cloned or handed over", async () => {
+  const { root, work, snapshot } = movedProject()
+  const codeRoot = path.join(root, "hub-home", "Code")
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS, codeRoots: [codeRoot] } })
+  const device = await startDevice(pairDevice(hub.dir, hub.daemon.remotePort!).dir)
+  const id = await newSession(device.client, work)
+  await turn(device, id, "work here")
+  const moved = await device.client.send({ type: "sync.control", input: { action: "handoff", sessionId: id, code: snapshot } } as never)
+  expect(moved).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
+  expect(existsSync(codeRoot)).toBe(false)
+  expect(hub.daemon.store.hasSession(id)).toBe(false)
+})
+
+test("a chat whose first turn is longer than one page is handed over whole", async () => {
+  const hub = await startHub()
+  const project = tempDir("project")
+  const long = (() => ({
+    async runTurn(input: { text: string; newItemId(): string; emit(event: unknown): void }) {
+      for (let part = 0; part < 6; part++) {
+        const itemId = input.newItemId()
+        input.emit({ type: "item.started", itemId, kind: "agent_message" })
+        input.emit({ type: "item.completed", itemId, status: "ok", text: "y".repeat(60_000) })
+      }
+      return { status: "ok" }
+    },
+    needsCompaction: () => false,
+    compact: async () => ({ status: "ok" }),
+  }) as unknown as EnginePort)
+  const device = await boot(pairDevice(hub.dir, hub.daemon.remotePort!).dir, { engine: long, sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 } })
+  const id = await newSession(device.client, project)
+  await turn(device, id, "one long turn")
+  expect(await control(device.client, "handoff", id)).toMatchObject({ ok: true })
+  same(events(device.daemon, id), events(hub.daemon, id))
 })
 
 test("a title or pin changed here on a mirrored session reaches the hub even when the hub changes nothing", async () => {
