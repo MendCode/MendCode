@@ -19,6 +19,10 @@ export type SyncPorts = {
   /** Calls `listener` for every event this daemon appends to a session of its own (the hub's live chats). */
   observe(listener: (event: SessionEvent) => void): void
   changed(sessionId: SessionId): void
+  /** Tells this machine's own terminals that a hub workflow run changed (`workflow.changed`, not stored). */
+  workflowChanged(event: { workflow: import("@mendcode/protocol").WorkflowSummary; deleted?: boolean }): void
+  /** Tells this machine's own terminals a sub-agent of a hub chat changed (`task.changed`, not stored). */
+  relay(event: { type: "task.changed"; sessionId: SessionId; parentId: SessionId }): void
   /** Drops the session's in-memory state after its history changed underneath it. */
   release(sessionId: SessionId): void
   deleteSession(sessionId: SessionId): void
@@ -70,6 +74,13 @@ export function createSync(ports: SyncPorts) {
     focus(sessionId: SessionId) { device?.focus(sessionId) },
     /** A local client's command that runs on the hub (a chat in the hub's folder, a prompt, cancel or approval of its chats), or undefined. */
     route(command: Command) { return device?.routes(command) ? (device.forward as (command: Command) => ReturnType<Device["forward"]>) : undefined },
+    /** The runs of the hub's chats: added to this machine's `workflow.list`, and read or controlled on the hub (docs/sync.md). */
+    workflows: {
+      merge: (command: { directory?: string | undefined }, local: Parameters<Device["workflows"]["merge"]>[1]) => device ? device.workflows.merge(command, local) : Promise.resolve(local),
+      forward: (command: Parameters<Device["workflows"]["forward"]>[0]) => device ? device.workflows.forward(command) : Promise.resolve(undefined),
+    },
+    /** A sub-agent or workflow task of a hub chat, asked for here and not yet known: copied read-only from the hub, true when it is now here. */
+    openChild: (sessionId: SessionId) => device ? device.openChild(sessionId) : Promise.resolve(false),
     /** Whether the chat is one the hub runs (this machine holds a copy). */
     isHubChat: (sessionId: string) => hubOf(sessionId) !== undefined,
     /** Copies a file for a prompt of a hub chat into the chat's uploads folder on the hub; answers its path there. */
@@ -87,9 +98,9 @@ export function createSync(ports: SyncPorts) {
       if (!device && asHub) startHub()
     },
     /** `push` sends a frame to the asking device's connection (a pushed `tail`). */
-    async peer(holder: string, input: SyncPeerInput, gone?: AbortSignal, push?: (body: Record<string, unknown>) => void) {
+    async peer(holder: string, input: SyncPeerInput, gone?: AbortSignal, push?: (body: Record<string, unknown>) => void, runScope = false) {
       if (device) throw new SyncRefusal("forbidden", "this machine syncs with another hub; it does not serve as one")
-      return startHub().handle(holder, input, gone, push)
+      return startHub().handle(holder, input, gone, push, runScope)
     },
     async control(input: SyncControlInput): Promise<Record<string, unknown>> {
       switch (input.action) {

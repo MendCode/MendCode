@@ -157,7 +157,10 @@ export function searchTools(catalog: readonly ToolSpec[], query: string, limit =
 }
 
 /** The tools a session's model can call: listed in every request, or deferred behind `tool_search`. */
-export type ToolCatalog = { listed: readonly string[]; deferred: readonly string[] }
+export type ToolCatalog = { listed: readonly string[]; deferred: readonly string[]; /** This turn's limits (a peer's, a scripted run's) took sub-agents (`task`) away: the line says so, so a request for one costs no search. */ noTask?: true }
+
+/** Appended after the fixed text of the capability line, so a catalogue with `task` produces the same line as before. */
+export const NO_TASK_NOTE = " This turn has no sub-agents (`task`): if asked to launch one, say so instead of searching for it."
 
 /**
  * MendCode's own capabilities a model tends to deny having when their schemas are deferred (an image, the screen, the web, memory...).
@@ -198,7 +201,7 @@ export function capabilityIndex(catalog: ToolCatalog): string {
     ...(listed.length ? [`MendCode tools listed here: ${listed.join(", ")}.`] : []),
     ...(deferred.length ? [`${listed.length ? "Also" : "MendCode tools"} reached through \`${TOOL_SEARCH_NAME}\` (load, then call): ${deferred.join(", ")}.`] : []),
   ]
-  return `${sentences.join(" ")} Do not claim you lack them.`
+  return `${sentences.join(" ")} Do not claim you lack them.${catalog.noTask ? NO_TASK_NOTE : ""}`
 }
 
 /** The host supplies the permission-filtered catalog again at execution time; lookup never invokes a tool. */
