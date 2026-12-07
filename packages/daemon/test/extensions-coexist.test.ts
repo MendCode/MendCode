@@ -304,6 +304,14 @@ describe("api.toast", () => {
     expect(feedback.filter((entry) => entry.extension === "other")).toHaveLength(1)
   })
 
+  test("an action names a button and a command: only a slash command or an extension's page, modal or action passes", async () => {
+    const feedback: Feedback = []
+    const { project, ext, userExt } = setup({ feedback })
+    userExt("pilot.ts", extension("pilot", `api.toast("PR 12 needs a decision", { action: { label: "Review", command: "/autopilot review 12" } }); api.toast("modal", { action: { label: "Open", command: "modal:decide" } }); api.toast("bad", { action: { label: "Run", command: "rm -rf /" } }); api.toast("nolabel", { action: { label: "", command: "/x" } }); api.toast("page", { action: { label: "x".repeat(90), command: "page:board" } })`))
+    await ext.ensure(project)
+    expect(feedback.map((entry) => (entry as { action?: unknown }).action)).toEqual([{ label: "Review", command: "/autopilot review 12" }, { label: "Open", command: "modal:decide" }, undefined, undefined, { label: "x".repeat(40), command: "page:board" }])
+  })
+
   test("without a terminal sink it does nothing and never throws", async () => {
     const { project, ext, userExt } = setup()
     userExt("note.ts", extension("note", `api.toast("hello")`))

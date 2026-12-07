@@ -1,6 +1,6 @@
 import { featureOn, SLASH_GROUPS, type TierSettings } from "@mendcode/protocol/wire"
 import type { SlashMenuContext, SlashMenuItem } from "@mendcode/extension-api"
-import type { Line, Span } from "../ui/theme"
+import { marksFor, type Line, type Span } from "../ui/theme"
 import type { TuiProfile } from "./tui-profile"
 import { commandOffered, gatedMatches, slashCatalog, slashSuggestions, tierListed, type SlashCommand } from "./commands"
 import { userAliases } from "./slash-aliases"
@@ -136,7 +136,7 @@ export function renderSlashMenu(ctx: SlashMenuContext): Line[] {
   // Argument rows carry the command's name before the word (`/experimental async_tools`), so their column may be wider.
   const argumentRows = ctx.items.some((item) => (item.command as { argument?: unknown } | undefined)?.argument)
   const labelWidth = Math.min(argumentRows ? 40 : 24, Math.floor(bodyWidth * (argumentRows ? 0.5 : 0.38)), Math.max(8, ...ctx.items.map((item) => textWidth(item.label) + (item.kind === "group" || item.indented ? 4 : 2))))
-  const rail = ctx.ascii ? "|" : "┃"
+  const rail = marksFor(ctx.ascii).rail
   const cut = (text: string, room: number) => {
     const clipped = truncateEnd(ctx.ascii ? text.replace(/[^\x20-\x7e]/g, ".") : text, Math.max(0, room))
     return ctx.ascii ? clipped.replace(/…/g, ".") : clipped
@@ -152,7 +152,7 @@ export function renderSlashMenu(ctx: SlashMenuContext): Line[] {
     const shortcut = cut(item.command?.shortcut ?? "", suffixRoom)
     const metadata = cut(right, Math.max(0, Math.min(24, suffixRoom - textWidth(shortcut) - (shortcut ? 3 : 0))))
     const suffix = [metadata, shortcut].filter(Boolean).join(ctx.ascii ? " / " : " · ")
-    const label = cut(`${item.kind === "group" ? ctx.ascii ? item.expanded ? "v " : "> " : item.expanded ? "▾ " : "▸ " : item.indented ? "  " : ""}${item.label}`, Math.max(1, labelWidth - 2))
+    const label = cut(`${item.kind === "group" ? `${item.expanded ? marksFor(ctx.ascii).unfold : marksFor(ctx.ascii).fold} ` : item.indented ? "  " : ""}${item.label}`, Math.max(1, labelWidth - 2))
     const gated = "gated" in item && typeof item.gated === "string"
     const alias = ctx.query && item.command && !gated ? slashMatch(ctx.query.toLowerCase(), item.command)?.via : undefined
     const note = item.kind === "group" ? `${item.count}  ${item.preview ?? ""}` : `${alias ? alias + " / " : ""}${item.command?.summary ?? ""}`
@@ -174,9 +174,9 @@ export function renderSlashMenu(ctx: SlashMenuContext): Line[] {
     }
   } else result.push(...body)
   const total = ctx.items.length
-  const counter = total ? `${first + 1}${ctx.ascii ? "-" : "–"}${Math.min(total, first + rows)} of ${total}` : "0 of 0"
+  const counter = total ? `${first + 1}${marksFor(ctx.ascii).dash}${Math.min(total, first + rows)} of ${total}` : "0 of 0"
   const hints = ctx.query || ctx.layout === "flat" ? ctx.ascii ? "up/down move | enter run" : "↑↓ move · enter run" : ctx.layout === "groups" ? ctx.ascii ? "up/down | right open | enter" : "↑↓ move · → open · enter run" : ctx.ascii ? "left/right group | up/down | tab complete | enter" : "←→ group · ↑↓ move · tab complete · enter run"
-  const rule = ctx.ascii ? "-" : "─"
+  const rule = marksFor(ctx.ascii).rule
   const footer = clip([{ text: `${rule} ${counter} ${rule} `, fg: "border" }, { text: hints, fg: "muted" }], width)
   return [...result.slice(0, Math.max(0, ctx.height - 1)), footer].map(wrapRow)
 }

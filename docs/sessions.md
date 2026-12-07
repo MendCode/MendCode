@@ -82,6 +82,8 @@ The daemon records who created each session and who sent each message, from the 
 | `agent` | Another agent or a bridge | The connection is agent-origin (read from the socket's process, [permissions.md](permissions.md)); or a local client that names itself `*-bridge` or sends the `caller:agent` capability (the CLI sends it inside Claude Code or Codex: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_THREAD_ID`, `AI_AGENT`); also a session a model opens with the session tool |
 | `auto` | The daemon's own work | Loops, workflows, the PR reviewer, dream, sub-agent tasks, the extension `sendUserMessage`, a continuation after compaction, notices |
 
+Only `tui` counts as a person: `api.session.userMessages()` for extensions and `userMessages()` for script workflows read the `queue.added` rows with that origin and nothing else ([extensions.md](extensions.md), [workflows.md](workflows.md#approval-in-plain-words)). Later edits to a queued text are not applied to what they return.
+
 What a client says can only move a local `cli` client to `agent`; nothing makes a script look like a person. An editor over ACP counts as `cli` and so does a message sent from a script with a remote-less local client, so only the terminal UI and the web UI count as a person typing. The all-projects sidebar uses this ([sidebar.md](sidebar.md)).
 
 ## Empty chats

@@ -1,4 +1,5 @@
 import type { ColorName, Line, Span } from "../ui/theme"
+import { glyph } from "../ui/theme"
 import { clip } from "./deck"
 import { shortenMiddle, textWidth, truncateEnd } from "./wrap"
 
@@ -64,7 +65,7 @@ export function glyphOf({ name, ascii, glyphs }: { name: string; ascii: boolean;
   if (found) return found[ascii ? 1 : 0]
   if (name.startsWith("mcp__")) return ascii ? "#" : "⊙"
   if (name.startsWith("graph_") || name.startsWith("code_")) return ascii ? "g" : "◈"
-  return ascii ? "o" : "◆"
+  return ascii ? "o" : glyph("tool")
 }
 
 export type StatusTone = "running" | "ok" | "failed" | "cancelled" | "awaiting"

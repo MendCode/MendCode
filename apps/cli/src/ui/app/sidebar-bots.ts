@@ -6,7 +6,7 @@ import { markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } f
 import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
 import { mergeActivity, type ActivityEvent } from "../../view/session-activity"
 import { sessionOrderAt } from "../../view/session-label"
-import { sidebarListsAll, sidebarSectionsOf } from "../../view/tui-profile"
+import { sidebarListsAll, sidebarSectionsWith } from "../../view/tui-profile"
 import { readFile, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
@@ -435,11 +435,12 @@ export function createSidebarBots(ctx: AppContext) {
       ...(state.sidebarFocus && state.sidebarSelected ? { selected: state.sidebarSelected } : {}),
       focused: state.sidebarFocus === true,
       newChat: state.tuiProfile.sidebarNewChat,
+      newChatLabel: state.tuiProfile.sidebarNewChatLabel,
       working: state.tuiProfile.sidebarWorking,
       now: now(),
       ...(botsOn() && report ? { bots: report } : {}),
       // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone.
-      sections: botsOn() ? sidebarSectionsOf(state.tuiProfile) : ["projects"],
+      sections: sidebarSectionsWith(state.tuiProfile, { botsOn: botsOn(), extension: state.ext?.active ? state.ext.sidebarSectionIds() : [] }),
       scope: allProjects() ? "all" : "folder",
       open,
       previewCount: state.tuiProfile.sidebarPreviewCount,
@@ -456,7 +457,7 @@ export function createSidebarBots(ctx: AppContext) {
     }
   }
 
-  function draw(options: { height: number; icons: boolean; unread: readonly string[]; spinner?: string; blink?: boolean; ascii: boolean; header: boolean; scroll?: import("../../view/sidebar-window").SidebarScroll }): { lines: Line[]; hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number } }>; images: ImagePlacement[] } {
+  function draw(options: { height: number; icons: boolean; unread: readonly string[]; spinner?: string; blink?: boolean; ascii: boolean; header: boolean; scroll?: import("../../view/sidebar-window").SidebarScroll; extension?: MultiInput["extension"]; top?: MultiInput["top"] }): { lines: Line[]; hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number } }>; images: ImagePlacement[] } {
     iconsNow = options.icons
     lastFrame = { height: options.height, header: options.header }
     const shape = [state.tuiProfile, botsOn(), options.icons, options.height, options.header, options.ascii]

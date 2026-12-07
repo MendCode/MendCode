@@ -117,7 +117,7 @@ export function parseCodeCommand(argv: string[], fallbackDir: string, cwd: strin
 export type RunResult = { code: number; stdout: string; stderr: string }
 export type GitRunner = (cwd: string, args: string[], options?: { env?: Record<string, string>; input?: string }) => Promise<RunResult>
 export type MutagenRunner = (args: string[]) => Promise<RunResult>
-export type CodeDeps = { git: GitRunner; mutagen: MutagenRunner; ssh: (target: string) => SshRunner; out: { write(text: string): unknown }; now?: () => number; device?: string }
+export type CodeDeps = { git: GitRunner; mutagen: MutagenRunner; ssh: (target: string) => SshRunner; out: { write(text: string): unknown }; now?: () => number; device?: string; home?: string }
 
 class CodeError extends Error {}
 const scrub = (text: string) => text.replace(/[A-Za-z0-9_-]{32,}/g, "***").replace(/\s+/g, " ").trim().slice(0, 300)
@@ -283,7 +283,7 @@ export async function scanRepos(git: GitRunner, roots: readonly string[], depth 
 
 async function clone(command: Extract<CodeCommand, { action: "clone" }>, deps: CodeDeps, say: (line: string) => void) {
   const id = normalizeGitRemote(command.source)!
-  const roots = [...new Set([command.root, ...DEFAULT_SEARCH_ROOTS.map((name) => path.join(homedir(), name)), ...command.searchRoots])]
+  const roots = [...new Set([command.root, ...DEFAULT_SEARCH_ROOTS.map((name) => path.join(deps.home ?? homedir(), name)), ...command.searchRoots])]
   const repos = await scanRepos(deps.git, roots)
   const mapping = mapProject({ project: { id, url: command.source, rel: "", directory: "" }, rules: command.pathMaps, repos, cloneMissing: true, cloneRoot: command.root })
   if (mapping.directory !== undefined && mapping.how === "git") { say(`Already here: ${mapping.directory} (${id}).`); return }

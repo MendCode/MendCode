@@ -10,6 +10,7 @@ export const meta = {
   contract: { criteria: [...], checks: [...] },                     // optional final contract (same shape as workflow_start), or a saved name
   permission: "edits",              // a request, never a grant
   maxConcurrent: 8,                 // 1..16, default 16
+  userApproval: true,               // opt-in: a start the user's own latest message approves in plain words needs no approval card
 }
 
 Then the body. It runs in an isolated process: no process, Bun, require, import, fs, network or environment. Only these names exist:
@@ -37,6 +38,12 @@ Then the body. It runs in an isolated process: no process, Bun, require, import,
       opts: label, phase, timeoutSeconds, in (an earlier detail worktree agent's result), stdin (text written to the command's
       stdin, then closed; at most 1024 KB, never stored; without it stdin is ignored)
   await ask(question, options?)   ask the user (the question dialog) and wait; with options the answer is one of them
+  await userMessages({ since?, limit? })   what the user typed in the session that started the run: [{ id, text, at }], oldest first (limit 1..50,
+      default 20; since: a time in ms or a message id). Only the person's own messages: never model, tool, sub-agent, script or extension text,
+      and never text another agent sent to the session. Journaled: a replay sees what the first run saw
+  await userApproval(message)   record "Aprobado por tu mensaje: «...»" in the run view for one message from userMessages(); the host quotes the
+      message's real text, so it cannot be invented. It does not decide anything: your script reads the text and decides. Anything that is
+      not the user's message throws. Ambiguous or destructive: ask() instead
   await memo(key, fn)       run fn once per run; later replays reuse the journaled value
   phase(title)              mark the current phase (agents started after it are shown under it)
   log(...values)            a line in the run's log

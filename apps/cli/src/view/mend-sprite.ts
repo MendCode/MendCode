@@ -1,5 +1,6 @@
 import { mix, type Theme } from "../themes"
 import { activeTheme, type Line, type Span } from "../ui/theme"
+import { themeInk } from "../ui/theme-ink"
 
 /**
  * The built-in Mend (MendAscii) as filled half blocks (two pixels a cell), the way Claude Code draws its crab: the little robot
@@ -94,7 +95,7 @@ const CHEEKS: Rgb = COLORS.P
 
 const channel = (hexColor: string, at: number) => Number.parseInt(hexColor.slice(at, at + 2), 16)
 const rgb = (hexColor: string): Rgb => [channel(hexColor, 1), channel(hexColor, 3), channel(hexColor, 5)]
-const themeErrorColors = (theme: Theme): Partial<Record<Key, Rgb>> => ({ B: rgb(theme.colors.error), D: rgb(mix(theme.colors.error, "#000000", 0.45)), C: rgb(mix(theme.colors.error, "#ffffff", 0.65)) })
+const themeErrorColors = (theme: Theme): Partial<Record<Key, Rgb>> => ({ B: rgb(theme.colors.error), D: rgb(mix(theme.colors.error, themeInk(theme).dark, 0.45)), C: rgb(mix(theme.colors.error, themeInk(theme).light, 0.65)) })
 
 /** A color's hue (0-1) and saturation (0-1), as HSL measures them. */
 function hueSaturation([r, g, b]: Rgb): { hue: number; saturation: number } {

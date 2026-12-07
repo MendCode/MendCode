@@ -13,6 +13,8 @@ export type ExtensionSessionPort = {
   setActiveTools(sessionId: string, tools: readonly string[] | undefined): string | void
   /** Queues a user message (`steer`: to the running turn where it can take it), with pasted-secret masking like a typed one. */
   submit(sessionId: string, text: string, delivery: "queue" | "steer"): Promise<SessionChange>
+  /** What a person typed in the session (the store's `userMessages`: origin `tui` only). */
+  userMessages(sessionId: string, query: { since?: number | string | undefined; limit?: number | undefined }): Array<{ id: string; text: string; at: number }>
 }
 
 const TOOL_PATTERN = /^[A-Za-z0-9_*:.-]{1,100}$/
@@ -21,7 +23,7 @@ const MAX_TEXT = 64_000
 const SEND_LIMIT = 5
 const SEND_WINDOW_MS = 60_000
 
-type SessionApi = Pick<DaemonExtensionAPI, "getModel" | "setModel" | "setThinkingLevel" | "getActiveTools" | "setActiveTools" | "sendUserMessage">
+type SessionApi = Pick<DaemonExtensionAPI, "getModel" | "setModel" | "setThinkingLevel" | "getActiveTools" | "setActiveTools" | "sendUserMessage" | "session">
 
 /**
  * The session half of an extension's API. A user extension may act on any session; a project extension only on sessions of the
@@ -40,6 +42,17 @@ export function createSessionApi(input: { record: ExtensionRecord; port: Extensi
     return undefined
   }
   return {
+    session: {
+      userMessages(sessionId, options) {
+        if (owner(sessionId, "session.userMessages")) return []
+        const since = options?.since
+        const limit = options?.limit
+        return port!.userMessages(sessionId, {
+          ...(typeof since === "number" && Number.isFinite(since) || typeof since === "string" && since.length > 0 && since.length <= 100 ? { since } : {}),
+          ...(typeof limit === "number" && Number.isFinite(limit) ? { limit } : {}),
+        })
+      },
+    },
     getModel(sessionId) {
       return owner(sessionId, "getModel") ? undefined : port!.model(sessionId)
     },

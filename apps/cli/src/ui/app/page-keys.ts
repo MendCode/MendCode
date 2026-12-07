@@ -221,7 +221,12 @@ export function createPageKeys(ctx: AppContext, actions: {
     } else if (state.page === "tree") {
       await actions.sessionTree.key(key)
     } else if (state.page === "text") {
-      if (!await actions.reposKey(key)) await actions.sessionNav.textKey(key)
+      // The F4 detail of an actionable notice: Enter is the button, and it runs the notice's action after going back.
+      const offered = key === "\r" && state.commandOutputReturn && state.commandOutput?.action && state.noticeAction?.label === state.commandOutput.action ? state.noticeAction : undefined
+      if (offered) {
+        await actions.sessionNav.textKey("\x1b")
+        offered.run()
+      } else if (!await actions.reposKey(key)) await actions.sessionNav.textKey(key)
     } else if (state.page === "usage") {
       if (await actions.usageSettingsKey(key)) return
       const open = key === "\r" ? usageSelectedSession(state.usageState, state.usageReport) : undefined

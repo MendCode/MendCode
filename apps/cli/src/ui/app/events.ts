@@ -47,6 +47,8 @@ export function createEvents(ctx: AppContext, actions: {
   noteAudio(event: Parameters<AppContext["state"]["transcript"]["apply"]>[0]): void
   peerCommandsChanged: (source: import("@mendcode/protocol").SessionId, target: import("@mendcode/protocol").SessionId) => void
   reloadExtensions: (revision: number) => Promise<void>
+  /** Runs the command an actionable notice names (a slash command, `page:`, `modal:` or `action:`); only ever called from the user's key or click. */
+  runNotice: (command: string) => void
   /** A turn of this session ended: a `/reload` or `/restart` that waited for it runs. */
   noteTurnEnded: () => void
   /** A turn started or ended under a reader following the bottom: the history far above is let go (paging.ts). */
@@ -209,7 +211,10 @@ export function createEvents(ctx: AppContext, actions: {
       }
       return requestFrame()
     }
-    if (event.type === "extension.feedback") return say(`${event.extension}: ${event.text}`, event.level)
+    if (event.type === "extension.feedback") {
+      const command = event.action?.command
+      return say(`${event.extension}: ${event.text}`, event.level, command ? { action: { label: event.action!.label, run: () => actions.runNotice(command) } } : {})
+    }
     if (event.type === "extensions.changed") {
       void actions.reloadExtensions(event.revision)
       return

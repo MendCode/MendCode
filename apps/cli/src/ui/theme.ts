@@ -110,10 +110,10 @@ export type Line = Span[]
 
 const GLYPH_SETS = {
   // Only glyphs verified to render in JetBrains Mono (↺ and ⚙ are missing there and draw as tofu).
-  unicode: { user: "❯", tool: "◆", ok: "✓", fail: "✗", running: "•", queue: "…", ask: "?", rule: "─", barFull: "█", barEmpty: "░", reset: "resets ", reasoning: "·", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·" },
-  nerd: { user: "", tool: "󰒓", ok: "", fail: "", running: "󰑮", queue: "󰔟", ask: "", rule: "─", barFull: "█", barEmpty: "░", reset: "󰑓", reasoning: "󰟷", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·" },
+  unicode: { user: "❯", tool: "◆", ok: "✓", fail: "✗", running: "•", queue: "…", ask: "?", rule: "─", barFull: "█", barEmpty: "░", reset: "resets ", reasoning: "·", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·", more: "…", up: "↑", play: "▶", pick: "›", fold: "▸", unfold: "▾", child: "↳", dash: "–", bullet: "·", checked: "✓", warn: "!", idleDot: "·", pending: "…", cross: "×", box: "□", tick: "✓", botWorking: "●", botIdle: "◌", botWaiting: "…", botProblem: "!" },
+  nerd: { user: "", tool: "󰒓", ok: "", fail: "", running: "󰑮", queue: "󰔟", ask: "", rule: "─", barFull: "█", barEmpty: "░", reset: "󰑓", reasoning: "󰟷", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·", more: "…", up: "↑", play: "\uf04b", pick: "›", fold: "▸", unfold: "▾", child: "↳", dash: "–", bullet: "·", checked: "✓", warn: "!", idleDot: "·", pending: "…", cross: "×", box: "□", tick: "✓", botWorking: "●", botIdle: "◌", botWaiting: "…", botProblem: "!" },
   // One cell each, like the sets above, so a layout measured in one set fits in the others.
-  ascii: { user: ">", tool: "*", ok: "+", fail: "x", running: "*", queue: ".", ask: "?", rule: "-", barFull: "#", barEmpty: ".", reset: "resets ", reasoning: ".", done: "*", dot: "o", collapsed: "+", rail: "|", goal: "@", thumb: "#", track: "|", below: "v", sep: "|" },
+  ascii: { user: ">", tool: "*", ok: "+", fail: "x", running: "*", queue: ".", ask: "?", rule: "-", barFull: "#", barEmpty: ".", reset: "resets ", reasoning: ".", done: "*", dot: "o", collapsed: "+", rail: "|", goal: "@", thumb: "#", track: "|", below: "v", sep: "|", more: ".", up: "^", play: ">", pick: ">", fold: ">", unfold: "v", child: "^", dash: "-", bullet: "-", checked: "x", warn: "!", idleDot: ".", pending: "~", cross: "x", box: "#", tick: "*", botWorking: "*", botIdle: "o", botWaiting: "~", botProblem: "!" },
 } as const
 
 export type Glyphs = { [K in keyof (typeof GLYPH_SETS)["unicode"]]: string }
@@ -160,6 +160,12 @@ export function glyphMode(env: Env = process.env): GlyphMode {
 
 export const glyphSet = (mode: GlyphMode): Glyphs => GLYPH_SETS[mode]
 
+/**
+ * One mark of the running app's set (`ellipsis`: `more`, a rule: `rule`, `up`, `dot`, `tool`, `play`, `ok`…). The sets are built once per
+ * mode, so this is a table lookup: views that draw a standalone mark call it instead of holding the Unicode literal.
+ */
+export const glyph = (name: keyof Glyphs): string => GLYPH_SETS[currentMode][name]
+
 /** The mode a glyph set belongs to (a caller's pinned set), Unicode for a set of its own. */
 export const glyphModeOf = (set: Glyphs): GlyphMode => (["ascii", "nerd"] as const).find((mode) => GLYPH_SETS[mode].user === set.user) ?? "unicode"
 
@@ -168,6 +174,12 @@ export function glyphs(env?: Env): Glyphs {
   if (!env) return GLYPH_SETS[glyphMode()]
   return GLYPH_SETS[isMode(env.MENDCODE_GLYPHS) ? env.MENDCODE_GLYPHS : "unicode"]
 }
+
+/**
+ * The marks a view draws with when it was handed an `ascii` flag: ASCII's own set when set, else the running app's (Unicode or Nerd).
+ * A table lookup, so a view calls it per frame at no cost; every mark a view needs is a name of the set (`pick`, `fold`, `botIdle`…).
+ */
+export const marksFor = (ascii: boolean | undefined): Glyphs => (ascii ? GLYPH_SETS.ascii : glyphs())
 
 /** Whether marks are drawn in ASCII (the resolved mode, or `MENDCODE_GLYPHS=ascii`). */
 export const asciiGlyphs = (env: Env = process.env) => glyphMode(env) === "ascii"

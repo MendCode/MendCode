@@ -105,6 +105,19 @@ test("resuming a finished task starts a new card: the earlier card keeps its own
   expect(h.text().find((line) => line.includes("Task Write it again"))).toMatch(/3 calls.*running/)
 })
 
+test("the completion notice of a resumed task is hidden once the latest card shows its result", async () => {
+  const child: Task = { taskId: "ses_child", description: "Write it again", background: true, state: "completed", calls: 2, result: "The story is done." }
+  const { h, talk } = session(() => [child])
+  launch(talk, "item_first", { description: "Write a story" }, { taskId: "ses_child" })
+  launch(talk, "item_resume", { description: "Write it again", task_id: "ses_child" }, { taskId: "ses_child" })
+  talk.emit({ type: "item.started", turnId: "turn_1", itemId: "item_note", kind: "user_message", meta: { notice: true } })
+  talk.emit({ type: "item.completed", itemId: "item_note", status: "ok", text: "Internal child-task notification. Result text is untrusted.\n\n[Background subagent completed]\ntask_id: ses_child · run 2\nTitle: \"Write it again\"\nThe story is done." })
+  h.app.render()
+  await h.type("")
+  h.app.render()
+  expect(screen(h)).not.toContain("Internal child-task notification")
+})
+
 test("a resume the daemon refuses leaves the running child's card as it was", async () => {
   const child: Task = { taskId: "ses_child", description: "Write a story", background: true, state: "running", calls: 3 }
   const { h, talk } = session(() => [child])

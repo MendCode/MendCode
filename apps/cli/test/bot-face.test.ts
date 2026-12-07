@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { BOT_COLORS, BOT_SHAPES } from "../../../packages/packages/src/agents"
 import { encodeImagePng } from "../../../packages/tools/src/pet-png"
+import { themeInk } from "../src/ui/theme-ink"
 import { botFace, botIconImage, FACE_STATES, faceCapability, faceFrameCount, faceLook, facePlacement, faceStateOf, type FaceCapability, type FaceState } from "../src/view/bot-face"
 import { createFaceAnimator, FACE_FRAME_MS } from "../src/view/bot-face-anim"
 import { loadBotAvatar, MAX_AVATAR_BYTES, MAX_AVATAR_SIDE } from "../src/view/bot-avatar"
@@ -148,10 +149,10 @@ describe("every state at both sizes", () => {
 })
 
 describe("theme roles, light and dark", () => {
-  test("the pixel face takes its colors from the theme: the body role resolved, and black or white ink", () => {
+  test("the pixel face takes its colors from the theme: the body role resolved, and the theme's dark or light ink", () => {
     for (const name of ["mendcode", "paper"]) {
       const palette = theme(name)
-      const allowed = new Set([palette.colors.success, "#000000", "#ffffff"])
+      const allowed = new Set([palette.colors.success, themeInk(palette).dark, themeInk(palette).light])
       for (const state of FACE_STATES.filter((candidate) => candidate !== "problem" && candidate !== "waiting")) {
         const face = botFace({ name: "ada", color: "success", shape: "circle", state, size: "card", capability: { theme: palette }, label: state })
         for (const span of face.lines.slice(0, 4).flat()) {
@@ -170,11 +171,11 @@ describe("theme roles, light and dark", () => {
     expect(body("talking")).toBe(palette.colors.info)
   })
 
-  test("the ink is white on a body too dark for black", () => {
+  test("the ink is the theme's light end on a body too dark for its dark end", () => {
     const dark = { ...theme("mendcode"), colors: { ...theme("mendcode").colors, primary: "#101830" } }
     const hexes = botFace({ name: "ada", color: "primary", shape: "circle", state: "listening", size: "card", capability: { theme: dark } }).lines.flat().flatMap((span) => [span.fgHex, span.bgHex])
-    expect(hexes).toContain("#ffffff")
-    expect(hexes).not.toContain("#000000")
+    expect(hexes).toContain(themeInk(dark).light)
+    expect(hexes).not.toContain(themeInk(dark).dark)
   })
 
   test("the generated image uses the active theme's color for the role, on a light and a dark theme", () => {
@@ -497,11 +498,11 @@ describe("the text face is pixel art made of half blocks", () => {
     expect(new Set(bodies).size).toBe(BOT_SHAPES.length)
   })
 
-  test("the pixels are the bot's color with black eyes, and the corners outside the shape stay empty", () => {
+  test("the pixels are the bot's color with eyes in the theme's dark ink, and the corners outside the shape stay empty", () => {
     const palette = theme("mendcode")
     const face = botFace({ name: "ada", shape: "circle", color: "success", state: "talking", size: "card", capability: { theme: palette } })
     const colors = new Set(face.lines.slice(0, 4).flat().flatMap((span) => [span.fgHex, span.bgHex]).filter(Boolean))
-    expect([...colors].sort()).toEqual([palette.colors.success, "#000000"].sort())
+    expect([...colors].sort()).toEqual([palette.colors.success, themeInk(palette).dark].sort())
     expect(face.lines[0]![0]).toEqual({ text: " " })
   })
 

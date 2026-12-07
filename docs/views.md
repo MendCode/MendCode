@@ -276,6 +276,14 @@ The left session list, `height` rows by 38 cells. Action: `open` with `arg` = a 
 | `unread?` | Session ids with a reply finished since this terminal last showed them |
 | `spinner?`, `blink?` | Activity tick's frame and on/off, present only while it runs |
 
+### sidebar.top
+
+The left list's top row: the New chat button and the working chip. Input: `label` (its words, `sidebarNewChatLabel` or `New chat`), `style` (`button` or `row`, the profile's `sidebarNewChat`), `working` and `waiting` (the sessions that work, and that wait for you), `spinner`, `selected` (the keyboard is on the row) and `showWorking` (the profile keeps the chip). One line of `width` cells. The whole row opens the folder picker; a span with the action `working` (no `arg`) is the chip: a click on it lists just the working sessions. Return `undefined` to keep the built-in row. Only the list that holds the New chat row asks for it: the full list (all projects, bots, or an extension's sections).
+
+### sidebar:&lt;id&gt;
+
+A section an extension adds to the left list. Any `sidebar:<id>` (letters, digits, `_` and `-`, at most 32) is a slot: `api.view("sidebar:notes", render)`. Input: `sessionId` and `directory` of the open chat, `focused` (the list has the keyboard), `sessions` (the newest 50: `sessionId`, `title`, `state`, `updatedAt`) and the usual `width`, `height`, `theme`, `ascii`, `now`. Return lines (at most 40, fitted to the list's width) or `undefined` for no section. Its rows are plain text: they cannot be picked or clicked. Where it sits comes from `sidebarSections`: name it in the list (`projects,sidebar:notes`) to place and order it; while the list is empty a view's section follows the layout's own, and a layout of `scratch` shows none you did not name. A section named in the list is drawn only by the full list, which then takes the place of the classic one. The older `api.slot("sidebar:<id>")` (the right panel's `extension:<id>` widget) draws on the left too, but only where `sidebarSections` names it.
+
 ### notice
 
 Three kinds share one slot. Return `undefined` for kinds you do not draw.
@@ -320,6 +328,14 @@ The new-chat screen. The home's keyboard selection stays the terminal's; the leg
 | Other fields | `screenHeight?`, `version?`, `root`, `bare`, `selectedId?`, `spinner`, `tip?`, `footer?` |
 
 Action: `open` with `arg` = the `id` of a listed session. It switches to it like a click on the built-in Agent View row. An `arg` that names no listed session is invalid output.
+
+### panel.galaxy
+
+The galaxy card of the right panel (`orbit` widget, full tier). Input: `mode` (`session`, or `code` for the project's most connected files), `nodes` (`id`, `kind`, `label`, `target`, `activity`, `at?`, `parent?`, `line?`; at most 96), `edges` (pairs of node ids), `touches` (`from`, `to`, `at`, `tool?`), `selected` (index into `nodes`), `filter?`, `running`, `focused`. Return lines to draw the galaxy yourself (a list, a tree, a counter); `undefined` keeps the sphere. The card keeps its title and frame; the graph is copied only while a view of this slot is installed. The keys of the galaxy (`hjkl`, `tab`, `m`) stay the terminal's.
+
+### pet
+
+The pet in the corner above the prompt: Mend, or the sprite pack the user chose. Input: `phase` (`idle`, `running`, `thinking`, `waiting`, `failed`, `compacting`, `agents`, `review`, `sleeping`, `waving`, `jumping`), `state` (the foreground state), `working`, `kind` (`mend` or `sprite`: what draws when you return nothing) and `reduced` (reduced motion). The box is `width` 24 by `height` 12 at most. Return text lines to draw the pet yourself; `undefined` keeps Mend or the sprite pack, which keep working. A pet the user turned off stays off.
 
 ### panel.widget
 
