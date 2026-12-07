@@ -79,7 +79,7 @@ export function renderMarkdownWhole(source: string, width: number, base: ColorNa
  * only the tail is rendered again, so a frame costs the length of the open paragraph, not of the whole answer.
  * `<details>` (numbered across blocks), display math (looks ahead) and diagrams (load lazily) render whole.
  */
-const SETTLED_MIN_CHARS = 1200
+const SETTLED_MIN_CHARS = 240
 const SETTLED_KEPT = 4
 const STATEFUL_SOURCE = /<details|\$\$|\\\[|mermaid/i
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/

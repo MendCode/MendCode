@@ -301,6 +301,7 @@ import { createUsageWeather, type UsageWeatherService } from "./usage-weather"
 import { createIdeBridge, type IdeAdapter } from "./ide"
 import { createTuiRequests } from "./tui-requests"
 import { createLoopWatch, loopWatchThreshold } from "./loop-watch"
+import { typing, yieldToKeys } from "./hosting"
 import { DEV_VERSION } from "@mendcode/program"
 
 /** Loop commands that start nothing and change nothing: a peer sends them without limiting the loop. */
@@ -364,6 +365,8 @@ const DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES = 10
 const DEFAULT_DELTA_IDLE_DAYS = 3
 /** How long a settled session waits, with the daemon idle, before its superseded foreground and queue snapshots are deleted. */
 const SETTLED_PRUNE_DELAY_MS = 10_000
+/** The wait between two small steps of idle maintenance that has more to do. */
+const IDLE_STEP_AGAIN_MS = 50
 const BUSY = new Set(["generating", "tool", "waiting_approval", "compacting", "cancelling"])
 /** Sub-agents counted per session for the left list; more than this many at once still shows as this many. */
 const MAX_LIVE_AGENTS = 99
@@ -3899,15 +3902,17 @@ export async function startDaemon(options: DaemonOptions) {
   armRetentionSchedule()
   // Images pasted and never sent leave a file no row owns; the first idle step after start removes week-old ones.
   let straysSwept = false
-  const idleSettledPrune = createIdleDeltaFold({ clock, delayMs: SETTLED_PRUNE_DELAY_MS, onWake: true,
+  // Each step does one small piece (a few milliseconds on a large store, docs/performance.md) and the next follows soon after:
+  // the same work as fewer, larger steps, without holding a thread the terminal may share for 100 ms at a time.
+  const idleSettledPrune = createIdleDeltaFold({ clock, delayMs: SETTLED_PRUNE_DELAY_MS, onWake: true, againMs: IDLE_STEP_AGAIN_MS, typing,
+    watch: () => loopWatch.begin("idle.prune"),
     busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0,
     step: () => {
-      if (!straysSwept) { straysSwept = true; store.removeStrayBlobs() }
-      const pruned = store.pruneSettledEvents(20)
-      const sealed = store.sealSettledTurns(50)
+      if (!straysSwept) { straysSwept = true; store.removeStrayBlobs(); return { complete: false } }
+      if (!store.pruneSettledEvents(5).complete) return { complete: false }
+      if (!store.sealSettledTurns(5).complete) return { complete: false }
       // Global events from before each one was kept only until the next (a data folder from an older build).
-      const globals = store.pruneGlobalEvents(500)
-      return { complete: pruned.complete && sealed.complete && globals.complete }
+      return store.pruneGlobalEvents(100)
     },
     warn: error => logLine("warn", `[DAEMON]: pruning settled session snapshots failed: ${error instanceof Error ? error.message : String(error)}`),
   })
@@ -3915,9 +3920,10 @@ export async function startDaemon(options: DaemonOptions) {
   // Once at start too: history settled before this daemon ran (an upgrade, a crash mid-step) seals without waiting for a turn.
   idleSettledPrune.wake()
   idleGc.started(engine.warm ? (between) => engine.warm!(between) : undefined)
-  const idleDeltaFold = createIdleDeltaFold({ clock,
+  const idleDeltaFold = createIdleDeltaFold({ clock, againMs: IDLE_STEP_AGAIN_MS, typing,
+    watch: () => loopWatch.begin("idle.fold"),
     busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0,
-    step: () => store.foldStoredDeltas(100),
+    step: () => store.foldStoredDeltas(20),
     warn: error => logLine("warn", `[DAEMON]: idle delta folding failed: ${error instanceof Error ? error.message : String(error)}`),
   })
 
@@ -4127,6 +4133,7 @@ export async function startDaemon(options: DaemonOptions) {
   }
   const syncPorts = (): import("./sync").SyncPorts => ({
     dir: options.dir, store, now: () => clock.now(), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
+    pause: yieldToKeys, watch: (label) => loopWatch.begin(label),
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
     watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
     publish: (event) => {

@@ -1191,7 +1191,8 @@ export function createApp(input: AppInput) {
     endScratchEdit,
     endGoalEdit,
     idleGate: () => returnFlow.idleGate(),
-    noteInput: () => { returnFlow.noteInput(); noteTyping() },
+    // A key goes first: its frame is drawn before anything waiting, and no collection runs while keys arrive.
+    noteInput: () => { appState.keyAt = now(); schedule.input?.(); input.screen.noteInput?.(); returnFlow.noteInput(); noteTyping() },
   })
   const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold } = createRequests(ctx, {
     secretTail,

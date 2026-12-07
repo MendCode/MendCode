@@ -59,6 +59,8 @@ export type SoloHost = {
   log(level: "info" | "warn" | "error", message: string): void
   /** Clients attached right now, this terminal's own included: a count, not a `daemon.status`. */
   clients(): number
+  /** A key arrived in this terminal: the daemon's background work (pruning, copying hub chats) waits for the keys to rest. */
+  noteInput(): void
 }
 
 export type HostOptions = {
@@ -128,6 +130,7 @@ async function startInProcess(options: HostOptions): Promise<SoloHost> {
     attach: main.daemon.attachLoopback,
     log,
     clients: () => main.daemon.clients(),
+    noteInput: () => { hosting.inputAt = performance.now() },
     get stopped() { return stopped },
     async stop() {
       if (stopped) return

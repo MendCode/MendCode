@@ -474,6 +474,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         const blobs = await downloadBlobs(mapped, counted)
         skippedBlobs += blobs.large
         missingBlobs += blobs.missing
+        // Storing a page is several milliseconds of work on this thread: keys and frames of a terminal hosting the daemon go first.
+        await ports.pause?.()
         // From here to the save nothing waits: another pull of this session that stored meanwhile is not stored twice.
         const current = rows.get(summary.sessionId)
         if (current && (current.role !== "mirror" || current.state !== "ok")) return stored
@@ -849,6 +851,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function runRound() {
     budget = ROUND_REQUESTS
     rounds++
+    // A stall of the event loop during a round names it (loop-watch.ts).
+    const watched = ports.watch?.("sync.round")
     try {
       await pullLive()
       // While a chat runs on the hub for this machine, rounds are quick and carry only that chat; the full round comes every few.
@@ -868,7 +872,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     } catch (error) {
       if (!(error instanceof RoundDone)) throw error
       delay = Math.min(ports.tickMs, 250)
-    }
+    } finally { watched?.() }
     status.connected = true
     status.lastOkAt = ports.now()
     status.lastError = ""
