@@ -114,10 +114,13 @@ describe("the quiet look of the left list", () => {
     expect(opened.join("\n")).toContain("Old chat 0")
   })
 
-  test("open groups stand apart by one blank row; folded ones stack", () => {
+  test("no blank row between project groups: the only blank rows are before a section label and after the list", () => {
     const rows = text().map((row) => row.replace(/[ │]+$/, ""))
+    const last = rows.findLastIndex((row) => row !== "")
+    const blanks = rows.slice(0, last).flatMap((row, at) => row === "" ? [rows[at + 1]] : [])
+    expect(blanks).toEqual(["   Projects                       13"])
     const at = rows.findIndex((row) => row.includes("▾ remote"))
-    expect(rows[at - 1]).toBe("")
+    expect(rows[at - 1]).not.toBe("")
     const first = rows.findIndex((row) => row.includes("▸ old-0"))
     expect(rows[first + 1]).toContain("▸ old-1")
   })

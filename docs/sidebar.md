@@ -26,7 +26,7 @@ The list is ranked by the last message you sent in each project's sessions (`las
 - A project whose chats run on a sync hub shows one `@` before its count instead of the hub's name; its rows carry the `@` only when the project mixes local and hub chats. The hub's name is in the top bar once the chat is open.
 - No row ends in `+` until the keyboard is on it: the selected project or bot shows its `+` (and only then a click on it starts a chat). `n` works as before, and New chat is always on the top row.
 - The open session's row is filled while the keyboard is elsewhere; while the list has the keyboard only the selected row is filled.
-- A project starts folded unless it is the opened folder, holds the open session, has a session working or waiting, or was used in the last 24 hours; a fold or open by hand wins. With the automatic count, past six folded projects the rest wait behind `N more projects`. Open groups stand apart by one blank row; folded ones stack.
+- A project starts folded unless it is the opened folder, holds the open session, has a session working or waiting, or was used in the last 24 hours; a fold or open by hand wins. With the automatic count, past six folded projects the rest wait behind `N more projects`. Groups follow each other with no blank row between them; only the section labels (`Bots`, `Projects`) have one above.
 
 `classic` keeps the earlier look: every group open, a `+` on every project and bot, the hub's name on each row. The one-folder list (bots off, `sidebarProjects: folder`) and the icons column draw the same in both.
 

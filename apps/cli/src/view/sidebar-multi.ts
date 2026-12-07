@@ -356,12 +356,6 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const plus: Line = [{ text: " +", fg: "muted" }]
   /** Quiet: a row's `+` shows (and takes clicks) only while the keyboard is on it; classic: on every row that can start a chat. */
   const plusFor = (id: string): { line: Line; on: boolean } => !quiet || id === picked ? { line: plus, on: true } : { line: [], on: false }
-  /** Quiet: a blank row before a project group that shows sessions and before the one after it, so open groups stand apart and folded ones stack. */
-  let lastOpen = false
-  const groupGap = (open: boolean) => {
-    if (quiet && (open || lastOpen) && entries.length && entries.at(-1)!.line.length && entries.at(-1)!.heading === undefined) entries.push({ line: [] })
-    lastOpen = open
-  }
   const blankBetween = () => { if (entries.length) entries.push({ line: [] }) }
   const heading = (title: string, count: number, stale = false) => { push(spread([{ text: title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
     entries.at(-1)!.heading = title
@@ -616,7 +610,6 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         listed++
         // Quiet: a project starts folded unless it holds the open session, is the opened folder, has a session working or waiting, or was used in the last day.
         const open = input.icons || (quiet ? input.open.get(directory) ?? lately : isOpen(input, directory))
-        groupGap(open && !input.icons)
         // Every project previews the same number of sessions, the opened one too: opening a session changes no group's height.
         const limit = input.previewCount ?? DEFAULT_PREVIEW
         const expanded = !input.icons && input.expanded?.has(directory) === true
@@ -670,7 +663,6 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const waiting = ranked.rest.length - revealedRest + (auto ? directories.length - listed : 0)
       const foldable = waiting > 0 || revealedRest + revealedPast > 0
       if (!input.icons && foldable) {
-        groupGap(false)
         push([{ text: "  " }, { text: waiting > 0 ? `${quiet ? "" : "+ "}${waiting} more projects` : "show fewer", fg: "muted", bold: MORE_PROJECTS === picked }], MORE_PROJECTS)
       }
     } else {
