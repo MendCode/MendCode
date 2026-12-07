@@ -145,8 +145,22 @@ function Download([string] $Name) {
   }
   $Uri = [Uri] "$Url/$Name"
   $Destination = Join-Path $Stage $Name
-  if ($Uri.IsFile) { Copy-Item -LiteralPath $Uri.LocalPath -Destination $Destination }
-  else { Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $Destination }
+  if ($Uri.IsFile) { Copy-Item -LiteralPath $Uri.LocalPath -Destination $Destination; return }
+  # A dropped connection or a busy server is tried again (3 attempts); the file is complete or absent, never a partial download.
+  $Partial = "$Destination.part"
+  for ($Attempt = 1; $Attempt -le 3; $Attempt++) {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $Partial
+      Move-Item -LiteralPath $Partial -Destination $Destination -Force
+      return
+    } catch {
+      Remove-Item -LiteralPath $Partial -Force -ErrorAction SilentlyContinue
+      $Status = if ($_.Exception.Response) { [int] $_.Exception.Response.StatusCode } else { 0 }
+      if ($Status -ge 400 -and $Status -lt 500 -and $Status -ne 408 -and $Status -ne 429) { throw "cannot download $Name of ${Tag}: HTTP $Status (the release may not exist, or GitHub refused the request; its limit for anonymous requests resets within the hour)" }
+      if ($Attempt -eq 3) { throw "cannot download $Name of ${Tag}: $($_.Exception.Message); check the network connection and try again" }
+      Start-Sleep -Seconds (2 * $Attempt)
+    }
+  }
 }
 $PreviousTufRoot = $env:TUF_ROOT
 $PreviousCache = $env:XDG_CACHE_HOME
@@ -171,9 +185,20 @@ try {
   } else {
     Write-Host "Verified the SHA256 of $Tag; cosign is not installed, so its signature was not checked (install cosign to check it)"
   }
+  # The download must start on this machine before it takes the working program's place.
+  try { $Smoke = (& $Binary --version 2>&1 | Select-Object -First 1); $SmokeOk = ($LASTEXITCODE -eq 0) } catch { $Smoke = $_.Exception.Message; $SmokeOk = $false }
+  if (-not $SmokeOk) { throw "the downloaded mendcode does not start on this machine ($Smoke); nothing was replaced" }
   $Destination = Join-Path $InstallDir 'mendcode.exe'
-  if (Test-Path -LiteralPath $Destination) { [IO.File]::Replace($Binary, $Destination, $null) }
-  else { [IO.File]::Move($Binary, $Destination) }
+  if (Test-Path -LiteralPath $Destination) {
+    # A running program can be renamed but not overwritten: the old one waits as mendcode.exe.old (removed at the next start) and comes back if the move fails.
+    $Old = "$Destination.old"
+    try { Remove-Item -LiteralPath $Old -Force -ErrorAction SilentlyContinue } catch { }
+    try { [IO.File]::Move($Destination, $Old) } catch { throw "cannot replace $Destination ($($_.Exception.Message)); close mendcode and its daemon (mendcode daemon stop) and run the installer again" }
+    try { [IO.File]::Move($Binary, $Destination) } catch {
+      [IO.File]::Move($Old, $Destination)
+      throw "cannot put the new mendcode.exe in place ($($_.Exception.Message)); the previous one was restored"
+    }
+  } else { [IO.File]::Move($Binary, $Destination) }
   $Receipt = "schema=mendcode.install.v1`nbinary=mendcode.exe`nsha256=$Expected`ntier=$Tier`n"
   [IO.File]::WriteAllText((Join-Path $InstallDir '.mendcode-install'), $Receipt, (New-Object Text.UTF8Encoding($false)))
   # An earlier installer's receipt, under the old name; the new one replaces it.

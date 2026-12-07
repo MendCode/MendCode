@@ -29,5 +29,7 @@ export type UpgradePorts = {
    * when `bundle` (a keyless cosign bundle for `bytes`) is given, that signature bound to the release workflow and tag.
    * Throws `UpgradeError("verifier-missing")` when the tool that verifies is not installed.
    */
+  /** Runs the staged program with `--version` before it takes the installed one's place; throws `UpgradeError("smoke")` when it does not start. */
+  smoke?(file: string): Promise<void>
   verifyProvenance?(input: { bytes: Uint8Array; bundle?: Uint8Array; repo: string; tag: string; platform: import("./releases").Platform; metadata?: boolean }): Promise<void>
 }

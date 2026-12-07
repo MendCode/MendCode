@@ -4,7 +4,7 @@ import type { UpgradePorts } from "./ports"
 import type { Channel, Platform } from "./releases"
 import { CHANNELS, UPGRADE_EXIT, UPGRADE_SCHEMA } from "./settings"
 import { resolveRepo, runUpgrade, type UpgradeResult } from "./upgrade"
-import { resolveDataDir, binPaths, windowsInstallPath } from "./install"
+import { resolveDataDir, binPaths, runningInstallPath, windowsInstallPath } from "./install"
 import { readState, writeState } from "./state"
 import { readRecovery, verifyRecovery } from "./recovery"
 import { PROGRAM_NAME } from "@mendcode/program"
@@ -170,6 +170,8 @@ export async function runUpgradeCommand(command: UpgradeCommand, deps: UpgradeCo
   const line = (value: object) => out.write(`${JSON.stringify({ schema: UPGRADE_SCHEMA, ...value })}\n`)
   try {
     const dataDir = path.resolve(command.dir ?? dataDirFromEnv(deps.env) ?? deps.defaultDir)
+    // The program an install replaces: the one that runs (the command on PATH), else what `install.ps1` made, else <data dir>/bin for a run from source.
+    const installPath = deps.platform.os === "win32" ? windowsInstallPath({ runningBinary: deps.runningBinary, env: deps.env }) : runningInstallPath({ runningBinary: deps.runningBinary })
     if (command.inspect || command.set) {
       resolveDataDir({ dataDir, home: deps.home })
       const release = command.set ? await deps.ports.fs.lock(dataDir) : undefined
@@ -180,8 +182,8 @@ export async function runUpgradeCommand(command: UpgradeCommand, deps: UpgradeCo
           await writeState({ fs: deps.ports.fs, dataDir, state })
         }
         const recovery = await readRecovery(deps.ports.fs, dataDir)
-        const rollbackAvailable = recovery?.previous ? await verifyRecovery(deps.ports.fs, dataDir).then(() => true, () => false) : false
-        const data = { ...state, current: deps.currentVersion, installedTo: binPaths(dataDir).current, recovery: recovery ?? null, rollbackAvailable }
+        const rollbackAvailable = recovery?.previous ? await verifyRecovery(deps.ports.fs, dataDir, installPath).then(() => true, () => false) : false
+        const data = { ...state, current: deps.currentVersion, installedTo: binPaths(dataDir, installPath).current, recovery: recovery ?? null, rollbackAvailable }
         if (command.json) line({ kind: "result", command: "upgrade", data })
         else out.write(`channel: ${state.channel}\ncurrent: ${deps.currentVersion}\nrecovery: ${rollbackAvailable ? recovery!.previous!.version : "unavailable"}\n`)
         return UPGRADE_EXIT.ok
@@ -202,7 +204,7 @@ export async function runUpgradeCommand(command: UpgradeCommand, deps: UpgradeCo
         ...(command.requireSignature ? { requireSignature: true } : {}),
         currentVersion: deps.currentVersion,
         platform: deps.platform,
-        ...(deps.platform.os === "win32" ? (() => { const installPath = windowsInstallPath({ runningBinary: deps.runningBinary, env: deps.env }); return installPath ? { installPath } : {} })() : {}),
+        ...(installPath ? { installPath } : {}),
       },
       deps.ports,
     )

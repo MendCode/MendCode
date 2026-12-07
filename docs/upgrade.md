@@ -4,7 +4,7 @@ Use `mendcode upgrade` to replace the installed binary with a release from GitHu
 
 Run the command with the target or options you need:
 
-`mendcode upgrade` never starts, stops or signals a process, and never touches MendCode v1's data (`~/.mendcode-v1`, `~/.local/share/mendcode`). It writes only the binaries under `<data dir>/bin` and its own `upgrade.json` and `upgrade-recovery.json`.
+`mendcode upgrade` never starts, stops or signals a process, and never touches MendCode v1's data (`~/.mendcode-v1`, `~/.local/share/mendcode`). It writes only the installed program (and its `.prev`, `.new` and receipt beside it) and its own `upgrade.json` and `upgrade-recovery.json` in the data directory.
 
 The program name in help is the one you typed: `mendcode`, or the name of a renamed copy such as `mendcode-beta`.
 
@@ -117,21 +117,25 @@ The initial install scripts use the same asset names and checksum contract. Thei
 The managed binary keeps the file name it has always had inside the data directory. Renaming on-disk names is a separate, planned migration.
 
 ```
-<data dir>/bin/mendcode        the installed binary (mode 755)
-<data dir>/bin/mendcode.prev   the binary it replaced (for --rollback)
-<data dir>/bin/mendcode.new    staging only, removed on failure
-<data dir>/upgrade.json             {"channel","lastCheckAt","lastVersion"}
+<install dir>/mendcode         the program that runs (the folder the installer used, `~/.local/bin` by default; mode 755)
+<install dir>/mendcode.prev    the program it replaced (for --rollback)
+<install dir>/mendcode.new     staging only, removed on failure
+<data dir>/upgrade.json        {"channel","lastCheckAt","lastVersion"}
+<data dir>/upgrade-recovery.json  the identity of the current and the retained program
 ```
+
+A compiled `mendcode` replaces itself where it lives, so the command on `PATH` is the one that is updated (symbolic links are followed, never replaced). Only a run from source, which has no program of its own, keeps its copy in `<data dir>/bin/` (`mendcode`, `.prev`, `.new`) with no `PATH` entry.
 
 Installation proceeds in order:
 
 1. Stage the new binary as `.new`.
-2. Copy the current one to `.prev`.
-3. Rename `.new` over `mendcode`.
+2. Start it with `--version`: a program that does not run on this machine is refused and everything stays as it was.
+3. Copy the current one to `.prev`.
+4. Rename `.new` over `mendcode`, then give the installer's receipt (`.mendcode-install`) the new digest. Its tier line stays.
 
-The rename is atomic, so the command always exists with complete content. Nothing outside the data directory is written, and a data directory inside a legacy MendCode location is refused.
+The rename is atomic, so the command always exists with complete content. A data directory inside a legacy MendCode location is refused. When the install folder cannot be written (a system folder installed with administrator rights), the error names it: reinstall with the installer, or update as the user who owns it.
 
-`<data dir>/bin` is not added to `PATH`. Run the binary by its path or link it yourself. `scripts/install-dev.sh`, a wrapper around a checkout, is unrelated and untouched.
+Downloads retry a dropped connection, a timeout or a busy server (three tries, one second apart, then two). A refusal (404, an invalid token) ends at once; GitHub's request limit says when it opens and that `gh auth login` or `GH_TOKEN` raises it. `scripts/install-dev.sh`, a wrapper around a checkout, is unrelated and untouched.
 
 ### Switch an open terminal to the new build
 
@@ -296,7 +300,7 @@ the daemon. See [automation.md](automation.md#standalone-binary) for build flags
 ## Not done yet
 
 - The first public release is the real canary of the public path: anonymous downloads, GitHub provenance and the installers' `curl | sh` form. The private betas ran the workflow end to end, but the updater and the installers were tested against fakes for every public case.
-- No `PATH` setup for the managed binary. The PowerShell installer supports Windows (it could not be parsed or run where this was written, `pwsh` being unavailable); upgrade on Windows is exercised by the `windows-smoke` workflow (a Windows runner, on demand and for pull requests), not by the release gate.
+- The POSIX installer prints the line that puts its folder on `PATH` but does not edit a shell file. The PowerShell installer supports Windows (it could not be parsed or run where this was written, `pwsh` being unavailable); upgrade on Windows is exercised by the `windows-smoke` workflow (a Windows runner, on demand and for pull requests), not by the release gate.
 - GitHub/Darwin verification awaits published assets.
 - Only the newest 100 releases of the repository are read.
 
