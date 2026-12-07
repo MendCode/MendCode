@@ -57,7 +57,7 @@ const SYNC_END = "\x1b[?2026l"
 export function createScreen(
   output: { write(data: string): unknown; columns?: number; rows?: number; isTTY?: boolean },
   env: Record<string, string | undefined> = process.env,
-  options: { images?: ImageLayer; cellPixels?: CellPixels; inline?: boolean; mouse?: boolean; keyboard?: boolean; collectGarbage?: () => void; /** This process replaced one that left its frame on the alternate screen (`/restart`): the first frame paints over it instead of clearing. */ keepFrame?: boolean } = {},
+  options: { images?: ImageLayer; cellPixels?: CellPixels; /** How long the terminal's cell-size report is awaited before the default is used (150 ms). */ cellReportMs?: number; inline?: boolean; mouse?: boolean; keyboard?: boolean; collectGarbage?: () => void; /** This process replaced one that left its frame on the alternate screen (`/restart`): the first frame paints over it instead of clearing. */ keepFrame?: boolean } = {},
 ) {
   // Frame-driven collection (memory-governor.ts); tests pass `collectGarbage` to watch the schedule.
   // An explicit MENDCODE_GC_FRAMES sets the whole cadence, start-up frames included.
@@ -76,7 +76,7 @@ export function createScreen(
   const region = createInlineRegion()
   let alt = !inline
   let size = { width: output.columns ?? 80, height: output.rows ?? 24 }
-  const geometry = terminalPixels({ size: () => size, write: (data) => output.write(data), tty: output.isTTY === true, host: hostCellPixels(env, options.cellPixels) })
+  const geometry = terminalPixels({ size: () => size, write: (data) => output.write(data), tty: output.isTTY === true, host: hostCellPixels(env, options.cellPixels), ...(options.cellReportMs !== undefined ? { timeoutMs: options.cellReportMs } : {}) })
   // Optional graphics layer, drawn above the text after the row diff.
   let images = inline ? undefined : options.images
   images?.setSize?.(size.width, size.height)
