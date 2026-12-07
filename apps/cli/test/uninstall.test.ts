@@ -56,6 +56,8 @@ test("dry-run does not create missing data/default installation directories", as
 
 test("forced uninstall moves only recognized owned targets to recoverable Trash", async () => {
   const h = fixture()
+  // The previous version an upgrade or the installer keeps beside the program goes with it.
+  writeFileSync(`${h.binary}.prev`, "the previous release binary")
   expect(await runUninstallCommand(h.command("--force", "--json"), h.deps)).toBe(0)
   const result = JSON.parse(h.output().out.trim().split("\n").at(-1)!)
   expect(result.data.status).toBe("uninstalled")
@@ -65,6 +67,7 @@ test("forced uninstall moves only recognized owned targets to recoverable Trash"
   expect(existsSync(path.join(h.dir, "mendd.db"))).toBe(false)
   expect(existsSync(path.join(h.dir, "mendd.lock"))).toBe(false)
   expect(existsSync(h.binary)).toBe(false)
+  expect(existsSync(`${h.binary}.prev`)).toBe(false)
   expect(existsSync(path.join(h.bin, ".mendcode-v2-install"))).toBe(false)
   expect(lstatSync(result.data.trash).mode & 0o777).toBe(0o700)
 })

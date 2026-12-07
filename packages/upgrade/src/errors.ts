@@ -11,6 +11,7 @@ export type UpgradeErrorCode =
   | "no-previous"
   | "network"
   | "io"
+  | "smoke"
   | "provenance"
   | "verifier-missing"
   | "busy"
