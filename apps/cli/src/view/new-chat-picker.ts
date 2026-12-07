@@ -22,6 +22,8 @@ export type FolderChoice = {
   git?: boolean
   /** The row is the directory the typed path itself names. */
   here?: boolean
+  /** The `Browse <hub>…` row: Enter switches the picker to the hub's folders. */
+  enterHub?: boolean
 }
 
 const PAD_X = 2
@@ -48,7 +50,7 @@ export type BrowseFound = {
  * hub's name, and, with nothing typed, a `Browse folders…` row after the open folder. A path: the typed directory itself, those that
  * continue it and, for a name nothing starts with, the folder to create (see `BrowseFound`).
  */
-export function folderChoices({ folders, opened, query, home, hub, browseRoot, ...found }: { folders: readonly string[]; opened?: string | undefined; query: string; home: string; hub?: { name: string; folders: ReadonlySet<string> } | undefined; browseRoot?: string | undefined } & BrowseFound): FolderChoice[] {
+export function folderChoices({ folders, opened, query, home, hub, browseRoot, hubStart, ...found }: { folders: readonly string[]; opened?: string | undefined; query: string; home: string; hub?: { name: string; folders: ReadonlySet<string> } | undefined; browseRoot?: string | undefined } & BrowseFound & { /** The name of a sync hub that can start chats (the `Browse <hub>…` row). */ hubStart?: string | undefined }): FolderChoice[] {
   if (looksLikePath(query)) {
     const seen = new Set<string>()
     const rows: FolderChoice[] = []
@@ -77,6 +79,7 @@ export function folderChoices({ folders, opened, query, home, hub, browseRoot, .
     ...(hub?.folders.has(directory) ? { hub: hub.name } : {}),
   }))
   if (!words.length && browseRoot) rows.splice(rows[0]?.kind === "open" ? 1 : 0, 0, { directory: browseRoot, label: "Browse folders…", detail: browseRoot, kind: "browse", typed: browseRoot })
+  if (!words.length && hubStart) rows.splice(Math.min(rows.length, rows[0]?.kind === "open" ? 2 : 1), 0, { directory: "", label: `Browse ${hubStart}…`, detail: hubStart, kind: "browse", enterHub: true })
   return rows
 }
 

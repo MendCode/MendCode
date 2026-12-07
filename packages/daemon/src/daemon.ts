@@ -133,6 +133,7 @@ import { createExtensionSessions } from "./extension-sessions"
 import { createExtensionDialogs, DIALOGS_CAPABILITY } from "./extension-dialogs"
 import type { createChildElevation as CreateChildElevation } from "./child-elevation"
 import type { createChildApprovals as CreateChildApprovals } from "./child-approvals"
+import type { createUnattendedRequests as CreateUnattendedRequests } from "./unattended-requests"
 import { createStatusScripts } from "./status-scripts"
 import { approvalRulePatch, offerFor } from "./approval-rules"
 import { createShellHooks } from "./shell-hooks"
@@ -274,7 +275,7 @@ import { RECAP_SYSTEM, RECAP_TIMEOUT_MS, recapPrompt, recapText } from "./recap"
 import { readSidebar, sidebarScope, updateSidebar } from "./sidebar"
 import { systemReport } from "./system-report"
 import { recentContext } from "./recent-context"
-import { acpAgentKey } from "../../engine-acp/src/agents"
+import { ACP_MODEL_PREFIX, acpAgentKey } from "../../engine-acp/src/agents"
 import { contextLimits, modelCompactAt } from "./context-limits"
 import { createIdleCompaction } from "./idle-compaction"
 import { queryFiles } from "./files-query"
@@ -293,7 +294,7 @@ import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
 import { createUsageToday, localDay } from "./usage-today"
 import type { WastePrice } from "./usage-waste"
-import { createUsageQuery, createUsageWaste } from "./usage"
+import { createUsageQuery, createUsageWaste, usageProject } from "./usage"
 import { createReleaseControl, type ReleaseOptions } from "./release-control"
 import { createUsageWeather, type UsageWeatherService } from "./usage-weather"
 import { createIdeBridge, type IdeAdapter } from "./ide"
@@ -309,6 +310,8 @@ const RECENT_COMMANDS = 1_000
 const DEFAULT_RETENTION_DAYS = 90
 /** Minutes a background sub-agent's approval waits for the user before it is rejected as timed out (`subagentApprovalTimeout`; 0 never). */
 const DEFAULT_SUBAGENT_APPROVAL_TIMEOUT_MINUTES = 10
+/** Minutes an approval or question of a session nobody has open waits before it is rejected (`unattendedApprovalTimeout`; 0 never). */
+const DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES = 10
 /** `storage.clean` with `compact`: sessions idle this long lose the streaming deltas of their finished messages. */
 const DEFAULT_DELTA_IDLE_DAYS = 3
 /** How long a settled session waits, with the daemon idle, before its superseded foreground and queue snapshots are deleted. */
@@ -333,7 +336,7 @@ type Connection = {
   directory?: string
   trace?: boolean
   remoteAddress?: string
-  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string }
+  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean }
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
@@ -415,6 +418,8 @@ export type DaemonOptions = RemoteListenerOptions & {
   /** Model-owned interactive processes (`shell_session`); never reachable from HTTP or remote clients, and independent of `pty`. Tests can supply a local driver. */
   interactive?: { driver?: PtyDriver }
   http?: HttpOptions
+  /** The chats the machine's ACP agents keep themselves (`acp.chats`): whether an agent exists here, its list and one chat's replay. Loaded on first use. */
+  acpChats?: { known(agent: string): boolean; list(input: { agent: string; cwd?: string; cursor?: string }): Promise<{ supported: boolean; chats: Array<{ id: string; title?: string; cwd?: string; updatedAt?: number }>; next?: string }>; read(input: { agent: string; chatId: string; cwd?: string }): Promise<{ supported: boolean; messages: Array<{ role: "user" | "assistant" | "tool"; text: string }>; truncated: boolean }> }
   /** False disables the adapter's TCP listener; a string enables the loopback session HTTP bridge. */
   httpListen?: boolean | string
   web?: string
@@ -953,6 +958,23 @@ export async function startDaemon(options: DaemonOptions) {
   let childApprovals: ReturnType<typeof CreateChildApprovals> | undefined
   let childApprovalsLoading: Promise<void> | undefined
   let launcherOf: (child: string) => string | undefined = () => undefined
+  /** Requests of a top-level session nobody has open end after `unattendedApprovalTimeout` minutes (unattended-requests.ts); loaded by the first such request. */
+  let unattended: ReturnType<typeof CreateUnattendedRequests> | undefined
+  let unattendedLoading: Promise<void> | undefined
+  const watched = (sessionId: SessionId) => [...connections].some((connection) => connection.subscriptions.has(sessionId) && (isHumanTerminal(connection) || (connection.remoteAddress !== undefined && connection.remoteAddress !== "http" && connection.peer !== undefined && !connection.peer.readOnly)))
+  function observeUnattended(event: SessionEvent) {
+    if (unattended) return unattended.observe(event)
+    if (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0) return
+    unattendedLoading ??= import("./unattended-requests").then((module) => {
+      unattended = module.createUnattendedRequests({
+        minutes: () => store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES,
+        isChild: (sessionId) => launcherOf(sessionId) !== undefined,
+        attended: watched,
+        resolve: async ({ sessionId, requestId, decision }) => { await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "request.resolve", sessionId, requestId, decision }) },
+      })
+    })
+    void unattendedLoading.then(() => unattended?.observe(event))
+  }
   function observeChildApprovals(event: SessionEvent) {
     if (childApprovals) return childApprovals.observe(event)
     if (event.type !== "server.request" || event.async || !launcherOf(event.sessionId)) return
@@ -1924,7 +1946,7 @@ export async function startDaemon(options: DaemonOptions) {
   let wakeSettledPrune: (() => void) | undefined
   /** Accepted and applied plans as Markdown files (feature `plan_files`, docs/plan-review.md). */
   const planFiles = createPlanFiles({ dir: options.dir, enabled: () => featureOn(store.settings.get(), "plan_files", { safeMode: options.safeMode === true }), location: () => store.settings.get().plan_files_location ?? "data", directoryOf: (sessionId) => store.sessionDirectory(sessionId), now: () => clock.now() })
-  const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, tasks.observe, sessionBackground.observe, ownerWake.observe, (event) => observeChildApprovals(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
+  const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, tasks.observe, sessionBackground.observe, ownerWake.observe, (event) => observeChildApprovals(event), (event) => observeUnattended(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
   // An engine alias (`claude-opus`) resolves to a concrete id in the first answer's usage; remember it so the next launch names it at once.
   sessionObservers.push((event) => {
     if (event.type !== "usage.recorded") return
@@ -3953,6 +3975,15 @@ export async function startDaemon(options: DaemonOptions) {
     const mapped: ErrorCode = code === "conflict" ? "target_mismatch" : code === "invalid" ? "invalid_command" : known.includes(code as ErrorCode) ? code as ErrorCode : "internal"
     return { ok: false as const, code: mapped, message: (error instanceof Error ? error.message : String(error)).slice(0, 500) }
   }
+  /** A turn that names an ACP bot makes it the session's model, so the session and its messages say who answered (a bot is not a per-turn flavour of the default model). */
+  function keepBotModel(command: Extract<Command, { type: "user.submit" }>) {
+    const picked = command.selection?.model
+    if (!picked?.model.startsWith("acp:") || store.sessionModel(command.sessionId)?.model === picked.model) return
+    store.setSessionModel(command.sessionId, { ...picked })
+    store.meta.set(pickedModelKey(command.sessionId), "1")
+  }
+  /** An HTTP client with a full token that reached the loopback port directly (not through a tunnel): the machine's own user, who may run ACP agents. */
+  const directLocalPeer = (connection: Connection) => connection.remoteAddress === "http" && connection.peer?.loopback === true && !connection.peer.readOnly && connection.peer.scope === undefined
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
     const known = (candidate: string) => store.listSessions({ directory: candidate, limit: 1, roots: false, archived: true }).length > 0
@@ -4038,8 +4069,10 @@ export async function startDaemon(options: DaemonOptions) {
       const workflowId = "workflowId" in command ? command.workflowId : undefined
       const workflowDirectory = workflowId ? store.workflows.all().find((run) => run.workflowId === workflowId)?.directory : undefined
       if (workflowDirectory && canonicalDir(workflowDirectory) !== connection.directory) return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: "workflow outside selected workspace" } })
-      if (directory && command.type !== "workspace.create" && canonicalDir(directory) !== connection.directory || sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory || parentDirectory && canonicalDir(parentDirectory) !== connection.directory) {
-        return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: "session or directory outside selected workspace" } })
+      // A read of a session of the same project (its checkout or a worktree of it) passes; the error of any other says where the session is.
+      const siblingRead = isReadOnlyCommand(command.type) && !directory && !parentDirectory && sessionDirectory !== undefined && usageProject(canonicalDir(sessionDirectory)).id === usageProject(connection.directory).id
+      if (directory && command.type !== "workspace.create" && canonicalDir(directory) !== connection.directory || sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory && !siblingRead || parentDirectory && canonicalDir(parentDirectory) !== connection.directory) {
+        return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: `session or directory outside selected workspace${sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory ? `; the session is in ${sessionDirectory}` : ""}` } })
       }
       if (directory && command.type !== "workspace.create") command = { ...command, directory: connection.directory } as Command
       if (command.type === "session.list" && !command.directory) command = { ...command, directory: connection.directory }
@@ -4096,7 +4129,7 @@ export async function startDaemon(options: DaemonOptions) {
         const choice = resolveModel({ role: "main", session: store.sessionModel(id), roles: rolesFor(store.settings.get(), store.sessionDirectory(id)), catalog: options.models })
         const info = catalogModel(options.models, choice.model)
         if (!info) return undefined
-        return { providerID: info.provider ?? "openai", modelID: info.provider && choice.model.startsWith(`${info.provider}:`) ? choice.model.slice(info.provider.length + 1) : choice.model, ...(choice.variant ? { variant: choice.variant } : {}) }
+        return { providerID: info.provider ?? (info.id.startsWith("acp:") ? "acp" : "openai"), modelID: info.provider && choice.model.startsWith(`${info.provider}:`) ? choice.model.slice(info.provider.length + 1) : choice.model, ...(choice.variant ? { variant: choice.variant } : {}) }
       },
     })
   }
@@ -4220,7 +4253,7 @@ export async function startDaemon(options: DaemonOptions) {
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
     // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
-    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type.startsWith("queue."))) {
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type.startsWith("queue."))) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
@@ -4335,11 +4368,21 @@ export async function startDaemon(options: DaemonOptions) {
           const spare = takeEmptySession(command.directory)
           if (spare) return reply(connection, command.id, { ok: true, result: { sessionId: spare, reused: true } })
         }
+        // A client that asks to reuse (`reuseEmpty`) and names a model gets the empty chat an earlier create of its own left behind (its first turn failed or was refused), set to that model.
+        if (command.reuseEmpty && !command.parentId && !command.title && !command.agent && command.choice) {
+          const spare = store.emptySessions.list({ directory: command.directory, explicit: true, anyModel: true })[0]
+          if (spare) {
+            store.setSessionModel(spare.sessionId, command.choice)
+            store.meta.set(pickedModelKey(spare.sessionId), "1")
+            return reply(connection, command.id, { ok: true, result: { sessionId: spare.sessionId, reused: true } })
+          }
+        }
         const id = ids("session")
         store.createSession({ id, directory: command.directory, title: command.title ?? "", origin: connectionOrigin(connection), ...(command.parentId ? { parentId: command.parentId } : {}) })
         // Made on purpose by an API client: never reused, hidden or removed as an empty chat.
-        if (!command.reuseEmpty && !command.title) store.emptySessions.markExplicit(id)
-        if (command.reuseEmpty && !command.title && !command.choice && !command.agent && !command.parentId) quietEmpties.add(id)
+        const explicit = !command.title && (!command.reuseEmpty || connection.remoteAddress === "http")
+        if (explicit) store.emptySessions.markExplicit(id)
+        if (command.reuseEmpty && !explicit && !command.title && !command.choice && !command.agent && !command.parentId) quietEmpties.add(id)
         sessionSharing.created(id)
         if (command.title) store.meta.set(`session.title.manual:${id}`, "true")
         if (command.choice) store.setSessionModel(id, command.choice)
@@ -4629,7 +4672,9 @@ export async function startDaemon(options: DaemonOptions) {
         // Subfolder names of a folder, for `/cd` completion of a chat a device runs here (docs/sync.md): local clients and run tokens only, and a run token only inside the folders this machine already works in.
         const run = connection.peer?.scope === "sync-run"
         if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: listing folders is local only" })
-        const base = store.sessionDirectory(command.sessionId)
+        // Without a chat the folder is this machine's own as the hub: a device browsing it to start a chat here (a run token only).
+        if (!command.sessionId && !run) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: folders are listed for a chat, or on the sync hub (mendcode sync enable REMOTE)" })
+        const base = command.sessionId ? store.sessionDirectory(command.sessionId) : canonicalDir(options.defaultDirectory ?? process.cwd())
         if (!base) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         const listed = await (await import("./sync/run-folders")).listFolders({ base, requested: command.path, allowed: (directory) => !run || knownProjectDirectory(directory) })
         if ("refusal" in listed) return reply(connection, command.id, { ok: false, code: run ? "forbidden" : "invalid_command", message: listed.refusal })
@@ -4702,7 +4747,7 @@ export async function startDaemon(options: DaemonOptions) {
         if (peer && (command.type === "user.submit" || command.type === "session.compact")) {
           const model = command.type === "user.submit" ? command.selection?.model : command.model
           const selected = model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(command.sessionId)), catalog })
-          const refusal = remoteEngineRefusal({ engine: modelEngine(selected, catalog), model: selected.model, allowed: store.settings.get().remoteEngines })
+          const refusal = remoteEngineRefusal({ engine: modelEngine(selected, catalog), model: selected.model, allowed: store.settings.get().remoteEngines, directLocal: directLocalPeer(connection) })
           if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
         }
         // A retry with the same `clientRequestId` (another command id, e.g. after a reconnect) gets the first answer, never a second queued message.
@@ -4835,7 +4880,7 @@ export async function startDaemon(options: DaemonOptions) {
           const model = agentModelOf(safe.sessionId, catalog, safe.selection?.agent) ?? safe.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(safe.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(safe.sessionId)), catalog })
           const key = modelEngine(model, catalog) ?? options.info?.engine
           // The agent's own model counts, not only the submitted one: an agent set to pi or an ACP agent must not start them for a peer.
-          const engineRefusal = remoteEngineRefusal({ engine: key, model: model.model, allowed: store.settings.get().remoteEngines })
+          const engineRefusal = remoteEngineRefusal({ engine: key, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: directLocalPeer(connection) })
           if (engineRefusal || (key === "claude" || key === "codex") && threadMcpEnabled(store.settings.get(), key, options.safeMode)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: local tool engines are local only" })
           safe = { ...safe, turnOptions: remoteTurnOptions(safe.turnOptions) }
         }
@@ -4898,12 +4943,14 @@ export async function startDaemon(options: DaemonOptions) {
           const rewritten = captured(safe.sessionId, routed.text)
           if ("ok" in rewritten) return reply(connection, command.id, rewritten)
           const result = await actor.handle(rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, connectionOrigin(connection))
+          if (result.ok && safe.type === "user.submit") keepBotModel(safe)
           const answer = result.ok && routed.notice ? { ok: true as const, result: { ...result.result, notice: routed.notice } } : result
           if (requestKey && answer.ok) rememberRequest(requestKey, answer)
           return reply(connection, command.id, answer)
         }
         const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection))
         if (requestKey && result.ok) rememberRequest(requestKey, result)
+        if (result.ok && safe.type === "user.submit") keepBotModel(safe)
         if (result.ok && remembered) {
           const settings = store.settings.set(approvalRulePatch({ settings: store.settings.get(), level: remembered.level, directory: canonicalDir(store.sessionDirectory(command.sessionId) ?? process.cwd()), rules: remembered.offer.rules }))
           globalSink.append({ type: "settings.changed", settings })
@@ -5588,6 +5635,29 @@ export async function startDaemon(options: DaemonOptions) {
       }
       case "settings.get":
         return reply(connection, command.id, { ok: true, result: { settings: store.settings.get() } })
+      case "acp.chats": {
+        // The agent process runs here with the user's authority: the local terminal, or a full token that reached the loopback port itself.
+        if ((connection.remoteAddress || connection.peer) && !directLocalPeer(connection)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[ACP]: an agent's own chats are read on the machine it runs on; local only" })
+        const chats = options.acpChats
+        if (!chats?.known(command.agent)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[ACP]: ${command.agent} is not an ACP agent of this machine` })
+        try {
+          if (command.operation === "list") return reply(connection, command.id, { ok: true, result: await chats.list({ agent: command.agent, ...(command.cwd ? { cwd: command.cwd } : {}), ...(command.cursor ? { cursor: command.cursor } : {}) }) })
+          if (command.operation === "read") return reply(connection, command.id, { ok: true, result: await chats.read({ agent: command.agent, chatId: command.chatId!, ...(command.cwd ? { cwd: command.cwd } : {}) }) })
+          // Resume: a session of this machine on the agent, bound to its chat; the agent loads that chat when the next message starts the turn.
+          const id = ids("session")
+          store.createSession({ id, directory: command.directory!, title: "", origin: connectionOrigin(connection) })
+          store.emptySessions.markExplicit(id)
+          sessionSharing.created(id)
+          store.setSessionModel(id, { model: `${ACP_MODEL_PREFIX}${command.agent}` })
+          store.meta.set(pickedModelKey(id), "1")
+          store.engineBindings.set(id, `acp:${command.agent}`, command.chatId!)
+          announceSession(id, command.directory!)
+          publishActivity(id, "idle", true)
+          return reply(connection, command.id, { ok: true, result: { sessionId: id } })
+        } catch (error) {
+          return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[ACP]: ${error instanceof Error ? error.message : String(error)}` })
+        }
+      }
       case "acp.registry": {
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "ACP registry reads local configuration and PATH; local only" })
         if (!featureOn(store.settings.get(), "acp_registry", { safeMode: options.safeMode })) return reply(connection, command.id, { ok: false, code: "forbidden", message: "Enable ACP registry with /tier acp_registry on (full tier)" })
@@ -7543,6 +7613,7 @@ export async function startDaemon(options: DaemonOptions) {
     if (serverConfig.enabled) {
       const { createHttpAdapter } = await import("./http")
       httpAdapter = createHttpAdapter({ dir: options.dir, directory: options.defaultDirectory ?? process.cwd(), config: serverConfig, workspaces: workspaceCatalog(), buildId: options.buildId, web: options.web, bridge: {
+        knownProject: knownProjectDirectory,
         pty: { consume: pty.consume, connect: (peer, directory, id, socket, cursor) => pty.connect({ peer, directory }, id, socket, cursor) },
         events: (_peer, directory, write) => {
           const observe = (event: import("@mendcode/protocol").RestServerEvent) => { if (!directory || event.directory === directory || event.directory === "global") write(event) }

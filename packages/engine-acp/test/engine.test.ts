@@ -204,6 +204,15 @@ describe("a normal turn", () => {
     expect(toolDone).toMatchObject({ status: "ok", text: "file-list" })
   })
 
+  test("an approval the agent gave up on (`$/cancel_request`) is released instead of waiting for ever", async () => {
+    const { engine } = setup()
+    let released = false
+    const { input, events } = turnInput({ text: "giveup", answer: (request) => new Promise((resolve) => request.signal!.addEventListener("abort", () => { released = true; resolve({ kind: "abandoned" }) })) })
+    await engine.runTurn(input)
+    expect(released).toBe(true)
+    expect(completedText(events, "agent_message")).toEqual(["answered:cancelled"])
+  })
+
   test("images go as image blocks when the agent takes them, otherwise as a text marker", async () => {
     const attachment = { sha256: "a".repeat(64), mime: "image/png", size: 3, name: "shot.png" } as any
     const withImages = setup({ env: { FAKE_ACP_IMAGE: "1" } })
@@ -216,6 +225,25 @@ describe("a normal turn", () => {
     const second = turnInput({ text: "image please", attachments: [attachment] })
     await without.engine.runTurn(second.input)
     expect(completedText(second.events, "agent_message")).toEqual(["blocks:text,text"])
+  })
+
+  test("files and audio go as the agent declared: embedded resources for files, audio blocks, a note for the rest", async () => {
+    const note = { sha256: "b".repeat(64), mime: "text/markdown", bytes: 3, name: "notes.md" } as any
+    const sheet = { sha256: "c".repeat(64), mime: "application/pdf", bytes: 3, name: "sheet.pdf" } as any
+    const voice = { sha256: "d".repeat(64), mime: "audio/mpeg", bytes: 3, name: "voice.mp3" } as any
+    const takes = setup({ env: { FAKE_ACP_EMBED: "1", FAKE_ACP_AUDIO: "1" } })
+    const first = turnInput({ text: "read", attachments: [note, sheet, voice] })
+    await takes.engine.runTurn(first.input)
+    expect(takes.received().find((message) => message.method === "session/prompt").params.prompt).toEqual([
+      { type: "resource", resource: { uri: "attachment:///notes.md", mimeType: "text/markdown", text: "\u0001\u0002\u0003" } },
+      { type: "resource", resource: { uri: "attachment:///sheet.pdf", mimeType: "application/pdf", blob: Buffer.from([1, 2, 3]).toString("base64") } },
+      { type: "audio", mimeType: "audio/mpeg", data: Buffer.from([1, 2, 3]).toString("base64") },
+      { type: "text", text: "read" },
+    ])
+    const without = setup()
+    const second = turnInput({ text: "read", attachments: [note] })
+    await without.engine.runTurn(second.input)
+    expect(without.received().find((message) => message.method === "session/prompt").params.prompt[0]).toEqual({ type: "text", text: "[attachment notes.md · text/markdown · not sent]" })
   })
 
   test("an image with a token in the text goes right after the token: text, image, text", async () => {
