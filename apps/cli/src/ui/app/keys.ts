@@ -13,6 +13,7 @@ import { noteRecent } from "../../view/model-prefs"
 import type { PermissionMode, ModelsReport, SessionId } from "@mendcode/protocol"
 import { workflowOf } from "../../view/session-label"
 import { COMMENT_KEY, LEADER_TIMEOUT_MS, resolveKey, type BindingAction } from "../keymap"
+import { mouseGesture } from "../mouse-gestures"
 import type { TuiActions } from "@mendcode/extension-api"
 import { nextVariantChoice, nextModelChoice } from "../model-cycle"
 import { answersForItself, parseSlash, runsOnSelect, takesArguments } from "../../view/commands"
@@ -221,9 +222,18 @@ export function createKeys(ctx: AppContext, actions: {
       await preload("recap")
       if (state.page !== parent) return
       state.commandOutputReturn = { page: parent, ...(state.textPage ? { text: state.textPage } : {}), ...(state.textReturn ? { textReturn: state.textReturn } : {}) }
-      state.textPage = createTextPageState({ title: output.title, sections: [{ lines: [output.message, ...(output.hint ? [output.hint] : [])] }] })
+      const offered = output.action && state.noticeAction?.label === output.action ? output.action : undefined
+      state.textPage = createTextPageState({ title: output.title, sections: [{ lines: [output.message, ...(output.hint ? [output.hint] : []), ...(offered ? [`enter  ${offered}`] : [])] }] })
       state.page = "text"
       ctx.toasts.dismiss()
+      return requestFrame()
+    }
+    // The latest actionable notice (`api.toast` with an action) runs on the user's own keypress only: F6 from anywhere, Enter on it while it shows and the prompt is empty.
+    const noticeKey = key === "\x1b[17~" || key === "\r" && editor.isEmpty() && !!ctx.toasts.current?.action && plainPrompt()
+    if (noticeKey && state.noticeAction && !state.palette && state.page !== "text") {
+      const run = state.noticeAction.run
+      ctx.toasts.dismiss()
+      run()
       return requestFrame()
     }
     const before = plainPrompt() ? editor.text : ""
@@ -235,13 +245,44 @@ export function createKeys(ctx: AppContext, actions: {
     if (before && editor.isEmpty() && state.submits === submits) void actions.keepDiscarded({ text: before, toast: true })
   }
 
+  /** The contexts the keyboard is in now, most specific first. */
+  function activeContexts(): string[] {
+    if (state.page === "changes") return ["changes"]
+    if (state.page === "extension" && state.extPageId) return [`page:${state.extPageId}`]
+    if (state.page === "file") return ["file"]
+    if (state.page !== "chat") return []
+    return [...(state.fileViewer?.focused ? ["file"] : vimLive() && vim.mode === "normal" ? ["vim"] : []), "chat"]
+  }
+
+  /** What `keybindings.json` → `contexts` says about this key in the contexts now active. */
+  function contextHit(key: string) {
+    for (const name of activeContexts()) {
+      const hit = state.bindings.contexts?.get(name)?.get(key)
+      if (hit) return hit
+    }
+    return undefined
+  }
+
   async function handleKey(typed: string) {
     // Back in the chat the trail is over: a page opened from here later has no parent page.
     if (state.page === "chat") state.pageSeen = undefined
     // Before anything drops the selection or types the key: Option+Q arriving as `œ` is the comment key where that key means something (ui/app/option-keys.ts).
     const rewritten = optionKeys.rewrite(typed, plainPrompt() && !MOUSE_SGR.test(typed) && !(vimLive() && vim.mode !== "insert"))
     // Caps Lock: a page of letter shortcuts reads `Q` as `q` (ui/app/caps-pages.ts).
-    const key = foldForPage(state, rewritten)
+    let key = foldForPage(state, rewritten)
+    // `keybindings.json` → `contexts`: the key of the context the user is in may do something else, nothing, or be another key. Looked up only when the file has any.
+    if (state.bindings.contexts && !MOUSE_SGR.test(key)) {
+      const hit = contextHit(key)
+      if (hit?.kind === "action") return runKeyAction(hit.action)
+      if (hit?.kind === "ignore") return
+      if (hit) key = hit.seq
+    }
+    // `keybindings.json` → `mouse`: a bound gesture runs its action before the click does what it does by default.
+    if (state.bindings.mouse && MOUSE_SGR.test(key)) {
+      const gesture = mouseGesture(key, input.screen.size)
+      const bound = gesture && !state.palette && !state.extModalId ? state.bindings.mouse.get(gesture) : undefined
+      if (bound) return runKeyAction(bound)
+    }
     // The tutorial's practice chat is a whole terminal of its own: every key (ctrl+c and esc included) is its, never this one's.
     if (state.page === "tutorial") return MOUSE_SGR.test(key) ? undefined : pageKey(key)
     // An extension modal owns the keyboard while it is open, ctrl+c included (it closes the modal); mouse reports are dropped.
@@ -571,6 +612,11 @@ export function createKeys(ctx: AppContext, actions: {
       const chip = state.sendChipArea
       if (chip && click.row === chip.row && click.col >= chip.from && click.col < chip.to) return promoteQueued()
       if (await actions.limitClick(click.row, click.col)) return
+      if (state.noticeArea && click.row === state.noticeArea.row && state.noticeAction) {
+        const run = state.noticeAction.run
+        ctx.toasts.dismiss()
+        return run()
+      }
     }
     // The Changes page is the one page with clickable parts (a file opens in the viewer); every other page ignores the mouse.
     const pageClick = state.page === "changes" ? click : undefined

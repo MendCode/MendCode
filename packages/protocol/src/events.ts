@@ -577,7 +577,7 @@ export const SidebarChanged = lazySchema(() => z.strictObject({ ...globalBase, t
 export const TuiChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("tui.changed"), profile: TuiProfilePatch }))
 export const ExtensionsChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("extensions.changed"), revision: z.number().int().nonnegative() }))
 /** A short note from an extension for the terminal's toast line: never stored, never part of the model's context or the transcript; local terminals only. */
-export const ExtensionFeedback = lazySchema(() => z.strictObject({ ...globalBase, gseq: z.number().int().nonnegative(), type: z.literal("extension.feedback"), extension: z.string().max(64), text: z.string().min(1).max(300), level: z.enum(["info", "success", "warning", "error"]) }))
+export const ExtensionFeedback = lazySchema(() => z.strictObject({ ...globalBase, gseq: z.number().int().nonnegative(), type: z.literal("extension.feedback"), extension: z.string().max(64), text: z.string().min(1).max(300), level: z.enum(["info", "success", "warning", "error"]), action: z.strictObject({ label: z.string().min(1).max(40), command: z.string().min(1).max(200) }).optional() }))
 /**
  * Sessions another session started (`mendcode run --bg`) that wait for the user's approval, for the terminals that have the launcher closed:
  * an empty `children` says nothing waits now. Wire only, gseq 0, local terminals, and again to a client that connects.

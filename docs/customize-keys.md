@@ -228,6 +228,8 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `toastSeconds` | Notice seconds |
 | `toastPosition` | Notice position |
 
+An extension's actionable notice (a button on the notice) runs on Enter, a click, **F6** or Enter in its F4 detail. **F6** (open the last actionable notice) is a fixed key, not a setting; see [notices](commands.md#notices).
+
 #### Mascot
 
 | Key | Row label |
@@ -290,6 +292,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `sidebarSide` | Sidebar side |
 | `sidebarHeader` | Sidebar header |
 | `sidebarNewChat` | New chat look |
+| `sidebarNewChatLabel` | New chat label |
 | `sidebarWorking` | Working chip |
 | `sidebarWidth` | Right bar width |
 | `panelStart` | Panel at start |
@@ -434,3 +437,7 @@ A test holds this list to the page: a row added to `/customize` without a line h
 What each key changes on screen, in a user's words, is `PROFILE_KEY_HELP` (packages/protocol/src/tui-key-help.ts; a test holds it to every key).
 
 The model searches it with `customize_ui {"action":"keys","query":"top bar"}`. This returns matching keys with their type, allowed values, default and current value and asks for no approval. Without a query it lists every key name.
+
+## Keys and the mouse by context
+
+`keybindings.json` also takes `contexts` (a key map for the chat, the open file, vim's normal mode, the Changes page or an extension page) and `mouse` (right and middle click, the sideways wheel, a click on the top or last row). The shape and every name are in [extensions-tui.md](extensions-tui.md#contexts-and-the-mouse).

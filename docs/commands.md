@@ -10,6 +10,7 @@ Every command reply, confirmation, warning, error and daemon notice is the same 
 - **Place:** in a chat, the notice row above the prompt; it never covers the transcript. On a page, which has no prompt, the same row sits in the top right corner on the panel fill.
 - **How long:** info and success go after 5 s (a command can ask longer) and when you change page; a warning stays 8 s; an error stays until you send the next prompt or command, a newer notice replaces it, or you open it with F4.
 - **More:** when the row has to cut the message, or the message is a summary of a longer reply, it ends with `F4 details`. **F4** opens the latest notice's full text on the shared scrollable text page without interrupting the prompt or an open form.
+- **Actionable:** an extension's notice may carry one button (`api.toast(text, { action })`). The row then ends with `enter <label>`. **Enter** on an empty prompt while it shows, a **click** on its row, **F6** (the last actionable notice, also after its row went away) and **Enter** in the notice's F4 detail run it. F6 is fixed and not rebindable. Nothing runs when the notice appears, and a newer notice without a button leaves F6 on the last one that had a button.
 
 | Key | Does |
 |---|---|

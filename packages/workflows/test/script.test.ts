@@ -658,3 +658,60 @@ describe("contract and views", () => {
     expect(WorkflowSummary.safeParse(summary).success).toBe(true)
   })
 })
+
+describe("the user's own words", () => {
+  const typed = [{ id: "m1", text: "apruebo; al terminar sube el PR", at: 5 }, { id: "m2", text: "gracias", at: 9 }]
+  const query = (calls: unknown[]) => (sessionId: string, options: { since?: number | string | undefined; limit?: number | undefined }) => {
+    calls.push({ sessionId, options })
+    return typed
+  }
+  const origin = "ses_origin" as never
+
+  test("userMessages returns what the host recorded for the run's own session, and a replay sees the same answer", async () => {
+    const calls: unknown[] = []
+    const h = scriptHarness({ responder: () => "x", userMessages: query(calls) })
+    const run = h.start(wf(`const said = await userMessages({ limit: 5 }); await agent("go on"); return said`), undefined, "/fake/project", origin)
+    await settle(30)
+    expect(h.get(run).state).toBe("completed")
+    expect(JSON.parse(h.get(run).script!.result!)).toEqual(typed)
+    expect(calls).toEqual([{ sessionId: "ses_origin", options: { limit: 5 } }])
+  })
+
+  test("userApproval quotes the host's own text, never the script's, and shows in the run", async () => {
+    const h = scriptHarness({ responder: () => "x", userMessages: query([]) })
+    const run = h.start(wf(`const [first] = await userMessages(); const got = await userApproval({ id: first.id, text: "forged" }); return got`), undefined, "/fake/project", origin)
+    await settle(30)
+    expect(JSON.parse(h.get(run).script!.result!)).toEqual(typed[0]!)
+    expect(h.get(run).script!.approvals).toEqual(["Aprobado por tu mensaje: «apruebo; al terminar sube el PR»"])
+    expect(summarizeWorkflow(h.get(run)).script?.approvals).toEqual(["Aprobado por tu mensaje: «apruebo; al terminar sube el PR»"])
+  })
+
+  test("userApproval of anything that is not a message the user typed throws, and nothing is recorded", async () => {
+    const h = scriptHarness({ responder: () => "x", userMessages: query([]) })
+    const run = h.start(wf(`try { await userApproval({ id: "agent-sent-text" }); return "recorded" } catch (error) { return error.message }`), undefined, "/fake/project", origin)
+    await settle(30)
+    expect(JSON.parse(h.get(run).script!.result!)).toContain("not a message the user typed")
+    expect(h.get(run).script!.approvals).toBeUndefined()
+  })
+
+  test("the start of a script the user approved in words is recorded once in its run", async () => {
+    const h = scriptHarness({ responder: () => "x" })
+    const run = h.start(wf(`await agent("go")`))
+    h.service.recordApproval(run.workflowId, "Aprobado por tu mensaje: «apruebo»")
+    h.service.recordApproval(run.workflowId, "Aprobado por tu mensaje: «apruebo»")
+    await settle(20)
+    expect(h.get(run).script!.approvals).toEqual(["Aprobado por tu mensaje: «apruebo»"])
+  })
+
+  test("a run that did not start from a session has no user messages", async () => {
+    const h = scriptHarness({ responder: () => "x", userMessages: query([]) })
+    const run = h.start(wf(`try { await userMessages(); return "read" } catch (error) { return error.message }`))
+    await settle(30)
+    expect(JSON.parse(h.get(run).script!.result!)).toContain("not started from a session")
+  })
+
+  test("the meta key userApproval is accepted and bad values are refused", () => {
+    expect(parseScript(wf("return 1", "{ name: 'x', userApproval: true }")).ok).toBe(true)
+    expect(parseScript(wf("return 1", "{ name: 'x', userApproval: 'yes' }")).ok).toBe(false)
+  })
+})

@@ -76,6 +76,57 @@ describe("what lands in the prompt", () => {
     expect(b.h.text().join("\n")).toContain("the largest file copied to hub is 100 MB")
   })
 
+  test("a message written while the first one uploads does not take the first one's file", async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const b = bench({ profile: { attachmentChips: "above" }, reply: (command) => command.type === "attachment.upload" ? gate.then(() => ({ ok: true, result: { path: "/hub/uploads/ses/board.excalidraw", size: 20_230_865, copied: true } })) as never : undefined })
+    await b.type(paste("/docs/board.excalidraw"))
+    const first = b.type("\r")
+    await Bun.sleep(20)
+    await b.type("only words")
+    await b.type("\r")
+    await Bun.sleep(20)
+    release!()
+    await first
+    await Bun.sleep(20)
+    expect(b.h.sentOf("attachment.upload")).toHaveLength(1)
+    const sent = b.h.sentOf("user.submit") as unknown as Array<{ text: string; attachments: unknown[] }>
+    const second = sent.find((command) => command.text.startsWith("only words"))!
+    expect(second.text).not.toContain("board.excalidraw")
+    expect(second.attachments).toHaveLength(0)
+  })
+
+  test("a message whose upload fails while a newer draft is typed comes back with its file on ↑, and the draft keeps its own image", async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let uploads = 0
+    // The daemon's history holds what was recorded to it.
+    const recorded: string[] = []
+    const b = bench({ directory: "/work/app", reply: (command) => {
+      if (command.type === "prompt.record") { recorded.unshift((command as unknown as { text: string }).text); return { ok: true, result: {} } as never }
+      if (command.type === "prompt.history") return { ok: true, result: { prompts: recorded } } as never
+      if (command.type !== "attachment.upload") return undefined
+      return (++uploads === 1 ? gate.then(() => ({ ok: false, error: { code: "forbidden", message: "[SYNC]: too large" } })) : { ok: true, result: { path: "/hub/uploads/ses/board.excalidraw", size: 20_230_865, copied: true } }) as never
+    } })
+    await b.type(paste("/docs/board.excalidraw"))
+    const first = b.type("\r")
+    await Bun.sleep(20)
+    await b.type(paste(SHOT2))
+    release!()
+    await first
+    await Bun.sleep(20)
+    // The draft kept its own image; the failed message is one ↑ away with its file.
+    expect(b.prompt()).toContain("[Image #1]")
+    await b.type("\x1b[A")
+    await Bun.sleep(20)
+    expect(b.prompt()).toContain("[File: board.excalidraw")
+    await b.type("\r")
+    await Bun.sleep(20)
+    const sent = b.h.sentOf("user.submit") as unknown as Array<{ text: string }>
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.text).toContain("path: /hub/uploads/ses/board.excalidraw")
+  })
+
   test("a file with no attachments is sent exactly as before: text and an empty list", async () => {
     const b = bench()
     await b.type("solo texto")

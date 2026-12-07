@@ -1,5 +1,7 @@
 import type { BotShape } from "../../../../packages/packages/src/agents"
-import type { Span } from "../ui/theme"
+import { activeTheme, type Span } from "../ui/theme"
+import { themeInk } from "../ui/theme-ink"
+import type { Theme } from "../themes"
 import { faceFrameCount, type FaceState } from "./bot-face-anim"
 import type { EyeStyle, MouthStyle } from "./bot-face-image"
 
@@ -85,7 +87,7 @@ export type PixelPalette = { body: string; pen: string }
 const luminance = (hex: string) => (0.2126 * Number.parseInt(hex.slice(1, 3), 16) + 0.7152 * Number.parseInt(hex.slice(3, 5), 16) + 0.0722 * Number.parseInt(hex.slice(5, 7), 16)) / 255
 
 /** Black ink, or white when the body is too dark for black to read: the rule of the generated picture. */
-export const penFor = (body: string): string => (luminance(body) < 0.18 ? "#ffffff" : "#000000")
+export const penFor = (body: string, theme: Pick<Theme, "colors"> = activeTheme()): string => (luminance(body) < 0.18 ? themeInk(theme).light : themeInk(theme).dark)
 
 /** One cell from the two pixels stacked in it. */
 function cell({ top, bottom, palette }: { top: Pixel; bottom: Pixel; palette: PixelPalette }): Span {

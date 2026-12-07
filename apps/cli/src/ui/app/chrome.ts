@@ -31,8 +31,9 @@ import { renderDock, DOCK_BODY_ROWS, type DockJob } from "../../view/dock"
 import { latestTodos } from "../../view/plan-row"
 import { META_MARGIN, PROMPT_MARGIN, renderStatusRow } from "../../view/prompt-chrome"
 import { statusItems } from "../../view/status-items"
-import type { SidebarMode, TuiProfile } from "../../view/tui-profile"
+import { sidebarSectionsWith, type SidebarMode, type TuiProfile } from "../../view/tui-profile"
 import type { FooterModel } from "@mendcode/extension-api/views"
+import type { MultiInput } from "../../view/sidebar-multi"
 import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
@@ -62,6 +63,8 @@ export function createChrome(ctx: AppContext, actions: {
   footerSlots: (width: number) => { left?: Line; right?: Line; replace?: Line; rows?: Array<{ left?: Line; right?: Line; replace?: Line }> } | undefined
   /** An extension's `ext:<id>` footer segment or session figure (`api.footerSegment`, `api.stat`); empty when none is registered. */
   extPart: (kind: "footer" | "stat", id: string, width: number) => Line
+  /** What a slot renderer sees (`api.slot`): the context the left list's extension sections are drawn with. */
+  slotContext: (width: number, height: number) => import("@mendcode/extension-api").SlotContext
 }) {
   const { input, state, now, editor, stateLabels: STATE_LABEL, permissionLabels: PERMISSION_LABEL, say, requestFrame, glyphs: g, quotas, codegraph } = ctx
   /** Children waiting for approval whose card is not in the open session: the footer says so and `/approvals` goes there. */
@@ -205,7 +208,7 @@ export function createChrome(ctx: AppContext, actions: {
         if (sidebarKindNow(input.screen.size.width) === "icons") return Array.from({ length: height }, (): Line => [{ text: " ".repeat(ICON_SIDEBAR_WIDTH), bg: "panel" }])
       } else {
         const sessions = multi.sessions()
-        const drawn = multi.draw({ height, icons: sidebarKindNow(input.screen.size.width) === "icons", unread: unreadSessions(sessions), ...sidebarMotion(), ascii: asciiMarks(), header: state.tuiProfile.sidebarHeader, scroll: sidebarScrollNow() })
+        const drawn = multi.draw({ height, icons: sidebarKindNow(input.screen.size.width) === "icons", ...sidebarExtension(sessions), unread: unreadSessions(sessions), ...sidebarMotion(), ascii: asciiMarks(), header: state.tuiProfile.sidebarHeader, scroll: sidebarScrollNow() })
         state.sidebarHits = drawn.hits.map((hit) => ({ row: hit.row, sessionId: hit.id, ...(hit.fold ? { fold: hit.fold } : {}), ...(hit.plus ? { plus: hit.plus } : {}), ...(hit.work ? { work: hit.work } : {}) }))
         state.sidebarImages = drawn.images
         return drawn.lines
@@ -711,8 +714,22 @@ export function createChrome(ctx: AppContext, actions: {
 
   const rightWanted = () => panelWanted(state) || fileInSlot(state)
   const botsOn = () => botsShown(state)
+  /** The sections extensions draw in the left list (`sidebar:<id>`): named in `sidebarSections` or added by a view, and something draws them. */
+  const extSections = (): string[] => state.ext?.active ? sidebarSectionsWith(state.tuiProfile, { botsOn: botsOn(), extension: state.ext.sidebarSectionIds() }).filter((name) => name.startsWith("sidebar:") && state.ext!.hasSidebarSection(name)) : []
+  /** What the multi list needs from extensions: the rows of their sections, and a `sidebar.top` view of the top row. Nothing is built when none is installed. */
+  function sidebarExtension(sessions: ReadonlyArray<{ sessionId: string; title: string; state: string; updatedAt: number }>): { extension?: MultiInput["extension"]; top?: MultiInput["top"] } {
+    const ext = state.ext?.active ? state.ext : undefined
+    const section = ext && extSections().length > 0 ? ((name: string, size: { width: number; height: number }) => ext.sidebarSection(name, actions.slotContext(size.width, size.height), { sessionId: state.sessionId, directory: input.directory ?? "", focused: state.sidebarFocus === true, sessions: sessions.slice(0, 50).map(({ sessionId, title, state: sessionState, updatedAt }) => ({ sessionId, title, state: sessionState, updatedAt })) })) : undefined
+    const top = ctx.views.hasCustom("sidebar.top") ? ((model: Parameters<NonNullable<MultiInput["top"]>>[0], size: { width: number }) => {
+      const drawn = ctx.views.custom("sidebar.top", model, { width: size.width, height: 1 })
+      const line = drawn?.lines[0]
+      const chip = drawn?.hits.find((hit) => hit.action === "working")
+      return line?.length ? { line, ...(chip ? { work: { from: chip.from, to: chip.to } } : {}) } : undefined
+    }) : undefined
+    return { ...(section ? { extension: section } : {}), ...(top ? { top } : {}) }
+  }
   /** The left list is drawn by the bots module: a bot exists, or every project's sessions asked for. */
-  const multiWanted = () => (botsOn() || state.tuiProfile.sidebarProjects === "all") && !ctx.views.hasCustom("sessions.sidebar")
+  const multiWanted = () => (botsOn() || state.tuiProfile.sidebarProjects === "all" || extSections().length > 0) && !ctx.views.hasCustom("sessions.sidebar")
   // A custom `sessions.sidebar` view draws the classic full-width list: the bots' icon column (and its narrower reservation) is not for it.
   const botsSidebar = () => botsOn() && !ctx.views.hasCustom("sessions.sidebar")
   const sidebarKindNow = (width: number) => sidebarKind({ mode: state.tuiProfile.sidebar, width, minimal: state.mode === "minimal", bots: botsSidebar(), iconsOnly: botsSidebar() && state.tuiProfile.sidebarLayout === "icons-only" })

@@ -3,7 +3,7 @@ import type { createIdFactory, LoopGate, QueueId, SessionEvent, SessionId, TurnI
 import { addTaskUsage, budgetReason, emptyTaskUsage, taskExecution, totalTaskUsage } from "./routing"
 import { selectOutput, taskSpec } from "./composition"
 import { captureOutput } from "./outputs"
-import { createScriptEngine, type ScriptHostPort, type ScriptJournalPort, type ScriptMergePort, type WorktreeSummary } from "./script-engine"
+import { createScriptEngine, type ScriptUserMessages, type ScriptHostPort, type ScriptJournalPort, type ScriptMergePort, type WorktreeSummary } from "./script-engine"
 import {
   acceptRun,
   advanceMaps,
@@ -19,6 +19,7 @@ import {
   nextRetryAt,
   readyTasks,
   reconcileAfterRestart,
+  recordScriptApproval,
   resetScriptHost,
   retryTask,
   retryPhase,
@@ -195,6 +196,8 @@ export function createWorkflowService(options: {
   journal?: ScriptJournalPort
   /** Script worktree results: the git side (branch and diff summary of a finished worktree agent, the reviewed integration branch). */
   merge?: ScriptMergePort
+  /** What a person typed in a session (origin `tui` only), for a script's `userMessages()` and `userApproval()`. */
+  userMessages?: ScriptUserMessages
 }) {
   const { store, clock, ids } = options
   const runs = new Map<WorkflowId, WorkflowRun>(store.all().map((run) => [run.workflowId, run]))
@@ -210,6 +213,7 @@ export function createWorkflowService(options: {
     host: options.scriptHost,
     journal: options.journal,
     merge: options.merge,
+    ...(options.userMessages ? { userMessages: options.userMessages } : {}),
     clock,
     get: (workflowId) => runs.get(workflowId),
     update: (workflowId, apply) => change(workflowId, apply),
@@ -702,6 +706,10 @@ export function createWorkflowService(options: {
       return [...runs.values()].filter((run) => !directory || sameFolder(run.directory, directory)).sort((a, b) => b.updatedAt - a.updatedAt)
     },
     get: (workflowId: WorkflowId) => runs.get(workflowId),
+    /** The user approved this run in their own words (a real message of theirs, quoted by the host): shown in the run view. */
+    recordApproval(workflowId: WorkflowId, line: string) {
+      change(workflowId, (run) => recordScriptApproval(run, line, clock.now()))
+    },
     recordUsage,
     /** Reconstructed from durable task rows, including after a restart. */
     execution(sessionId: SessionId) {

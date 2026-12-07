@@ -1,4 +1,4 @@
-import type { ColorName, Glyphs, Line } from "../ui/theme"
+import { glyph, type ColorName, type Glyphs, type Line } from "../ui/theme"
 import { panelGrid } from "./deck"
 import type { Detected, ModelGroupInfo, ModelOption, UnavailableSource } from "./onboarding-detect"
 import { textWidth } from "./wrap"
@@ -128,7 +128,7 @@ function rowLines(row: ListRow, input: { width: number; focus: string | undefine
   const picked = row.option.id === input.chosen
   const name = row.option.name.length > input.nameWidth ? `${row.option.name.slice(0, input.nameWidth - 1)}…` : row.option.name.padEnd(input.nameWidth)
   const tag = tagOf(row.option)
-  return [[mark, { text: picked ? "✓ " : "  ", fg: "success" }, { text: name, fg: on || picked ? "text" : "muted", bold: on }, ...(tag ? [{ text: `  ${tag}`, fg: "muted" as ColorName }] : [])]]
+  return [[mark, { text: picked ? `${glyph("ok")} ` : "  ", fg: "success" }, { text: name, fg: on || picked ? "text" : "muted", bold: on }, ...(tag ? [{ text: `  ${tag}`, fg: "muted" as ColorName }] : [])]]
 }
 
 /** The list as the whole body of the setup page: one panel titled with the count, a window around the focus, no preview beside it. */

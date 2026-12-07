@@ -1,4 +1,5 @@
 import type { ColorName, Line, Span } from "../ui/theme"
+import { glyph } from "../ui/theme"
 import { clip, fit } from "./deck"
 import { tipLine } from "./home-tips"
 import { DEFAULT_LOGO_FONT, DEFAULT_LOGO_TEXT, logoRowsFor, rowsWidth, type LogoFont } from "./logo-fonts"
@@ -398,7 +399,7 @@ function actionsPanel(width: number, room = 5): Line[] {
   if (room < 5) return [clip([{ text: "ctrl-s sessions · ctrl-p commands", fg: "muted" }], width)]
   const rows: Line[] = []
   for (const [index, [label, key]] of [["Resume session", "ctrl-s"], ["Open commands", "ctrl-p"], ["Quit", "ctrl-c"]].entries()) {
-    if (index) rows.push([{ text: "─".repeat(width), fg: "border" }])
+    if (index) rows.push([{ text: glyph("rule").repeat(width), fg: "border" }])
     rows.push([{ text: label!, fg: "text" }, { text: " ".repeat(Math.max(1, width - textWidth(label!) - textWidth(key!))) }, { text: key!, fg: "muted" }])
   }
   return rows
@@ -606,7 +607,7 @@ function splitHome(input: HomeInput & BotsSink, below: readonly Line[]): Line[] 
   }
 
   const margin: Span = { text: "  " }
-  const edge = (left: string, right: string): Line => [margin, { text: `${left}${"─".repeat(Math.max(0, width - 6))}${right}`, fg: "border" }, margin]
+  const edge = (left: string, right: string): Line => [margin, { text: `${left}${glyph("rule").repeat(Math.max(0, width - 6))}${right}`, fg: "border" }, margin]
   const bar: Span = { text: "│", fg: "border" }
   const row = (line: Line): Line => [margin, bar, { text: "  " }, ...fit(line, inner), { text: "  " }, bar, margin]
   return [[], edge("┌", "┐"), row([]), ...content.map(row), row([]), edge("└", "┘"), ...(belowRows.length > 0 ? [[], ...belowRows] : [])]

@@ -11,11 +11,22 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- Extensions' older hooks (`api.slot`, `api.renderTool`, `api.renderMessage`) and their views now live in one registry: they are listed, switched off and removed together, and existing extensions work unchanged.
+
+- More of the screen follows the glyph set: the session list's picked row, fold arrows, child counts and bot states, the todo marks, the checks on the setup, sign-in and question pages, and the job rows now draw with the ASCII, Unicode or Nerd set you chose.
+
+- Extensions can add sections to the left session list (`api.view("sidebar:<id>")`, placed and ordered with `sidebarSections`), draw its New chat row (the `sidebar.top` view), and the New chat words are a setting (`sidebarNewChatLabel`).
+
+- `keybindings.json` takes `contexts` (keys for the chat, the open file, vim normal mode, the Changes page and extension pages: an action, another key or nothing) and `mouse` (right and middle click, the sideways wheel, a click on the top or last row, each bound to an action).
+- Workflows and extensions can read what you typed yourself in a chat: `api.session.userMessages(sessionId, { since, limit })` for extensions and `userMessages()` and `userApproval()` for script workflows. Text from a model, a tool, a sub-agent, another extension or another agent's `session send` never appears, and a script can record `Aprobado por tu mensaje: «…»` in its run with your real words.
+- A script workflow that declares `userApproval: true` in its meta starts without an approval card when your latest message approves it in plain words ("apruebo; al terminar sube el PR") and names anything that cannot be undone, such as a push or a delete. Anything ambiguous still asks.
+- Extensions can send actionable notices: `api.toast(text, { level, action: { label, command } })` (a terminal extension may pass `{ label, run }`) adds a button. Enter on the notice, a click, `F6` (the last one) or Enter in its `F4` detail runs it; it never runs without your key or click.
 - A remote client with a full token or a `--sync --run` token can list and edit the queue of a chat, read the attachments a chat holds, and, where the host turned terminals on, open terminals; a full token can also commit in a project folder the daemon works in. Sync-only and read-only tokens stay refused. What stays local (memory, bots, push and pull requests, engines the host does not list) is refused with a stable `[REMOTE:<code>]` message, listed in the remote docs.
 - `remoteEngines` also accepts `opencode` and `cursor`. Claude Code and Codex turns from a remote client no longer need the thread bridge off; they run without it.
 
 ### Changed
 
+- The ellipsis, the rule, `↑`, `●`, `◆`, `▶` and `✓` that views draw on their own come from the glyph mode (ASCII, Unicode, Nerd Font). The session accent colors, the pen of bot faces, the Mend robot's error shades and the chart fallback color follow the theme instead of fixed hex values.
 - Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
 - The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
 - The working-sessions view (the chip, or `w` in the list) stays open when you open a session from it; its hint reads `esc all sessions`, and Esc or a click on the hint returns to the full list.
@@ -33,6 +44,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ### New
 
 - Extensions can add a line-of-text row to `/customize` (`api.settingsRow` with `kind: "text"`), add sections to the home (`api.homeSection`), and hide or reorder the help page's panes and the sections extensions added (`api.pageLayout`). A `page` view receives typed data for Sessions, Loops, Workflows, Changes, the model picker, Customize/Settings and Help (`data.kind`).
+- The galaxy's Focus, Recent and Top cards can be placed on their own (`/panel widget focus`), and extensions can draw the galaxy card and the corner pet themselves with the `panel.galaxy` and `pet` view slots; Mend and the sprite packs keep drawing when no view answers.
 - Extensions can add footer segments (`api.footerSegment`, placed as `ext:<id>` in the footer rows) and top bar figures (`api.stat`, `ext:<id>` in `topbarStats`), and can draw the footer's quota windows themselves with the `footer.quota` view slot. A new theme-authoring page lists what a look can change.
 - Notices take their time and place from settings: `toastSeconds` (how long an info or success notice stays, 0 keeps it until dismissed) and `toastPosition` (the row above the prompt, or floating in the top right corner), both in `/customize` > Activity > Notices.
 - Run your own program instead of the built-in terminal: `mendcode --tui "CMD"`, `MENDCODE_TUI` or `tuiCommand` in the terminal profile. It gets the daemon's socket, data folder, project and session in its environment; `--tui builtin` opens the built-in terminal, and `/doctor` says whether one is set. See `docs/build-your-own-tui.md`.
@@ -48,6 +60,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- A message written while the previous one is still uploading a file no longer takes that file, and a message whose upload fails while you typed something new is kept in the history with its files: ↑ brings it back whole.
+- A saved workflow of a later layer replaces one of the same name of an earlier layer whichever kind of file it is (script or plan), instead of scripts always winning.
+- The completion notice of a resumed background task is hidden once the latest task card shows its result.
+- Pet image generation says what its own credential check requires instead of advising a ChatGPT sign-in it cannot use.
 - On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
 - A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
 - Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.

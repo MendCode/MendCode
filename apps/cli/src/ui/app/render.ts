@@ -199,12 +199,16 @@ export function createRender(ctx: AppContext, actions: {
     // `toastPosition: corner` floats the chat's notice too, in the top right as on a page.
     const cornerInChat = state.tuiProfile.toastPosition === "corner"
     const toast = current && (state.page !== "chat" || cornerInChat) ? toastView(false, chatCols) : []
-    const accentColors = ["#86efac", "#67e8f9", "#fcd34d", "#c4b5fd", "#fda4af"]
-    const accentIndex = [...(state.sessionId ?? "")].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % accentColors.length
+    const accentRoles = ["success", "info", "warning", "secondary", "error"] as const
+    const accentIndex = [...(state.sessionId ?? "")].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % accentRoles.length
     const withToast = (raw: Line[]) => {
-      const rows = state.tuiProfile.sessionAccent && state.page === "chat" ? raw.map((row) => row.map((span) => span.fg === "primary" || span.fg === "accent" ? { ...span, fgHex: accentColors[accentIndex]! } : span)) : raw
-      if (!toast.length) return rows
+      const rows = state.tuiProfile.sessionAccent && state.page === "chat" ? raw.map((row) => row.map((span) => span.fg === "primary" || span.fg === "accent" ? { ...span, fg: accentRoles[accentIndex]! } : span)) : raw
+      if (!toast.length) {
+        if (state.page !== "chat") state.noticeArea = undefined
+        return rows
+      }
       const position = toastPosition(lineWidthOf(toast[0]!), chatCols)
+      state.noticeArea = current?.action ? { row: position.row } : undefined
       return overlayLines(rows, toast, { ...position, col: position.col + chatOffset }, width)
     }
     if (state.page === "chat") {
@@ -271,7 +275,7 @@ export function createRender(ctx: AppContext, actions: {
    */
   function noticeHint(toast: Toast, cols: number, margin: number): string {
     const more = !!state.commandOutput && !state.commandOutputReturn && (!!toast.detail || !(toast.oneLine && toast.hint) && toastCut(toast, cols, margin))
-    return [toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
+    return [toast.action ? `enter ${toast.action}` : "", toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
   }
 
   /** Inline mode: the blocks that became final go above the region once; the region is the live blocks, the prompt and the footer. */
@@ -476,7 +480,7 @@ export function createRender(ctx: AppContext, actions: {
         graphIndex: state.settingsNow.codegraph_index ?? "auto",
         replyLanguage: state.settingsNow.language ?? "auto",
         preview,
-        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" ? { bots: true } : {}) },
+        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" || (state.ext?.active && state.ext.sidebarSectionIds().length > 0) ? { bots: true } : {}) },
         // The home's pet picture, placed over the preview's blank cells where the terminal draws pictures.
         mascotAt: (origin) => placements.push(...actions.homeMascot().placement(origin.row).map((placement) => ({ ...placement, col: placement.col + origin.col }))),
         width,

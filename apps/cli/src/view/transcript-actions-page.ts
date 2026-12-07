@@ -1,4 +1,5 @@
 import type { BlobRef, HistoryItem, HistoryReport, ItemId, TurnId } from "@mendcode/protocol"
+import { glyph } from "../ui/theme"
 import type { Line } from "../ui/theme"
 import { fit, panelGrid, spread } from "./deck"
 import { renderMarkdown } from "./markdown"
@@ -49,7 +50,7 @@ export function messageEntries(report: HistoryReport | undefined, answers = fals
 
 function page(title: string, hints: string, body: Line[], width: number, height: number): Line[] {
   const header = spread([{ text: title, fg: "primary", bold: true }], [{ text: hints, fg: "muted" }], width)
-  const out = [fit(header, width), [{ text: "─".repeat(width), fg: "border" }], ...body].slice(0, height) as Line[]
+  const out = [fit(header, width), [{ text: glyph("rule").repeat(width), fg: "border" }], ...body].slice(0, height) as Line[]
   while (out.length < height) out.push([])
   return out.map((row) => fit(row, width))
 }

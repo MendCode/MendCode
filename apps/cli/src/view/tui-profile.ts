@@ -9,7 +9,7 @@ import { IMAGE_MODES, type ImageMode } from "../pets/detect"
 import { FILE_OPENERS, type FileOpener } from "./links"
 import { PROCESS_MODES, type ProcessMode } from "../process-modes"
 import { GLYPH_CHOICES, type GlyphChoice } from "../ui/theme"
-import { SIDEBAR_SECTION_IDS, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, isStatPartName, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
+import { SIDEBAR_SECTION_IDS, SIDEBAR_SECTIONS_MAX, unknownSidebarSections, ACTIVITY_PARTS, ACTIVITY_PARTS_DEFAULT, ACTIVITY_STYLES, unknownActivityTokens, QUOTA_REFRESH_DEFAULT_MINUTES, normalizeQuotaRefresh, type QuotaRefreshEntry, FOOTER_ICON_MODES, FOOTER_PACK_DEFAULT, FOOTER_PACK_NAME, FOOTER_PACK_SYMBOLS, STAT_PART_IDS, isStatPartName, footerRowsProblems, footerTextProblems, normalizeUsageWidgets, type FooterIconMode, type FooterPackSymbols, type UsageWidgetId } from "@mendcode/protocol/wire"
 import { DEFAULT_TOOL_DESIGN_NAME, parseMarkdownColors, TIMESTAMP_PLACES, TOOL_DESIGN_NAME, TOOL_RAIL_DEFAULT, toolRailProblems } from "@mendcode/protocol/wire"
 import { SLASH_LAYOUTS, slashProfileProblems, type SlashLayout, type SlashGroup, type SlashPreference } from "@mendcode/protocol/wire"
 import { DEFAULT_IMAGE_WAIT_CANVAS, DEFAULT_IMAGE_WAIT_INTERVAL, IMAGE_WAIT_COLORS, IMAGE_WAIT_LIMITS, IMAGE_WAIT_MODES, normalizeImageWaitArt, normalizeImageWaitCanvas, imageWaitPresetNames, type ImageWaitArt, type ImageWaitCanvas, type ImageWaitColor, type ImageWaitMode } from "./image-wait"
@@ -52,7 +52,8 @@ export const sidebarListsAll = (projects: SidebarProjects, botsOn: boolean) => p
 /** Experimental bots: the starting layouts of the left sidebar. `icons-only` is a narrow column; `scratch` shows no section until the user adds them. */
 export const SIDEBAR_LAYOUTS = ["projects-first", "bots-first", "icons-only", "scratch"] as const
 export type SidebarLayout = (typeof SIDEBAR_LAYOUTS)[number]
-export type SidebarSection = (typeof SIDEBAR_SECTION_IDS)[number]
+/** A built-in section, or `sidebar:<id>`: one an extension draws (the slot of that name). */
+export type SidebarSection = (typeof SIDEBAR_SECTION_IDS)[number] | `sidebar:${string}`
 const LAYOUT_SECTIONS: Record<SidebarLayout, readonly SidebarSection[]> = {
   "projects-first": ["projects", "bots", "sessions"],
   "bots-first": ["bots", "projects", "sessions"],
@@ -62,7 +63,7 @@ const LAYOUT_SECTIONS: Record<SidebarLayout, readonly SidebarSection[]> = {
 
 /** A comma list of sidebar sections, once each in the order given; `none` is kept, and anything unusable is empty (the layout's own). */
 export function normalizeSidebarSections(raw: unknown): string {
-  if (typeof raw !== "string" || raw.length > 64 || unknownSidebarSections(raw).length) return ""
+  if (typeof raw !== "string" || raw.length > SIDEBAR_SECTIONS_MAX || unknownSidebarSections(raw).length) return ""
   if (raw.trim() === "none") return "none"
   return raw.split(",").map((name) => name.trim()).filter((name, index, all) => name && all.indexOf(name) === index).join(",")
 }
@@ -71,6 +72,20 @@ export function normalizeSidebarSections(raw: unknown): string {
 export function sidebarSectionsOf(profile: Pick<TuiProfile, "sidebarLayout" | "sidebarSections">): SidebarSection[] {
   if (profile.sidebarSections === "none") return []
   return profile.sidebarSections ? profile.sidebarSections.split(",") as SidebarSection[] : [...LAYOUT_SECTIONS[profile.sidebarLayout]]
+}
+
+/**
+ * The sections the multi list draws: the profile's own (`sidebarSections`, else the layout's), the bots section only while bots show,
+ * and the sections extensions added with a view (`extension`) after them unless the list was set by hand or the layout is `scratch`.
+ * Without bots the list is the projects alone, plus any `sidebar:<id>` the profile names.
+ */
+export function sidebarSectionsWith(profile: Pick<TuiProfile, "sidebarLayout" | "sidebarSections">, { botsOn, extension }: { botsOn: boolean; extension: readonly string[] }): SidebarSection[] {
+  const named = sidebarSectionsOf(profile)
+  const added = profile.sidebarSections === "" && profile.sidebarLayout !== "scratch" ? extension.filter((name) => !named.includes(name as SidebarSection)) as SidebarSection[] : []
+  if (botsOn) return [...named, ...added]
+  if (profile.sidebarSections === "") return ["projects", ...added]
+  const kept = named.filter((name) => name === "projects" || name.startsWith("sidebar:"))
+  return kept.length ? kept : ["projects"]
 }
 
 export const LOGO_KINDS = ["wordmark", "mascot", "both", "custom", "none"] as const
@@ -411,6 +426,8 @@ export type TuiProfile = {
   sidebarWorking: boolean
   /** How the sidebar's New chat shows: a `button` (filled in the theme's colors, lit while it has focus) or the quiet `row` it used to be. */
   sidebarNewChat: SidebarNewChat
+  /** The words on that button or row; empty keeps `New chat`. */
+  sidebarNewChatLabel: string
   /** The running sub-agents and background commands listed over the prompt; off leaves them to /tasks and ctrl+t. */
   showTasks: boolean
   /** Opt-in Jobs panel in the balanced/full dock; minimal draws no dock. */
@@ -686,6 +703,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarHeader: true,
   sidebarWorking: true,
   sidebarNewChat: "button",
+  sidebarNewChatLabel: "",
   showTasks: true,
   dockJobs: false,
   usageClock: true,
@@ -1079,6 +1097,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     sidebarHeader: bool("sidebarHeader"),
     sidebarWorking: bool("sidebarWorking"),
     sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
+    sidebarNewChatLabel: oneLine(source.sidebarNewChatLabel, 24),
     showTasks: bool("showTasks"),
     dockJobs: bool("dockJobs"),
     usageClock: bool("usageClock"),
