@@ -40,7 +40,7 @@ test("opening a session of another folder moves the terminal's project to that f
   expect(h.text().join("\n")).toContain("/work/api")
   const listed = h.sentOf("session.list").at(-1)
   expect(listed).toMatchObject({ directory: "/work/api" })
-  await h.type("/new\r")
+  await h.type("/new\r\r")
   expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/work/api" })
 })
 

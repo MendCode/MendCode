@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import os from "node:os"
 import path from "node:path"
 import { PARITY_CHUNK_BYTES, PARITY_MAX_BUNDLE_BYTES, type ConfigParityInput } from "@mendcode/protocol"
-import { applyImport, CONFIG_IMPORTS_DIR, exportBundle, manifestHash, parseBundle, planImport, serializeBundle, type Bundle, type ImportPorts } from "./config-bundle"
+import { applyImport, CONFIG_IMPORTS_DIR, exportBundleAsync, manifestHash, parseBundle, planImport, serializeBundle, type Bundle, type ExportCache, type ImportPorts } from "./config-bundle"
 import { canonicalJson, sha256 } from "./config-bundle/bundle"
 import { readSyncConfig, remoteTarget } from "./sync/config"
 
@@ -190,13 +190,25 @@ export function createParity(ports: ParityPorts) {
   const importsDir = path.join(ports.dir, CONFIG_IMPORTS_DIR)
   const staged = (id: string, part: boolean) => path.join(importsDir, `parity-${id}.${part ? "part" : "bundle"}`)
 
-  async function exportHere(allowFlagged: readonly string[]) {
-    return exportBundle({ dataDir: ports.dir, settings: await ports.settings(), home: os.homedir(), platform: process.platform, arch: process.arch, now: ports.now(), mendcodeVersion: ports.version, buildId: ports.buildId, allowFlagged }).bundle
+  /** What earlier comparisons learned per file: an unchanged file is not read and scanned again (the scan is most of the cost). */
+  const fileCache: ExportCache = new Map()
+  /** Comparisons running now, by what they were asked: callers that arrive together share one walk. */
+  const building = new Map<string, Promise<ParityManifest>>()
+  /** The thread is given back between slices of the walk, so other commands keep being answered while a large folder is read. */
+  async function exportHere(allowFlagged: readonly string[], hashOnly = false) {
+    return (await exportBundleAsync({ dataDir: ports.dir, settings: await ports.settings(), home: os.homedir(), platform: process.platform, arch: process.arch, now: ports.now(), mendcodeVersion: ports.version, buildId: ports.buildId, allowFlagged, ...(hashOnly ? { hashOnly, cache: fileCache } : {}) })).bundle
   }
   /** `allowFlagged`: what the owner named, so a flagged standalone resource they chose is in the comparison and can be selected. */
-  async function manifest(tools: boolean, allowFlagged: readonly string[] = []): Promise<ParityManifest> {
-    const built = manifestOf(await exportHere([...HASH_ONLY, ...allowFlagged]))
-    return tools ? { ...built, tools: { graft: await toolVersion("graft") } } : built
+  function manifest(tools: boolean, allowFlagged: readonly string[] = []): Promise<ParityManifest> {
+    const key = `${tools}\0${[...allowFlagged].sort().join("\0")}`
+    const running = building.get(key)
+    if (running) return running
+    const started = (async () => {
+      const built = manifestOf(await exportHere([...HASH_ONLY, ...allowFlagged], true))
+      return tools ? { ...built, tools: { graft: await toolVersion("graft") } } : built
+    })().finally(() => { if (building.get(key) === started) building.delete(key) })
+    building.set(key, started)
+    return started
   }
 
   /** Drops stale partial bundles; one bundle is staged at a time. */
@@ -235,8 +247,10 @@ export function createParity(ports: ParityPorts) {
       const bundle = parseBundle(JSON.parse(text.toString("utf8")))
       const settings = await ports.settings()
       const plan = planImport({ bundle, dataDir: ports.dir, settings, home: os.homedir(), platform: process.platform, onConflict: "replace", resolve: {}, rewriteHome: false })
+      building.clear()
       const applied = await applyImport({ bundle, plan, expectedPlanId: plan.planId, ports, now: ports.now(), rewriteHome: false })
-      const blocked = plan.steps.flatMap((step) => "status" in step && step.status === "blocked" ? [`${step.kind === "unit" ? step.unit : step.kind === "package" ? `packages/${step.name}` : step.kind === "mcp" ? `mcp.json#${step.name}` : step.kind}: ${"reason" in step && step.reason ? step.reason : "blocked"}`] : [])
+      building.clear()
+      const blocked = plan.steps.flatMap((step) => "status" in step && step.status === "blocked" ? [`${step.kind === "unit" ? step.unit : step.kind === "package" ? `packages/${step.name}` : step.kind=== "mcp" ? `mcp.json#${step.name}` : step.kind}: ${"reason" in step && step.reason ? step.reason : "blocked"}`] : [])
       return { importId: applied.importId, summary: applied.report.summary, blocked: blocked.slice(0, 50), notes: applied.journal.notes.slice(0, 20), ...(applied.pendingFile ? { pendingFile: applied.pendingFile } : {}), ...(applied.quarantineFolder ? { quarantineFolder: applied.quarantineFolder } : {}) }
     } finally { rmSync(file, { force: true }) }
   }
