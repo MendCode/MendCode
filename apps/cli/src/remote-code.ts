@@ -160,13 +160,29 @@ async function gitRemoteExists(git: GitRunner, top: string, remote: string) {
   await must(git(top, ["remote", "get-url", remote]), `this repository has no git remote named ${remote}`)
 }
 
+/** What a handoff pushed: the branch, its commit and the project it belongs to. */
+export type Snapshot = { branch: string; sha: string; url: string; id: string; rel: string }
+/**
+ * `withPaths`: ignored folders that go along too (`mendcode move --with .agents`), file by file through the same credential and size
+ * checks. `always`: a working tree equal to HEAD still gets its branch, so the other machine has HEAD even when it was never pushed.
+ */
+type HandoffOptions = { withPaths?: readonly string[]; always?: boolean }
+
 /** Commits a snapshot of the working tree and pushes it to a new branch of its own. */
-async function handoff(command: Extract<CodeCommand, { action: "handoff" }>, deps: CodeDeps, say: (line: string) => void) {
+async function handoff(command: Extract<CodeCommand, { action: "handoff" }>, deps: CodeDeps, say: (line: string) => void, options: HandoffOptions = {}): Promise<Snapshot | undefined> {
   const { git } = deps
   const project = await identify(git, command.project)
   if (!project.head) throw new CodeError("this repository has no commit yet; commit once, then hand off")
   await gitRemoteExists(git, project.top, command.gitRemote)
   const untracked = (await must(git(project.top, ["ls-files", "--others", "--exclude-standard", "-z"]), "listing new files failed")).split("\0").filter(Boolean)
+  const ignoredWith = new Set<string>()
+  for (const extra of options.withPaths ?? []) {
+    const inside = path.relative(project.top, path.resolve(command.project, extra))
+    if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) throw new CodeError(`--with ${extra} is not inside the repository`)
+    if (!existsSync(path.join(project.top, inside))) throw new CodeError(`--with ${extra} does not exist`)
+    const ignored = (await must(git(project.top, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", inside]), `listing ${extra} failed`)).split("\0").filter(Boolean)
+    for (const file of ignored) if (!file.split("/").includes(".git") && !ignoredWith.has(file)) { ignoredWith.add(file); untracked.push(file) }
+  }
   if (untracked.length > SNAPSHOT_UNTRACKED_MAX_FILES) throw new CodeError(`${untracked.length} new files that are not ignored: add the build output to .gitignore, or commit and push the branch yourself`)
   // Files staged as new are in the real index, so they are checked like the untracked ones and taken out of the snapshot's index when they fail.
   const staged = (await must(git(project.top, ["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]), "listing staged new files failed")).split("\0").filter(Boolean)
@@ -196,13 +212,17 @@ async function handoff(command: Extract<CodeCommand, { action: "handoff" }>, dep
     else await must(git(project.top, ["read-tree", "HEAD"], { env }), "reading HEAD failed")
     if (unstage.length) await must(git(project.top, ["update-index", "--force-remove", "-z", "--stdin"], { env, input: `${unstage.join("\0")}\0` }), "leaving staged credentials out failed")
     await must(git(project.top, ["add", "-u", "--", "."], { env }), "staging tracked changes failed")
-    if (included.length) await must(git(project.top, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: `${included.join("\0")}\0` }), "staging new files failed")
+    const plain = included.filter((file) => !ignoredWith.has(file))
+    const asked = included.filter((file) => ignoredWith.has(file))
+    if (plain.length) await must(git(project.top, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: `${plain.join("\0")}\0` }), "staging new files failed")
+    // Files of a --with folder are ignored by the project: only they are added past .gitignore.
+    if (asked.length) await must(git(project.top, ["add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: `${asked.join("\0")}\0` }), `staging ${options.withPaths!.join(", ")} failed`)
     const tree = await must(git(project.top, ["write-tree"], { env }), "writing the snapshot failed")
     const headTree = await must(git(project.top, ["rev-parse", "HEAD^{tree}"]), "reading HEAD failed")
     for (const entry of left) say(`  left out: ${entry}`)
-    if (tree === headTree) {
+    if (tree === headTree && !options.always) {
       say("The working tree matches HEAD: nothing to hand off. If HEAD is not on the host yet, push your branch the usual way.")
-      return
+      return undefined
     }
     const changed = (await must(git(project.top, ["diff-tree", "-r", "--name-only", "HEAD", tree]), "comparing the snapshot failed")).split("\n").filter(Boolean)
     const shortHead = project.head.slice(0, 7)
@@ -213,16 +233,37 @@ async function handoff(command: Extract<CodeCommand, { action: "handoff" }>, dep
       for (const file of changed.slice(0, 20)) say(`  ${file}`)
       if (changed.length > 20) say(`  ... and ${changed.length - 20} more`)
       say(`Dry run: would push it to ${command.gitRemote} as ${name} (a new branch; never forced). Nothing was committed or pushed.`)
-      return
+      return undefined
     }
     const message = ["mendcode wip handoff", `base: ${project.head}`, `branch: ${project.branch ?? "(detached)"}`, ...project.id ? [`project: ${project.id}`] : [], `rel: ${project.rel || "."}`, `device: ${deps.device ?? (osHostname().split(".")[0] ?? "device")}`].join("\n")
     const identity = (await git(project.top, ["config", "user.email"])).stdout.trim() ? {} : { GIT_AUTHOR_NAME: "MendCode handoff", GIT_AUTHOR_EMAIL: "handoff@localhost", GIT_COMMITTER_NAME: "MendCode handoff", GIT_COMMITTER_EMAIL: "handoff@localhost" }
-    const commit = await must(git(project.top, ["commit-tree", tree, "-p", "HEAD", "-m", message], { env: identity }), "committing the snapshot failed")
+    // Nothing changed since HEAD: HEAD itself goes on the branch.
+    const commit = tree === headTree ? project.head : await must(git(project.top, ["commit-tree", tree, "-p", "HEAD", "-m", message], { env: identity }), "committing the snapshot failed")
     const pushed = await git(project.top, ["push", "--no-verify", command.gitRemote, `${commit}:refs/heads/${name}`])
     if (pushed.code !== 0) throw new CodeError(`pushing ${name} to ${command.gitRemote} failed (${scrub(pushed.stderr || pushed.stdout)}). Nothing on your branch changed; try again after fixing access.`)
     say(`Pushed ${name} to ${command.gitRemote} (${commit.slice(0, 7)}). Your branch, index and files were not touched.`)
-    say(`On the other machine: mendcode remote code receive ${project.rel ? path.join("<clone>", project.rel) : "<clone>"}`)
+    if (!options.always) say(`On the other machine: mendcode remote code receive ${project.rel ? path.join("<clone>", project.rel) : "<clone>"}`)
+    // The URL as configured (not rewritten by url.*.insteadOf): the hub clones it with its own git setup.
+    const url = (await git(project.top, ["config", "--get", `remote.${command.gitRemote}.url`])).stdout.trim()
+    const id = url ? normalizeGitRemote(url) : undefined
+    return url && id ? { branch: name, sha: commit, url, id, rel: project.rel } : undefined
   } finally { rmSync(scratch, { recursive: true, force: true }) }
+}
+
+/**
+ * `mendcode move`: the project's work (changes, new files, and any `--with` folders) on a branch of its own, for the hub to check out
+ * beside its clone. Undefined when the folder is not a git project with that remote, or on a dry run; `lines` gets what was done.
+ */
+export async function snapshotForMove(input: { project: string; withPaths: readonly string[]; dryRun: boolean; lines: string[]; git?: GitRunner }): Promise<Snapshot | undefined> {
+  const say = (line: string) => input.lines.push(line)
+  const deps: CodeDeps = { git: input.git ?? runGit, mutagen: runMutagen, ssh: () => { throw new CodeError("no SSH here") }, out: { write: () => {} } }
+  try {
+    if ((await deps.git(input.project, ["rev-parse", "--show-toplevel"])).code !== 0) { say("Not a git project: only the chat moves."); return undefined }
+    return await handoff({ action: "handoff", dir: input.project, dryRun: input.dryRun, project: input.project, gitRemote: "origin" }, deps, say, { withPaths: input.withPaths, always: true })
+  } catch (error) {
+    if (error instanceof CodeError) throw new Error(error.message)
+    throw error
+  }
 }
 
 /** Fetches the handoff branches and checks the newest into a worktree of its own. */

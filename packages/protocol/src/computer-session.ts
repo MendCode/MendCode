@@ -48,7 +48,10 @@ export const ComputerActionInput = lazySchema(() => z.strictObject({
   toNodeID: ComputerNode.shape.id.optional(),
 }))
 export type ComputerActionInput = z.infer<typeof ComputerActionInput>
-export type ComputerWindow = { id: string; name: string; bounds?: ComputerNode["bounds"]; minimized?: true | undefined; focused?: true | undefined }
+/** `scale` is the backing scale factor of the display that holds the window (2 on Retina). */
+export type ComputerWindow = { id: string; name: string; bounds?: ComputerNode["bounds"]; scale?: number | undefined; minimized?: true | undefined; focused?: true | undefined }
+/** The size and display scale the window had when it was observed: a pointer action is refused when either changed since. */
+export type ComputerObservedWindow = { width: number; height: number; scale?: number | undefined }
 /** `windows` counts its windows on screen; `menuBar` marks an app without a Dock icon (it lives in the menu bar); `active` the app in front. */
 export type ComputerApp = { bundleID: string; appName: string; pid?: number; windows?: number | undefined; menuBar?: true | undefined; active?: true | undefined }
 
@@ -62,7 +65,7 @@ export type ComputerSessionReport = {
   apps?: ComputerApp[]
 }
 /** `scope: "app"`: no window has focus, so the root is the application with its windows, menu bar and status items. */
-export type ComputerObservation = { revision: number; target: ComputerTarget; nodes: ComputerNode[]; truncated: boolean; observedAt: number; scope?: "app"; screenshotFallback?: string }
+export type ComputerObservation = { revision: number; target: ComputerTarget; nodes: ComputerNode[]; truncated: boolean; observedAt: number; scope?: "app"; window?: ComputerObservedWindow | undefined; screenshotFallback?: string }
 /**
  * What computer_observe shows the model: the tree as text, one node per line, or only what changed since the last observation it
  * saw (`unchanged`, or `changes`). Node IDs stay the same while their element does.

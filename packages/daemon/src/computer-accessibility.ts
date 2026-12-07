@@ -3,7 +3,15 @@ import type { CommandRunner } from "@mendcode/tools"
 
 export type SemanticAction = ComputerActionInput & { action: "press" | "setValue" | "click" | "typeText" | "key" | "scroll" | "drag"; role: string }
 /** A step of a native batch as the backend reports it; steps after the first failure are not reported, because they did not start. */
-export type BatchOutcome = { index: number; outcome: "dispatched" | "failed" | "unknown"; error?: string | undefined }
+export type BatchOutcome = { index: number; outcome: "dispatched" | "failed" | "unknown"; error?: string | undefined; method?: Rung | undefined }
+/**
+ * How an action reached the app, least disruptive first. `accessibility`: the element's own action (AXPress, AXSetValue), nothing
+ * moves and no focus changes. `posted_event`: a key, text, click or scroll event addressed to the app's process; the user's pointer
+ * and the app in front stay where they are. No rung moves the user's pointer or types into whatever is in front.
+ */
+export type Rung = "accessibility" | "posted_event"
+/** The rung an action takes when a backend does not say (a click may still become an AXPress, which only the helper knows). */
+export const defaultRung = (action: SemanticAction["action"]): Rung => action === "press" || action === "setValue" ? "accessibility" : "posted_event"
 
 /**
  * A refusal that sent nothing to the app (agent-desktop's `not_delivered`): the request may be made again from a new observation.
@@ -17,8 +25,8 @@ export type ComputerAccessibility = {
   /** The live identity of an approved target, wherever it is on screen: undefined when its process ended or its bundle ID differs. Never activates it. */
   identify(target: ComputerTarget, signal: AbortSignal): Promise<ComputerTarget | undefined>
   /** `scope: "app"` when no window of the app has focus: the nodes are the application, its windows, menu bar and status items. */
-  observe(target: ComputerTarget, signal: AbortSignal): Promise<Pick<ComputerObservation, "nodes" | "truncated"> & { scope?: "app" | "window" | undefined }>
-  action(target: ComputerTarget, input: SemanticAction, signal: AbortSignal): Promise<void>
+  observe(target: ComputerTarget, signal: AbortSignal): Promise<Pick<ComputerObservation, "nodes" | "truncated"> & { scope?: "app" | "window" | undefined; scale?: number | undefined }>
+  action(target: ComputerTarget, input: SemanticAction, signal: AbortSignal): Promise<{ method?: Rung | undefined } | void>
   /** Several actions on one observation in one native request, stopping at the first that fails; without it they run one by one. */
   batch?(target: ComputerTarget, steps: SemanticAction[], signal: AbortSignal): Promise<BatchOutcome[]>
   indicator(signal: AbortSignal, action: () => Promise<void>): Promise<void>

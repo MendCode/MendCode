@@ -153,6 +153,20 @@ export const SYNC_HELP = text([
   "                          the newer profile wins, fonts and keys stay local",
 ])
 
+export const MOVE_HELP = text([
+  `usage: ${P} move [ID] [--with DIR]... [--dry-run] [--json]`,
+  "",
+  "Moves a chat to the hub (docs/sync.md#move-a-chat-to-the-hub): the newest chat",
+  "of this folder, or ID. Its project's work (changes and new files, never your",
+  "branch) is pushed to a branch of its own; the hub checks it out beside its",
+  "clone, cloning the project there when missing, and the chat continues there.",
+  "Needs sync with a hub (sync enable) and a run token for the code.",
+  "",
+  "  --with DIR    also take an ignored folder (plans, test data), file by file,",
+  "                without credentials or files over 5 MiB (repeatable)",
+  "  --dry-run     say what would move, and move nothing",
+])
+
 export const MFLOW_HELP = text([
   `usage: ${P} [control-plane] mflow <command> [--json]`,
   "",
