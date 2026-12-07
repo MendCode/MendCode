@@ -702,7 +702,7 @@ describe("panel at start (panelStart)", () => {
     const h = started("hidden", true)
     await h.type("/panel\r")
     expect(h.app.accessibility.profile.rightSidebar).toBe(true)
-    await h.type("/new\r")
+    await h.type("/new\r\r")
     expect(h.app.sessionId).toBe(h.fresh)
     expect(h.app.accessibility.profile.rightSidebar).toBe(false)
     await h.type("/panel\r")

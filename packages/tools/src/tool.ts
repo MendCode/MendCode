@@ -222,6 +222,9 @@ export type PrWatchPort = {
 /** One other session of the same project, as `sessions` shows it: never its transcript. */
 export type PeerSession = { sessionId: string; title: string; state: string; updatedAt: number; /** Set when the list spans projects (`scope: "all"` or a `directory`). */ directory?: string; /** The shortest end of the id (at least 8 characters) that no other session shares: what lists print and every tool accepts as the id. */ shortId?: string }
 
+/** A root session of a device connected to this hub (session sync): its title and state only, never its transcript; it answers messages, nothing else of it is reachable from here. */
+export type RemoteSession = { sessionId: string; title: string; state: string; updatedAt: number; /** The device's name. */ device: string; /** The session's folder name there. */ folder: string; /** Its permission mode, which a message must not exceed. */ permission: string; shortId?: string }
+
 /** What a list covers: this session's project (default), every project of this daemon, or one other project's folder. */
 export type PeerScope = { scope?: "project" | "all" | undefined; directory?: string | undefined; /** Only sessions whose title contains this text. */ query?: string | undefined; /** Only sessions that are working (`busy`) or not (`idle`). */ state?: "busy" | "idle" | undefined; /** Only sessions whose folder contains this text; it searches every project. */ project?: string | undefined; /** A bot's own chats in every folder (the `threads` tool's `mine`; ignored for a session that is not a bot's). */ mine?: boolean | undefined }
 
@@ -235,6 +238,10 @@ export type PeerStartResult = { ok: true; sessionId: string; directory: string; 
  */
 export type PeerPort = {
   list(limit?: number, where?: PeerScope): PeerSession[]
+  /** The sessions of devices connected to this hub that match `where` (`query`, `state`), newest first; absent or empty on a machine with no devices. */
+  remoteList?(where?: PeerScope): RemoteSession[]
+  /** The device session `ref` names (a full id or the end of one), or undefined. */
+  remote?(ref: string): (RemoteSession & { waiting: boolean }) | undefined
   /** The full id a short one (the end of it, at least 8 characters) names among this daemon's sessions; `ref` itself when it is a full id or names none or several. */
   expand?(ref: string): string
   /** The folder of `target` when it is a session of another project than this one (sending to it always asks the user); undefined otherwise. */

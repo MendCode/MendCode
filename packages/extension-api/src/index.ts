@@ -550,6 +550,12 @@ export type TuiExtensionAPI = {
    * the same `SessionStats` as `api.stats()` and returns one line of spans, a plain string, or `undefined` while there is nothing to say.
    */
   stat(id: string, render: (stats: SessionStats) => Line | string | undefined): void
+  /**
+   * A button of your own on the left list's top row: place it in `sidebarButtons` as `ext:<id>` (docs/sidebar.md "The button row").
+   * `render` is asked only while the row is drawn and says what the button shows now (`undefined` leaves it out); a press runs
+   * `action`, any key action (`command:<name>`, `page:<id>`, `modal:<id>`, `action:<id>` with `api.action`, or a built-in one). A throw turns the button off.
+   */
+  sidebarButton(id: string, render: () => SidebarButtonModel | undefined): void
   /** Asks for a redraw (after the extension's own state changed, e.g. a timer). */
   redraw(): void
   /** Comments on the passages of an answer (docs/editor.md, "Extending"). */
@@ -575,6 +581,9 @@ export type TuiExtensionAPI = {
 
 /** One pending comment: its number in the message, the passage it is about and what the user wrote. */
 export type PendingComment = Readonly<{ n: number; quote: string; text: string; itemId?: string }>
+
+/** What an extension's sidebar button shows and does: an icon (a glyph name such as `dot` or `ask`, or a short literal), words, a number, whether it is on, and the key action a press runs. */
+export type SidebarButtonModel = Readonly<{ icon?: string; label?: string; count?: number; lit?: boolean; action: string }>
 
 export type TuiActions = {
   submit(text: string): void

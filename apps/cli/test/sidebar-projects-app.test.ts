@@ -59,6 +59,8 @@ function steady(h: { clock: { at: number }; app: { render(): void } }) {
 type App = ReturnType<typeof chatApp>
 const side = (h: App) => h.text().map((row) => row.slice(0, SIDEBAR_WIDTH))
 const sidebarText = (h: App) => side(h).join("\n")
+/** The whole screen: the new-chat card is drawn over it, not in the list. */
+const screenText = (h: App) => h.text().join("\n")
 async function until(h: App, needle: string) {
   for (let turn = 0; turn < 100; turn++) {
     h.app.render()
@@ -292,32 +294,32 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
     await goTo(h, /^›\s+\+ New chat/)
     expect(side(h).at(-1)).toContain("↵ pick a folder")
     await h.type("\r")
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("New chat in…"); turn++) { await Bun.sleep(5); h.app.render() }
-    expect(side(h).find((row) => /^ › /.test(row))).toMatch(/^ › app +open +│$/)
+    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(screenText(h)).toMatch(/› app +\/work\/ +open/)
     // Every project listed is offered, hidden and scratch folders are not.
-    for (const name of ["api", "site", "r1"]) expect(sidebarText(h)).toContain(name)
-    expect(sidebarText(h)).not.toContain(".ssh")
+    for (const name of ["api", "site", "r1"]) expect(screenText(h)).toContain(name)
+    expect(screenText(h)).not.toContain(".ssh")
     await h.type("site")
-    expect(side(h).find((row) => /^ › /.test(row))).toContain("site")
+    expect(screenText(h)).toMatch(/› site/)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/work/site", reuseEmpty: true, title: "" })
     // A path: the directories of the disk, read as `/cd` reads them; Enter on one starts the chat there, listed or not.
     await h.type(LEFT)
     await h.type("N")
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("New chat in…"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type(`${h.dataDir}/`)
-    expect(sidebarText(h)).toContain("tab complete")
-    expect(side(h).find((row) => /^ › /.test(row))).toBeDefined()
+    expect(screenText(h)).toContain("FOLDERS")
+    expect(screenText(h)).toContain("› ")
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: h.dataDir, reuseEmpty: true })
     // A path that is no directory starts nothing: Enter on its `create folder` row only asks once more.
     await h.type(LEFT)
     await h.type("N")
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("New chat in…"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("/no/such/place/at/all")
-    expect(sidebarText(h)).toContain("create folder all")
+    expect(screenText(h)).toContain("create folder all")
     await h.type("\r")
-    expect(sidebarText(h)).toContain("again makes the folder")
+    expect(screenText(h)).toContain("again makes the folder")
     expect(h.sentOf("session.create")).toHaveLength(2)
   })
 

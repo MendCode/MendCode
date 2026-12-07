@@ -54,6 +54,8 @@ export type HarnessOptions = {
   env?: Record<string, string | undefined>
   /** False like `--no-approve`: no startup trust prompt. */
   trustPrompt?: boolean
+  /** The terminal's clock; absent, it stands at a fixed time. */
+  now?: () => number
 }
 
 export async function appHarness(options: HarnessOptions = {}) {
@@ -78,7 +80,7 @@ export async function appHarness(options: HarnessOptions = {}) {
     exit() {},
     schedule: options.schedule ?? ((fn) => fn()),
     glyphs: glyphs({}),
-    now: () => 1_800_000_000_000,
+    now: options.now ?? (() => 1_800_000_000_000),
     random: () => 0,
     mode: options.mode ?? "balanced",
     send: (async (command: Record<string, unknown>) => {

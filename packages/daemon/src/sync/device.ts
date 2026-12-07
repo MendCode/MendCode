@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
+import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
@@ -128,7 +128,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (command.type === "turn.cancel" && isChild(command.sessionId)) { const row = rows.get(command.sessionId); return row?.role === "mirror" && row.state === "ok" }
     // An approval inside a sub-agent is answered on the hub like a chat's own; nothing else of a sub-agent is done from here.
     if (command.type !== "request.resolve" && isChild((command as { sessionId?: SessionId }).sessionId)) return false
-    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || FOLDER_READS.has(command.type)) { const row = rows.get((command as { sessionId: SessionId }).sessionId ?? ""); return row?.role === "mirror" && row.state === "ok" }
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "models.list" || FOLDER_READS.has(command.type)) { const row = rows.get((command as { sessionId: SessionId }).sessionId ?? ""); return row?.role === "mirror" && row.state === "ok" }
     if (HUB_COMMANDS.has(command.type) || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set") { const row = rows.get((command as { sessionId: SessionId }).sessionId); return row?.role === "mirror" && row.state === "ok" }
     return false
   }
@@ -142,7 +142,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return connecting ??= (async () => {
       const target = syncTarget(ports.dir, config)
       const { createClient } = await import("@mendcode/client")
-      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; hubRuns?.lost() } } })
+      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; rosterKey = ""; hubRuns?.lost() } } })
       await next.connect()
       client = next as unknown as typeof client
       status.connected = true
@@ -548,7 +548,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function openTail() {
     const target = syncTarget(ports.dir, config)
     const { createClient } = await import("@mendcode/client")
-    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
+    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); inboxFrame(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
     await next.connect()
     tailClient = next as unknown as typeof client
     return tailClient!
@@ -559,7 +559,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    * connection leaves the polling round to do the work.
    */
   function startTail() {
-    if (tailing || stopped || ports.now() < tailRetryAt || !followed().length) return
+    if (tailing || stopped || ports.now() < tailRetryAt) return
     tailing = runTail().catch(() => {}).finally(() => {
       tailing = undefined
       tailHealthy = false
@@ -586,6 +586,49 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       retargetTail?.()
     })
   }
+  /** Answers of messages from the hub's sessions that did not reach it (the link was down): sent again at the start of the next round. */
+  const unsentReplies: Array<Extract<SyncPeerInput, { op: "inbox-reply" }>> = []
+  const MAX_UNSENT_REPLIES = 20
+  async function sendReply(reply: Extract<SyncPeerInput, { op: "inbox-reply" }>) {
+    try { await call(reply, false) } catch {
+      if (unsentReplies.length < MAX_UNSENT_REPLIES) unsentReplies.push(reply)
+    }
+  }
+  async function resendReplies() {
+    for (let reply = unsentReplies.shift(); reply; reply = unsentReplies.shift()) {
+      try { await call(reply, false) } catch (error) { unsentReplies.unshift(reply); if (roundError(error)) throw error; return }
+    }
+  }
+  /**
+   * A message a session of the hub wrote to one of this machine's sessions arrives as a `sync.inbox` frame on the live connection. It
+   * is queued in that session like a local peer message, marked as an agent's of the hub, and the session's answer goes back to the hub
+   * with `inbox-reply`; a message the session cannot take is answered at once with the reason.
+   */
+  function inboxFrame(body: Record<string, unknown>) {
+    if (body.type !== "sync.inbox" || stopped || !ports.inbound) return
+    const { requestId, from, title, permission, to, text, mode } = body
+    if (typeof requestId !== "string" || typeof from !== "string" || typeof title !== "string" || typeof permission !== "string" || typeof to !== "string" || typeof text !== "string") return
+    const settle = (ended: Extract<SyncPeerInput, { op: "inbox-reply" }>["ended"], answer: string) => void sendReply({ op: "inbox-reply", requestId: requestId.slice(0, 80), ended, answer: answer.slice(-8000) })
+    ports.inbound({ from, title: title.slice(0, 160), permission, machine: hub, to: to as SessionId, text: text.slice(0, 8000), ...(mode === "queue" || mode === "steer" ? { mode } : {}) }, (reply) => settle(reply.ended, reply.answer || "(no answer text)"))
+      .then((result) => { if (!result.ok) settle("refused", result.message) })
+      .catch((error: unknown) => settle("refused", error instanceof Error ? error.message : String(error)))
+  }
+  /** What this machine's own root sessions look like to the hub: sent only when it changed (title, folder name, state or permission mode). */
+  let rosterKey = ""
+  async function pushRoster() {
+    if (!ports.inbound) return
+    const sessions = ports.store.listSessions({ limit: SYNC_ROSTER_SESSIONS * 4, roots: true, hideEmpty: true })
+      .filter((session) => !rows.has(session.sessionId))
+      .slice(0, SYNC_ROSTER_SESSIONS)
+      .map((session) => ({ sessionId: session.sessionId, title: session.title.slice(0, 160), folder: path.basename(session.directory).slice(0, 120), state: ports.busy(session.sessionId) ? "busy" : "idle", permission: ports.permissionOf?.(session.sessionId) ?? "ask", updatedAt: session.updatedAt }))
+    const key = JSON.stringify(sessions.map(({ updatedAt: _at, ...rest }) => rest))
+    if (key === rosterKey) return
+    try { await call({ op: "roster", sessions }) } catch (error) {
+      // A hub built before this refuses the op: it is not asked again until the list changes.
+      if (roundError(error)) throw error
+    }
+    rosterKey = key
+  }
   type TailReply = Awaited<ReturnType<NonNullable<typeof client>["send"]>>
   async function runTail() {
     let waiting: Promise<TailReply> | undefined
@@ -601,13 +644,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       sent.catch(() => {})
       return sent
     }
-    for (let failures = 0; !stopped && followed().length;) {
+    for (let failures = 0; !stopped;) {
       let result: { sessions?: TailPage[]; pushed?: boolean } | undefined
       let connection: NonNullable<typeof client>
       try {
         connection = tailClient ?? await openTail()
         // Connecting took long enough for every followed chat to go or this daemon to stop: no wait is started.
-        if (stopped || !followed().length) { connection.close(); return }
+        if (stopped) { connection.close(); return }
         tailHealthy = true
         waiting ??= ask(connection)
         const reply = await Promise.race([
@@ -634,7 +677,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         retargetTail = undefined
         try { tailClient?.close() } catch {}
         tailClient = undefined
-        if (stopped || !followed().length) return
+        if (stopped) return
         await Bun.sleep(Math.min(TAIL_RETRY_MS * 2 ** failures++, live.size ? TAIL_RETRY_MAX_MS : MAX_BACKOFF_MS))
         continue
       }
@@ -787,6 +830,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await pullChanges()
       await backfillHubDirs()
       await pushLocalMeta()
+      await resendReplies()
+      await pushRoster()
       if (config.memories) await syncMemories()
       if (config.settings && rounds % 6 === 1) await syncSettings()
       if (config.look.length && rounds % 6 === 1) await syncLook()
@@ -850,7 +895,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    * through the mirror. Only what the hub's `sync-run` token allows goes through; the hub's own refusal is passed on as it is.
    */
   async function forward(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
-    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || FOLDER_READS.has(command.type) || command.type === "turn.cancel" && isChild(command.sessionId)) return forwardRead(command)
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "models.list" || FOLDER_READS.has(command.type) || command.type === "turn.cancel" && isChild(command.sessionId)) return forwardRead(command)
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
     // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
     if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
@@ -941,8 +986,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   let readsRefusal = ""
   async function forwardRead(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
-    const what = FOLDER_READS.has(bare.type) ? `reading ${bare.type}` : bare.type === "session.control" ? `a ${bare.action}` : bare.type === "task.list" ? "the task list" : bare.type === "session.children" ? "the list of its sub-agents" : "a cancel"
-    if (ports.now() < readsRefusedUntil) return { ok: false as const, code: "forbidden", message: readsRefusal }
+    const what = FOLDER_READS.has(bare.type) ? `reading ${bare.type}` : bare.type === "models.list" ? "the model list" : bare.type === "session.control" ? `a ${bare.action}` : bare.type === "task.list" ? "the task list" : bare.type === "session.children" ? "the list of its sub-agents" : "a cancel"
+    // The model list falls back to the local one when the hub cannot answer, so its refusal neither waits on nor starts the ten minutes of the others.
+    if (bare.type !== "models.list" && ports.now() < readsRefusedUntil) return { ok: false as const, code: "forbidden", message: readsRefusal }
     // A sub-agent's own cancel is its parent's `task.cancel` for it.
     const parent = bare.type === "turn.cancel" ? ports.store.sessionInfo(bare.sessionId)?.parentId : undefined
     // A read of the chat's folder is made in the hub's folder for it, never in the path this machine maps it to.
@@ -960,7 +1006,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     }
     if (!reply.ok) {
       const message = folderRefusal(hub, what, reply.error)
-      if (hubLacksFolders(reply.error)) { readsRefusal = message; readsRefusedUntil = ports.now() + 10 * 60_000 }
+      if (bare.type !== "models.list" && hubLacksFolders(reply.error)) { readsRefusal = message; readsRefusedUntil = ports.now() + 10 * 60_000 }
       return { ok: false as const, code: "forbidden", message }
     }
     return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }

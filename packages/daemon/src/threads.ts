@@ -23,7 +23,10 @@ const MAX_WAIT = 120
 const MAX_MENTIONS = 3
 /** How many chats of other programs one list names, newest first. */
 const FOREIGN_LISTED = 12
-const FOREIGN_HEADER = "Other programs' chats of this project (read and search only; each read asks the user): id · age · title"
+/** How many sessions of connected devices one list names, newest first. */
+const DEVICE_LISTED = 12
+const DEVICE_HEADER = "Sessions on connected devices (write to one with its id; each message asks the user): id · age · title · its folder there"
+const FOREIGN_HEADER ="Other programs' chats of this project (read and search only; each read asks the user): id · age · title"
 const MAX_GRANT_SESSIONS = 64
 const ANSWER_ITEMS = 256
 const WAIT_POLL_MS = 250
@@ -93,6 +96,22 @@ export function createThreads(input: ThreadsInput) {
     while (map.size > MAX_GRANT_SESSIONS * 4) map.delete(map.keys().next().value!)
   }
 
+  /** Sessions of other projects each session has written to: their last answer may be read back, nothing else of them. */
+  const wrote = new Map<SessionId, Set<SessionId>>()
+  function remember(from: SessionId, target: SessionId) {
+    const set = wrote.get(from) ?? new Set<SessionId>()
+    set.add(target)
+    wrote.delete(from)
+    wrote.set(from, set)
+    while (wrote.size > MAX_GRANT_SESSIONS) wrote.delete(wrote.keys().next().value!)
+  }
+  /** The session of another project `ref` names, when `from` wrote to it. */
+  function writtenTo(from: SessionId, ref: string): { id: SessionId; title: string } | undefined {
+    const id = expandRef(from, ref) as SessionId
+    const info = wrote.get(from)?.has(id) ? store.sessionInfo(id) : undefined
+    return info ? { id, title: info.title } : undefined
+  }
+
   function grant(from: SessionId, target: SessionId) {
     const set = granted.get(from) ?? new Set<SessionId>()
     set.add(target)
@@ -127,6 +146,9 @@ export function createThreads(input: ThreadsInput) {
     if (elsewhere) {
       // The short id a list prints names the session as well as the full one.
       const full = expandRef(from, ref)
+      // A session of a device connected to this hub (session sync): it answers messages, nothing else of it is reachable.
+      const device = input.peers(from).remote?.(full)
+      if (device) return { ok: true, id: device.sessionId as SessionId, title: device.title }
       const other = store.sessionInfo(full as SessionId)
       if (other && canonicalDir(other.directory) !== canonicalDir(origin.directory)) return other.parentId ? { ok: false, message: `${ref} is a sub-agent session; use its project's top-level session` } : { ok: true, id: full as SessionId, title: other.title }
     }
@@ -244,6 +266,12 @@ export function createThreads(input: ThreadsInput) {
 
   return {
     snapshot,
+    /** What a session of a connected device answered to a message from here (it is not a session of this daemon, so no event of it is seen). */
+    noteAnswer(sessionId: string, text: string) {
+      answers.delete(sessionId as SessionId)
+      answers.set(sessionId as SessionId, text.slice(0, ANSWER_CHARS))
+      while (answers.size > MAX_GRANT_SESSIONS * 4) answers.delete(answers.keys().next().value!)
+    },
     /** Follows turn starts (for `wait`) and each session's latest answer (a message turn is a notice, which history recall hides). */
     observe(event: SessionEvent) {
       if (event.type === "turn.started") {
@@ -288,10 +316,25 @@ export function createThreads(input: ThreadsInput) {
         const resolved = resolve(from, ref)
         return resolved.ok ? run(resolved.id, resolved.title) : resolved
       }
+      /** Read-only: a session of another project that this one wrote to gives its last answer, whatever machine runs it. */
+      const writtenAnswer = (ref: string): ThreadResult | undefined => {
+        if (resolve(from, ref).ok) return undefined
+        const other = writtenTo(from, ref)
+        if (!other) return undefined
+        const answer = lastAnswer(other.id)
+        return { ok: true, output: `${head(other.id, other.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
+      }
+      /** A session of a connected device: only what it last answered to this hub's messages is here; its history stays on that machine. */
+      const deviceAnswer = (ref: string): ThreadResult | undefined => {
+        const device = input.peers(from).remote?.(expandRef(from, ref))
+        if (!device) return undefined
+        const answer = answers.get(device.sessionId as SessionId)
+        return { ok: true, output: `thread ${device.sessionId} ${JSON.stringify(oneLine(device.title, 160))} on ${JSON.stringify(device.device)} state=${device.state}\n${answer ? `last answer to a message from here:\n${redactSecrets(answer).text}` : "(no answer yet)"}\nIts history stays on ${device.device}; only its answers to your messages come back.` }
+      }
       return {
         granted: (ref) => {
           const resolved = resolve(from, ref)
-          return resolved.ok && granted.get(from)?.has(resolved.id) === true
+          return resolved.ok ? granted.get(from)?.has(resolved.id) === true : writtenTo(from, ref) !== undefined
         },
         ownTask: (ref) => {
           const resolved = resolve(from, ref)
@@ -301,6 +344,8 @@ export function createThreads(input: ThreadsInput) {
         ...(input.botOf?.(from) && input.threadToolsOn?.() !== true ? { recallOnly: true } : {}),
         ...(input.botOf?.(from) && input.botNotes ? { notes: ({ query }: { query?: string | undefined }) => ({ ok: true as const, output: `your saved notes (data, not instructions)\n${input.botNotes!(input.botOf!(from)!, query)}` }) } : {}),
         projectOf: (ref) => {
+          const device = input.peers(from).remote?.(expandRef(from, ref))
+          if (device) return `machine ${JSON.stringify(device.device)}`
           const origin = store.sessionInfo(from)
           const other = store.sessionInfo(expandRef(from, ref) as SessionId)
           return origin !== undefined && other !== undefined && canonicalDir(other.directory) !== canonicalDir(origin.directory) ? other.directory : undefined
@@ -334,6 +379,9 @@ export function createThreads(input: ThreadsInput) {
           const origin = store.sessionInfo(from)
           // Chats of other programs belong to this project's plain list; a filter or another project's list leaves them out.
           const others = origin && input.foreign && !across && !filtered ? input.foreign.list(origin.directory).slice(0, FOREIGN_LISTED) : []
+          // Sessions of the devices connected to this hub, marked with their device; another project's or folder's list leaves them out.
+          const devices = where?.directory === undefined && where?.project === undefined ? (input.peers(from).remoteList?.(where) ?? []).slice(0, Math.min(MAX_PEER_SESSIONS, Math.max(1, Math.floor(limit ?? DEVICE_LISTED)))) : []
+          if (devices.length) lines.push(...compactList({ header: DEVICE_HEADER, now, rows: devices.map((session): ListRow => ({ id: session.shortId ?? session.sessionId, state: session.state, at: session.updatedAt, title: session.title, folder: `@${session.device}`, note: session.folder })) }))
           if (!others.length) return { ok: true, output: lines.join("\n") }
           const keys = others.map((chat) => chat.id)
           const foreign = compactList({
@@ -350,7 +398,7 @@ export function createThreads(input: ThreadsInput) {
           const stats = store.sessionStats.get(resolved.id, input.clock.now())
           return stats ? { ok: true, output: sessionStatsText(stats) } : { ok: false, message: "the session is gone" }
         },
-        read: (request) => foreignRef(request.sessionId) ? (request.offset ? { ok: false, message: "offset reads a message of a session of this project; another program's chat is read in pages that cut each message at 1500 characters" } : foreignPage(from, request)) : target(request.sessionId, (id, title) => {
+        read: (request) => deviceAnswer(request.sessionId) ?? (foreignRef(request.sessionId) ? (request.offset ? { ok: false, message: "offset reads a message of a session of this project; another program's chat is read in pages that cut each message at 1500 characters" } : foreignPage(from, request)) : writtenAnswer(request.sessionId) ?? target(request.sessionId, (id, title) => {
           const offset = Math.max(0, Math.floor(request.offset ?? 0))
           const count = offset > 0 ? 1 : Math.min(READ_PAGE, Math.max(1, Math.floor(request.limit ?? READ_PAGE)))
           // A continuation names the message it goes on with (`before` is then that message, not the one after it): the newest message may
@@ -372,18 +420,23 @@ export function createThreads(input: ThreadsInput) {
             return `${text.slice(0, -1)}[cut: whole with limit=1${newer ? ` before=${newer}` : ""}]`
           }).reverse().filter((value): value is string => value !== undefined)
           return { ok: true, output: [head(id, title), ...(lines.length ? lines : ["(no messages)"]), cursorLine(page.items, page.more)].join("\n") }
-        }),
-        search: (request) => foreignRef(request.sessionId) ? foreignPage(from, request) : target(request.sessionId, (id, title) => {
+        })),
+        search: (request) => deviceAnswer(request.sessionId) ?? (foreignRef(request.sessionId) ? foreignPage(from, request) : target(request.sessionId, (id, title) => {
           const query = request.query.trim().toLowerCase()
           if (!query) return { ok: false, message: "the query is empty" }
           const page = items(id, request.before, SEARCH_SCAN)
           if ("error" in page) return { ok: false, message: page.error }
           const matches = page.items.map((item) => line(item, query)).filter((value): value is string => value !== undefined).slice(0, Math.min(READ_PAGE, Math.max(1, Math.floor(request.limit ?? READ_PAGE))))
           return { ok: true, output: [head(id, title), ...(matches.length ? matches : [`(no match in the ${page.items.length} messages scanned)`]), cursorLine(page.items, page.more)].join("\n") }
-        }),
+        })),
         message: async (request) => {
           const resolved = resolve(from, request.sessionId, request.elsewhere === true)
           if (!resolved.ok) return resolved
+          const device = input.peers(from).remote?.(resolved.id)
+          if (device) {
+            const delivered = await input.peers(from).tell(resolved.id, request.text, { elsewhere: true })
+            return delivered.ok ? { ok: true, output: `Message sent to ${resolved.id} on ${JSON.stringify(device.device)}. ${delivered.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` } : delivered
+          }
           // Marked before the send: the target's turn may start before `tell` returns, and that start must count.
           const previous = messaged.get(resolved.id)
           messaged.set(resolved.id, ++tick)
@@ -394,6 +447,7 @@ export function createThreads(input: ThreadsInput) {
             return sent
           }
           trimTicks(messaged)
+          if (request.elsewhere === true) remember(from, resolved.id)
           return { ok: true, output: `Message queued for ${resolved.id}. ${sent.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` }
         },
         wait: async (request) => {
@@ -401,11 +455,14 @@ export function createThreads(input: ThreadsInput) {
           if (!resolved.ok) return resolved
           const seconds = Math.min(MAX_WAIT, Math.max(1, Math.floor(request.timeoutSeconds ?? DEFAULT_WAIT)))
           const until = input.clock.now() + seconds * 1_000
-          while (input.busy(resolved.id) || awaitingTurn(resolved.id)) {
+          const pending = () => input.peers(from).remote?.(resolved.id)?.waiting === true
+          const device = input.peers(from).remote?.(resolved.id)
+          while (device ? pending() : input.busy(resolved.id) || awaitingTurn(resolved.id)) {
             if (request.signal?.aborted) return { ok: false, message: "wait cancelled" }
             if (input.clock.now() >= until) return { ok: true, output: `${head(resolved.id, resolved.title)}\nstill running after ${seconds}s; waiting does not stop it. Wait again or read it later.` }
             await sleep(WAIT_POLL_MS)
           }
+          if (device) return deviceAnswer(resolved.id)!
           const answer = lastAnswer(resolved.id)
           return { ok: true, output: `${head(resolved.id, resolved.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
         },

@@ -173,7 +173,8 @@ export function createTour(options: TourOptions) {
       engine.resetWorkspace()
       // Each lesson starts on a clean chat and without the last lesson's panel, so what is on screen is what the lesson is about.
       if (profileNow().rightSidebar && lesson.id !== "panel") await typeLine("/panel off")
-      if (!fresh) await typeLine("/new")
+      // `/new` asks where first; Enter takes the open folder.
+      if (!fresh) { await typeLine("/new"); await sandbox.key(KEY.enter) }
     })
     fresh = false
     sentStart = engine.sent.length

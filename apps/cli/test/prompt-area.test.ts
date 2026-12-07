@@ -623,6 +623,10 @@ describe("slash popup keys", () => {
     const { app, sent } = harness()
     await type(app, "/new")
     await app.onKey("\r")
+    // `/new` asks where first: the card's first row is the open folder, and Enter on it makes the blank chat.
+    expect(sent.some((command) => command.type === "session.create")).toBe(false)
+    await Bun.sleep(20)
+    await app.onKey("\r")
     expect(sent.some((command) => command.type === "session.create")).toBe(true)
   })
 

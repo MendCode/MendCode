@@ -192,8 +192,8 @@ export function createChrome(ctx: AppContext, actions: {
   }
 
   function drawSidebar(height: number): Line[] {
-    // The folder picker (`+ New chat…`, `n`) and the search (`/` in the list) draw over whichever list shows, in the same cells.
-    const found = state.sidebarPicker?.draw({ height, width: sidebarCells(input.screen.size.width) || SIDEBAR_WIDTH, ascii: asciiMarks() }) ?? state.sidebarSearch?.draw({ height, width: sidebarCells(input.screen.size.width) || SIDEBAR_WIDTH, now: now(), ascii: asciiMarks(), ...sidebarMotion() })
+    // The search (`/` in the list) draws over whichever list shows, in the same cells.
+    const found = state.sidebarSearch?.draw({ height, width: sidebarCells(input.screen.size.width) || SIDEBAR_WIDTH, now: now(), ascii: asciiMarks(), ...sidebarMotion() })
     if (found) {
       state.sidebarHits = found.hits.map((hit) => ({ row: hit.row, sessionId: hit.id }))
       state.sidebarImages = undefined
@@ -209,7 +209,7 @@ export function createChrome(ctx: AppContext, actions: {
       } else {
         const sessions = multi.sessions()
         const drawn = multi.draw({ height, icons: sidebarKindNow(input.screen.size.width) === "icons", ...sidebarExtension(sessions), unread: unreadSessions(sessions), ...sidebarMotion(), ascii: asciiMarks(), header: state.tuiProfile.sidebarHeader, scroll: sidebarScrollNow() })
-        state.sidebarHits = drawn.hits.map((hit) => ({ row: hit.row, sessionId: hit.id, ...(hit.fold ? { fold: hit.fold } : {}), ...(hit.plus ? { plus: hit.plus } : {}), ...(hit.work ? { work: hit.work } : {}) }))
+        state.sidebarHits = drawn.hits.map((hit) => ({ row: hit.row, sessionId: hit.id, ...(hit.fold ? { fold: hit.fold } : {}), ...(hit.plus ? { plus: hit.plus } : {}), ...(hit.work ? { work: hit.work } : {}), ...(hit.span ? { span: hit.span } : {}) }))
         state.sidebarImages = drawn.images
         return drawn.lines
       }
@@ -717,7 +717,7 @@ export function createChrome(ctx: AppContext, actions: {
   /** The sections extensions draw in the left list (`sidebar:<id>`): named in `sidebarSections` or added by a view, and something draws them. */
   const extSections = (): string[] => state.ext?.active ? sidebarSectionsWith(state.tuiProfile, { botsOn: botsOn(), extension: state.ext.sidebarSectionIds() }).filter((name) => name.startsWith("sidebar:") && state.ext!.hasSidebarSection(name)) : []
   /** What the multi list needs from extensions: the rows of their sections, and a `sidebar.top` view of the top row. Nothing is built when none is installed. */
-  function sidebarExtension(sessions: ReadonlyArray<{ sessionId: string; title: string; state: string; updatedAt: number }>): { extension?: MultiInput["extension"]; top?: MultiInput["top"] } {
+  function sidebarExtension(sessions: ReadonlyArray<{ sessionId: string; title: string; state: string; updatedAt: number }>): { extension?: MultiInput["extension"]; top?: MultiInput["top"]; button?: MultiInput["button"] } {
     const ext = state.ext?.active ? state.ext : undefined
     const section = ext && extSections().length > 0 ? ((name: string, size: { width: number; height: number }) => ext.sidebarSection(name, actions.slotContext(size.width, size.height), { sessionId: state.sessionId, directory: input.directory ?? "", focused: state.sidebarFocus === true, sessions: sessions.slice(0, 50).map(({ sessionId, title, state: sessionState, updatedAt }) => ({ sessionId, title, state: sessionState, updatedAt })) })) : undefined
     const top = ctx.views.hasCustom("sidebar.top") ? ((model: Parameters<NonNullable<MultiInput["top"]>>[0], size: { width: number }) => {
@@ -726,7 +726,9 @@ export function createChrome(ctx: AppContext, actions: {
       const chip = drawn?.hits.find((hit) => hit.action === "working")
       return line?.length ? { line, ...(chip ? { work: { from: chip.from, to: chip.to } } : {}) } : undefined
     }) : undefined
-    return { ...(section ? { extension: section } : {}), ...(top ? { top } : {}) }
+    // The extension buttons the profile names (`ext:<id>` in `sidebarButtons`) ask the runtime each frame the row draws; none is built without one.
+    const button = ext && state.tuiProfile.sidebarButtons.includes("ext:") ? ((id: string) => ext.button(id)) : undefined
+    return { ...(section ? { extension: section } : {}), ...(top ? { top } : {}), ...(button ? { button } : {}) }
   }
   /** The left list is drawn by the bots module: a bot exists, or every project's sessions asked for. */
   const multiWanted = () => (botsOn() || state.tuiProfile.sidebarProjects === "all" || extSections().length > 0) && !ctx.views.hasCustom("sessions.sidebar")

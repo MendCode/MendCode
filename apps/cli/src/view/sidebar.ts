@@ -188,6 +188,14 @@ export function projectSessions(sessions: readonly SessionSummary[], directory: 
 
 /** The collapsed Settled row's stop among the hits and the keyboard's rows; never a session id (those are ULID-like). */
 export const SETTLED_ROW = "settled"
+/** The switch under New chat between every session and only the active ones (working or waiting for you). */
+export const ACTIVE_TOGGLE_ID = "active:"
+export const isActiveToggleId = (id: string) => id === ACTIVE_TOGGLE_ID
+/** The row id of a top-row button that runs an action (a keymap action, or an extension's `ext:<id>`): `button:<token>`. */
+const BUTTON = "button:"
+export const buttonId = (token: string) => `${BUTTON}${token}`
+export const isButtonId = (id: string) => id.startsWith(BUTTON)
+export const buttonToken = (id: string) => id.slice(BUTTON.length)
 /** The `+ N more` row under the open Settled shelf, which shows the next page of it. */
 export const SETTLED_MORE = "settled-more"
 
