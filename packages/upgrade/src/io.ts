@@ -3,7 +3,7 @@ import path from "node:path"
 import { verifyProvenance } from "./provenance"
 import { UpgradeError } from "./errors"
 import type { UpgradeFs, UpgradePorts } from "./ports"
-import { DOWNLOAD_TIMEOUT_MS, FETCH_TIMEOUT_MS, GITHUB_API, MAX_DOWNLOAD_BYTES, MAX_JSON_BYTES, PRIVATE_REPO_HINT, TOKEN_ENVS } from "./settings"
+import { DOWNLOAD_TIMEOUT_MS, FETCH_TIMEOUT_MS, GITHUB_API, MAX_DOWNLOAD_BYTES, MAX_JSON_BYTES, PRIVATE_REPO_HINT, SMOKE_TIMEOUT_MS, TOKEN_ENVS } from "./settings"
 
 const HEADERS = { accept: "application/vnd.github+json, application/octet-stream", "user-agent": "mendcode-upgrade" }
 
@@ -35,7 +35,7 @@ async function readBody(response: Response, limit: number, what: string) {
 }
 
 /** How a client without a token or with one reads GitHub; injected so tests never reach the network. */
-export type GithubAccess = { fetch: typeof fetch; token: () => Promise<string | undefined> }
+export type GithubAccess = { fetch: typeof fetch; token: () => Promise<string | undefined>; /** Waits between attempts; tests pass an instant one. */ sleep?: (ms: number) => Promise<unknown> }
 
 const TOKEN_SHAPE = /^[A-Za-z0-9_.-]{20,255}$/
 const GITHUB_API_HOST = new URL(GITHUB_API).host
@@ -73,6 +73,41 @@ async function ghAuthToken() {
  * followed without the token, so the credential never reaches another host.
  */
 export async function get(url: string, timeoutMs: number, limit: number, access: GithubAccess) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await getOnce(url, timeoutMs, limit, access)
+    } catch (error) {
+      if (attempt >= ATTEMPTS || !transient(error)) throw explained(url, error)
+      await (access.sleep ?? Bun.sleep)(RETRY_DELAY_MS * 2 ** (attempt - 1))
+    }
+  }
+}
+
+/** Tries a request this many times before it fails: a dropped connection or a busy server is not the end of an update. */
+const ATTEMPTS = 3
+const RETRY_DELAY_MS = 1000
+const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504])
+class Transient extends UpgradeError {}
+/** A network failure, a timeout or a server that answered "try again"; refusals (404, a bad URL, a body too large) are final. */
+const transient = (error: unknown) => error instanceof Transient || !(error instanceof UpgradeError)
+
+/** What the person reads: the host and the likely cause, not a bare "fetch failed". */
+function explained(url: string, error: unknown) {
+  if (error instanceof UpgradeError) return error
+  const host = new URL(url).host
+  const reason = error instanceof Error ? (error.name === "TimeoutError" || error.name === "AbortError" ? "timed out" : error.message) : String(error)
+  return new UpgradeError("network", `cannot reach ${host} (${reason}); check the network connection and try again`)
+}
+
+/** GitHub's answer to a client over its limit: the time it opens again, and the way to a higher limit. */
+function rateLimited(response: Response, token: boolean) {
+  if (![403, 429].includes(response.status) || response.headers.get("x-ratelimit-remaining") !== "0") return undefined
+  const reset = Number(response.headers.get("x-ratelimit-reset"))
+  const until = Number.isFinite(reset) && reset > 0 ? ` until ${new Date(reset * 1000).toLocaleTimeString()}` : ""
+  return new UpgradeError("network", `GitHub's request limit is used up${until}${token ? "" : "; signing in with `gh auth login` (or setting GH_TOKEN) raises it"}`)
+}
+
+async function getOnce(url: string, timeoutMs: number, limit: number, access: GithubAccess) {
   if (!url.startsWith("https://")) throw new UpgradeError("network", `refusing a non-https URL: ${url}`)
   const token = new URL(url).host === GITHUB_API_HOST ? await access.token() : undefined
   const headers: Record<string, string> = { ...HEADERS, ...(token ? { authorization: `Bearer ${token}` } : {}) }
@@ -84,6 +119,9 @@ export async function get(url: string, timeoutMs: number, limit: number, access:
     response = await access.fetch(location, { headers: { ...HEADERS, accept: "application/octet-stream" }, redirect: "follow", signal: AbortSignal.timeout(timeoutMs) })
   }
   if (!response.ok) {
+    const limited = rateLimited(response, !!token)
+    if (limited) throw limited
+    if (RETRY_STATUS.has(response.status)) throw new Transient("network", `${url} answered ${response.status}`)
     const hint = [401, 403, 404].includes(response.status) && new URL(url).host === GITHUB_API_HOST ? token ? "; the token cannot read this repository (it needs read access to its contents)" : `; ${PRIVATE_REPO_HINT}` : ""
     throw new UpgradeError("network", `${url} answered ${response.status}${hint}`)
   }
@@ -121,6 +159,24 @@ export const nodeFs: UpgradeFs = {
     }),
 }
 
+/**
+ * Starts the staged program with `--version` (it prints and exits before any data directory or daemon is touched) so a download that
+ * cannot run on this machine, whatever its checksum, is refused before it replaces the working one.
+ */
+export async function smokeRun(file: string, timeoutMs = SMOKE_TIMEOUT_MS) {
+  let child: ReturnType<typeof Bun.spawn>
+  try {
+    child = Bun.spawn([file, "--version"], { stdin: "ignore", stdout: "ignore", stderr: "pipe" })
+  } catch (error) {
+    throw new UpgradeError("smoke", `the downloaded program cannot be started (${error instanceof Error ? error.message : String(error)}); the installed one was not replaced`)
+  }
+  const timer = setTimeout(() => child.kill(), timeoutMs)
+  try {
+    const [stderr, code] = await Promise.all([new Response(child.stderr as ReadableStream).text(), child.exited])
+    if (code !== 0) throw new UpgradeError("smoke", `the downloaded program does not start on this machine (exit ${code}${stderr.trim() ? `: ${stderr.trim().split("\n")[0]!.slice(0, 200)}` : ""}); the installed one was not replaced`)
+  } finally { clearTimeout(timer) }
+}
+
 /** The real ports: GitHub over HTTPS (with the user's token when there is one) and the local filesystem. */
 export function createNodePorts(access: GithubAccess = { fetch, token: rememberedToken() }): UpgradePorts {
   return {
@@ -129,6 +185,7 @@ export function createNodePorts(access: GithubAccess = { fetch, token: remembere
     download: async (url, maxBytes = MAX_DOWNLOAD_BYTES, apiUrl) => get((apiUrl && await access.token()) ? apiUrl : url, DOWNLOAD_TIMEOUT_MS, Math.min(maxBytes, MAX_DOWNLOAD_BYTES), access),
     fs: nodeFs,
     now: Date.now,
+    smoke: smokeRun,
     verifyProvenance,
   }
 }
