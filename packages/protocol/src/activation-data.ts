@@ -44,7 +44,7 @@ export const ACTIVATION_FORBIDDEN_MESSAGE = "a profile cannot set permissions, a
 
 /** Valid terminal-profile keys a profile still may not set: they start things, spend calls, touch the clipboard or the network, or switch the user's own extensions off. */
 export const ACTIVATION_DENIED_PROFILE_KEYS: ReadonlySet<string> = new Set([
-  "processMode", "accessible", "altScreen", "disabledUiExtensions", "disabledViews", "copyOnSelect", "rightClickPaste", "autoRecap",
+  "processMode", "tuiCommand", "accessible", "altScreen", "disabledUiExtensions", "disabledViews", "copyOnSelect", "rightClickPaste", "autoRecap",
   "usageWeatherEnabled", "usageWeatherRegion", "turnBell", "turnNotify", "fileOpener", "pathClick", "viewerFocus", "draftRetentionDays", "resumePrompts", "idleReturn",
 ])
 

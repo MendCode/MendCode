@@ -60,10 +60,10 @@ describe("bot identity in an agent file", () => {
 })
 
 describe("the protocol's copy of the lists", () => {
-  test("shapes and colors equal the parser's, and the flag is a real experimental flag", async () => {
+  test("shapes and colors equal the parser's, and bots are no longer an experimental flag", async () => {
     const wire = await import("@mendcode/protocol/wire")
     expect([...wire.BOT_SHAPES]).toEqual([...BOT_SHAPES])
     expect([...wire.BOT_COLORS]).toEqual([...BOT_COLORS])
-    expect(wire.EXPERIMENTAL_FLAGS.some((flag) => flag.id === "bots")).toBe(true)
+    expect(wire.EXPERIMENTAL_FLAGS.some((flag) => (flag.id as string) === "bots")).toBe(false)
   })
 })

@@ -28,6 +28,7 @@ import { preload, onboardingKey } from "../lazy-pages"
 import { keyName } from "../keymap"
 import { DEFAULT_TUI_PROFILE, normalizeHomeMascot, type TuiProfile } from "../../view/tui-profile"
 import { sessionListKey } from "../lazy-pages"
+import { withBots } from "../../view/session-list"
 import { slashCatalog } from "../../view/commands"
 import { viewRows } from "./view-rows"
 import { followPage } from "./page-back"
@@ -205,8 +206,8 @@ export function createPageKeys(ctx: AppContext, actions: {
     if (state.page === "marketplace") { await actions.catalogKey(key); return }
     if (state.page === "sessions") {
       const previous = state.sessionList
-      const result = sessionListKey(state.sessionList, key, state.sessions, state.sessionId)
-      state.sessionList = result.state
+      const result = sessionListKey(withBots(state.sessionList, state.sidebarBots?.live() ? state.sidebarBots.botNames(state.sessions) : undefined), key, state.sessions, state.sessionId)
+      state.sessionList = withBots(result.state, undefined)
       if (result.action.type === "close") state.page = "chat"
       if (result.action.type === "open") await switchSession(result.action.sessionId as SessionId)
       if (result.action.type === "reload") await actions.reloadSessions()
@@ -402,7 +403,7 @@ export function createPageKeys(ctx: AppContext, actions: {
       }
     } else if (state.page === "customize" || state.page === "settings" && state.settingsPageState.tui) {
       const modules = [...new Set([...(state.ext?.loaded ?? []).filter((entry) => entry.tui).map((entry) => entry.name), ...(state.ext?.problems ?? []).map((problem) => problem.extension)])].map((name) => ({ name, enabled: !state.tuiProfile.disabledUiExtensions.includes(name), errors: [] }))
-      const result = customizePageKey(state.customizeState, key, { ...state.tuiProfile, ...(input.directory && state.settingsNow.projectThemes?.[input.directory] ? { theme: activeTheme().name } : {}), pet: state.tuiProfile.pet || state.settingsNow.pet || "off" }, modules, actions.slashCommands?.() ?? slashCatalog(), viewRows(state), { mode: state.mode, ...(state.ext?.slotOwner("footer.replace") ? { footerExtension: state.ext.slotOwner("footer.replace")! } : {}), ...(state.settingsNow.experimental?.bots === true ? { bots: true } : {}) })
+      const result = customizePageKey(state.customizeState, key, { ...state.tuiProfile, ...(input.directory && state.settingsNow.projectThemes?.[input.directory] ? { theme: activeTheme().name } : {}), pet: state.tuiProfile.pet || state.settingsNow.pet || "off" }, modules, actions.slashCommands?.() ?? slashCatalog(), viewRows(state), { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(state.ext?.slotOwner("footer.replace") ? { footerExtension: state.ext.slotOwner("footer.replace")! } : {}), ...(state.settingsNow.experimental?.bots === true ? { bots: true } : {}) })
       state.customizeState = result.state
       const { action } = result
       if (action.type === "close") state.page = "chat"
@@ -412,7 +413,13 @@ export function createPageKeys(ctx: AppContext, actions: {
       else if (action.type === "open") await openFromPage(action.command)
       else if (action.type === "toggleExtension") changeProfile({ disabledUiExtensions: state.tuiProfile.disabledUiExtensions.includes(action.name) ? state.tuiProfile.disabledUiExtensions.filter((name) => name !== action.name) : [...state.tuiProfile.disabledUiExtensions, action.name] })
       else if (action.type === "toggleView") changeProfile({ disabledViews: state.tuiProfile.disabledViews.includes(action.slot) ? state.tuiProfile.disabledViews.filter((slot) => slot !== action.slot) : [...state.tuiProfile.disabledViews, action.slot] })
-      else if (action.type === "resetView") {
+      else if (action.type === "setSetting") {
+        state.ext?.lists.setText(action.id, action.value)
+        requestFrame()
+      } else if (action.type === "stepSetting") {
+        state.ext?.lists.stepSetting(action.id)
+        requestFrame()
+      } else if (action.type === "resetView") {
         state.ext?.views.reset(action.slot)
         changeProfile({ disabledViews: state.tuiProfile.disabledViews.filter((slot) => slot !== action.slot) })
         ctx.say(`${action.slot} reset`)

@@ -5,6 +5,7 @@ import { PtyCreateInput, type PtyInfo, type PtyUpdateInput } from "@mendcode/pro
 import { agentProcesses } from "@mendcode/tools"
 import { nativePtyDriver, type PtyDriver, type PtyProcess } from "./pty-native"
 import type { HttpPeer } from "./http"
+import { remoteRefusal } from "./remote-policy"
 
 export type PtyScope = { directory: string; peer?: HttpPeer | undefined }
 export type PtySocket = { send(data: string | Uint8Array): number | void; close(code?: number, reason?: string): void }
@@ -26,8 +27,8 @@ export function createPtyService(input: { enabled: boolean; driver?: PtyDriver; 
   const tickets = new Map<string, Ticket>()
   const creating = new Map<string, Set<{ cancelled: boolean }>>()
   function enabled(scope: PtyScope) {
-    if (scope.peer?.readOnly) throw new PtyError("forbidden", "Full token required")
-    if (!input.enabled) throw new PtyError("invalid_command", "PTY disabled")
+    if (scope.peer?.readOnly) throw new PtyError("forbidden", remoteRefusal("pty_requires_full_token"))
+    if (!input.enabled) throw new PtyError("invalid_command", remoteRefusal("pty_disabled"))
     if (scope.peer && input.active && !input.active(scope.peer)) throw new PtyError("forbidden", "Token revoked")
   }
   function get(scope: PtyScope, id: string) {

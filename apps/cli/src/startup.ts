@@ -287,6 +287,8 @@ export const STARTUP_USAGE = [
   "                           auto and solo use this terminal's process when none",
   "                           runs: less memory, slower first frame, and a killed",
   "                           terminal interrupts its turn",
+  "  --tui CMD|builtin        run your own terminal program instead of this one",
+  "                           (MENDCODE_TUI, tuiCommand in tui/profile.json)",
   "  --no-alt-screen          chat inline, output in scrollback",
   "  --alt-screen             force the full screen",
   "  --safe-mode              no extensions, profiles, shell hooks, MCP or project",

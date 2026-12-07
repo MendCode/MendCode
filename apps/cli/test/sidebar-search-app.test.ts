@@ -12,7 +12,7 @@ const LEFT = "\x1b[D"
 const DOWN = "\x1b[B"
 
 /** Sessions in two folders and two bots; `bots: false` is the classic one-folder list. */
-function searchApp({ bots = true, profile = {}, found = [] }: { bots?: boolean; profile?: Partial<TuiProfile>; /** What `session.list` with `find` answers. */ found?: SessionSummary[] } = {}) {
+function searchApp({ bots = true, profile = {}, found = [], working = [] }: { /** Titles of the sessions that work now. */ working?: string[]; bots?: boolean; profile?: Partial<TuiProfile>; /** What `session.list` with `find` answers. */ found?: SessionSummary[] } = {}) {
   const current = ids("session")
   const second = ids("session")
   const elsewhere = ids("session")
@@ -23,7 +23,7 @@ function searchApp({ bots = true, profile = {}, found = [] }: { bots?: boolean; 
     { sessionId: second, title: "Client reconnect", directory: "/work/app", createdAt: NOW, updatedAt: NOW - 10 * MINUTE, lastSeq: 9, state: "idle", queued: 0 },
     { sessionId: elsewhere, title: "Other project", directory: "/other/api", createdAt: NOW, updatedAt: NOW, lastSeq: 9, state: "idle", queued: 0 },
     { sessionId: docs, title: "Docs pass", directory: "/other/api", createdAt: NOW, updatedAt: NOW - 120 * MINUTE, lastSeq: 9, state: "idle", queued: 0 },
-  ]
+  ].map((session) => working.includes(session.title) ? { ...session, state: "generating" } : session) as SessionSummary[]
   const report = {
     bots: [{ name: "scout", description: "Finds things", identity: { origin: "mendcode" }, file: "/d/agents/scout.md", state: "idle", projects: [] }],
     external: [],
@@ -106,7 +106,7 @@ describe("opening and closing", () => {
     const h = searchApp()
     await until(h, "scout")
     const unfocused = side(h)
-    expect(unfocused.join("\n")).toContain("← focus")
+    expect(unfocused.join("\n")).toContain("+ New chat")
     await h.type("\x18")
     await h.type("<")
     expect(side(h)[0]).toMatch(/^ {3}\/ /)
@@ -212,5 +212,28 @@ describe("past the lists held here", () => {
     await h.type("\x1b")
     await Bun.sleep(220)
     expect(h.sentOf("session.list").filter((command) => (command as { find?: string }).find)).toHaveLength(0)
+  })
+})
+
+describe("the working-only view", () => {
+  test("`w` lists the working sessions; opening one keeps the view, and Esc goes back to every session", async () => {
+    const h = searchApp({ working: ["Client reconnect", "Other project"] })
+    await until(h, "Docs pass")
+    await h.type(LEFT)
+    await h.type("w")
+    expect(sidebarText(h)).toContain("esc all sessions")
+    expect(sidebarText(h)).toContain("Client reconnect")
+    expect(sidebarText(h)).not.toContain("Docs pass")
+    await h.type(DOWN)
+    await h.type("\r")
+    await Bun.sleep(20)
+    h.app.render()
+    expect(h.subscriptions.at(-1)?.sessionId).toBe(h.ids.second)
+    expect(sidebarText(h)).toContain("esc all sessions")
+    expect(sidebarText(h)).not.toContain("Docs pass")
+    await h.type("\x1b")
+    h.app.render()
+    expect(sidebarText(h)).not.toContain("esc all sessions")
+    expect(sidebarText(h)).toContain("Docs pass")
   })
 })

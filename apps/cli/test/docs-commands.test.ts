@@ -82,13 +82,10 @@ describe("docs commands: what this install offers", () => {
     const switched = groups((await docs({ settings: { tier: "balanced", features: { mcp: true } } })).live)
     expect(all(switched)).toContain("mcps")
   })
-  test("a command behind an experimental flag is listed when the flag is on, and only then", async () => {
+  test("/bot is listed with no setting at all: bots are no longer behind an experimental flag", async () => {
     const all = (map: Map<string, string[]>) => [...map.values()].flat()
-    const off = groups((await docs({ settings: { tier: "full" } })).live)
-    expect(all(off)).not.toContain("bot")
-    const on = groups((await docs({ settings: { tier: "full", experimental: { bots: true } } })).live)
-    expect(all(on)).toContain("bot")
-    const detail = (await docs({ settings: { tier: "full", experimental: { bots: true } }, detail: "bot" })).out
+    expect(all(groups((await docs({ settings: { tier: "full" } })).live))).toContain("bot")
+    const detail = (await docs({ settings: { tier: "full" }, detail: "bot" })).out
     expect(detail).toContain("offered here")
     expect(detail).not.toContain("not offered here")
   })

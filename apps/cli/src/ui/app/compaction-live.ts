@@ -21,11 +21,12 @@ export function createCompactionLive(ctx: AppContext, actions: { editScratch(): 
   /** The width and rows the last frame offered, so `n` can start the next game on the same field. */
   let fitted = { width: 0, room: 0 }
   let arcadeShown = false
+  let wasCompacting = false
 
   const mode = () => (state.mode === "minimal" ? "quiet" : state.tuiProfile.compactionPanel)
   const compacting = () => state.page === "chat" && state.transcript.foreground === "compacting"
   /** A game with the keys counts as kept from the moment the compaction ends, before the next frame's `sync` records it. */
-  const playing = () => live.kept || (live.focused && live.session !== undefined && arcadeShown)
+  const playing = () => live.kept || ((live.focused || live.stay) && live.session !== undefined && arcadeShown)
   const visible = () => state.page === "chat" && (state.transcript.foreground === "compacting" || playing())
   const moduleName = () => (mode() === "arcade" ? "compactionArcade" : "compactionLive")
 
@@ -48,6 +49,7 @@ export function createCompactionLive(ctx: AppContext, actions: { editScratch(): 
     live.session = undefined
     live.focused = false
     live.kept = false
+    live.stay = false
     live.area = undefined
     arcadeShown = false
     if (live.scratchPanel) {
@@ -58,10 +60,14 @@ export function createCompactionLive(ctx: AppContext, actions: { editScratch(): 
 
   /** Once per frame before drawing: loads the panel code, and plays the frames since the last one while the arcade has focus. */
   function sync() {
-    if (compacting()) live.kept = false
+    const now = compacting()
+    // A game left with Esc stays for the compaction it was left in; a new compaction starts clean.
+    if (now && !wasCompacting) live.stay = false
+    wasCompacting = now
+    if (now) live.kept = false
     // The compaction just ended while the game had the keys: it stays playable until it is closed.
     else if (!live.kept && state.page === "chat" && playing()) live.kept = true
-    if (live.kept && (!live.session || !live.focused || mode() !== "arcade")) stop()
+    if (live.kept && (!live.session || (!live.focused && !live.stay) || mode() !== "arcade")) stop()
     if (!visible()) {
       if (live.session || live.focused || live.scratchPanel || live.area) stop()
       return
@@ -141,7 +147,10 @@ export function createCompactionLive(ctx: AppContext, actions: { editScratch(): 
     }
     const action = arcadeInput(key)
     if (action?.type === "leave" && live.kept) stop()
-    else if (action?.type === "leave") live.focused = false
+    else if (action?.type === "leave") {
+      live.focused = false
+      live.stay = state.tuiProfile.compactionArcadeStay
+    }
     else if (action?.type === "next") startGame(session.definition.id)
     else if (action) {
       pressArcade(session, action.key)

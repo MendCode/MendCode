@@ -1,9 +1,11 @@
 import { compatEnvelope } from "./compat"
 
 /** Offline `generate --httpapi`: the B34 OpenAPI document, built in-process with no daemon, listener, token or network. */
-export async function loadHttpApi(): Promise<Record<string, unknown>> {
+export async function loadHttpApi(options: { contract?: boolean } = {}): Promise<Record<string, unknown>> {
   const { generateHttpApi } = await import("@mendcode/daemon/http-launch")
-  return await generateHttpApi() as Record<string, unknown>
+  const spec = await generateHttpApi() as Record<string, unknown>
+  // `--contract`: only the routes a third-party client may rely on (client-contract.ts, docs/client-contract.md).
+  return options.contract ? (await import("./client-contract")).clientContract(spec) : spec
 }
 
 /** Plain output is the bare document so it can be redirected into a file; `--json` wraps it like every other command result. */

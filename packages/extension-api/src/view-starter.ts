@@ -15,10 +15,13 @@ const FIELDS: Record<ViewSlot, string> = {
   approval: "title, tool, permission, subject (the text being approved), detail (rows), options [{ label, key, choice }], choice, hint",
   question: "title, detail, options [{ label, description }], choice, picked, multiple, typing; a batch adds questions and draft",
   "prompt.frame": "preset, border, lead, borders (return { top, bottom, left?, right? })",
+  transcript: "items [{ itemId, turnId, kind, status, at, title }] of the newest blocks (return { order?, hide?, before? })",
+  "prompt.body": "rows [{ text }], first, total, cursor { row, col }, shell (return one line per row with exactly that row's text, to restyle it)",
   topbar: "path, branch, title, diff, context { tokens, limit }, files, navigation",
   "sessions.sidebar": "sessions [{ sessionId, title, state, queued, updatedAt, parentId }], current, selected, focused, unread, spinner, blink",
   notice: "kind: toast { variant, title, message } | limit { view, chips } | queue { previews, delivery, held, paused }",
   footer: "agent, model, effort, fast, provider, permissionLabel, counters, segments, detail, goal, notice, connection, extraRows",
+  "footer.quota": "provider (absent for every provider), windows [{ provider, window, usedPercent, leftPercent, resetsAt, stale }]",
   home: "root, sessions, look, tip, footer, spinner, bare",
   "panel.widget": "widget (the widget id), options, body (the built-in rows)",
   "file.viewer": "variant (slot | page), path, name, language, kind, lines, top, rows [{ line, text, spans, mark, selected, hit }], selection, search, focused, panel (actions: close | switch | open | ask | copy | line)",
@@ -38,6 +41,8 @@ const BODIES: Partial<Record<ViewSlot, string>> = {
   topbar: `    return [[{ text: " " + input.path + (input.branch ? "  " + input.branch : ""), fg: "muted" }]]`,
   approval: `    // Your title and the text being approved, then the terminal's own option rows where the ${HOST_OPTIONS_ROW} row is.
     return [[{ text: " " + input.title + ": ", fg: "warning", bold: true }, { text: input.subject }], [{ text: ${JSON.stringify(HOST_OPTIONS_ROW)} }], [{ text: " " + input.hint, fg: "muted", dim: true }]]`,
+  "prompt.body": `    // Colour a leading /command; every row keeps exactly the text it has.
+    return input.rows.map((row, index) => index === 0 && row.text.startsWith("/") ? [{ text: row.text, fg: "primary" }] : [{ text: row.text }])`,
   question: `    // Your question text, then the terminal's own answer rows where the ${HOST_OPTIONS_ROW} row is.
     return [[{ text: " " + input.title, fg: "text", bold: true }], [{ text: ${JSON.stringify(HOST_OPTIONS_ROW)} }]]`,
 }

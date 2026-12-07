@@ -39,6 +39,7 @@ import { applyGlyphMode } from "./glyph-mode"
 import { renderModelPage } from "../lazy-pages"
 import type { PaletteItem, PaletteOverlay, PaletteState } from "../../view/palette"
 import { pageModel } from "../../view/page-views"
+import { changesData, customizeData, helpData, loopsData, modelPickerData, sessionsData, workflowsData } from "../../view/page-data"
 import { sideChat, sideChatRows, sideInput } from "./aside"
 import { markdownStyleFor } from "../../view/markdown-style"
 import { renderFetchCard } from "../../view/fetch-card"
@@ -58,6 +59,8 @@ import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { renderAutomationLedger } from "../lazy-pages"
 import { sessionDisplayTitle } from "./display-title"
+import { botsShown } from "./bots-gate"
+import { withBots } from "../../view/session-list"
 
 export function createRender(ctx: AppContext, actions: {
   /** The Git page's frame: `framed` while a page of its three tabs is open with the feature on, `typing` while the page takes text. */
@@ -107,6 +110,8 @@ export function createRender(ctx: AppContext, actions: {
   otherExtensionProblems: ReturnType<typeof createStatus>["otherExtensionProblems"]
   helpExtensions: () => HelpExtensions | undefined
   extensionPageRows: (width: number, height: number) => Line[]
+  /** The sections extensions added to a page (`api.pageSection`), as rows for `height` rows of room. */
+  pageSections: (page: string, width: number, height: number) => Line[]
   /** The open extension modal as a card over the screen; undefined when none is open (or it closed itself). */
   extensionModalOverlay: (width: number, height: number) => { rows: Line[]; top: number; left: number; title?: string } | undefined
   footer: (width: number) => Line
@@ -117,7 +122,7 @@ export function createRender(ctx: AppContext, actions: {
   planReviewFrame: (width: number, height: number, offset?: number) => { rows: Line[]; cursor?: { row: number; col: number } } | undefined
 }) {
   const { input, state, now, localDay, glyphs: g, homeTipText, toasts, stash } = ctx
-  const { dropRevealedSecret, syncPulse, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncTopbarTick, sessionTitle, paletteItems, sidebarShown, sidebarCells, chatRows, sidebarRows, memoryPageData, memoryDirectory, agentSubtasks, diagramLayout, setupValues, setupChecks, homeRoot, homeSessions, settingsValues, statusInput, terminalExtensions, otherExtensionProblems, helpExtensions, extensionPageRows, footer } = actions
+  const { dropRevealedSecret, syncPulse, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncTopbarTick, sessionTitle, paletteItems, sidebarShown, sidebarCells, chatRows, sidebarRows, memoryPageData, memoryDirectory, agentSubtasks, diagramLayout, setupValues, setupChecks, homeRoot, homeSessions, settingsValues, statusInput, terminalExtensions, otherExtensionProblems, helpExtensions, extensionPageRows, pageSections, footer } = actions
 
   function render() {
     state.frameScheduled = false
@@ -191,7 +196,9 @@ export function createRender(ctx: AppContext, actions: {
       const hint = noticeHint(current!, inline ? cols - PROMPT_MARGIN - 3 : Math.min(100, cols - 4), inline ? 2 : 1)
       return ctx.views.draw("notice", { kind: "toast", ...(inline ? { inline: true } : {}), variant: current!.variant, ...(current!.title ? { title: current!.title } : {}), message: current!.message, ...(hint ? { hint } : {}) }, { width: cols, height: 1 }).lines
     }
-    const toast = current && state.page !== "chat" ? toastView(false, chatCols) : []
+    // `toastPosition: corner` floats the chat's notice too, in the top right as on a page.
+    const cornerInChat = state.tuiProfile.toastPosition === "corner"
+    const toast = current && (state.page !== "chat" || cornerInChat) ? toastView(false, chatCols) : []
     const accentColors = ["#86efac", "#67e8f9", "#fcd34d", "#c4b5fd", "#fda4af"]
     const accentIndex = [...(state.sessionId ?? "")].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % accentColors.length
     const withToast = (raw: Line[]) => {
@@ -210,7 +217,7 @@ export function createRender(ctx: AppContext, actions: {
         // An open side chat is being typed in and keeps its sheet; the cards give the chat back its rows (`panelNarrow: hide`).
         return chat.open ? sideChatRows(chat, chatCols, sheetHeight, undefined, now(), markdownStyleFor({ profile: state.tuiProfile, mode: state.mode })) : state.tuiProfile.rightSidebar && state.tuiProfile.panelNarrow === "sheet" ? actions.rightRows(chatCols, sheetHeight) : []
       } : undefined
-      const laid = chatRows(chatCols, height, undefined, bottomPanel, current ? toastView(true, chatCols)[0] : undefined)
+      const laid = chatRows(chatCols, height, undefined, bottomPanel, current && !cornerInChat ? toastView(true, chatCols)[0] : undefined)
       const { rows, cursor, placements, panel } = laid
       const bottom = Math.max(0, Math.min(cursor.row, laid.promptFirst ?? cursor.row) - 1)
       const asideCard = state.palette ? undefined : state.fetchFacts ? card("Fetch", renderFetchCard({ facts: state.fetchFacts, width: chatCols, bottom })) : undefined
@@ -237,7 +244,7 @@ export function createRender(ctx: AppContext, actions: {
         : { ...cursor, col: cursor.col + chatOffset }
       const sideCursor = chat.open && chat.focused && (right.right || panel) ? { row: right.right ? ((state.rightChatArea?.top ?? 0) + (state.rightChatArea?.height ?? height) - 2) : panel!.top + panel!.height - 2, col: (right.right ? chatOffset + chatCols + 5 : chatOffset + 4) + sideInput(chat, right.right || chatCols).cursor } : shiftedCursor
 
-      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, paint || modal || quick || asideCard || rewind || goalView || returnView ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])])
+      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, paint || modal || quick || asideCard || rewind || goalView || returnView || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])])
     } else {
       if (state.rightTick) {
         clearInterval(state.rightTick)
@@ -251,7 +258,7 @@ export function createRender(ctx: AppContext, actions: {
       const sidebarOn = leftWidth > 0
       const pageBody = pageRows(pageWidth, height, placements)
       const rows = sidebarOn ? attachSidebar(pageBody, sidebarRows(height), pageWidth, sessionsSide, sidebarCells(width)) : pageBody
-      const pageCursor = state.page === "memory-assistant" && state.memoryAssistant ? memoryAssistantCursor(state.memoryAssistant, pageWidth, height - (state.tuiProfile.showStatus ? actions.statusRows(pageWidth).length : 0)) : state.page === "compaction" ? state.compactionCursor : undefined
+      const pageCursor = state.page === "memory-assistant" && state.memoryAssistant ? memoryAssistantCursor(state.memoryAssistant, pageWidth, height - (state.tuiProfile.showStatus && state.tuiProfile.pageFooter ? actions.statusRows(pageWidth).length : 0)) : state.page === "compaction" ? state.compactionCursor : undefined
       const shiftedPageCursor = pageCursor ? { ...pageCursor, col: pageCursor.col + chatOffset } : undefined
       const sidebarPlacements = sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : []
       input.screen.draw(withToast(layered(rows)), paint?.cursor ?? (modal ? undefined : shiftedPageCursor), paint || modal || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...sidebarPlacements])
@@ -304,15 +311,35 @@ export function createRender(ctx: AppContext, actions: {
     try { return draw() } finally { state.tuiProfile = saved }
   }
 
+  /** The typed model of the page now drawn (`PageModel.data`), for the pages that have one; only asked while a `page` view exists. */
+  function typedPageData(): import("@mendcode/extension-api/views").PageData | undefined {
+    switch (state.page) {
+      case "sessions": return sessionsData({ sessions: state.sessions, currentId: state.sessionId, ...(state.sessionList.selectedId ? { selectedId: state.sessionList.selectedId } : {}), query: state.sessionList.filter })
+      case "loops": return state.loopsLoaded ? loopsData({ loops: state.loops, selected: state.loopsState.selected, scope: state.loopsState.scope }) : undefined
+      case "workflows": return state.workflowsLoaded ? workflowsData({ runs: state.workflows, saved: state.workflowSaved, scope: state.workflowsState.scope }) : undefined
+      case "changes": return state.changesReport ? changesData({ report: state.changesReport, selected: state.changesState.selected }) : undefined
+      case "model-picker": return state.modelReport ? modelPickerData({ report: state.modelReport, favorites: state.modelPrefs?.favorites ?? [] }) : undefined
+      case "customize": return customizeData({ page: "customize" })
+      case "settings": return state.settingsPageState.tui !== undefined ? customizeData({ page: "settings" }) : undefined
+      case "help": return helpData({ bindings: state.bindings, builtin: listedBuiltins(state.settingsNow, state.tuiProfile.slashCommands) })
+      default: return undefined
+    }
+  }
+
   function pageRows(width: number, height: number, placements: ImagePlacement[] = []): Line[] {
     const customizing = state.page === "customize" || state.page === "settings" && state.settingsPageState.tui !== undefined
     // An extension that replaces the footer owns it: the page says so instead of offering rows that cannot change it.
     const footerOwner = customizing && state.ext ? state.ext.slotOwner("footer.replace") : undefined
     // Setup draws the model it is choosing; the agent/model bar would show the one in use, so no page of the setup flow carries it.
     const inSetup = state.page === "setup" || state.onboarding !== undefined && state.page === "text"
-    // Footer rows (the user's, or the full view's default) are the chat's: a page keeps its whole height (the single-row footer still shows on a page).
-    const foot = footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter }).rows.length === 0 && !["diagnostics", "worktrees", "warp", "setup", "intro", "ai-config", "tsm", "mflow", "console", "share"].includes(state.page) && !inSetup && state.tuiProfile.showStatus ? actions.statusRows(width).slice(0, Math.max(0, height - 1)) : []
-    const bodyHeight = Math.max(1, height - foot.length)
+    // The footer belongs to the chat with its prompt: a page keeps its whole height and its own hint line. `pageFooter` puts the footer back under a page.
+    const foot = state.tuiProfile.pageFooter && footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter }).rows.length === 0 && !["diagnostics", "worktrees", "warp", "setup", "intro", "ai-config", "tsm", "mflow", "console", "share"].includes(state.page) && !inSetup && state.tuiProfile.showStatus ? actions.statusRows(width).slice(0, Math.max(0, height - 1)) : []
+    // Sections extensions added to this page (`api.pageSection`) take their rows from the bottom of the page's room: the page is drawn in
+    // what is left (never cut), then the sections follow, at most a third of the room.
+    const pageId = state.automationLedger ? "automation" : state.page
+    const room = Math.max(1, height - foot.length)
+    const added: Line[] = state.ext?.active && state.ext.lists.hasPageSections(pageId) ? pageSections(pageId, width, room).slice(0, Math.floor(room / 3)) : []
+    const bodyHeight = room - added.length
     const preview = { root: homeRoot(), sessions: homeSessions(), tip: homeTipText, now: now(), chatWidth: actions.transcriptWidth(),agent: state.agentReport?.current ?? "Build", loops: state.liveLoops.size, ...(input.version ? { version: input.version } : {}), ...(state.effectiveModel?.model ? { model: state.effectiveModel.model } : {}), ...(state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}), ...(state.modelReport?.engine ? { provider: state.modelReport.engine } : {}), ...(state.homeMcp ? { mcp: state.homeMcp } : {}), phase: mascotPhase({ state: state.transcript.foreground, connected: state.connection === "connected", retry: state.turnState.retry !== undefined, ...(state.turnState.current ? { current: state.turnState.current } : {}) }), mode: state.mode, session: { title: actions.sessionTitle(), ...(state.gitBranch ? { branch: state.gitBranch } : {}) },
       // The chat's own footer and status line, drawn with the previewed profile: the user's footer rows and extensions are what the pane shows.
       footer: (cols: number, profile: import("../../view/tui-profile").TuiProfile) => withProfile(profile, () => actions.statusRows(cols)),
@@ -338,7 +365,7 @@ export function createRender(ctx: AppContext, actions: {
     else if (state.page === "model-picker") body = renderModelPicker({ state: state.modelPicker, report: state.modelReport, prefs: state.modelPrefs, error: state.modelError, width, height: bodyHeight })
     else if (state.page === "variants") body = renderVariantPicker({ state: state.variantState, report: state.modelReport, error: state.modelError, prefs: state.modelPrefs, width, height: bodyHeight })
     else if (state.page === "sidebar") body = renderSidebarEditor(state.tuiProfile.sidebarWidgets, state.sidebarEdit, width, bodyHeight)
-    else if (state.page === "sessions") body = renderSessionList({ sessions: state.sessions, state: state.sessionList, currentSessionId: state.sessionId, ...(process.env.HOME ? { home: process.env.HOME } : {}), width, height: bodyHeight, now: now(), glyphs: g })
+    else if (state.page === "sessions") body = renderSessionList({ sessions: state.sessions, state: withBots(state.sessionList, state.sidebarBots?.live() ? state.sidebarBots.botNames(state.sessions) : undefined),currentSessionId: state.sessionId, ...(process.env.HOME ? { home: process.env.HOME } : {}), width, height: bodyHeight, now: now(), glyphs: g })
     else if (state.page === "usage")
       body = state.usageReport
         ? renderUsagePage({ report: state.usageReport, state: state.usageState, today: localDay(now()), width, height: bodyHeight, now: now(), clock: state.tuiProfile.usageClock, widgets: state.tuiProfile.usageWidgets, profile: state.tuiProfile, glyphs: g, ...(state.usageWaste ? { waste: state.usageWaste } : {}), ...(state.usageWasteLoading === false ? { wasteLoading: false } : {}) })
@@ -449,7 +476,7 @@ export function createRender(ctx: AppContext, actions: {
         graphIndex: state.settingsNow.codegraph_index ?? "auto",
         replyLanguage: state.settingsNow.language ?? "auto",
         preview,
-        facts: { mode: state.mode, ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(state.settingsNow.experimental?.bots === true ? { bots: true } : {}) },
+        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" ? { bots: true } : {}) },
         // The home's pet picture, placed over the preview's blank cells where the terminal draws pictures.
         mascotAt: (origin) => placements.push(...actions.homeMascot().placement(origin.row).map((placement) => ({ ...placement, col: placement.col + origin.col }))),
         width,
@@ -487,13 +514,13 @@ export function createRender(ctx: AppContext, actions: {
         : [[{ text: state.hooksError || "loading hooks…", fg: state.hooksError ? "warning" : "muted" }], [], [{ text: "esc back", fg: "muted", dim: true }]]
     else if (state.page === "help") {
       const extensions = helpExtensions()
-      body = renderHelpPage({ width, height: bodyHeight, bindings: state.bindings, scroll: state.helpScroll ?? 0, builtin: listedBuiltins(state.settingsNow, state.tuiProfile.slashCommands), ...(state.ext ? { commands: state.ext.commands().map(({ name, description }) => ({ name, summary: description })) } : {}), ...(extensions ? { extensions } : {}) })
+      body = renderHelpPage({ width, height: bodyHeight, bindings: state.bindings, scroll: state.helpScroll ?? 0, builtin: listedBuiltins(state.settingsNow, state.tuiProfile.slashCommands), ...(state.ext ? { commands: state.ext.commands().map(({ name, description }) => ({ name, summary: description })) } : {}), ...(extensions ? { extensions } : {}), ...(state.ext?.active && state.ext.lists.hasLayout("help") ? { layout: state.ext.lists.layoutOf("help") } : {}) })
     } else if (state.page === "extension") body = extensionPageRows(width, bodyHeight)
     // Every page, built-in or not, passes through the `page` slot; the page's own state and keys stay with the terminal.
-    if (ctx.views.hasCustom("page")) body = ctx.views.wrap("page", () => pageModel({ page: state.automationLedger ? "automation" : state.page, body, status: foot, ...(state.page === "help" ? { scroll: state.helpScroll ?? 0 } : {}) }), body, { width, height: bodyHeight })
+    if (ctx.views.hasCustom("page")) body = ctx.views.wrap("page", () => pageModel({ page: state.automationLedger ? "automation" : state.page, body, status: foot, data: typedPageData(), ...(state.page === "help" ? { scroll: state.helpScroll ?? 0 } : {}) }), body, { width, height: bodyHeight })
     body = body.slice(0, bodyHeight)
     while (body.length < bodyHeight) body.push([])
-    return [...body, ...foot]
+    return [...body, ...added, ...foot]
   }
 
 
