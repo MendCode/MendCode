@@ -41,7 +41,7 @@ for (const [width, height] of UI8_SIZES) test(`app usage/context/scratchpad fit 
   await h.type("/usage\r")
   expect(h.app.page).toBe("usage")
   expect(h.sentOf("usage.query")).toHaveLength(1)
-  if (width >= 180) expect(h.text().at(-2)?.trimEnd()).toEndWith("┘")
+  if (width >= 180) expect(h.text().at(-1)?.trimEnd()).toEndWith("┘")
   await h.app.onKey("\x1b")
   await h.type("/context\r")
   expect(h.app.page).toBe("context")

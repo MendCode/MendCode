@@ -2,15 +2,18 @@ import type { Command } from "@mendcode/protocol"
 
 export const SYNC_TOKEN_REFUSAL = "[SYNC]: a sync token only syncs sessions; to run turns on this machine from a device, make the token with `remote token create --sync --run`"
 
+/** Terminals: they work only where the host turned PTY on (`server.pty`), and a run token only inside the folders the daemon already works in. */
+const PTY_COMMANDS = ["pty.shells", "pty.list", "pty.create", "pty.get", "pty.update", "pty.remove", "pty.connect-token"] as const
+
 /**
  * What a `scope: "sync-run"` token may send besides `hello` and `sync.peer` (docs/sync.md, "Running on the hub"): start a chat in a
  * folder this daemon already works in, send a prompt (with its attachments) to one of its root sessions, cancel the turn, answer its approvals, act on its queue
- * (send now, steer, drop, edit, move), with the images, PDFs and pasted text it carries (uploaded first), move one of its root sessions to another folder inside the ones it works in (`session.cd`) and
+ * (list, send now, steer, drop, edit, move), read the attachments the chat already holds (`attachment.read`, by hash and session), with the images, PDFs and pasted text it carries (uploaded first), move one of its root sessions to another folder inside the ones it works in (`session.cd`) and
  * list the subfolders of such a folder (`session.dirs`, names only, also with no chat, from the hub's default folder), and change the model of one of its root chats
- * (`session.model.set`; a new chat may also start on a model, which the hub checks against its own list). The device sees the result through the mirror. Nothing else: no
- * shell, no files, settings, permission changes, sub-agents or memory.
+ * (`session.model.set`; a new chat may also start on a model, which the hub checks against its own list). The device sees the result through the mirror. With the host's `server.pty` on, also its terminals (`pty.*`). Nothing else: no
+ * files, settings, permission changes, sub-agents or memory.
  */
-const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set"])
+const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "attachment.read", ...PTY_COMMANDS])
 
 export function syncRunRefusal(input: { command: Command; sessionDirectory(sessionId: string): string | undefined; isRoot(sessionId: string): boolean; knownFolder(directory: string): boolean; /** Whether the hub already holds this blob whole (a device uploads a prompt's attachments first). */ blobStored(sha256: string, bytes: number): boolean }): string | undefined {
   const { command } = input

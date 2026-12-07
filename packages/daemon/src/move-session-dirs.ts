@@ -64,8 +64,8 @@ export function moveStoredDirectories(input: { dir: string; from: string; to: st
     db.run("BEGIN IMMEDIATE")
     try {
       for (const table of Object.keys(counts)) db.query(`UPDATE "${table}" SET directory = $to || substr(directory, length($from) + 1) WHERE ${matches}`).run({ from, to })
-      // A workflow's folder and its tasks' folders live in its stored payload (the column is only an index of it), and the journal of a script run records them too.
-      for (const [table, key] of [["workflows", "id"], ["workflow_journal", "workflow_id, key"]] as const) {
+      // A workflow's (and a saved definition's) folder and its tasks' folders live in the stored payload (the column is only an index of it), and the journal of a script run records them too.
+      for (const [table, key] of [["workflows", "id"], ["workflow_definitions", "id"], ["workflow_journal", "workflow_id, key"]] as const) {
         if (!db.query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) continue
         const columns = key.split(", ")
         const update = db.query(`UPDATE "${table}" SET payload = $payload${table === "workflow_journal" ? ", bytes = $bytes" : ""} WHERE ${columns.map((column) => `${column} = $${column}`).join(" AND ")}`)

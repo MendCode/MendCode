@@ -161,6 +161,32 @@ test("B35 Git status has counts, untracked/deleted states, NUL-safe names and se
   if (reply.ok) { expect(reply.value.map((file) => file.path)).toEqual(["app.ts", "deleted.ts", "weird\tname.ts"]); expect(reply.value.some((file) => file.path.includes("outside"))).toBe(false) }
 })
 
+test("B35 one odd untracked entry (nested repository, symlinked folder, socket, oversized file) never fails the whole status", async () => {
+  const h = await boot()
+  init(h.project)
+  put(h.project, "tracked.ts", "one\n")
+  git(h.project, "add", "."); git(h.project, "commit", "-qm", "initial")
+  put(h.project, "plain.ts", "a\nb\n")
+  // A nested repository appears in `ls-files --others` as a folder with a trailing slash.
+  const nested = path.join(h.project, "vendor-repo")
+  mkdirSync(nested); init(nested); put(nested, "inner.ts", "x\n"); git(nested, "add", "."); git(nested, "commit", "-qm", "inner")
+  mkdirSync(path.join(h.project, "real-dir")); put(h.project, "real-dir/kept.ts", "k\n")
+  symlinkSync(path.join(h.project, "real-dir"), path.join(h.project, "linked-dir"))
+  symlinkSync(path.join(realpathSync(tempDir()), "elsewhere"), path.join(h.project, "dangling"))
+  const socketPath = path.join(h.project, "s.sock")
+  const server = Bun.listen({ unix: socketPath, socket: { data() {} } })
+  cleanup.push(() => server.stop(true))
+  put(h.project, "huge.log", "x".repeat(130_000))
+  const response = await h.request("/file/status")
+  expect(response.status).toBe(200)
+  const files = FileStatus.array().parse(await response.json())
+  const names = files.map((file) => file.path)
+  expect(files).toContainEqual({ path: "plain.ts", added: 3, removed: 0, status: "added" })
+  expect(files).toContainEqual({ path: "real-dir/kept.ts", added: 2, removed: 0, status: "added" })
+  expect(files).toContainEqual({ path: "huge.log", added: 0, removed: 0, status: "added" })
+  for (const skipped of ["vendor-repo/", "vendor-repo", "s.sock", "linked-dir"]) expect(names).not.toContain(skipped)
+})
+
 test("B35 all routes and native reads reject observer tokens and invalid queries before returning project content", async () => {
   const h = await boot()
   put(h.project, "private.ts", "private source")

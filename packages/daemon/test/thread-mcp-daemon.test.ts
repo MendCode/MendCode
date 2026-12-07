@@ -354,7 +354,12 @@ test("peer commands cannot enable a bridge, submit a bridge turn or delegate thr
   await h.client.send({ type: "settings.set", patch: settings })
   for (const model of ["claude-sonnet", "codex:configured"]) {
     const parent = await h.create(model)
-    expect((await h.remote({ type: "user.submit", sessionId: parent, text: "bridge", attachments: [] })).error.code).toBe("forbidden")
+    // A remote prompt runs on Claude or Codex, but without the bridge: the turn gets no thread tools.
+    const before = h.seen.length
+    expect((await h.remote({ type: "user.submit", sessionId: parent, text: "bridge", attachments: [] })).error).toBeUndefined()
+    await until(() => h.seen.length > before && h.daemon.store.turns.list(parent).at(-1)?.status === "completed")
+    expect(h.seen.at(-1)!.externalMcp).toBeUndefined()
+    expect(h.listeners().opened).toBe(0)
     expect((await h.remote({ type: "task.run", sessionId: parent, input: { description: "check", prompt: "check", engine: "native" } })).error.code).toBe("forbidden")
   }
   const native = await h.create("configured-native")

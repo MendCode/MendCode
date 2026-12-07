@@ -133,13 +133,13 @@ function textSpans(line: string): Span[] {
 }
 
 /** One editor row. The first carries the lead glyph (or the placeholder while the prompt is empty). */
-export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead: leadText = "❭", selection, tokens = [] }: { text: string; first: boolean; rich: boolean; glyphs: Glyphs; placeholder?: string; shell?: boolean; lead?: string; selection?: { start: number; end: number }; tokens?: readonly TokenLook[] }): Line {
+export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead: leadText = "❭", selection, tokens = [], body }: { text: string; first: boolean; rich: boolean; glyphs: Glyphs; placeholder?: string; shell?: boolean; lead?: string; selection?: { start: number; end: number }; tokens?: readonly TokenLook[]; /** A `prompt.body` view's styled spans for this row (the same text); used when nothing is selected. */ body?: Line }): Line {
   const margin: Span[] = rich ? [{ text: " ".repeat(PROMPT_MARGIN) }] : []
   // Minimal has no row that says `Shell`, so its lead becomes `!` in shell mode.
   const lead: Span = first ? (rich ? { text: `${leadText} `, fg: "muted" } : { text: `${shell ? "!" : glyphs.user} `, fg: "primary", bold: true }) : { text: " ".repeat(rich ? textWidth(leadText) + 1 : 2) }
   if (first && text === "" && placeholder) return [...margin, lead, { text: placeholder, fg: "muted" }]
   const chars = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((cell) => cell.segment)
-  const content = selection ? [...promptSpans(chars.slice(0, selection.start).join(""), tokens), { text: chars.slice(selection.start, selection.end).join(""), fg: "background" as const, bg: "primary" as const }, ...promptSpans(chars.slice(selection.end).join(""), tokens)] : promptSpans(text, tokens)
+  const content = body && !selection ? body : selection ? [...promptSpans(chars.slice(0, selection.start).join(""), tokens), { text: chars.slice(selection.start, selection.end).join(""), fg: "background" as const, bg: "primary" as const }, ...promptSpans(chars.slice(selection.end).join(""), tokens)] : promptSpans(text, tokens)
   return [...margin, lead, ...content]
 }
 

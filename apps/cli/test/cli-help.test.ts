@@ -4,6 +4,7 @@ import { HELP_ALIASES, HELP_GROUPS } from "../src/help-index"
 import { parseDaemonService } from "../src/daemon-service"
 import { parsePackageFileCommand } from "../src/package-file-command"
 import { parseDocsCommand } from "../src/docs-args"
+import { parseToolDesignCommand, parseViewCommand } from "../src/view-args"
 import { parseStartup, STARTUP_USAGE } from "../src/startup"
 import { COMMANDS } from "../src/support-output"
 import { GATEWAY_USAGE } from "../../../packages/gateway/src/cli"
@@ -16,6 +17,8 @@ const STARTUP_ARGS: Record<string, string[]> = { run: ["run", "hello"], attach: 
 
 function resolves(command: string): boolean {
   if (STARTUP_ARGS[command]) return parseStartup(STARTUP_ARGS[command]!).kind === (command === "attach" || command === "pet" ? "tui" : command)
+  if (command === "view") return parseViewCommand(["view", "list"]) !== undefined && parseViewCommand(["view", "scaffold", "footer"])?.error === undefined
+  if (command === "tool-design") return parseToolDesignCommand(["tool-design", "scaffold", "mine"])?.error === undefined
   if (command === "docs") return parseDocsCommand(["docs"]) !== undefined
   if (command === "daemon") return parseDaemonService(["daemon", "status"]) !== undefined
   if (command === "uninstall") return typeof USAGE.uninstall === "string"
