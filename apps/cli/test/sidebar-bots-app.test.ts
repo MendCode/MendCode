@@ -56,6 +56,8 @@ function chatApp({ bots = true, profile = {}, width = 120, height = 24, extra, c
 type App = ReturnType<typeof chatApp>
 const side = (h: App, cells = SIDEBAR_WIDTH) => h.text().map((row) => row.slice(0, cells))
 const sidebarText = (h: App) => side(h).join("\n")
+/** The whole screen: the new-chat card is drawn over it, not in the list. */
+const screenText = (h: App) => h.text().join("\n")
 /** Frames until the lazily loaded sidebar has drawn `needle` (the first frame still draws today's list). */
 async function until(h: App, needle: string, over = sidebarText) {
   for (let turn = 0; turn < 80; turn++) {
@@ -534,8 +536,8 @@ describe("what a bot of another app is doing there", () => {
     expect(h.sentOf("session.create")).toHaveLength(0)
     expect(h.app.sessionId).toBe(h.ids.current)
     await h.type("n")
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("Chat with Ada in…"); turn++) { await Bun.sleep(5); h.app.render() }
-    expect(sidebarText(h)).toContain("Chat with Ada in…")
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with Ada"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(screenText(h)).toContain("Chat with Ada")
     expect(h.sentOf("session.create")).toHaveLength(0)
   })
 })
@@ -551,7 +553,7 @@ describe("the bot card", () => {
   /** `n` on the bot's row asks for the folder, the open one on top; Enter takes it. */
   async function chatWithBot(h: App) {
     await h.type("n")
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("\r")
   }
 
@@ -588,11 +590,10 @@ describe("the bot card", () => {
     const h = chatApp({ height: 40 })
     await onBot(h)
     await h.type("n")
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
-    const picker = side(h)
-    expect(picker[0]).toContain("Chat with calm in…")
-    expect(picker.find((row) => row.includes("app"))).toMatch(/^ › app +open +│$/)
-    expect(sidebarText(h)).toContain("api")
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(screenText(h)).toContain("Chat with calm")
+    expect(screenText(h)).toMatch(/› app +\/work\/ +open/)
+    expect(screenText(h)).toContain("api")
     expect(h.sentOf("session.create")).toHaveLength(0)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/work/app", reuseEmpty: true })
@@ -610,10 +611,10 @@ describe("the bot card", () => {
     await steady(h)
     const row = side(h)[rowOf(h, "calm")]!
     await h.type(click(row.lastIndexOf("+"), rowOf(h, "calm")))
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("api")
-    expect(sidebarText(h)).not.toContain("open")
-    expect(side(h).find((row) => /^ › /.test(row))).toContain("api")
+    expect(screenText(h)).toContain("MATCHES")
+    expect(screenText(h)).toMatch(/› api/)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/other/api", reuseEmpty: true })
     expect(h.app.sessionId).toBe(h.ids.created)
@@ -622,7 +623,7 @@ describe("the bot card", () => {
     // Esc in the picker starts nothing and gives the list back.
     await h.type("\x1b[D")
     await h.type("N")
-    for (let turn = 0; turn < 40 && !sidebarText(h).includes("New chat in…"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("New chat"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("\x1b")
     expect(sidebarText(h)).toContain("Bots")
     expect(h.sentOf("session.create")).toHaveLength(1)
@@ -699,6 +700,8 @@ describe("the bot card", () => {
     await chatWithBot(h)
     for (let turn = 0; turn < 40 && !h.sentOf("session.create").length; turn++) await Bun.sleep(5)
     await h.type("/new\r")
+    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+    await h.type("\r")
     for (let turn = 0; turn < 40 && h.sentOf("session.create").length < 2; turn++) await Bun.sleep(5)
     await Bun.sleep(20)
     await h.type("plain question\r")
@@ -719,6 +722,8 @@ describe("the bot card", () => {
     for (let turn = 0; turn < 40 && !h.text().at(-1)!.includes("calm"); turn++) { await Bun.sleep(5); h.app.render() }
     expect(h.text().at(-1)!).toContain("calm")
     await h.type("/new\r")
+    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+    await h.type("\r")
     for (let turn = 0; turn < 40 && h.sentOf("session.create").length < 2; turn++) await Bun.sleep(5)
     for (let turn = 0; turn < 40; turn++) { await Bun.sleep(5); h.app.render() }
     expect(h.text().at(-1)!).not.toContain("calm")

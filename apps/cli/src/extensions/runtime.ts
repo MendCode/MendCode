@@ -19,7 +19,7 @@ import { cleanOptionColors } from "../view/option-colors"
 import { CUSTOM_SLOT_NAME, isViewSlot, VIEW_SLOT_NAMES, type ViewSlot } from "@mendcode/extension-api/views"
 import { createViewRegistry, SIDEBAR_SECTION, type ViewRegistry } from "./views"
 import type { CustomViews } from "../view/views"
-import type { SessionStats, UsageSnapshot } from "@mendcode/extension-api"
+import type { SessionStats, SidebarButtonModel, UsageSnapshot } from "@mendcode/extension-api"
 import { computeSessionStats, EMPTY_USAGE } from "../view/session-stats"
 import { NO_USAGE } from "../view/usage-snapshot"
 import { originFile, registerFaultSink } from "./fault"
@@ -68,7 +68,7 @@ type CommandEntry = { owner: string; name: string; description: string; run: (ar
 type PageEntry = Owned & { id: string; page: ExtensionPage; replaces?: true }
 type ModalEntry = Owned & { id: string; modal: ExtensionModal }
 /** A footer segment (`api.footerSegment`, drawn from `ext:<id>` in `footerRows`) or a session figure (`api.stat`, from `ext:<id>` in `topbarStats`). */
-type PartEntry = Owned & { kind: "footer" | "stat"; id: string; render: (input: never) => unknown }
+type PartEntry = Owned & { kind: "footer" | "stat" | "button"; id: string; render: (input: never) => unknown }
 const PART_ID = /^[a-z0-9_-]{1,32}$/
 type ActionEntry = { owner: string; id: string; title: string; description: string; run: (actions: TuiActions) => void }
 
@@ -274,7 +274,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     }
     const addPart = (kind: PartEntry["kind"], id: string, render: unknown) => {
       check()
-      const what = kind === "footer" ? "footerSegment" : "stat"
+      const what = kind === "footer" ? "footerSegment" : kind === "button" ? "sidebarButton" : "stat"
       if (typeof id !== "string" || !PART_ID.test(id)) fail(`${what} id "${String(id)}" must be lower case letters, digits, - and _ (at most 32)`)
       if (typeof render !== "function") fail(`${what} ${id} needs a function`)
       for (let i = parts.length - 1; i >= 0; i--) if (parts[i]!.kind === kind && parts[i]!.id === id) {
@@ -282,7 +282,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `${what} ext:${id} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
       }
       parts.push({ owner, kind, id, render: render as (input: never) => unknown, disabled: false })
-      claimed.push({ surface: "views", name: `${kind === "footer" ? "footer" : "stat"}:${id}`, owner })
+      claimed.push({ surface: "views", name: `${kind}:${id}`, owner })
       changed()
     }
     const api: TuiExtensionAPI = {
@@ -456,6 +456,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       },
       footerSegment(id, render) { addPart("footer", id, render) },
       stat(id, render) { addPart("stat", id, render) },
+      sidebarButton(id, render) { addPart("button", id, render) },
       redraw() {
         if (!disposed) options.redraw()
       },
@@ -784,6 +785,22 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       })
       const line = rows?.[0]
       return line?.length ? clip(line, Math.max(0, width)) : []
+    },
+    /**
+     * What an extension's `ext:<id>` sidebar button shows now (`api.sidebarButton`), checked and cut to short single-line words;
+     * undefined while none is registered, it was turned off by a fault, it answers nothing or its action is not a text.
+     */
+    button(id: string): SidebarButtonModel | undefined {
+      const entry = parts.findLast((candidate) => candidate.kind === "button" && candidate.id === id && !candidate.disabled)
+      if (!entry) return undefined
+      return guard(entry, `sidebarButton ext:${id}`, () => {
+        const raw = (entry.render as () => unknown)() as Partial<SidebarButtonModel> | undefined
+        if (!raw || typeof raw !== "object" || typeof raw.action !== "string" || !raw.action.trim()) return undefined
+        const label = typeof raw.label === "string" ? oneLine(raw.label).slice(0, 16) : undefined
+        const icon = typeof raw.icon === "string" ? oneLine(raw.icon).slice(0, 8) : undefined
+        const count = typeof raw.count === "number" && Number.isFinite(raw.count) ? Math.max(0, Math.floor(raw.count)) : undefined
+        return { action: raw.action.trim().slice(0, 64), ...(label ? { label } : {}), ...(icon ? { icon } : {}), ...(count !== undefined ? { count } : {}), ...(raw.lit === true ? { lit: true } : {}) }
+      })
     },
     hasWidgets: (surface: "tray" | "sidebar") => widgets.some((entry) => entry.surface === surface && !entry.disabled),
     footerRows(name: "footer.left" | "footer.right", ctx: SlotContext): Line[] {

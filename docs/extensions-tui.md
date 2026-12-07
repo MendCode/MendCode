@@ -491,6 +491,7 @@ Actions:
 | `session.export` | `ctrl+x x` |
 | `sidebar.toggle` | `ctrl+x b` (same as `/sidebar`) |
 | `sidebar.search` | `ctrl+x <` (search the left list's sessions, projects and bots; `/` in the focused list does the same; see `sidebar.md`) |
+| `sidebar.active` | `ctrl+x A` (the left list shows only the working and waiting sessions, or all of them again; the Active button on the left list's top row does the same; see `sidebar.md`) |
 | `scratch.edit` | `ctrl+x s` (the dock's scratch note) |
 | `diagram.open` | `ctrl+x i` (the last Mermaid diagram of the session, full screen; same as `/diagram`) |
 | `messages.open` | `ctrl+x k` (Message Actions: copy, revert or fork a message; same as `/messages`; a plain click on the transcript never opens it) |
@@ -629,6 +630,33 @@ The palette shows `title`, or the id when absent, and `description`. `run(action
 An id uses letters, digits, `_`, `.`, `:` or `-`. A later module's action with the same id wins, with the conflict listed in `/extensions`.
 
 An id no loaded extension has produces a toast: `unknown action: <id>`.
+
+### Add a sidebar button
+
+`api.sidebarButton(id, render)` puts a button on the left list's top row, beside New chat and Active. Name it in the profile's `sidebarButtons` as `ext:<id>` (the row is `newChat,active` by default, so nothing appears until you add it). `render()` runs only while the row is drawn and returns what the button shows now, or `undefined` to leave it out:
+
+| Field | Meaning |
+|---|---|
+| `action` | Required. What a click or Enter runs: any key action of `keybindings.json` (`command:<name>`, `page:<id>`, `modal:<id>`, `action:<id>` for one you registered with `api.action`, or a built-in name such as `sidebar.search`) |
+| `icon` | A glyph name of the set in use (`dot`, `ask`, `play`…, so ASCII gets its own variant) or a short literal, at most 8 characters |
+| `label`, `count` | The words (at most 16 characters) and a number after them |
+| `lit` | The button is on: underlined, and in ASCII between brackets |
+
+The id uses lower case letters, digits, `-` and `_` (at most 32); a later extension's button with the same id wins, listed in `/extensions`. A throw turns the button off and reports it, like any renderer. The profile entry may override the icon and label: `ext:deploy|dot|Ship`. A widget extension registers its button next to its widget (`api.widget`, `api.view("sidebar:<id>")`) and points `action` at the page or modal that shows more.
+
+```ts
+// <data dir>/extensions/deploy.ts
+export default {
+  name: "deploy",
+  tui(api) {
+    let running = 0
+    api.action("deploy.run", (actions) => { running++; actions.toast("deploying…") }, { title: "Deploy" })
+    api.sidebarButton("deploy", () => ({ icon: running ? "running" : "play", label: "Deploy", count: running || undefined, lit: running > 0, action: "action:deploy.run" }))
+  },
+}
+```
+
+With `"sidebarButtons": "newChat,active,ext:deploy"` the row reads `+ New chat      ⠋ 3   ▶ Deploy`. See [sidebar](sidebar.md#the-button-row).
 
 ### Add to the built-in lists
 

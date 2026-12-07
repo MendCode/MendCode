@@ -154,7 +154,7 @@ describe("the sidebar's New chat button and working chip", () => {
     await until(row, () => sidebarText(row).includes("New chat…"))
   })
 
-  test("a chip counts the sessions working now, only when some work; a click or w lists just those and Esc gives the list back", async () => {
+  test("a chip counts the sessions working now, only when some work; a click or w shows just those, and the same again gives the list back", async () => {
     const quiet = botApp({ agentFile: true })
     await quiet.app.start()
     await until(quiet, () => sidebarText(quiet).includes("New chat"))
@@ -170,13 +170,18 @@ describe("the sidebar's New chat button and working chip", () => {
     await busy.type(`\x1b[<0;${col + 1};${row + 1}M`)
     await until(busy, () => sidebarText(busy).includes("Plain chat"))
     expect(sidebarText(busy)).not.toContain("Review the diff")
-    await busy.type("\x1b")
+    // The same chip flips it back: the view is a switch, not a search to leave with Esc.
+    busy.clock.at += CLICK_GUARD_MS + 50
+    busy.app.render()
+    const again = busy.text().findIndex((line) => line.includes("New chat"))
+    await busy.type(`\x1b[<0;${col + 1};${again + 1}M`)
     await until(busy, () => sidebarText(busy).includes("Review the diff") || sidebarText(busy).includes("Bots"))
     // The keyboard: the list takes focus with the arrow toward it, then w.
     await busy.type("\x1b[D")
     await busy.type("w")
     await until(busy, () => !sidebarText(busy).includes("Review the diff"))
-    await busy.type("\x1b")
+    await busy.type("w")
+    await until(busy, () => sidebarText(busy).includes("Review the diff") || sidebarText(busy).includes("Bots"))
   })
 
   test("sidebarWorking off leaves the button alone", async () => {

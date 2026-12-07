@@ -69,7 +69,7 @@ import { createSessionRecall, SessionRecallError } from "./session-recall"
 import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
-import { parseRemoteAddress } from "@mendcode/protocol/wire"
+import { parseRemoteAddress, replaceSecretMarkers } from "@mendcode/protocol/wire"
 import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
@@ -261,7 +261,7 @@ import { memoryGraph } from "./memory-graph"
 import { checkWindow, dateKey, nextCheckIn, windows } from "./dream-schedule"
 import { dreamMachinery, dreamProjectSkip, hasNewMaterial } from "./dream-projects"
 import { createEvolutionPromotions } from "./evolution-promotion"
-import { createPeers } from "./peers"
+import { createPeers, peerReply } from "./peers"
 import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, type AgentOrigin } from "./agent-origin"
@@ -1844,7 +1844,7 @@ export async function startDaemon(options: DaemonOptions) {
   }
 
   /** The global events a sync token hears: the live tail of a session, a workflow run and a sub-agent changing (each filtered below), and the daemon's own lifecycle notice. */
-  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "workflow.changed", "task.changed", "server.lifecycle"])
+  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.inbox", "workflow.changed", "task.changed", "server.lifecycle"])
   const LOCAL_TERMINAL_GLOBALS = new Set<string>(["voice.live", "extension.feedback", "children.waiting", "tui.control.request", "mflow.waiting"])
   function send(connection: Connection, frame: Frame) {
     // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
@@ -1990,6 +1990,8 @@ export async function startDaemon(options: DaemonOptions) {
   let wakeSettledPrune: (() => void) | undefined
   /** Accepted and applied plans as Markdown files (feature `plan_files`, docs/plan-review.md). */
   const planFiles = createPlanFiles({ dir: options.dir, enabled: () => featureOn(store.settings.get(), "plan_files", { safeMode: options.safeMode === true }), location: () => store.settings.get().plan_files_location ?? "data", directoryOf: (sessionId) => store.sessionDirectory(sessionId), now: () => clock.now() })
+  /** What a chat the hub runs shows this machine's sessions that wrote to it: its turns reach these through sync, not through an actor (`syncPorts().publish`). */
+  const mirrorObservers: Array<(event: SessionEvent) => void> = []
   const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, tasks.observe, sessionBackground.observe, ownerWake.observe, (event) => observeChildApprovals(event), (event) => observeUnattended(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
   // An engine alias (`claude-opus`) resolves to a concrete id in the first answer's usage; remember it so the next launch names it at once.
   sessionObservers.push((event) => {
@@ -3304,13 +3306,35 @@ export async function startDaemon(options: DaemonOptions) {
       if ("ok" in safe) throw new Error(safe.message)
       return safe.text
     },
-    notify: async (sessionId, text, delivery) => actorFor(sessionId)?.notify(text, undefined, false, delivery),
+    notify: async (sessionId, text, delivery) => {
+      const remote = await submitToOwner(sessionId, text)
+      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
+    },
     submit: async (sessionId, text) => {
+      const remote = await submitToOwner(sessionId, text)
+      if (remote.held) return remote.queueId
       const result = await actorFor(sessionId)?.handle({ id: ids("command"), clientId: ids("client"), type: "user.submit", sessionId, text, attachments: [] })
       return result?.ok ? result.result?.queueId as QueueId : undefined
     },
   })
+  /**
+   * A chat another machine owns (session sync) takes a message only there: writing it here throws `SessionOwnedElsewhere`
+   * outside any reply and stops the daemon. Such a message goes to the owner the way a prompt typed in that chat does.
+   */
+  async function submitToOwner(sessionId: SessionId, text: string): Promise<{ held: false } | { held: true; queueId: QueueId | undefined }> {
+    const refusal = syncGuard?.(sessionId, "queue.added")
+    if (!refusal) return { held: false }
+    const command = { id: ids("command"), clientId: ids("client"), type: "user.submit" as const, sessionId, text, attachments: [] }
+    const forward = syncRoute?.(command)
+    if (!forward) throw new Error(refusal)
+    const done = await forward(command)
+    if (!done.ok) throw new Error(`${refusal} (${done.message.replace(/^\[SYNC\]: /, "")})`)
+    return { held: true, queueId: done.result?.queueId as QueueId | undefined }
+  }
   sessionObservers.push(agentCommands.observe)
+  // A message to a chat the hub owns is answered there: its turn start and end come back as copied events, and the sender's notice and waiting count follow them.
+  // The queue change is left out: a copied batch may cut between the removal of an entry and the turn it started.
+  mirrorObservers.push((event) => { if (event.type !== "queue.changed") agentCommands.observe(event) })
   agentCommands.recover()
 
   /** A session opens another in a different project's folder (`threads start`, docs/peers.md): that folder's own mode, never above the opener's. */
@@ -3364,13 +3388,28 @@ export async function startDaemon(options: DaemonOptions) {
         return command.queueId ? { ok: true, waiting } : { ok: false, message: command.error ?? "Target could not take the message" }
       } catch (error) { return { ok: false, message: String(error) } }
     },
+    // Sessions of the devices connected to this hub (session sync): listed and written to through the connection each device holds open.
+    remote: {
+      sessions: () => syncRemote?.sessions() ?? [],
+      send: (message) => {
+        if (!syncRemote) return { ok: false, message: "no device is connected to this machine" }
+        const safe = captured(message.from, message.text)
+        if ("ok" in safe) return { ok: false, message: safe.message }
+        return syncRemote.send({ ...message, text: replaceSecretMarkers(safe.text, () => "[redacted:peer-secret]") })
+      },
+      waiting: (from) => syncRemote?.waiting(from) ?? 0,
+      pending: (to) => syncRemote?.pending(to) ?? false,
+    },
     sessions: (directory, limit) => store.listSessions({ directory, limit }),
     everywhere: (limit) => store.listSessions({ limit, hideEmpty: true }),
     authority: (sessionId) => livePermission(sessionId),
     create: (request) => sessionStarter.start(request),
     info: (sessionId) => store.sessionInfo(sessionId),
-    state: (sessionId) => actors.get(sessionId)?.snapshot().foreground ?? "idle",
-    notify: async (sessionId, text, delivery) => actorFor(sessionId)?.notify(text, undefined, false, delivery),
+    state: (sessionId) => foregroundOf(sessionId) ?? "idle",
+    notify: async (sessionId, text, delivery) => {
+      const remote = await submitToOwner(sessionId, text)
+      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
+    },
   })
   sessionObservers.push(peers.observe)
   sessionObservers.push(mflowHooks.observe)
@@ -3387,8 +3426,10 @@ export async function startDaemon(options: DaemonOptions) {
     threadToolsOn: () => featureOn(store.settings.get(), "threads"),
     botNotes: (bot, query) => botMemoryModule!.searchBotNotes({ dir: options.dir, name: bot, ...(query ? { query } : {}) }),
     peers: (sessionId) => peers.port(sessionId),
-    state: (sessionId) => actors.get(sessionId)?.snapshot().foreground ?? "idle",
+    state: (sessionId) => foregroundOf(sessionId) ?? "idle",
     busy: (sessionId) => {
+      // A chat the hub runs has no actor here: its copied events say whether a turn runs or a message waits.
+      if (syncHubOf?.(sessionId)) return mirrorForeground(sessionId) !== "idle" || store.queueOf(sessionId).length > 0
       const snapshot = actors.get(sessionId)?.snapshot()
       return snapshot !== undefined && (snapshot.foreground !== "idle" || snapshot.queue.length > 0)
     },
@@ -3408,6 +3449,7 @@ export async function startDaemon(options: DaemonOptions) {
     },
   })
   sessionObservers.push(threads.observe)
+  mirrorObservers.push(threads.observe)
 
   const lifecycle = createSessionLifecycle({
     store, now: () => clock.now(), gh: options.prWatch?.run ?? ghProcess,
@@ -3988,8 +4030,11 @@ export async function startDaemon(options: DaemonOptions) {
   let syncHubWorkflows: import("./sync").Sync["workflows"] | undefined
   /** Set with sync, only on a device: copies a sub-agent or workflow task of a hub chat when someone first asks for it here. */
   let syncOpenChild: import("./sync").Sync["openChild"] | undefined
+  /** Set with sync: the sessions of the devices connected to this hub and the way to message them (`threads`). */
+  let syncRemote: import("./sync").Sync["remote"] | undefined
   const syncService = () => sync ??= import("./sync").then(({ createSync }) => {
     const service = createSync(syncPorts())
+    syncRemote = service.remote
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
@@ -4015,6 +4060,7 @@ export async function startDaemon(options: DaemonOptions) {
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
     watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
     publish: (event) => {
+      for (const observe of mirrorObservers) observe(event)
       for (const connection of connections) {
         const cursor = connection.subscriptions.get(event.sessionId)
         if (cursor === undefined || event.seq <= cursor) continue
@@ -4044,6 +4090,21 @@ export async function startDaemon(options: DaemonOptions) {
       await settingsSaved(before, store.settings.set(patch), patch)
     },
     log: (message) => logLine("warn", message),
+    permissionOf: (id) => livePermission(id),
+    // A device lists its own root sessions to the hub and takes the hub sessions' messages for them (`threads`, docs/sync.md).
+    inbound: async (message, reply) => {
+      // A session this machine does not write (a chat the hub owns, a taken one whose lease ran out) takes no message here.
+      if (syncGuard?.(message.to, "queue.added")) return { ok: false, message: "that session is not on this machine" }
+      return peers.receive(message, reply)
+    },
+    remoteReply: ({ from, session, title, device, answer, ended }) => {
+      threads.noteAnswer(session, answer)
+      const text = redactSecrets(peerReply({ to: session as SessionId, title, answer, ended, machine: device })).text
+      void (async () => {
+        const remote = await submitToOwner(from, text)
+        if (!remote.held) await actorFor(from)?.notify(text, undefined, false)
+      })().catch(() => undefined)
+    },
     followMs: options.sync?.followMs ?? 10 * 60_000,
     parity: async ({ remote }) => {
       const { paritySummary } = await import("./parity")
@@ -4361,15 +4422,18 @@ export async function startDaemon(options: DaemonOptions) {
     }
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
     // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
-    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "changes.query" || command.type === "changes.file" || command.type === "git.status" || command.type === "files.search" || command.type === "file.view" || command.type === "background.list" || command.type === "background.stop" || command.type === "context.query" || command.type.startsWith("queue."))) {
+    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type === "models.list" || command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "changes.query" || command.type === "changes.file" || command.type === "git.status" || command.type === "files.search" || command.type === "file.view" || command.type === "background.list" || command.type === "background.stop" || command.type === "context.query" || command.type.startsWith("queue."))) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
         if (connection.agent && command.type === "session.create") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a session's shell cannot start a chat on the hub; start it from a terminal" })
         const done = await forward(command)
         if (done.ok) return reply(connection, command.id, { ok: true, ...(done.result ? { result: done.result } : {}) })
-        const refused = command.type === "user.submit" && syncGuard?.(command.sessionId, "queue.added")
-        return reply(connection, command.id, { ok: false, code: "forbidden", message: refused ? `${refused} (${done.message.replace(/^\[SYNC\]: /, "")})` : done.message })
+        // The model list of a hub chat is the hub's (its catalog, the model and effort in force there); a hub that cannot answer leaves the local list, which still serves the picker.
+        if (command.type !== "models.list") {
+          const refused = command.type === "user.submit" && syncGuard?.(command.sessionId, "queue.added")
+          return reply(connection, command.id, { ok: false, code: "forbidden", message: refused ? `${refused} (${done.message.replace(/^\[SYNC\]: /, "")})` : done.message })
+        }
       }
     }
     // A workflow run of the hub (listed here by `workflow.list`) is read and controlled on the hub; the answer comes back as the hub gave it.

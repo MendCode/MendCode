@@ -14,6 +14,8 @@ export const SYNC_PAGE_BYTES = 160_000
 /** Sessions one `tail` may follow, and the longest it waits for news. */
 export const SYNC_TAIL_SESSIONS = 16
 export const SYNC_TAIL_MAX_WAIT_MS = 25_000
+/** Sessions a device lists to its hub (`roster`), newest first. */
+export const SYNC_ROSTER_SESSIONS = 50
 /** Session changes listed per `changes` page. */
 export const SYNC_CHANGES_PAGE = 200
 /** Memory rows per `memories` page and per `memories-put`. */
@@ -59,7 +61,7 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
    * `events`, `hasMore`, `lastSeq`), until `waitMs` ends or a newer wait replaces this one, then answers `{ sessions: [], pushed: true }`.
    * A hub built before `push` refuses the field; the device asks again without it.
    */
-  z.strictObject({ op: z.literal("tail"), sessions: z.array(z.strictObject({ sessionId: SessionId, after: seq })).min(1).max(SYNC_TAIL_SESSIONS), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS), push: z.literal(true).optional() }),
+  z.strictObject({ op: z.literal("tail"), sessions: z.array(z.strictObject({ sessionId: SessionId, after: seq })).max(SYNC_TAIL_SESSIONS), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS), push: z.literal(true).optional() }),
   /**
    * New settled events of a session this device holds the lease of (`epoch`), or of a new session it hands to the hub
    * (`create`). `base` is the hub's last seq as the device last saw it; anything else is a conflict.
@@ -86,6 +88,13 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("look"), groups: z.array(z.enum(["theme", "pet", "names", "layout"])).min(1).max(4) }),
   /** Look values a device sends (`null` removes a key); the hub writes only keys of look groups, each checked by the profile's own validation. */
   z.strictObject({ op: z.literal("look-put"), patch: z.record(z.string(), z.unknown()) }),
+  /**
+   * The root sessions this device holds (title, folder name, state, permission mode; never a transcript), so a session of the hub can
+   * list and message them (`threads`). It replaces the device's earlier list; the hub keeps it in memory only.
+   */
+  z.strictObject({ op: z.literal("roster"), sessions: z.array(z.strictObject({ sessionId: SessionId, title: text(160), folder: text(120), state: text(40), permission: text(20), updatedAt: seq })).max(SYNC_ROSTER_SESSIONS) }),
+  /** How a message the hub pushed to this device's session (a `sync.inbox` frame) ended: the session's answer, or why it could not take it. */
+  z.strictObject({ op: z.literal("inbox-reply"), requestId: text(80).min(1), ended: z.enum(["completed", "failed", "cancelled", "interrupted", "refused"]), answer: text(8000) }),
 ]))
 export type SyncPeerInput = z.infer<typeof SyncPeerInput>
 

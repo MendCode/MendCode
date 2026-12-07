@@ -1,5 +1,6 @@
 import { MAX_SYNC_BLOB_CHUNK_BYTES, SYNC_CHANGES_PAGE, SYNC_MEMORY_PAGE, type SessionEvent, type SessionId, type SyncPeerInput } from "@mendcode/protocol"
 import type { Store, SyncLease, SyncState } from "@mendcode/store"
+import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { createBlobStaging } from "../sync-blobs"
@@ -147,8 +148,60 @@ export function createHub(ports: SyncPorts, state: SyncState) {
    * Devices waiting in a `tail` for news of their chats: one per device (a newer wait ends the older), told of the hub's own
    * events by `wake`.
    */
-  const tails = new Map<string, { ids: ReadonlySet<string>; wake(): void; end(): void }>()
+  const tails = new Map<string, { ids: ReadonlySet<string>; push: boolean; wake(): void; end(): void }>()
   ports.observe((event) => { if (tails.size) for (const entry of tails.values()) if (entry.ids.has(event.sessionId)) entry.wake() })
+
+  /**
+   * Sessions of the connected devices (`roster`, by the device's token name) and the messages hub sessions write to them. Memory only: a
+   * device sends its list again after any reconnect, and a message has no answer once its device is away for `PENDING_MS`.
+   */
+  const roster = new Map<string, Array<Extract<SyncPeerInput, { op: "roster" }>["sessions"][number]>>()
+  /** When each device's pushed wait last ended or its list last arrived: a device between two waits still counts as connected for this long. */
+  const seen = new Map<string, number>()
+  const inbox = new Map<string, Array<{ requestId: string; from: string; title: string; permission: string; to: string; text: string; mode?: "queue" | "steer" }>>()
+  const pending = new Map<string, { holder: string; from: SessionId; to: string; title: string; timer: ReturnType<typeof setTimeout> }>()
+  const PENDING_MS = 10 * 60_000
+  const CONNECTED_GRACE_MS = 10_000
+  const INBOX_MAX = 20
+  /** A token is named `<device>-sync` (or `-run`); the device's name is what lists print. */
+  const deviceName = (holder: string) => holder.replace(/-(sync|run)$/, "")
+  const connected = (holder: string) => tails.get(holder)?.push === true || ports.now() - (seen.get(holder) ?? 0) < CONNECTED_GRACE_MS
+  /** Ends a message's wait: the device answered (its holder must match), or the time ran out. */
+  function settle(requestId: string, holder: string | undefined, ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused", answer: string) {
+    const entry = pending.get(requestId)
+    if (!entry || (holder !== undefined && entry.holder !== holder)) return false
+    clearTimeout(entry.timer)
+    pending.delete(requestId)
+    ports.remoteReply?.({ from: entry.from, session: entry.to, title: entry.title, device: deviceName(entry.holder), answer, ended })
+    return true
+  }
+  const remote = {
+    /** The root sessions of the devices connected now, each with its device's name. */
+    sessions() {
+      const out: Array<{ sessionId: string; title: string; state: string; updatedAt: number; device: string; folder: string; permission: string }> = []
+      for (const [holder, rows] of roster) if (connected(holder)) for (const row of rows) out.push({ ...row, device: deviceName(holder) })
+      return out
+    },
+    /** Queues a message for a device's session; the device gets it on the connection it already holds open. */
+    send(message: { from: SessionId; title: string; permission: string; to: string; text: string; mode?: "queue" | "steer" | undefined }): { ok: true } | { ok: false; message: string } {
+      const holder = [...roster].find(([, rows]) => rows.some((row) => row.sessionId === message.to))?.[0]
+      if (!holder) return { ok: false, message: `no session ${message.to} on a connected device; use threads list` }
+      if (!connected(holder)) return { ok: false, message: `${deviceName(holder)} is not connected to this hub now; try again when it is back` }
+      const queue = inbox.get(holder) ?? []
+      if (queue.length >= INBOX_MAX) return { ok: false, message: `${deviceName(holder)} has not taken its earlier messages yet; try again in a moment` }
+      const requestId = randomUUID()
+      queue.push({ requestId, from: message.from, title: message.title, permission: message.permission, to: message.to, text: message.text, ...(message.mode ? { mode: message.mode } : {}) })
+      inbox.set(holder, queue)
+      const timer = setTimeout(() => settle(requestId, undefined, "refused", `${deviceName(holder)} did not answer within ${PENDING_MS / 60_000} minutes`), PENDING_MS)
+      ;(timer as { unref?(): void }).unref?.()
+      pending.set(requestId, { holder, from: message.from, to: message.to, title: roster.get(holder)!.find((row) => row.sessionId === message.to)!.title, timer })
+      const entry = tails.get(holder)
+      if (entry?.push) entry.wake()
+      return { ok: true }
+    },
+    waiting(from: SessionId) { let count = 0; for (const entry of pending.values()) if (entry.from === from) count++; return count },
+    pending(to: string) { for (const entry of pending.values()) if (entry.to === to) return true; return false },
+  }
   /** What gathers after a first event before the answer leaves, so one answer carries a few events instead of each alone. */
   const TAIL_COALESCE_MS = 15
   /** The most event bytes one polled answer carries across sessions: the wire frame holds 256 KiB, and one page may already be `SYNC_PAGE_BYTES`. */
@@ -183,8 +236,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     }
     const wait = (onWake: (finish: (value: boolean) => void) => void) => new Promise<boolean>((resolve) => {
       let done = false
-      const finish = (value: boolean) => { if (done) return; done = true; clearTimeout(timer); if (tails.get(holder) === entry) tails.delete(holder); resolve(value) }
-      const entry = { ids: new Set<string>(cursors.keys()), wake: () => onWake(finish), end: () => finish(false) }
+      const finish = (value: boolean) => { if (done) return; done = true; clearTimeout(timer); if (tails.get(holder) === entry) { tails.delete(holder); seen.set(holder, ports.now()) } resolve(value) }
+      const entry = { ids: new Set<string>(cursors.keys()), push: input.push === true && frame !== undefined, wake: () => onWake(finish), end: () => finish(false) }
       const timer = setTimeout(() => finish(false), input.waitMs)
       gone?.addEventListener("abort", () => finish(false), { once: true })
       tails.get(holder)?.end()
@@ -194,6 +247,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       // Pushed: every batch of new events goes to the device as a frame of its own on this connection as soon as it is stored, until
       // the wait ends (its time, the device gone, or a newer wait). `from` is where the batch starts, so the device sees a gap.
       const flush = () => {
+        // Messages a hub session wrote to this device's sessions go out on the same connection, before the events.
+        for (const message of inbox.get(holder)?.splice(0) ?? []) if (pending.has(message.requestId)) frame({ type: "sync.inbox", ...message })
         for (let pages = collect(false); pages.length; pages = pages.some((page) => page.hasMore) ? collect(false) : []) {
           for (const page of pages) {
             cursors.set(page.sessionId, page.events.at(-1)!.seq)
@@ -202,10 +257,10 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         }
       }
       flush()
-      let pending: ReturnType<typeof setTimeout> | undefined
+      let flushTimer: ReturnType<typeof setTimeout> | undefined
       let sentAt = 0
-      await wait(() => { pending ??= setTimeout(() => { pending = undefined; sentAt = ports.now(); flush() }, Math.max(PUSH_COALESCE_MS, sentAt + PUSH_GAP_MS - ports.now())) })
-      clearTimeout(pending)
+      await wait(() => { flushTimer ??= setTimeout(() => { flushTimer = undefined; sentAt = ports.now(); flush() }, Math.max(PUSH_COALESCE_MS, sentAt + PUSH_GAP_MS - ports.now())) })
+      clearTimeout(flushTimer)
       flush()
       return { sessions: [], pushed: true }
     }
@@ -282,6 +337,15 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         await ports.applySettings(input.patch)
         return { ok: true }
       }
+      case "roster": {
+        seen.set(holder, ports.now())
+        // A session the hub holds too (one handed over) is listed by the hub itself.
+        const mine = input.sessions.filter((session) => !state.sessionHead(session.sessionId))
+        if (mine.length) roster.set(holder, mine)
+        else roster.delete(holder)
+        return { listed: mine.length }
+      }
+      case "inbox-reply": return { settled: settle(input.requestId, holder, input.ended, input.answer) }
       case "look": {
         const { readLook, pickLook, lookKeys } = await import("./look")
         const profile = readLook(ports.dir)
@@ -294,6 +358,6 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       }
     }
   }
-  return { guard, handle, leases: () => [...leases.values()].filter(live) }
+  return { guard, handle, remote, leases: () => [...leases.values()].filter(live) }
 }
 export type Hub = ReturnType<typeof createHub>
