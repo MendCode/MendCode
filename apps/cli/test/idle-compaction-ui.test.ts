@@ -81,6 +81,7 @@ describe("mendcode context: one line for the compaction while idle", () => {
     expect(line("native-strategy")).toBe("idle compaction off: compaction.strategy is native")
     expect(line("engine-managed")).toBe("idle compaction off: this engine packs its own context")
     expect(line("child-session")).toBe("idle compaction off: a sub-agent's session")
+    expect(line("hub-chat")).toBe("idle compaction off: this chat runs on its sync hub")
     expect(line("no-call")).toBe("idle compaction not scheduled: no model call since the daemon started")
     expect(line("below-threshold")).toBe("idle compaction not scheduled: context below 100,000 tokens")
     expect(line("unknown-lifetime", "openrouter")).toBe("idle compaction off: nobody states how long openrouter keeps the prompt cache (cacheLifetimeMinutes)")

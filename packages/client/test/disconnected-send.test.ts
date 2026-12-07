@@ -42,3 +42,41 @@ test("a non-reconnecting client settles status polls sent after transport closur
     client.close()
   }
 })
+
+test("a connection the daemon cuts while the reconnect resubscribes is opened again, never left live without a socket", async () => {
+  const ends: Array<() => void> = []
+  let connections = 0
+  const client = createClient({
+    name: "cut-during-resubscribe",
+    loopback: () => (write, finish) => {
+      const connection = ++connections
+      ends.push(finish)
+      return {
+        close() {},
+        receive(data) {
+          for (const line of new TextDecoder().decode(data).trim().split("\n")) {
+            const frame = JSON.parse(line)
+            // The second connection is cut as its resubscription replays (a client too far behind), before any answer.
+            if (connection === 2 && frame.body.type === "client.subscribe") return finish()
+            write(new TextEncoder().encode(JSON.stringify({ v: PROTOCOL_VERSION, kind: "ack", id: frame.body.id, result: { lastSeq: 0 } }) + "\n"))
+          }
+        },
+      }
+    },
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await client.connect()
+    expect((await client.subscribe("ses_01AAAAAAAAAAAAAA" as never, 0)).ok).toBe(true)
+    ends[0]!()
+    const reply = await Promise.race([
+      client.send({ type: "daemon.status" }),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("the client never came back")), 5_000) }),
+    ])
+    expect(reply).toMatchObject({ ok: true })
+    expect(connections).toBe(3)
+  } finally {
+    clearTimeout(timer)
+    client.close()
+  }
+})

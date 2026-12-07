@@ -30,6 +30,8 @@ const MAX_PARTIAL_BLOBS = 2
 const PUT_WINDOW = 6
 /** A PNG smaller than this is sent as it is, without looking at its size in pixels. */
 const MIN_SHRINK_BYTES = 256 * 1024
+/** Why a hub chat's copy stops for good (a turn longer than one carry); any other copy error is tried again on the hub's next change. */
+const TOO_LARGE_NOTE = "one of its turns is too large to copy"
 
 type Summary = { sessionId: SessionId; cseq: number; deleted?: true; title?: string; directory?: string; project?: SyncProjectRef; lastSeq?: number; createdAt?: number; updatedAt?: number; archived?: boolean; pinned?: boolean; busy?: boolean; lease?: { holder: string; epoch: number; until: number } }
 /** Commands of a chat the hub owns that run there: the prompt, the cancel, an approval, and the queue's actions (send now, steer, drop, edit, move). */
@@ -104,7 +106,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
 
   function guard(sessionId: SessionId, type: string): string | undefined {
     const row = rows.get(sessionId)
-    if (!row || row.state !== "ok") return undefined
+    if (!row) return undefined
+    // A copy of a hub chat never runs here, even when copying it stopped: its folder is the hub's and the hub still owns the chat.
+    if (row.role === "mirror" && row.state !== "ok") return `[SYNC]: this session runs on ${hub}, but its copy here stopped updating (${row.note || row.state}), so nothing is sent from here; continue it on ${hub}. The copy is tried again when ${hub} changes the session; to copy it afresh from ${hub}, run \`mendcode sync repair ${sessionId}\``
+    if (row.state !== "ok") return undefined
     if (row.role === "mirror") return isChild(sessionId) ? `[SYNC]: this sub-agent or workflow task runs on ${hub} and is read-only here; ask its chat, or cancel it from the task list` : `[SYNC]: this session is owned by ${hub}; continue it there, or take it here with \`mendcode sync take ${sessionId}\``
     if ((type === "queue.added" || type === "turn.started") && row.leaseUntil <= ports.now()) return `[SYNC]: this machine's lease on this session ran out (is ${hub} reachable?); it continues on ${hub}, or here once \`mendcode sync take ${sessionId}\` succeeds`
     row.activeAt = ports.now()
@@ -263,6 +268,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
   async function downloadBlobs(events: readonly SessionEvent[], counted = true) {
     const refs = blobRefs(events)
+    let missing = 0
     for (const ref of refs.copied) {
       for (;;) {
         try { if (ports.store.readBlob(ref.sha256).length === ref.bytes) break } catch {}
@@ -271,11 +277,15 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         if (running) { await running; continue }
         const fetching = downloadBlob(ref, counted)
         downloading.set(ref.sha256, fetching.catch(() => {}))
-        try { await fetching } finally { downloading.delete(ref.sha256) }
+        try { await fetching } catch (error) {
+          // An attachment the hub no longer holds leaves a gap in the copy, not a copy that stops (and then runs nothing anywhere).
+          if (!(error instanceof SyncRefusal) || !error.message.includes("no such blob on the hub")) throw error
+          missing++
+        } finally { downloading.delete(ref.sha256) }
         break
       }
     }
-    return refs.skipped
+    return { large: refs.skipped, missing }
   }
   const downloading = new Map<string, Promise<void>>()
   async function downloadBlob(ref: { sha256: string; bytes: number; mime: string }, counted: boolean) {
@@ -443,6 +453,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     let carry: SessionEvent[] = []
     let carryBytes = 0
     let skippedBlobs = 0
+    let missingBlobs = 0
     // The hub's push is the first page; what the polling round already copied meanwhile is not taken twice.
     let first = pushed ? { events: pushed.events.filter((event) => event.seq > after), hasMore: pushed.hasMore, lastSeq: pushed.lastSeq } : undefined
     for (;;) {
@@ -460,7 +471,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           localDirs.set(directory, (await projects.resolve({ directory, ...(directory === summary.directory && summary.project ? { project: summary.project } : {}) })).directory)
         }
         const mapped = withDirectory(ready, (directory) => localDirs.get(directory) ?? directory)
-        skippedBlobs += await downloadBlobs(mapped, counted)
+        const blobs = await downloadBlobs(mapped, counted)
+        skippedBlobs += blobs.large
+        missingBlobs += blobs.missing
         // From here to the save nothing waits: another pull of this session that stored meanwhile is not stored twice.
         const current = rows.get(summary.sessionId)
         if (current && (current.role !== "mirror" || current.state !== "ok")) return stored
@@ -481,14 +494,17 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           }
         }
         row = { ...(current ?? { sessionId: summary.sessionId, role: "mirror", epoch: 0, leaseUntil: 0, state: "ok", note: "", meta: "", activeAt: 0 }), remoteSeq: lastSeq, ...(!tail && summary.directory ? { hubDir: summary.directory } : {}) }
-        if (skippedBlobs) row.note = `${skippedBlobs} attachment${skippedBlobs === 1 ? "" : "s"} over 8 MiB stay on ${hub}`
+        if (skippedBlobs || missingBlobs) row.note = [
+          ...(skippedBlobs ? [`${skippedBlobs} attachment${skippedBlobs === 1 ? "" : "s"} over 8 MiB stay on ${hub}`] : []),
+          ...(missingBlobs ? [`${missingBlobs} attachment${missingBlobs === 1 ? " is" : "s are"} missing on ${hub}`] : []),
+        ].join("; ")
         if (events.length || lastSeq !== current?.remoteSeq || row.hubDir !== current?.hubDir || row.note !== current?.note) save(row)
         after = lastSeq
         carry = carry.slice(count)
         carryBytes = carry.reduce((sum, event) => sum + JSON.stringify(event).length, 0)
       }
       if (carry.length > MAX_CARRY_EVENTS || carryBytes > MAX_CARRY_BYTES) {
-        save({ ...(row ?? { sessionId: summary.sessionId, role: "mirror", remoteSeq: after, epoch: 0, leaseUntil: 0, meta: "", activeAt: 0 }), state: "unsyncable", note: "one of its turns is too large to copy" } as SyncSessionRow)
+        save({ ...(row ?? { sessionId: summary.sessionId, role: "mirror", remoteSeq: after, epoch: 0, leaseUntil: 0, meta: "", activeAt: 0 }), state: "unsyncable", note: TOO_LARGE_NOTE } as SyncSessionRow)
         return stored
       }
       if (!page.hasMore) break
@@ -723,6 +739,18 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     }
   }
 
+  /**
+   * A hub chat whose copy stopped on an error is tried again when the hub changes it: from where it stopped when nothing was written
+   * here since, or afresh when its copy was deleted here. A turn too large to copy, or a copy written here, stays as it is.
+   */
+  function retryCopy(sessionId: SessionId) {
+    const row = rows.get(sessionId)
+    if (row?.role !== "mirror" || row.state !== "unsyncable" || row.note === TOO_LARGE_NOTE) return
+    if (!ports.store.hasSession(sessionId)) return drop(sessionId)
+    if ((state.sessionHead(sessionId)?.last_seq ?? 0) > row.remoteSeq) return
+    save({ ...row, state: "ok", note: "" })
+  }
+
   async function pullChanges() {
     for (;;) {
       const after = Number(state.meta.get("session-cursor") ?? 0)
@@ -737,6 +765,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
             drop(change.sessionId)
           }
         } else {
+          retryCopy(change.sessionId)
           try { await pull(change) } catch (error) {
             if (roundError(error)) throw error
             const why = error instanceof Error ? error.message.replace(/^\[SYNC\]: /, "").slice(0, 300) : String(error)
@@ -1114,13 +1143,39 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
 
   /** Moves a session's writer, holding off the background rounds meanwhile (one exchange with the hub at a time). */
-  async function control(action: "take" | "release" | "handoff", sessionId: SessionId) {
+  async function control(action: "take" | "release" | "handoff" | "repair", sessionId: SessionId) {
     while (round) await round.catch(() => {})
     clearTimeout(timer)
-    const work = move(action, sessionId)
+    const work = action === "repair" ? repair(sessionId) : move(action, sessionId)
     round = work.then(() => {}, () => {}).finally(() => { round = undefined; schedule() })
     return work
   }
+  /**
+   * A copy of a hub chat that holds events written here (a restart's mark or a turn run here by an older build) can never take the
+   * hub's next events: it is deleted here and copied afresh from the hub, with the sub-agents opened here. The hub is only read, and
+   * read first: an unreachable hub, or one without the chat, leaves this copy as it is.
+   */
+  async function repair(sessionId: SessionId) {
+    budget = Number.MAX_SAFE_INTEGER
+    const row = rows.get(sessionId)
+    if (!row || row.role !== "mirror") throw new SyncRefusal("invalid", row ? `this machine writes this session; it is not a copy of ${hub}'s` : `this session is not a copy of ${hub}'s`)
+    if (isChild(sessionId)) throw new SyncRefusal("invalid", "this is a sub-agent of a hub chat; repair its chat")
+    const head = state.sessionHead(sessionId)
+    if (row.state === "ok" && head && head.last_seq <= row.remoteSeq) return { sessionId, owner: hub, repaired: false }
+    const page = await call({ op: "history", sessionId, after: 0 }, false) as TailPage
+    if (!page.events.length) throw new SyncRefusal("invalid", `${hub} has no history of this session; this copy stays as it is`)
+    if (head && !ports.deleteSession(sessionId)) throw new SyncRefusal("busy", "a turn is running here or the session is shared; wait for it to end")
+    for (const kid of ports.store.sessionChildren(sessionId)) if (rows.get(kid)?.role === "mirror") { ports.deleteSession(kid); drop(kid) }
+    drop(sessionId)
+    live.delete(sessionId)
+    let meta: Partial<Meta> = {}
+    try { meta = row.meta ? JSON.parse(row.meta) as Partial<Meta> : {} } catch {}
+    await pull({ sessionId, cseq: 0, lastSeq: page.lastSeq, updatedAt: ports.now(), ...(row.hubDir ? { directory: row.hubDir } : {}), ...(typeof meta.title === "string" ? { title: meta.title, archived: meta.archived === true, pinned: meta.pinned === true } : {}) }, false, { ...page, sessionId }, false)
+    ports.log(`[SYNC]: session ${sessionId}: the copy that stopped (${row.note || row.state}) was copied afresh from ${hub}`)
+    ports.changed(sessionId)
+    return { sessionId, owner: hub, repaired: true, lastSeq: rows.get(sessionId)?.remoteSeq ?? 0 }
+  }
+
   /** `take` makes this machine the writer, `release` gives it back, `handoff` gives a session made here to the hub. */
   async function move(action: "take" | "release" | "handoff", sessionId: SessionId) {
     budget = Number.MAX_SAFE_INTEGER

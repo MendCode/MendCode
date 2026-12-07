@@ -495,3 +495,40 @@ describe("SessionActor message origin", () => {
     expect(added.map((event) => event.type === "queue.added" && [event.text, event.origin])).toEqual([["typed", "tui"], ["scripted", "cli"], ["peer", "agent"], ["internal", "auto"]])
   })
 })
+
+describe("SessionActor: a write the store refuses", () => {
+  /** The store's refusal for a session another machine owns (packages/store, `SessionOwnedElsewhere`). */
+  class SessionOwnedElsewhere extends Error { override name = "SessionOwnedElsewhere" }
+
+  test("a notice, an interrupt and a turn's events on a session another machine owns are answered as refused and never escape the mailbox", async () => {
+    const h = createHarness()
+    const manual = createManualEngine()
+    const sessionId = h.ids("session")
+    let refuse = false
+    const errors: string[] = []
+    const actor = createSessionActor({
+      sessionId,
+      clock: h.clock,
+      scope: h.root.child("session"),
+      engine: manual.engine,
+      sink: { append: (draft) => { if (refuse) throw new SessionOwnedElsewhere("[SYNC]: this session is owned by hub"); return h.sink.append(draft) } },
+      ids: h.ids,
+      onError: (error, kind) => errors.push(`${kind}: ${(error as Error).message}`),
+    })
+    await actor.handle({ id: h.ids("command"), clientId: h.ids("client"), type: "user.submit", sessionId, text: "hola", attachments: [] })
+    await flush()
+    const turn = manual.last()
+    refuse = true
+    // The engine's events of the running turn: before, the throw left the microtask and ended the process.
+    turn.input.emit({ type: "item.started", itemId: turn.input.newItemId(), kind: "agent_message" })
+    await flush()
+    expect(await actor.notify("a notice")).toBeUndefined()
+    await actor.interrupt("restart")
+    expect(await actor.handle({ id: h.ids("command"), clientId: h.ids("client"), type: "user.submit", sessionId, text: "again", attachments: [] })).toMatchObject({ ok: false, message: expect.stringContaining("owned by hub") })
+    expect(errors.length).toBeGreaterThanOrEqual(3)
+    expect(errors.every((line) => line.includes("owned by hub"))).toBe(true)
+    // The actor still answers once the store takes its writes again.
+    refuse = false
+    expect(await actor.notify("later")).toBeDefined()
+  })
+})
