@@ -1,4 +1,5 @@
 import { foldForPage } from "./caps-pages"
+import { scopeToggleHit } from "../lazy-pages"
 import type { createSession } from "./session"
 import { modelWithEffort } from "../../view/model-label"
 import { chipRowAttachments, liveAttachments } from "../../view/attachments"
@@ -454,6 +455,7 @@ export function createKeys(ctx: AppContext, actions: {
       else if (hit && state.sidebarPicker?.isOpen()) await state.sidebarPicker.activate(hit.sessionId)
       else if (hit && state.sidebarSearch?.isOpen()) await state.sidebarSearch.activate(hit.sessionId, actions)
       // The `+` that ends a project's or a bot's row starts a chat there; the rest of the row does what Enter does (a header folds).
+      else if (hit?.work && state.sidebarBots?.live() && sideCol >= hit.work.from && sideCol < hit.work.to) await openSidebarSearch(true)
       else if (hit?.plus && state.sidebarBots?.live() && sideCol >= hit.plus.from && sideCol < hit.plus.to) await state.sidebarBots.newChat(hit.sessionId, rowActions)
       else if (hit?.fold && state.sidebarBots?.live() && sideCol >= hit.fold.from && sideCol < hit.fold.to) state.sidebarBots.toggleFold(hit.sessionId)
       else if (hit && state.sidebarBots?.live()) await state.sidebarBots.activate(hit.sessionId, rowActions)
@@ -522,6 +524,7 @@ export function createKeys(ctx: AppContext, actions: {
         state.sidebarInputAt = now()
         // Up from the first row wraps to the last and down from the last to the first.
         if (key === "/") await openSidebarSearch()
+        else if (key === "w" && state.tuiProfile.sidebarWorking) await openSidebarSearch(true)
         // `n` starts a chat where the row says (its project at once, its bot after a folder is picked); `N` always asks for the folder; `r` takes the list as it is now.
         else if (multi && key === "n" && stops[index]) await multi.newChat(stops[index]!, rowActions)
         else if (multi && key === "N") await multi.newChatAnywhere(rowActions)
@@ -576,6 +579,11 @@ export function createKeys(ctx: AppContext, actions: {
       if (click && await actions.gitClick(click)) return
     }
     if (pageClick && actions.changesClick(pageClick)) return
+    // The Sessions page's scope toggle (row 1): a click on the other option is the same as its ^L key.
+    if (click && state.page === "sessions" && click.row === 1 && !state.sessionList.folders && !state.sessionList.edit) {
+      const picked = scopeToggleHit({ state: state.sessionList, col: click.col, ...(process.env.HOME ? { home: process.env.HOME } : {}) })
+      if (picked && picked !== (state.sessionList.scope === "project" ? "project" : "all")) return pageKey("\x0c")
+    }
     if (MOUSE_SGR.test(key)) return
     if (state.page === "queue") return actions.queueKey(key)
     if (state.page !== "chat") {
@@ -781,10 +789,11 @@ export function createKeys(ctx: AppContext, actions: {
   }
 
   /** `/` in the focused list or `sidebar.search` from the chat: the list's search, loaded by its first use. */
-  async function openSidebarSearch() {
+  /** `working`: the search lists only the sessions working now (the chip beside New chat, `w` in the list). */
+  async function openSidebarSearch(working = false) {
     if (state.page !== "chat" || !actions.sidebarShown(input.screen.size.width)) return say("the session list is not shown here · /sidebar or a wider terminal shows it", "info")
     state.sidebarSearch ??= (await import("./sidebar-search")).createSidebarSearch(ctx)
-    state.sidebarSearch.show()
+    state.sidebarSearch.show(working)
   }
 
   /** A keymap action, through the same handlers as the slash commands; a draft in the prompt survives it. */

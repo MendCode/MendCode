@@ -9,19 +9,51 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+### New
+
+- A remote client with a full token or a `--sync --run` token can list and edit the queue of a chat, read the attachments a chat holds, and, where the host turned terminals on, open terminals; a full token can also commit in a project folder the daemon works in. Sync-only and read-only tokens stay refused. What stays local (memory, bots, push and pull requests, engines the host does not list) is refused with a stable `[REMOTE:<code>]` message, listed in the remote docs.
+- `remoteEngines` also accepts `opencode` and `cursor`. Claude Code and Codex turns from a remote client no longer need the thread bridge off; they run without it.
+
 ### Changed
 
+- Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
+- The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
+- The working-sessions view (the chip, or `w` in the list) stays open when you open a session from it; its hint reads `esc all sessions`, and Esc or a click on the hint returns to the full list.
+- An arcade game left with Esc while the context is being compacted now stays in the chat after the compaction ends instead of vanishing; Tab picks it up again and Esc closes it. `compactionArcadeStay` (`/customize` → Compaction → Keep arcade game) turns it off.
+- Over the local HTTP API, a message too large for one reply no longer loses its last parts: `GET /session/:id/message/:messageID?partsAfter=<partsCursor>` returns the rest in order, page after page. Project-wide and global session lists, `GET /project`, and repeated reads of a session's todo list and messages answer faster and use less CPU on large histories.
 - Context and cache figures of Claude Code sessions stay on screen: a long turn no longer hides them until it ends, and after Claude Code compacts they show the size the history became. Over the local HTTP API an assistant message carries `context` (tokens, window and compaction point of its last call), apart from `tokens`, which stays the turn's spend.
+- Extension commands and pages can take the place of a built-in one on purpose with `{ replaces: true }`; `/extensions` marks them and `/doctor` lists "Replaced built-ins". Without it a built-in name is still never taken.
+- The docs have one index for the extension platform (`docs/extension-platform.md`), and the slash menu docs use the `slash.menu` slot name.
+- Bots are no longer experimental: `/bot` works with nothing turned on, and the Bots section, the home's Bots block and the all-projects list appear once a bot exists (an agent file with a `bot:` block, or Hermes on this machine); with none, nothing about bots loads. `/experimental` no longer lists them. To hide them, leave `bots` out of `sidebarSections` or keep `experimental.bots: false`, which also turns the `/bot` commands off.
+- The Sessions page lists a bot's chats under `Bots · name` groups in all projects, and the bot's name finds them. The scope toggle (`this folder` / `all projects`) answers a click as well as ^L.
+- The sidebar's New chat is a button (`sidebarNewChat`: `button` or `row`), and a chip beside it (`sidebarWorking`) counts the sessions working now; a click on it or `w` in the list shows just those.
+
 - Over the local HTTP API, bots (ACP agents such as Hermes profiles) list under their own provider with their own name and the model they really run, a turn that names a bot makes it the chat's model, and the machine's own user can run bot turns with a full token at the loopback port. A session of the same project, or one of its worktrees, reads by id from any of its folders, the error for another project names the folder, and a known project lists its sessions without being a registered workspace.
 - A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
 ### New
 
+- Extensions can add a line-of-text row to `/customize` (`api.settingsRow` with `kind: "text"`), add sections to the home (`api.homeSection`), and hide or reorder the help page's panes and the sections extensions added (`api.pageLayout`). A `page` view receives typed data for Sessions, Loops, Workflows, Changes, the model picker, Customize/Settings and Help (`data.kind`).
+- Extensions can add footer segments (`api.footerSegment`, placed as `ext:<id>` in the footer rows) and top bar figures (`api.stat`, `ext:<id>` in `topbarStats`), and can draw the footer's quota windows themselves with the `footer.quota` view slot. A new theme-authoring page lists what a look can change.
+- Notices take their time and place from settings: `toastSeconds` (how long an info or success notice stays, 0 keeps it until dismissed) and `toastPosition` (the row above the prompt, or floating in the top right corner), both in `/customize` > Activity > Notices.
+- Run your own program instead of the built-in terminal: `mendcode --tui "CMD"`, `MENDCODE_TUI` or `tuiCommand` in the terminal profile. It gets the daemon's socket, data folder, project and session in its environment; `--tui builtin` opens the built-in terminal, and `/doctor` says whether one is set. See `docs/build-your-own-tui.md`.
+- A versioned client contract for third-party terminals and apps over HTTP and SSE (sessions, events, messages, submit, approvals): `mendcode generate --httpapi --contract` prints its OpenAPI document, `docs/client-contract.md` explains it and `examples/minimal-client` is a complete client.
+- Extensions can open new view slots of their own (`api.defineSlot`, `api.drawSlot`) that other extensions fill with `api.view`.
+- Tool designs take a `glyphs` map (a glyph per tool kind), tool card views receive the call's result as typed `data` per kind (search matches, fetch status, shell exit code), and `mendcode tool-design scaffold <name>` writes a complete design file to edit.
+- Extensions can add entries to the command palette (`api.palette.provider`), sections to the help page (`api.help.section`), toggle and choice rows to `/customize` (`api.settingsRow`) and titled blocks under any built-in page (`api.pageSection`).
+- Views can restyle the text typed in the prompt (`prompt.body`, read only) and plan the transcript as a list (`transcript`: hide blocks, reorder them, put your own rows above one).
+- A `reasoningLabel` setting changes the word that heads a reasoning block (`Pondering|Pondered`), extensions can add a segment to the working row with `api.slot("working.after", ...)`, and approval and question views can recolour the option rows the terminal draws with `optionColors`.
 - List, read and resume the chats an ACP agent keeps itself (`acp.chats`), send files and audio to bots whose agent declares it takes them, and ask `POST /session` to reuse an empty chat (`reuseEmpty`) so a refused first message no longer leaves blank chats behind.
 - Start a chat on the sync hub in one step: `+ New chat…` › `Browse <hub>…` lists the hub's own folders and projects, and Enter starts the chat there on the model of your open chat. `mendcode session create --hub [--dir PATH] [--model ID]` does the same from the command line, and `/model` on a chat the hub owns changes its model on the hub.
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Fixed
 
+- On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
+- A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
+- Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.
+- A daemon service definition edited by hand with unquoted `--listen`, `--tls-cert` and `--tls-key` words keeps its remote listener when the service is reinstalled.
+- `mendcode storage --move-dir` also moves the folder stored in saved workflow definitions.
+- The changed-files list of a project (`/file/status`) no longer fails as a whole when the project holds a nested repository, a symlinked folder, a socket or a file over the read limit: those entries are left out, or listed without a line count.
 - An approval or question in a session nobody has open (a bot, an ACP agent, an HTTP client's chat) no longer holds its turn for ever: it is rejected with a reason after 10 minutes (`unattendedApprovalTimeout`, 0 waits for ever), a session a terminal or phone watches keeps waiting, and an ACP agent that gives up on a request takes its approval card with it.
 - The Galaxy panel's code mode no longer slows the daemon on big projects: its code overview is drawn once for every panel that asks at the same time, kept for a few seconds and refreshed in the background, and the project is checked by a separate process instead of the daemon.
 - The code graph autopilot's log line now says "N files changed, new or gone against M indexed", so a project that grew since it was indexed no longer reads like a wrong count.

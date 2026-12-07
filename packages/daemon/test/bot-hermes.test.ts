@@ -362,6 +362,7 @@ describe("what a working profile is doing", () => {
     const readable: BotConnector = { id: "hermes", list: async () => [], session: async ({ bot, session }) => ({ messages: [{ role: "assistant", text: `${bot}/${session} token sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` }], more: false }) }
     const h = await boot({ botConnectors: [readable, { id: "mute", list: async () => [] }] })
     try {
+      await h.client.send({ type: "settings.set", patch: { experimental: { bots: false } } })
       expect((await h.client.send({ type: "bot.activity", origin: "hermes", bot: "ada", session: "s-new" })).ok).toBe(false)
       await h.client.send({ type: "settings.set", patch: { experimental: { bots: true } } })
       const reply = await h.client.send({ type: "bot.activity", origin: "hermes", bot: "ada", session: "s-new" })
@@ -379,12 +380,13 @@ describe("what a working profile is doing", () => {
   })
 })
 
-describe("nothing loads with the flag off", () => {
-  test("bot.list is refused and never asks the connector; with the flag on it carries what the connector lists", async () => {
+describe("nothing loads with experimental.bots: false", () => {
+  test("bot.list is refused and never asks the connector; with the switch removed it carries what the connector lists", async () => {
     let asked = 0
     const connector: BotConnector = { id: "hermes", list: async () => { asked++; return [{ origin: "hermes", id: "ada", name: "Ada", state: "idle", chat: "acp:hermes-ada" }] } }
     const h = await boot({ botConnectors: [connector] })
     try {
+      await h.client.send({ type: "settings.set", patch: { experimental: { bots: false } } })
       const off = await h.client.send({ type: "bot.list" })
       expect(off.ok).toBe(false)
       expect(asked).toBe(0)

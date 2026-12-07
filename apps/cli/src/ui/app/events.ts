@@ -115,6 +115,7 @@ export function createEvents(ctx: AppContext, actions: {
     state.compactionFacts.apply(event)
     const permissionBefore = state.transcript.permissionMode
     state.transcript.apply(event)
+    state.transcript.replan()
     if (event.type === "session.permission") announcePlanMode(permissionBefore, event.mode)
     if (event.type === "item.completed" && event.meta?.memorySaved === true && event.meta.memoryId === shownMemoryToast?.memoryId && ctx.toasts.current === shownMemoryToast?.toast) ctx.toasts.dismiss()
     if (event.type === "session.workspace.changed") {

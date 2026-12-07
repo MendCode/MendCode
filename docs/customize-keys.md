@@ -30,11 +30,14 @@ These rows remove a part outright:
 | `showTopbar` | the row above the session |
 | `panelHeader` | the right panel's first row |
 | `sidebarHeader` | the session list's title row |
+| `sidebarWorking` | the chip beside New chat that counts working sessions |
 | `showStatus` | the footer under the prompt |
 | `showTasks` | running sub-agents and background commands over the prompt |
 | `homeHeader` | the home screen's first row: folder, product, version |
 | `homePanel` | the session list or actions under the home logo |
 | `showPlaceholder` | the empty prompt's example text; `placeholderText` replaces it |
+
+`reasoningLabel` is the word that heads a reasoning block: one word, or `running|done` (`Pondering|Pondered`); empty keeps `Thinking` and `Thought`.
 
 `assistantName` is the text of the assistant's label. When set, the label shows whatever `assistantLabel` says. Your own label is `username` with `showUsername`.
 
@@ -106,6 +109,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `homeHeader` | Home header |
 | `homeTips` | Tips |
 | `homeFooter` | Home footer |
+| `pageFooter` | Footer on pages |
 | `showPlaceholder` | Prompt example |
 | `placeholderText` | Example text |
 
@@ -182,6 +186,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | Key | Row label |
 |---|---|
 | `reasoning` | Reasoning |
+| `reasoningLabel` | Reasoning label |
 | `toolLayout` | Tool layout |
 | `toolOutput` | Tool output |
 | `toolDensity` | Tool density |
@@ -220,6 +225,8 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `usageNotices` | Limit notices |
 | `cacheNotices` | Cache notices |
 | `confirmNotices` | Confirmations |
+| `toastSeconds` | Notice seconds |
+| `toastPosition` | Notice position |
 
 #### Mascot
 
@@ -252,6 +259,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `compactionStyle` | Compaction card |
 | `compactionProgress` | Stage progress |
 | `compactionScratchpad` | Scratchpad |
+| `compactionArcadeStay` | Keep arcade game |
 
 ### Top & side
 
@@ -281,6 +289,8 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `sidebarSections` | Sidebar sections |
 | `sidebarSide` | Sidebar side |
 | `sidebarHeader` | Sidebar header |
+| `sidebarNewChat` | New chat look |
+| `sidebarWorking` | Working chip |
 | `sidebarWidth` | Right bar width |
 | `panelStart` | Panel at start |
 | `panelNarrow` | Panel when narrow |
@@ -383,6 +393,12 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 |---|---|
 | `views` | Views |
 | `viewScaffold` | New view file |
+
+#### Extension settings
+
+| Key | Row label |
+|---|---|
+| `extRows` | Extension rows (listed only when an extension added rows with `api.settingsRow`) |
 
 #### Slash menu
 

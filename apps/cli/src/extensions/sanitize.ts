@@ -14,6 +14,8 @@ export function clean(text: unknown): string {
 }
 
 const ROLES: ReadonlySet<string> = new Set(COLOR_NAMES)
+/** Whether `name` is a role of the theme (`text`, `muted`, `primary`...). */
+export const isThemeRole = (name: string) => ROLES.has(name)
 const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i
 
 /** One extension span as a theme span: roles the theme knows stay roles, `#rrggbb` becomes a hex color, anything else is `text`. */

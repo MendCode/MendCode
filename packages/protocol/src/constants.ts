@@ -127,7 +127,6 @@ export const EXPERIMENTAL_FLAGS = [
   { id: "git_actions", summary: "Push the branch and create a pull request from the Git page, and read its PR tab, through your own git and gh logins", doc: "docs/git.md" },
   { id: "continue_loop_on_deny", summary: "Keep a loop running after a denied tool call", doc: "docs/permissions.md" },
   { id: "openTelemetry", summary: "Export spans through OTLP when an endpoint is configured", doc: "docs/tracing.md" },
-  { id: "bots", summary: "Agents with a name, a look and their own memory that you send to work in any folder (/bot)", doc: "docs/agents.md" },
 ] as const
 export type ExperimentalFlag = (typeof EXPERIMENTAL_FLAGS)[number]["id"]
 

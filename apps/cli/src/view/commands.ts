@@ -38,7 +38,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "view", group: "look", setting: "presentation", aliases: [], summary: "Change view" },
   { name: "model", group: "setup", aliases: ["models"], summary: "Switch model" },
   { name: "agent", group: "agents", aliases: [], summary: "Switch session agent" },
-  { name: "bot", group: "agents", flag: "bots", aliases: [], summary: "Manage bots (experimental)" },
+  { name: "bot", group: "agents", aliases: [], summary: "Manage bots" },
   { name: "connect", group: "setup", aliases: [], summary: "Connect an API-key provider" },
   { name: "providers", group: "setup", aliases: ["provider"], summary: "Manage API-key providers" },
   { name: "permissions", group: "setup", aliases: ["perm"], summary: "Manage permissions and grants" },

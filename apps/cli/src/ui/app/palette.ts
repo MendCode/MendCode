@@ -42,6 +42,8 @@ export function createPalette(ctx: AppContext, actions: {
       ...suggestionPool().filter((c) => !builtin.has(c.name)).map((c): PaletteItem => ({ id: `command:${c.name}`, kind: "command", title: c.name, hint: c.summary })),
       // Named actions of terminal extensions (`api.action`): every tier lists them, they are the user's own.
       ...(state.ext?.active ? state.ext.actions() : []).map((a): PaletteItem => ({ id: `action:${a.id}`, kind: "action", title: a.title, ...(a.description ? { hint: a.description } : {}), keywords: a.id })),
+      // What extensions' palette providers answered when the palette opened (`api.palette.provider`).
+      ...(state.ext?.active ? state.ext.lists.provided() : []).map((a): PaletteItem => ({ id: `action:${a.id}`, kind: "action", title: a.title, ...(a.description ? { hint: a.description } : {}), keywords: a.keywords })),
       ...state.paletteSessions.filter((s) => s.sessionId !== state.sessionId).map((s): PaletteItem => ({ id: `session:${s.sessionId}`, kind: "session", title: labelString(sessionLabel(s, { untitled: "untitled", marker: "draft" })), hint: "open", keywords: s.directory })),
       ...[SYSTEM_THEME, ...themeNames()].map((name): PaletteItem => ({ id: `theme:${name}`, kind: "theme", title: name, ...(name === themeSelection() ? { hint: "current" } : {}), keywords: "theme colors" })),
       ...PRESENTATION_MODES.map((m): PaletteItem => ({ id: `view:${m}`, kind: "view", title: m, ...(m === state.mode ? { hint: "current" } : {}), keywords: "view mode" })),
@@ -60,6 +62,7 @@ export function createPalette(ctx: AppContext, actions: {
 
   async function openPalette() {
     await loadPage("palette")
+    if (state.ext?.active) state.ext.lists.refreshPalette()
     state.palette = createPaletteState()
     requestFrame()
     const reply = await input.send({ type: "session.list", limit: 30, hideEmpty: true })
