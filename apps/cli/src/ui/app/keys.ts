@@ -224,6 +224,8 @@ export function createKeys(ctx: AppContext, actions: {
       if (state.page !== parent) return
       state.commandOutputReturn = { page: parent, ...(state.textPage ? { text: state.textPage } : {}), ...(state.textReturn ? { textReturn: state.textReturn } : {}) }
       const offered = output.action && state.noticeAction?.label === output.action ? output.action : undefined
+      // The action of the notice shown here, kept with it: a newer notice that arrives while this one is read never takes its Enter.
+      state.shownNoticeAction = offered ? state.noticeAction : undefined
       state.textPage = createTextPageState({ title: output.title, sections: [{ lines: [output.message, ...(output.hint ? [output.hint] : []), ...(offered ? [`enter  ${offered}`] : [])] }] })
       state.page = "text"
       ctx.toasts.dismiss()
@@ -248,6 +250,9 @@ export function createKeys(ctx: AppContext, actions: {
 
   /** The contexts the keyboard is in now, most specific first. */
   function activeContexts(): string[] {
+    // What owns the keyboard on its own (an extension modal, the palette, a search, the scratch pad, the arcade) is in no page's context.
+    if (state.extModalId || state.palette || state.promptSearch || state.page === "tutorial") return []
+    if (state.page === "chat" && (state.editingScratch || actions.compactionLive.focused())) return []
     if (state.page === "changes") return ["changes"]
     if (state.page === "extension" && state.extPageId) return [`page:${state.extPageId}`]
     if (state.page === "file") return ["file"]

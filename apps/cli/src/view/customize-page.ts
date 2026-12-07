@@ -47,7 +47,7 @@ const GROUP_OF = new Map<CustomizeRow, { group: GroupTitle; part: string }>(GROU
 export type CustomizePageState = { row: number; typing?: string; error?: string; module?: number; view?: number; /** The extension row picked under "Extension rows". */ ext?: number; /** The hidden project picked under "Hidden projects". */ hidden?: number; menu?: SlashEditorState; search?: PageSearch }
 
 /** What the page knows besides the profile: the view's mode (the full view draws default footer rows) and an extension that draws the footer. */
-export type ExtRowFact = { id: string; label: string; section: string; kind: string; value: string; maxLength?: number }
+export type ExtRowFact = { id: string; label: string; section: string; kind: string; value: string; maxLength?: number; text?: string }
 export type CustomizeFacts = { mode?: PresentationMode; /** The rows extensions added (`api.settingsRow`): the "Extension rows" row lists them and is hidden without any. */ extRows?: readonly ExtRowFact[]; footerExtension?: string; /** A bot exists (or the sidebar sections are set): the sidebar's bot rows are listed. */ bots?: boolean }
 
 /** The footer rows that draw the footer now (the user's, a preset's, or the full view's default), or none while one row does. */
@@ -299,8 +299,9 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
     if (!rows.length) return { state, action: NONE }
     const at = Math.min(state.ext ?? 0, rows.length - 1)
     const item = rows[at]!
-    if (item.kind === "text") return key === "\r" ? { state: { ...state, typing: item.value === "?" ? "" : item.value }, action: NONE } : { state, action: NONE }
-    if (key === "\r" || key === " ") return { state, action: { type: "stepSetting", id: item.id } }
+    // A text row edits its whole value (not the shortened one shown); ←→ still move to the other rows.
+    if (item.kind === "text" && key === "\r") return { state: { ...state, typing: item.text ?? "" }, action: NONE }
+    if (item.kind !== "text" && (key === "\r" || key === " ")) return { state, action: { type: "stepSetting", id: item.id } }
     if (backwards || ["\x1b[C", "\x1bOC", "l"].includes(key)) return { state: { ...state, ext: (at + (backwards ? -1 : 1) + rows.length) % rows.length }, action: NONE }
     return { state, action: NONE }
   }

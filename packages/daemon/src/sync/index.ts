@@ -39,12 +39,16 @@ export type SyncPorts = {
    * gets the answer when the turn that read it ends. Absent: this machine neither lists its sessions to the hub nor takes its messages.
    */
   inbound?(message: { from: string; title: string; permission: string; machine: string; to: SessionId; text: string; mode?: "queue" | "steer" | undefined }, reply: (reply: { answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused"; title: string }) => void): Promise<{ ok: true } | { ok: false; message: string }>
+  /** Hub: a notice a device sends to a chat this hub owns, queued as a notice (never as the user's prompt); answers its queue id. */
+  notice?(sessionId: SessionId, text: string, delivery: "queue" | "steer" | undefined): Promise<import("@mendcode/protocol").QueueId | undefined>
   /** Hub: a device's session answered a message `from` wrote to it, or could not take it; the answer goes to `from` as a notice. */
   remoteReply?(reply: { from: SessionId; session: string; title: string; device: string; answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused" }): void
   /** How often a following device compares with its hub. */
   followMs: number
   log(message: string): void
   tickMs: number
+  /** How many hub requests one background round may make (64 when absent). */
+  roundRequests?: number
   leaseMs: number
   idleReleaseMs: number
   /** Awaited before each page of a copied chat is stored: lets keys and frames run first, and waits while the user types (solo mode). */
@@ -90,6 +94,8 @@ export function createSync(ports: SyncPorts) {
     focus(sessionId: SessionId) { device?.focus(sessionId) },
     /** A local client's command that runs on the hub (a chat in the hub's folder, a prompt, cancel or approval of its chats), or undefined. */
     route(command: Command) { return device?.routes(command) ? (device.forward as (command: Command) => ReturnType<Device["forward"]>) : undefined },
+    /** A notice for a chat the hub owns, queued on the hub as a notice; undefined when this machine is no device. */
+    notice(sessionId: SessionId, text: string, delivery?: "queue" | "steer") { return device ? device.notice(sessionId, text, delivery) : undefined },
     /** The runs of the hub's chats: added to this machine's `workflow.list`, and read or controlled on the hub (docs/sync.md). */
     workflows: {
       merge: (command: { directory?: string | undefined }, local: Parameters<Device["workflows"]["merge"]>[1]) => device ? device.workflows.merge(command, local) : Promise.resolve(local),

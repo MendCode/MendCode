@@ -48,6 +48,14 @@ describe("a full page does not draw the chat footer", () => {
     }
   })
 
+  test("pageFooter also brings back a footer made of footerRows and the full view's default rows", async () => {
+    for (const profile of [{ ...FIVE_ROWS, pageFooter: true }, { pageFooter: true }]) {
+      const s = await session({ profile })
+      await s.goto("/sessions")
+      expect(s.footerRows().length).toBeGreaterThan(0)
+    }
+  })
+
   test("pageFooter brings the footer back under a page", async () => {
     const s = await session({ mode: "balanced", extFooter: true, profile: { pageFooter: true } })
     await s.goto("/sessions")
