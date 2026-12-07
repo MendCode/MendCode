@@ -43,6 +43,10 @@ export function createInput(ctx: AppContext, actions: {
   loadMemories: ReturnType<typeof createMemory>["loadMemories"]
   submitPlanDraft: (text: string) => Promise<void>
   answerQuestion: (text: string) => Promise<void>
+  /** True while a question waits behind what the person is typing (see requests.ts). */
+  questionHeld: () => boolean
+  /** Ends the hold now: the question's card takes the prompt on the next frame. */
+  releaseQuestionHold: () => void
   /** A `/loop` waiting for its one-line confirmation: enter starts it, `e` edits it, a mode lowers it; true when `text` was an answer to it. */
   confirmLoopDraft: (text: string) => Promise<boolean>
   questionPaste: (text: string) => boolean
@@ -260,7 +264,8 @@ export function createInput(ctx: AppContext, actions: {
     }
     if (state.loopDraft && await actions.confirmLoopDraft(text)) return
     if (state.planDraft) return submitPlanDraft(text)
-    if (state.transcript.pendingRequests[0]?.kind === "question") return actions.answerQuestion(text)
+    // A question held behind typing is not answered by what was typed for something else: Enter brings its card up (the text waits parked).
+    if (state.transcript.pendingRequests[0]?.kind === "question") return actions.questionHeld() ? actions.releaseQuestionHold() : actions.answerQuestion(text)
     if (state.shellMode) {
       // `!!command`: the shell mode's own `!` came first, so a second one marks a command whose output stays out of the model's history.
       const local = text.startsWith("!")
@@ -468,7 +473,7 @@ export function createInput(ctx: AppContext, actions: {
     }
     // Esc dismisses a pending question (the card's "esc dismiss"); the agent is told it was declined.
     const question = state.transcript.pendingRequests.find((request) => request.kind === "question")
-    if (question) {
+    if (question && !actions.questionHeld()) {
       editor.clear()
       const reply = await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: question.requestId, decision: { kind: "deny" } })
       report(reply)

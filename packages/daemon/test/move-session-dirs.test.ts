@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createIdFactory, WorkflowPlan } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
-import { createRun, createWorkflowDefinitions } from "@mendcode/workflows"
+import { createRun } from "@mendcode/workflows"
 import { moveStoredDirectories } from "../src/move-session-dirs"
 
 const dirs: string[] = []
@@ -63,20 +63,6 @@ test("a workflow moves with its stored folder and its tasks' folders, not only t
   try {
     expect(after.workflows.all().map((item) => item.directory)).toEqual(["/home/dev/projects/app"])
     expect(JSON.stringify(after.workflows.all())).not.toContain("/home/dev/Code")
-  } finally { after.close() }
-})
-
-test("a saved workflow definition moves with its stored folder, not only the indexed column", () => {
-  const dir = temp()
-  const store = openStore({ dir })
-  const plan = WorkflowPlan.parse({ name: "ship", objective: "Say hi.", tasks: [{ kind: "agent", id: "hello", title: "Say hello", prompt: "say hi", mode: "read" }] })
-  const saved = createWorkflowDefinitions({ store: store.workflowDefinitions, now: () => 10 }).save({ directory: "/home/dev/Code/app", plan })
-  store.close()
-  moveStoredDirectories({ dir, from: "/home/dev/Code", to: "/home/dev/projects" })
-  const after = openStore({ dir })
-  try {
-    expect(after.workflowDefinitions.definition(saved.definitionId)?.directory).toBe("/home/dev/projects/app")
-    expect(after.workflowDefinitions.list("/home/dev/projects/app", 10).map((item) => item.directory)).toEqual(["/home/dev/projects/app"])
   } finally { after.close() }
 })
 

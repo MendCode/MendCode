@@ -1157,6 +1157,8 @@ export function createApp(input: AppInput) {
     loadMemories,
     submitPlanDraft: (...args) => submitPlanDraft(...args),
     answerQuestion: (...args) => answerQuestion(...args),
+    questionHeld: () => questionHeld(),
+    releaseQuestionHold: () => releaseQuestionHold(),
     confirmLoopDraft: (...args) => confirmLoopDraft(...args),
     questionPaste: (...args) => questionPaste(...args),
     planReviewPaste,
@@ -1171,9 +1173,9 @@ export function createApp(input: AppInput) {
     endScratchEdit,
     endGoalEdit,
     idleGate: () => returnFlow.idleGate(),
-    noteInput: () => returnFlow.noteInput(),
+    noteInput: () => { returnFlow.noteInput(); noteTyping() },
   })
-  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel } = createRequests(ctx, {
+  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold } = createRequests(ctx, {
     secretTail,
   })
   const { applyStartup } = createStartup(ctx, { submit, syncDraft, restoreDraft })
@@ -1253,6 +1255,7 @@ export function createApp(input: AppInput) {
     statusRows: (...args) => statusRows(...args),
     suggestionPool,
     requestPanel: (...args) => requestPanel(...args),
+    questionHeld: () => questionHeld(),
     extOn: (...args) => extOn(...args),
     slotContext: (...args) => slotContext(...args),
     topbarRow: (...args) => topbarRow(...args),

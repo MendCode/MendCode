@@ -9,7 +9,7 @@ export const SYNC_FILE = "sync.json"
 export const SYNC_HUB_FILE = "sync-hub.json"
 
 /** `follow`: the hub is brought level with this machine's portable configuration now and then (docs/sync.md); off unless asked. */
-export type SyncConfig = { remote: string; tokenFile: string; pathMap: PathRule[]; memories: boolean; settings: boolean; follow: boolean }
+export type SyncConfig = { remote: string; tokenFile: string; pathMap: PathRule[]; memories: boolean; settings: boolean; follow: boolean; look: string[] }
 export type SyncTarget = { hostname: string; port: number; tls: boolean; token: string; ca?: string }
 
 const fail = (why: string): never => { throw new Error(`[SYNC]: invalid ${SYNC_FILE}: ${why}`) }
@@ -19,13 +19,15 @@ export function parseSyncConfig(text: string): SyncConfig {
   try { value = JSON.parse(text) } catch { return fail("not JSON") }
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("not an object")
   const entry = value as Record<string, unknown>
-  if (Object.keys(entry).some((key) => !["remote", "tokenFile", "pathMap", "memories", "settings", "follow"].includes(key))) fail("unknown key")
+  if (Object.keys(entry).some((key) => !["remote", "tokenFile", "pathMap", "memories", "settings", "follow", "look"].includes(key))) fail("unknown key")
   if (typeof entry.remote !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(entry.remote)) fail("remote must name a saved remote")
   if (typeof entry.tokenFile !== "string" || !path.isAbsolute(entry.tokenFile)) fail("tokenFile must be an absolute path")
   const rules = entry.pathMap ?? []
   if (!Array.isArray(rules) || rules.length > 64 || rules.some((rule) => !rule || typeof rule.from !== "string" || typeof rule.to !== "string" || !rule.from.startsWith("/") || !rule.to.startsWith("/"))) fail("pathMap must be a list of {from, to} absolute paths")
   for (const key of ["memories", "settings", "follow"]) if (entry[key] !== undefined && typeof entry[key] !== "boolean") fail(`${key} must be true or false`)
-  return { remote: entry.remote as string, tokenFile: entry.tokenFile as string, pathMap: (rules as PathRule[]).map((rule) => ({ from: rule.from, to: rule.to })), memories: entry.memories !== false, settings: entry.settings !== false, follow: entry.follow === true }
+  const look = entry.look ?? []
+  if (!Array.isArray(look) || look.some((group) => !["theme", "pet", "names", "layout"].includes(group as string))) fail("look must list theme, pet, names or layout")
+  return { remote: entry.remote as string, tokenFile: entry.tokenFile as string, pathMap: (rules as PathRule[]).map((rule) => ({ from: rule.from, to: rule.to })), memories: entry.memories !== false, settings: entry.settings !== false, follow: entry.follow === true, look: [...new Set(look as string[])] }
 }
 
 export function readSyncConfig(dir: string): SyncConfig | undefined {
@@ -42,8 +44,8 @@ export function writeSyncConfig(dir: string, config: SyncConfig | undefined) {
   if (!config) return rmSync(file, { force: true })
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.tmp`
-  const { follow, ...rest } = config
-  writeFileSync(temporary, `${JSON.stringify(follow ? config : rest, null, 2)}\n`, { mode: 0o600 })
+  const { follow, look, ...rest } = config
+  writeFileSync(temporary, `${JSON.stringify({ ...rest, ...(follow ? { follow } : {}), ...(look.length ? { look } : {}) }, null, 2)}\n`, { mode: 0o600 })
   chmodSync(temporary, 0o600)
   renameSync(temporary, file)
 }

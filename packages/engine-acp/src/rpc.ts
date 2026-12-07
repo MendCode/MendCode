@@ -12,7 +12,7 @@ export class AcpRpcError extends Error {
 
 export type RpcHandlers = {
   /** A request from the agent (`session/request_permission`…); the returned value is the result, a throw becomes an error answer. */
-  onRequest(method: string, params: Json): Promise<unknown>
+  onRequest(method: string, params: Json, signal: AbortSignal): Promise<unknown>
   onNotification(method: string, params: Json): void
   /** The transport ended (the process exited); pending requests were rejected. */
   onClosed(): void
@@ -39,13 +39,20 @@ export function createRpcPeer({ transport, handlers, trace }: { transport: AcpTr
     transport.write(line)
   }
 
+  /** The agent's requests that wait for an answer, so `$/cancel_request` (the agent gave up on one) can release whoever waits on it. */
+  const inbound = new Map<unknown, AbortController>()
+
   async function answerRequest({ id, method, params }: { id: unknown; method: string; params: Json }) {
+    const controller = new AbortController()
+    inbound.set(id, controller)
     try {
-      const result = await handlers.onRequest(method, params)
+      const result = await handlers.onRequest(method, params, controller.signal)
       write({ jsonrpc: "2.0", id, result: result ?? null })
     } catch (error) {
       const code = error instanceof AcpRpcError && error.code !== undefined ? error.code : -32603
       write({ jsonrpc: "2.0", id, error: { code, message: error instanceof Error ? error.message : String(error) } })
+    } finally {
+      inbound.delete(id)
     }
   }
 
@@ -54,6 +61,7 @@ export function createRpcPeer({ transport, handlers, trace }: { transport: AcpTr
     if (typeof method === "string") {
       const params = isRecord(message.params) ? message.params : {}
       if (id !== undefined && id !== null) void answerRequest({ id, method, params })
+      else if (method === "$/cancel_request") inbound.get(params.requestId)?.abort()
       else handlers.onNotification(method, params)
       return
     }
@@ -69,6 +77,7 @@ export function createRpcPeer({ transport, handlers, trace }: { transport: AcpTr
   function shutdown(reason: string) {
     if (closed) return
     closed = true
+    for (const controller of inbound.values()) controller.abort()
     for (const call of pending.values()) {
       if (call.timer) clearTimeout(call.timer)
       call.reject(new AcpRpcError(reason))

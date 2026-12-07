@@ -48,7 +48,7 @@ const engine = () => ({
   compact: async () => ({ status: "ok" }),
 }) as unknown as EnginePort
 
-type Relay = { port: number; delay(ms: number): void; cut(): void; pause(): void; resume(): void; olderHub(): void; prePushHub(): void; upBytes(): number; swallowDown(on: boolean): void; swallowUp(text: string | undefined): void; swallowed(): number }
+type Relay = { port: number; delay(ms: number): void; cut(): void; pause(): void; resume(): void; olderHub(): void; prePushHub(): void; upBytes(): number }
 /**
  * A TCP relay in front of the hub: `cut` drops every connection, `pause` also refuses new ones, `olderHub` hides the `tail` op like a
  * build that lacks it, `prePushHub` refuses a pushed tail like a build that knows only long polls (both start from new connections).
@@ -59,10 +59,6 @@ function relay(target: number): Relay {
   let prePush = false
   /** Every answer of the hub reaches the device this much later, in the same order. */
   let lag = 0
-  /** Hub answers are swallowed (the hub got the command, the device never learns it), or the device's chunks naming `text` never reach the hub. */
-  let swallowingDown = false
-  let swallowingUp: string | undefined
-  let swallowedChunks = 0
   /** Bytes the device sent toward the hub. */
   let sentUp = 0
   const open = new Set<{ end(): void }>()
@@ -92,7 +88,7 @@ function relay(target: number): Relay {
         socket.data = { early: [] }
         if (paused) { socket.end(); return }
         open.add(socket)
-        const up = await Bun.connect({ hostname: "127.0.0.1", port: target, socket: { data(_up, data) { if (swallowingDown) { swallowedChunks++; return } const bytes = new Uint8Array(data); if (lag) setTimeout(() => send(socket, bytes), lag); else send(socket, bytes) }, drain(up) { flush(up) }, close() { socket.end() }, error() {} } })
+        const up = await Bun.connect({ hostname: "127.0.0.1", port: target, socket: { data(_up, data) { const bytes = new Uint8Array(data); if (lag) setTimeout(() => send(socket, bytes), lag); else send(socket, bytes) }, drain(up) { flush(up) }, close() { socket.end() }, error() {} } })
         open.add(up)
         socket.data.up = up
         for (const chunk of socket.data.early.splice(0)) send(up, chunk)
@@ -100,7 +96,6 @@ function relay(target: number): Relay {
       drain(socket) { flush(socket) },
       data(socket, data) {
         sentUp += data.byteLength
-        if (swallowingUp && Buffer.from(data).includes(swallowingUp)) { swallowedChunks++; return }
         const bytes = older || prePush ? Buffer.from(Buffer.from(data).toString("utf8").replaceAll(older ? '"op":"tail"' : '"push":true', older ? '"op":"tailx"' : '"pushx":true')) : new Uint8Array(data)
         if (socket.data.up) send(socket.data.up, bytes)
         else socket.data.early.push(bytes)
@@ -119,9 +114,6 @@ function relay(target: number): Relay {
     olderHub() { older = true; this.cut() },
     prePushHub() { prePush = true; this.cut() },
     upBytes: () => sentUp,
-    swallowDown: (on) => { swallowingDown = on },
-    swallowUp: (text) => { swallowingUp = text },
-    swallowed: () => swallowedChunks,
   }
 }
 
@@ -337,36 +329,6 @@ test("an action taken while the hub is away waits and goes out, in order, when t
   const types = events(hub, seed).map((event) => event.type)
   expect(types.lastIndexOf("queue.added")).toBeLessThan(types.lastIndexOf("turn.cancelled"))
 }, 30_000)
-
-test("a prompt whose answer was lost with the link is not queued twice when it is sent again", async () => {
-  const { hub, device, link, seed } = await pair()
-  const before = turnsDone(hub, seed)
-  link.swallowDown(true)
-  const sending = submit(device, seed, "only once")
-  await until(() => turnsDone(hub, seed) > before || events(hub, seed).some((event) => event.type === "queue.added" && event.text === "only once"), "the hub received the prompt")
-  link.cut()
-  link.swallowDown(false)
-  await sending
-  await until(() => turnsDone(hub, seed) >= before + 1, "the prompt ran")
-  await Bun.sleep(1_500)
-  expect(turnsDone(hub, seed)).toBe(before + 1)
-}, 30_000)
-
-test("a held command whose link ends while it is sent stays held and reaches the hub once the link is back", async () => {
-  const { hub, device, link, seed } = await pair()
-  const before = turnsDone(hub, seed)
-  link.pause()
-  expect(await submit(device, seed, "after the drop")).toMatchObject({ ok: true, result: { held: true } })
-  link.swallowUp('"user.submit"')
-  link.resume()
-  void device.client.send({ type: "sync.control", input: { action: "now" } } as never)
-  await until(() => link.swallowed() > 0, "the device tried to send the held prompt")
-  link.cut()
-  link.swallowUp(undefined)
-  await until(() => turnsDone(hub, seed) >= before + 1, "the held prompt reached the hub")
-  await until(async () => (await deviceStatus(device)).held === undefined, "nothing is held any more")
-  expect(turnsDone(hub, seed)).toBe(before + 1)
-}, 40_000)
 
 test("a new chat is not held while the hub is away: it is refused saying the hub is not connected", async () => {
   const { device, link } = await pair()

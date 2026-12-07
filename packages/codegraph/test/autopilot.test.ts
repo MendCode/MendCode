@@ -240,7 +240,7 @@ describe("keeping it fresh", () => {
     // Both new files count: 20 KB did not make the budget alone, 60 KB together do.
     expect(scans).toHaveLength(42)
     expect(indexer.peek(dir)!.nodes.some((node) => node.name === "largeNew")).toBe(true)
-    expect(logs.some((line) => line.includes("sees 2 of 40 files changed") && line.includes("bytes of code"))).toBe(true)
+    expect(logs.some((line) => line.includes("sees 2 files changed, new or gone against 40 indexed") && line.includes("bytes of code"))).toBe(true)
   })
 
   test("a big rewrite of one file refreshes by its size change", async () => {

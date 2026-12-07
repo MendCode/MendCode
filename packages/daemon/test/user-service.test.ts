@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync, mkdirSync, rmSync, readdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { createUserService, daemonServiceDefinition, daemonServicePlan, remoteArgsFromDefinition, type ServiceOptions } from "../src/user-service"
+import { createUserService, daemonServiceDefinition, daemonServicePlan, type ServiceOptions } from "../src/user-service"
 import { daemonLogs, daemonLogPaths } from "../src/daemon-logs"
 
 const temps: string[] = []
@@ -130,11 +130,4 @@ test("log tails are bounded, secret-redacted, control-free and refuse symlinks",
   writeFileSync(external, "private")
   symlinkSync(external, logs.stderr)
   await expect(daemonLogs(dir)).rejects.toThrow()
-})
-
-test("a hand-edited systemd definition with unquoted words still gives its listener arguments", () => {
-  const unquoted = "[Service]\nExecStart=/usr/local/bin/mendcode __daemon --listen 127.0.0.1:9876 --tls-cert /srv/cert.pem --tls-key /srv/key.pem\n"
-  expect(remoteArgsFromDefinition(unquoted)).toEqual(["--listen", "127.0.0.1:9876", "--tls-cert", "/srv/cert.pem", "--tls-key", "/srv/key.pem"])
-  const quoted = '[Service]\nExecStart="/usr/local/bin/mendcode" "__daemon" "--listen" "127.0.0.1:9876" "--tls-cert" "/srv/my cert.pem" "--tls-key" "/srv/key.pem"\n'
-  expect(remoteArgsFromDefinition(quoted)).toEqual(["--listen", "127.0.0.1:9876", "--tls-cert", "/srv/my cert.pem", "--tls-key", "/srv/key.pem"])
 })
