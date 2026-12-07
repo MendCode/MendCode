@@ -142,3 +142,18 @@ describe("a harness engine's alias and what it resolves to", () => {
     expect(servedByProvider("opencode:deepseek-v4.1-flash", report)).toBe("opencode")
   })
 })
+
+describe("modelLabel of a harness's pick of another provider's model", () => {
+  const report = { models: [
+    { id: "acp:hub/claude-code:claude-sonnet-5-5", name: "Claude Code · claude-sonnet-5-5 · Hub harness" },
+    { id: "acp:hub/openrouter:anthropic/claude-fable-5", name: "OpenRouter · anthropic/claude-fable-5 · Hub harness" },
+    { id: "claude-opus", name: "Claude Opus · Claude Code" },
+  ] }
+  test("names the model in the middle, not the provider before it", () => {
+    expect(modelLabel("acp:hub/claude-code:claude-sonnet-5-5", report)).toBe("Sonnet 5.5")
+    expect(modelLabel("acp:hub/openrouter:anthropic/claude-fable-5", report)).toBe("Fable 5")
+  })
+  test("a two-part name still names its first part", () => {
+    expect(modelLabel("claude-opus", report)).toBe("Opus")
+  })
+})

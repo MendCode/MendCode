@@ -432,6 +432,21 @@ describe("grouped live panel", () => {
     expect(groups[2]!.sessions.map((s) => s.title)).toEqual(["c-two", "c-one"])
   })
 
+  test("Today chats list under their own Today group, every day's together, never under a project", () => {
+    const yesterday = mk("Today · Fri 4 Dec", HOME, 1500, "idle", { today: true })
+    const today = mk("Today · Sat 5 Dec", HOME, 2, "idle", { today: true })
+    // A plain chat in the home folder is not Today's: it stays under that folder.
+    const plainHome = mk("notes", HOME, 3)
+    const sessions = [...live, yesterday, plainHome, today]
+    const groups = groupSessions(sessions, "")
+    expect(groups[0]).toMatchObject({ section: "Today", directory: HOME })
+    expect(groups[0]!.sessions.map((s) => s.title)).toEqual(["Today · Sat 5 Dec", "Today · Fri 4 Dec"])
+    expect(groups.slice(1).flatMap((g) => g.sessions).some((s) => s.today)).toBe(false)
+    expect(groups.find((g) => g.section !== "Today" && g.directory === HOME)?.sessions.map((s) => s.title)).toEqual(["notes"])
+    const content = plain(contentLines(view({ sessions })))
+    expect(content.some((line) => line.includes("Today · ~ (2)"))).toBe(true)
+  })
+
   test("the open session's project comes first even when it is not the most recent", () => {
     const groups = groupSessions(live, "", c1.sessionId)
     expect(groups.map((g) => g.directory)).toEqual([dirC, dirB, dirA])

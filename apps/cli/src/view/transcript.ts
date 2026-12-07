@@ -1267,6 +1267,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     }
   }
 
+  /**
+   * The shown calls that started a sub-agent, found again only when the transcript changed (`revision`): the Agents strip asks every
+   * frame, and a scan of every loaded block per frame made each key slower the further the reader had paged back.
+   */
+  let subagents: { revision: number; calls: Block[] } | undefined
+  function subagentCalls(): Block[] {
+    if (subagents?.revision !== revision) subagents = { revision, calls: blocks.filter((block) => block.kind === "tool_call" && block.meta?.subagent === true) }
+    return subagents.calls
+  }
+
   function agentThread(block: Block): AgentThread {
     const thread = threads.get(block.itemId)
     const background = block.meta?.background === true
@@ -2106,7 +2116,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       return revision
     },
     /** The sub-agents an engine reported inside this session, in the order they were called. */
-    agentThreads: (): AgentThread[] => blocks.filter((block) => block.kind === "tool_call" && block.meta?.subagent === true).map(agentThread),
+    agentThreads: (): AgentThread[] => subagentCalls().map(agentThread),
     /** The transcript of the sub-agent called by `itemId` (a transcript like this one), when it has reported anything. */
     // A sub-agent that has not reported a step yet (still starting, or thinking) opens on an empty thread that fills as it works.
     agentTranscript: (itemId: ItemId): unknown => threads.get(itemId)?.transcript ?? (blocks.some((block) => block.kind === "tool_call" && block.meta?.subagent === true && block.itemId === itemId) ? threadState(itemId).transcript : undefined),

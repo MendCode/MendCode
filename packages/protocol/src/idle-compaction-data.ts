@@ -152,7 +152,7 @@ function fallbackCacheLifetime(input: { provider: string; type?: string | undefi
 }
 
 /** Why no idle compaction is scheduled for a session. */
-export const IDLE_COMPACT_OFF_REASONS = ["feature-off", "auto-off", "native-strategy", "engine-managed", "child-session", "no-call", "below-threshold", "unknown-lifetime", "already-compacted", "busy", "cache-expired"] as const
+export const IDLE_COMPACT_OFF_REASONS = ["feature-off", "auto-off", "native-strategy", "engine-managed", "child-session", "hub-chat", "no-call", "below-threshold", "unknown-lifetime", "already-compacted", "busy", "cache-expired"] as const
 export type IdleCompactOffReason = (typeof IDLE_COMPACT_OFF_REASONS)[number]
 
 /** The line a compaction that ran while idle leaves in the transcript. */

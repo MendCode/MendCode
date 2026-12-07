@@ -25,7 +25,8 @@ export type SyncPorts = {
   relay(event: { type: "task.changed"; sessionId: SessionId; parentId: SessionId }): void
   /** Drops the session's in-memory state after its history changed underneath it. */
   release(sessionId: SessionId): void
-  deleteSession(sessionId: SessionId): void
+  /** False when a turn runs here or the session is shared, and it was kept. */
+  deleteSession(sessionId: SessionId): boolean
   applySettings(patch: Record<string, unknown>): Promise<void>
   /** Brings the hub level with this machine's portable configuration (docs/sync.md); only when `follow` is on. */
   parity(input: { remote: string }): Promise<{ summary: string }>
@@ -149,7 +150,7 @@ export function createSync(ports: SyncPorts) {
           }
           return { mode: device ? "device" : "off" }
         }
-        case "take": case "release": case "handoff":
+        case "take": case "release": case "handoff": case "repair":
           if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
           return device.control(input.action, input.sessionId)
       }

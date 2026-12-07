@@ -136,6 +136,7 @@ export const SYNC_HELP = text([
   "  status | now            show the state, or run one round now",
   "  take ID | release ID    continue a hub chat here, or give it back",
   "  handoff ID              move a chat made here to the hub",
+  "  repair ID               copy a stopped hub chat afresh from the hub",
   "  hub-off                 stop serving as a hub (run on the hub)",
   "  parity [REMOTE]         how the hub's portable configuration differs from",
   "                          this machine's (also: remote parity)",

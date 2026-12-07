@@ -41,11 +41,19 @@ export function createPortableContext(deps: Deps) {
   /** The turns `key` did not see before `untilTurnId`, oldest first; with `write`, a session from before engines were recorded gets its engines inferred. */
   function unseen(input: { sessionId: SessionId; key: string; untilTurnId?: string | undefined; write: boolean }) {
     const { sessionId, key } = input
-    const all = store.turns.list(sessionId)
-    const current = input.untilTurnId ? all.find((turn) => turn.turnId === input.untilTurnId) : undefined
-    const prior = all.filter((turn) => !turn.reverted && (!current || turn.seq < current.seq))
-    if (!prior.length) return undefined
+    const current = input.untilTurnId ? store.turns.get(sessionId, input.untilTurnId) : undefined
+    const before = (turn: TurnRecord) => !turn.reverted && (!current || turn.seq < current.seq)
     let seen = store.handoff.seen(sessionId, key)
+    // Every turn passes here twice: when the engine saw a turn that is still there, only the turns after it are read, not the whole session.
+    const seenTurn = seen ? store.turns.get(sessionId, seen) : undefined
+    if (seenTurn) {
+      const turns = store.turns.after(sessionId, seenTurn.seq).filter(before)
+      if (!turns.length) return undefined
+      return { turns, ...(current ? { untilSeq: current.seq } : {}), fromStart: false, from: lastOtherEngine(sessionId, key) }
+    }
+    const all = store.turns.list(sessionId)
+    const prior = all.filter(before)
+    if (!prior.length) return undefined
     if (seen === undefined && store.handoff.seenEngines(sessionId).length === 0) {
       // A session from before engines were recorded: what ran before is taken to be the engines it is bound to (or the daemon's own).
       const bound = store.engineBindings.list(sessionId)
@@ -56,11 +64,15 @@ export function createPortableContext(deps: Deps) {
     const seenAt = seen ? all.find((turn) => turn.turnId === seen) : undefined
     const turns = prior.filter((turn) => !seenAt || turn.seq > seenAt.seq)
     if (!turns.length) return undefined
-    const last = store.handoff.seenEngines(sessionId)
+    return { turns, ...(current ? { untilSeq: current.seq } : {}), fromStart: !seenAt, from: lastOtherEngine(sessionId, key) }
+  }
+
+  /** The other engine that took part in the session most recently (the one the unseen turns came from). */
+  function lastOtherEngine(sessionId: SessionId, key: string) {
+    return store.handoff.seenEngines(sessionId)
       .filter((entry) => entry.engine !== key)
-      .map((entry) => ({ engine: entry.engine, seq: all.find((turn) => turn.turnId === entry.turnId)?.seq ?? -1 }))
+      .map((entry) => ({ engine: entry.engine, seq: store.turns.get(sessionId, entry.turnId)?.seq ?? -1 }))
       .sort((a, b) => b.seq - a.seq)[0]?.engine
-    return { turns, ...(current ? { untilSeq: current.seq } : {}), fromStart: !seenAt, from: last }
   }
 
   /** Reads the newest of `turns` and picks what fits the cap; with `fromStart` the original request stays in even when it is far back. */

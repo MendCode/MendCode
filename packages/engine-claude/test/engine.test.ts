@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
-import { CANCEL_GRACE_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
+import { CANCEL_GRACE_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
 
 const ids = createIdFactory()
 
@@ -869,8 +869,13 @@ describe("claude engine turns", () => {
   })
 
   test("without claude installed the turn fails with the install hint", async () => {
-    const { engine } = engineWith([])
+    const { engine } = engineWith([], { cwdFor: () => process.cwd() })
     expect(await engine.runTurn(turnInput().input)).toEqual({ status: "error", code: "claude_missing", message: "[CLAUDE]: `claude` was not found. Install Claude Code and run `claude auth login`." })
+  })
+
+  test("a chat whose folder is not on this machine names the folder, not a missing claude", async () => {
+    const { engine } = engineWith([], { cwdFor: () => "/no/such/folder/on/this/machine" })
+    expect(await engine.runTurn(turnInput().input)).toEqual({ status: "error", code: "cwd_missing", message: "[CLAUDE]: this chat's folder /no/such/folder/on/this/machine is not on this machine." })
   })
 
   test("a claude that starts and exits at once with a \"not found\" of its own is a start error with its words, not a missing claude", async () => {
@@ -2926,11 +2931,112 @@ describe("claude engine network failures", () => {
     h.engine.stop()
   })
 
+  test("an outage longer than the provider-failure budget is waited out: the turn resumes once the network is back", async () => {
+    const offline = Array.from({ length: 25 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)")) } }))
+    const back = fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); streamText(api, 0, "back"); api.push(result()) } })
+    const h = engineWith([...offline, back], { ...instant, retries: 2 })
+    const turn = turnInput()
+    expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+    expect(h.spawned).toHaveLength(26)
+    expect(turn.events.filter((event) => event.type === "retrying").every((event) => (event as { offline?: boolean }).offline === true)).toBe(true)
+    h.engine.stop()
+  })
+
   test("transientFailure tells network, provider and real errors apart", () => {
     expect(transientFailure("[CLAUDE]: API Error: Can't reach the API server (ENOTFOUND)")).toBe("network")
     expect(transientFailure("[CLAUDE]: API Error: 529 overloaded_error")).toBe("transient")
     expect(transientFailure("[CLAUDE]: API Error: 401 invalid x-api-key")).toBeUndefined()
     expect(transientFailure("[CLAUDE]: Claude usage limit reached")).toBeUndefined()
+  })
+})
+
+describe("claude engine processes that stop making progress", () => {
+  const init = (api: FakeApi) => api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+  const offlineFailure = { ...result(), is_error: true, result: "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)" }
+  const flush = async () => { for (let i = 0; i < 4; i++) await new Promise<void>((resolve) => setImmediate(resolve)) }
+  const advance = async (clock: ReturnType<typeof createVirtualClock>, ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += STALL_CHECK_MS) { clock.advance(STALL_CHECK_MS); await flush() }
+  }
+
+  test("a claude that hangs silently after a network failure is ended within a check of the network coming back, and the turn resumes", async () => {
+    const clock = createVirtualClock(1_000)
+    let online = false
+    const failing = fakeClaude({ pid: 101, onUser(api) { init(api); api.push(offlineFailure) } })
+    // The retry's process starts, then says nothing and never exits (no socket, no CPU).
+    const hanging = fakeClaude({ pid: 102, onUser(api) { init(api) } })
+    const back = fakeClaude({ pid: 103, onUser(api) { init(api); streamText(api, 0, "back"); api.push(result()) } })
+    const closes: string[] = []
+    const h = engineWith([failing, hanging, back], { clock, sleep: async () => {}, probe: async () => online, sockets: async () => false, onClose: (_sessionId, reason) => void closes.push(reason) })
+    const turn = turnInput()
+    let outcome: unknown
+    const running = h.engine.runTurn(turn.input).then((value) => (outcome = value))
+    await flush()
+    expect(h.spawned).toHaveLength(2)
+    // A night offline: the hung process is probed at every check and left alone, since a new one could not reach the API either.
+    await advance(clock, 8 * 60 * 60_000)
+    expect(h.spawned).toHaveLength(2)
+    expect(outcome).toBeUndefined()
+    online = true
+    await advance(clock, STALL_CHECK_MS)
+    await running
+    expect(outcome).toEqual({ status: "ok" })
+    expect(h.spawned).toHaveLength(3)
+    expect(h.spawned[2]!.args).toContain("--resume=cc-session-1")
+    expect(closes).toContain("made no progress")
+    expect(turn.events.filter((event) => event.type === "retrying")).toHaveLength(2)
+    h.engine.stop()
+  })
+
+  test("a long turn that keeps writing, a long silent tool run and a long think on an open request are never ended", async () => {
+    const clock = createVirtualClock(1_000)
+    let api!: FakeApi
+    let socketOpen = false
+    const fake = fakeClaude({ pid: 201, onUser(given) { api = given; init(given) } })
+    const h = engineWith([fake], { clock, probe: async () => true, sockets: async () => socketOpen })
+    const turn = turnInput()
+    let outcome: unknown
+    const running = h.engine.runTurn(turn.input).then((value) => (outcome = value))
+    await flush()
+    // Half an hour with a record a minute and no socket seen: a keepalive is progress.
+    for (let minute = 0; minute < 30; minute++) {
+      api.push({ type: "stream_event", event: { type: "ping" }, parent_tool_use_id: null })
+      await flush()
+      await advance(clock, 60_000)
+    }
+    // A build that prints nothing for 40 minutes.
+    streamTool(api, 0, "toolu_long", "Bash", { command: "make release", description: "Build" })
+    await flush()
+    await advance(clock, 40 * 60_000)
+    api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_long", content: "built" }] }, parent_tool_use_id: null })
+    await flush()
+    // A long think with its request open: 15 silent minutes, below the limit.
+    socketOpen = true
+    await advance(clock, 15 * 60_000)
+    expect(outcome).toBeUndefined()
+    streamText(api, 1, "done")
+    api.push(result())
+    await running
+    expect(outcome).toEqual({ status: "ok" })
+    expect(h.spawned).toHaveLength(1)
+    h.engine.stop()
+  })
+
+  test("silence past the limit with the API reachable ends the process even when it holds a socket", async () => {
+    const clock = createVirtualClock(1_000)
+    const stuck = fakeClaude({ pid: 301, onUser(api) { init(api) } })
+    const back = fakeClaude({ pid: 302, onUser(api) { init(api); streamText(api, 0, "back"); api.push(result()) } })
+    const h = engineWith([stuck, back], { clock, sleep: async () => {}, probe: async () => true, sockets: async () => true })
+    const turn = turnInput()
+    let outcome: unknown
+    const running = h.engine.runTurn(turn.input).then((value) => (outcome = value))
+    await flush()
+    await advance(clock, STALL_LIMIT_MS - STALL_CHECK_MS)
+    expect(h.spawned).toHaveLength(1)
+    await advance(clock, 2 * STALL_CHECK_MS)
+    await running
+    expect(outcome).toEqual({ status: "ok" })
+    expect(h.spawned).toHaveLength(2)
+    h.engine.stop()
   })
 })
 

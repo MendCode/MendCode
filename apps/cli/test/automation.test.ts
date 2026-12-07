@@ -547,18 +547,43 @@ describe("session wait, events and cancel", () => {
     expect(lines(h.out).length).toBe(1)
   })
 
-  test("cancel targets the active turn found in the history and is a no-op when idle", async () => {
+  /** Answers `session.events` windows over `log` as the daemon does (ascending, newest first page, `before` going back). */
+  const windows = (log: SessionEvent[]) => (command: Record<string, unknown>) => {
+    if (command.type !== "session.events") return { ok: true }
+    const limit = Number(command.limit ?? 200)
+    const older = command.before === undefined ? log : log.filter((event) => event.seq < Number(command.before))
+    const events = older.slice(-limit)
+    return { ok: true, result: { events, firstSeq: events[0]?.seq ?? 0, lastSeq: events.at(-1)?.seq ?? 0, more: older.length > events.length, sessionLastSeq: log.at(-1)?.seq ?? 0 } }
+  }
+
+  test("cancel targets the active turn found at the end of the log and is a no-op when idle", async () => {
     seq = 0
     const turnId = ids("turn")
-    const busy = harness({ history: [ev({ type: "turn.started", turnId, queueId: ids("queue") })], send: () => ({ ok: true }) })
+    const running = [ev({ type: "turn.started", turnId, queueId: ids("queue") })]
+    const busy = harness({ send: windows(running) })
     expect(await runAutomation(parsed("session", "cancel", sessionId), busy.deps)).toBe(0)
-    expect(busy.sent[0]).toEqual({ type: "turn.cancel", sessionId, turnId })
-    expect(busy.out).toEqual([`cancelled ${turnId}\n`])
+    expect(busy.sent.at(-1)).toEqual({ type: "turn.cancel", sessionId, turnId })
+    expect(busy.out).toEqual([`cancelled ${turnId}; queued messages wait for session resume\n`])
     seq = 0
-    const idle = harness({ history: [ev({ type: "turn.started", turnId, queueId: ids("queue") }), ev({ type: "turn.completed", turnId })] })
+    const ended = [ev({ type: "turn.started", turnId, queueId: ids("queue") }), ev({ type: "turn.completed", turnId })]
+    const idle = harness({ send: windows(ended) })
     expect(await runAutomation(parsed("session", "cancel", sessionId, "--json"), idle.deps)).toBe(0)
-    expect(idle.sent).toEqual([])
+    expect(idle.sent.filter((command) => command.type === "turn.cancel")).toEqual([])
     expect(lines(idle.out)[0]).toMatchObject({ data: { cancelled: false } })
+  })
+
+  test("cancel of a turn with a long log reads windows back from the end and never replays the session whole", async () => {
+    seq = 0
+    const turnId = ids("turn")
+    const log = [ev({ type: "turn.started", turnId, queueId: ids("queue") }), ...Array.from({ length: 2_400 }, () => ev({ type: "foreground.state", state: "generating", turnId }))]
+    let subscribed = false
+    const h = harness({ send: windows(log) })
+    const subscribe = h.deps.client.subscribe
+    h.deps.client.subscribe = (async (...args: Parameters<typeof subscribe>) => { subscribed = true; return subscribe(...args) }) as typeof subscribe
+    expect(await runAutomation(parsed("session", "cancel", sessionId), h.deps)).toBe(0)
+    expect(subscribed).toBe(false)
+    expect(h.sent.filter((command) => command.type === "session.events")).toHaveLength(5)
+    expect(h.sent.at(-1)).toEqual({ type: "turn.cancel", sessionId, turnId })
   })
 
   test("foldSession derives foreground, queue and active turn", () => {

@@ -108,6 +108,8 @@ export type SessionActorOptions = {
   /** After an abort, the turn is force-finished if the engine has not returned within this time (I6). */
   cancelGraceMs?: number
   onForeground?(state: ForegroundState): void
+  /** A mailbox message whose handler threw; it was answered as refused and the actor goes on. */
+  onError?(error: unknown, kind: string): void
   /** The pause flag changed (`pause`/`resume`), so panels can show it even when the foreground state did not move. */
   onPause?(paused: boolean): void
   /**
@@ -172,17 +174,19 @@ export function createSessionActor(options: SessionActorOptions) {
   let draining = false
   let disposed = false
 
+  /** Answers a message that was not carried out, so no caller waits on it: the command's result, and "nothing happened" for the rest. */
+  function answerUndone(message: Message, refusal: Extract<ActorResult, { ok: false }>) {
+    if (message.kind === "command") message.reply(refusal)
+    else if (message.kind === "interrupt") message.reply()
+    else if (message.kind === "pause") message.reply(false)
+    else if (message.kind === "engine.request") message.resolve({ kind: "abandoned" })
+    else if (message.kind === "notice") message.reply(undefined)
+    else if (message.kind === "steer" || message.kind === "compact.idle" || message.kind === "restart.release") message.reply(false)
+    else if (message.kind === "engine.queue") message.reply(undefined)
+  }
+
   function post(message: Message) {
-    if (disposed) {
-      if (message.kind === "command") message.reply({ ok: false, code: "unknown_session", message: "[ACTOR]: session disposed" })
-      else if (message.kind === "interrupt") message.reply()
-      else if (message.kind === "pause") message.reply(false)
-      else if (message.kind === "engine.request") message.resolve({ kind: "abandoned" })
-      else if (message.kind === "notice") message.reply(undefined)
-      else if (message.kind === "steer" || message.kind === "compact.idle" || message.kind === "restart.release") message.reply(false)
-      else if (message.kind === "engine.queue") message.reply(undefined)
-      return
-    }
+    if (disposed) return answerUndone(message, { ok: false, code: "unknown_session", message: "[ACTOR]: session disposed" })
     mailbox.push(message)
     if (!draining) queueMicrotask(drain)
   }
@@ -191,7 +195,17 @@ export function createSessionActor(options: SessionActorOptions) {
     if (draining) return
     draining = true
     try {
-      for (let message = mailbox.shift(); message; message = mailbox.shift()) handleMessage(message)
+      for (let message = mailbox.shift(); message; message = mailbox.shift()) {
+        // A handler that throws (the store refused a write: a session another machine owns) answers its caller as refused and the
+        // mailbox goes on. Thrown out of this microtask, it would end the whole daemon.
+        try {
+          handleMessage(message)
+        } catch (error) {
+          const text = error instanceof Error ? error.message : String(error)
+          options.onError?.(error, message.kind)
+          answerUndone(message, { ok: false, code: error instanceof Error && error.name === "SessionOwnedElsewhere" ? "forbidden" : "internal", message: text.startsWith("[") ? text : `[ACTOR]: ${text}` })
+        }
+      }
     } finally {
       draining = false
     }
