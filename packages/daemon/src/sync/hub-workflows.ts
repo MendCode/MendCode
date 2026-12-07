@@ -47,6 +47,9 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
   let priming: Promise<void> | undefined
   /** `workflow.changed` frames that came while the first list was read: applied once it is in. */
   const arrived: ChangedFrame[] = []
+  /** Changes are applied one after another, in the order they came: `apply` waits on a folder lookup, and a later frame must never land before an earlier one. */
+  let applying: Promise<void> = Promise.resolve()
+  const inOrder = (body: ChangedFrame) => (applying = applying.then(() => apply(body)).catch(() => undefined))
 
   async function apply(body: ChangedFrame) {
     if (!body.workflow) return
@@ -90,10 +93,12 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
       }
       runs.clear()
       for (const run of (reply.result?.workflows ?? []) as WorkflowSummary[]) runs.set(run.workflowId, await mark(run))
+      // Changes the hub sent while the list was read and mapped are queued first, in the same step that lets new ones in: every later
+      // change waits behind them, so a run that ended meanwhile ends here too and an older frame never lands over a newer one.
       primed = true
       note = undefined
-      // Changes the hub sent while the list was read and mapped are applied over it, in order: a run that ended meanwhile ends here too.
-      for (const body of arrived.splice(0)) await apply(body)
+      for (const body of arrived.splice(0)) void inOrder(body)
+      await applying
     })().finally(() => { priming = undefined; arrived.length = 0 })
   }
 
@@ -144,7 +149,7 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
         if (priming && arrived.length < MAX_ARRIVED) arrived.push(body)
         return
       }
-      await apply(body)
+      await inOrder(body)
     },
     /** The link to the hub ended: what was listed may be stale, so the next list asks again. */
     lost() { primed = false; retryAt = 0 },

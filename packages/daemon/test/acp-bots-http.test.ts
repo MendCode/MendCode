@@ -54,6 +54,8 @@ test("ACP turns over HTTP: a loopback client with a full token runs them; tunnel
   // A TCP tunnel adds no header and can send `Host: localhost`; it cannot read the owner-only key file.
   expect((await submit({ headers: { host: "localhost", [LOCAL_KEY_HEADER]: "" } })).status).toBe(403)
   expect((await submit({ headers: { host: "localhost", [LOCAL_KEY_HEADER]: "0".repeat(64) } })).status).toBe(403)
+  // A header of the right length in characters but not in bytes is refused, never a server error.
+  expect((await submit({ headers: { host: "localhost", [LOCAL_KEY_HEADER]: "é".repeat(64) } })).status).toBe(403)
   expect(statSync(path.join(h.dir, LOCAL_KEY_FILE)).mode & 0o077).toBe(0)
   expect((await submit({ token: h.observer })).status).toBe(403)
   // The allowance covers ACP agents only.

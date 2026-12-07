@@ -43,7 +43,8 @@ function writeLocalKey(dir: string): string {
  */
 export function directLoopback(request: Request, address: string, localKey: string): boolean {
   const sent = request.headers.get(LOCAL_KEY_HEADER)
-  if (!sent || sent.length !== localKey.length || !timingSafeEqual(Buffer.from(sent), Buffer.from(localKey))) return false
+  // The key is 64 hex digits: anything else (non-ASCII included, whose bytes would not match its length) is simply not local.
+  if (!sent || !/^[0-9a-f]{64}$/.test(sent) || !timingSafeEqual(Buffer.from(sent), Buffer.from(localKey))) return false
   if (!isLoopbackHost(address.startsWith("::ffff:") ? address.slice(7) : address)) return false
   if (FORWARDING_HEADERS.some((name) => request.headers.has(name))) return false
   const host = request.headers.get("host")
