@@ -1,4 +1,5 @@
 import { inProject } from "../../view/project-scope"
+import { customizeShowsBots } from "./bots-gate"
 import type { createSession } from "./session"
 import type { HelpExtensions } from "../../view/help-page"
 import { helpKeyRows, helpPageWindow } from "../lazy-pages"
@@ -222,8 +223,9 @@ export function createPageKeys(ctx: AppContext, actions: {
       await actions.sessionTree.key(key)
     } else if (state.page === "text") {
       // The F4 detail of an actionable notice: Enter is the button, and it runs the notice's action after going back.
-      const offered = key === "\r" && state.commandOutputReturn && state.commandOutput?.action && state.noticeAction?.label === state.commandOutput.action ? state.noticeAction : undefined
+      const offered = key === "\r" && state.commandOutputReturn ? state.shownNoticeAction : undefined
       if (offered) {
+        state.shownNoticeAction = undefined
         await actions.sessionNav.textKey("\x1b")
         offered.run()
       } else if (!await actions.reposKey(key)) await actions.sessionNav.textKey(key)
@@ -408,7 +410,7 @@ export function createPageKeys(ctx: AppContext, actions: {
       }
     } else if (state.page === "customize" || state.page === "settings" && state.settingsPageState.tui) {
       const modules = [...new Set([...(state.ext?.loaded ?? []).filter((entry) => entry.tui).map((entry) => entry.name), ...(state.ext?.problems ?? []).map((problem) => problem.extension)])].map((name) => ({ name, enabled: !state.tuiProfile.disabledUiExtensions.includes(name), errors: [] }))
-      const result = customizePageKey(state.customizeState, key, { ...state.tuiProfile, ...(input.directory && state.settingsNow.projectThemes?.[input.directory] ? { theme: activeTheme().name } : {}), pet: state.tuiProfile.pet || state.settingsNow.pet || "off" }, modules, actions.slashCommands?.() ?? slashCatalog(), viewRows(state), { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(state.ext?.slotOwner("footer.replace") ? { footerExtension: state.ext.slotOwner("footer.replace")! } : {}), ...(state.settingsNow.experimental?.bots === true ? { bots: true } : {}) })
+      const result = customizePageKey(state.customizeState, key, { ...state.tuiProfile, ...(input.directory && state.settingsNow.projectThemes?.[input.directory] ? { theme: activeTheme().name } : {}), pet: state.tuiProfile.pet || state.settingsNow.pet || "off" }, modules, actions.slashCommands?.() ?? slashCatalog(), viewRows(state), { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(state.ext?.slotOwner("footer.replace") ? { footerExtension: state.ext.slotOwner("footer.replace")! } : {}), ...(customizeShowsBots(state, !!state.ext?.active && state.ext.sidebarSectionIds().length > 0) ? { bots: true } : {}) })
       state.customizeState = result.state
       const { action } = result
       if (action.type === "close") state.page = "chat"

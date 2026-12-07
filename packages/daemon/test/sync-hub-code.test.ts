@@ -78,6 +78,20 @@ describe("the hub gets a moved chat's code ready", () => {
     expect(code.start(snapshot)).toEqual(job)
   })
 
+  test("two chats of one repository at the same commit, from different folders, each get their own folder", async () => {
+    const { origin, sha } = remoteWithWork()
+    const home = scratch()
+    const clone = path.join(home, "projects", "app")
+    mkdirSync(path.dirname(clone), { recursive: true })
+    git(home, "clone", "-q", origin, clone)
+    const code = createHubCode({ find: async () => clone, codeRoots: () => [path.join(home, "Code")] })
+    const base = { url: origin, branch: "mend/wip-main-1", sha }
+    const first = await ready(code, { ...base, project: { id: "example.com/org/app", rel: "packages/a" } })
+    const second = await ready(code, { ...base, project: { id: "example.com/org/app", rel: "packages/b" } })
+    expect(first).toEqual({ state: "ready", directory: path.join(`${clone}-${sha.slice(0, 7)}`, "packages/a") })
+    expect(second).toEqual({ state: "ready", directory: path.join(`${clone}-${sha.slice(0, 7)}`, "packages/b") })
+  })
+
   test("a failure is answered once with what failed, and asking again tries again", async () => {
     const home = scratch()
     const code = createHubCode({ find: async () => undefined, codeRoots: () => [path.join(home, "Code")] })

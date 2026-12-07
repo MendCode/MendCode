@@ -67,6 +67,24 @@ test("a stamp is stored: after a restart (new run limits, same store) each turn 
   after.apply(ids("session"))
 })
 
+test("a stamped allow-list never widens a narrower one the session was given since: each turn keeps the intersection", () => {
+  const { store } = open()
+  const runLimits = createRunLimitsStore()
+  const applied = createToolInheritance({ store, runLimits })
+  const child = ids("session")
+  applied.stamp(child, { tools: ["read", "shell"] })
+  applied.apply(child)
+  expect(runLimits.get(child)?.tools).toEqual(["read", "shell"])
+  // A client narrows the session to read only (`session.run.configure`): the next turn keeps it, shell does not come back.
+  runLimits.configure(child, { tools: ["read"] })
+  applied.apply(child)
+  expect(runLimits.get(child)?.tools).toEqual(["read"])
+  // A wider list asked for later is narrowed back to the stamp.
+  runLimits.configure(child, { tools: ["read", "shell", "webfetch"] })
+  applied.apply(child)
+  expect(runLimits.get(child)?.tools).toEqual(["read", "shell"])
+})
+
 test("a loop's stamp goes to each session the loop makes, and a stamp over the column size survives", () => {
   const { inheritance } = open()
   const creator = ids("session"), run = ids("session"), clean = ids("session")

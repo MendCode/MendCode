@@ -8,7 +8,7 @@ import type { SessionEvent, SessionId } from "@mendcode/protocol"
 import type { PeerPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
 import { sessionsTool } from "../src/peer-tools"
-import { MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
+import { createPeers, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -186,5 +186,26 @@ describe("peers", () => {
 
   test("message and reply texts", () => {
     expect(peerReply({ to: "ses_b" as SessionId, title: "", answer: "  ", ended: "failed" })).toBe(`[reply from session ses_b "untitled" · its turn failed]\n(no answer text)`)
+  })
+
+  test("a burst of messages from other machines arriving at once still stops at the per-session limit while the queue is slow to answer", async () => {
+    const target = "ses_target" as SessionId
+    let next = 0
+    const gates: Array<() => void> = []
+    const peers = createPeers({
+      clock: { now: () => 0 } as never,
+      sessions: () => [],
+      info: (sessionId) => (sessionId === target ? { title: "t", directory: "/work/app" } : undefined),
+      state: () => "idle",
+      authority: () => "ask",
+      notify: () => new Promise((resolve) => gates.push(() => resolve(`que_${++next}` as never))),
+    })
+    const message = (index: number) => ({ from: `ses_hub${index}`, title: "hub", permission: "full", machine: "hub", to: target, text: `hello ${index}` })
+    const burst = Array.from({ length: MAX_WAITING_PER_SESSION + 2 }, (_, index) => peers.receive(message(index), () => {}))
+    await Bun.sleep(0)
+    for (const open of gates.splice(0)) open()
+    const answers = await Promise.all(burst)
+    expect(answers.filter((answer) => answer.ok)).toHaveLength(MAX_WAITING_PER_SESSION)
+    expect(answers.filter((answer) => !answer.ok).every((answer) => !answer.ok && answer.message.includes("already waiting"))).toBe(true)
   })
 })

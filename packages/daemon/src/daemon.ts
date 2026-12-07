@@ -79,6 +79,7 @@ import { createPtyService, PtyError } from "./pty"
 import type { PtyDriver } from "./pty-native"
 import { createWorkspaces } from "./workspaces"
 import { existsSync, readFileSync, rmSync } from "node:fs"
+import { addTodayPast, readTodayPast } from "./today-past"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { defaultLocalTransport, localEndpointPath, removeLocalEndpoint, writeLocalEndpoint, type LocalTransport } from "@mendcode/client/local-endpoint"
 import { homedir } from "node:os"
@@ -323,12 +324,18 @@ export const RECENT_LARGE_BUDGET_BYTES = 1024 * 1024
  * of those held hundreds of MB of base64 text for the rest of the session. Only reads answer that large, and a read run again is
  * harmless, so a large answer that left is no loss; a small one is never pushed out by them.
  */
+/** Reads outside `READ_ONLY_COMMANDS` (they hold content a read-only token may not see) that are as safe to run twice. */
+const REREAD_SAFE: ReadonlySet<string> = new Set(["attachment.read", "settings.get", "changes.query", "changes.file", "file.view", "scratchpad.get", "prompt.history"])
+
 export function createRecentReplies<T>({ count = RECENT_COMMANDS, largeBytes = RECENT_LARGE_REPLY_BYTES, budget = RECENT_LARGE_BUDGET_BYTES }: { count?: number; largeBytes?: number; budget?: number } = {}) {
   const small = new Map<string, T>()
   const large = new Map<string, { frame: T; bytes: number }>()
+  /** Commands whose large answer was let go: they ran. A retry of one that changed something must not run it again (`dropped`). */
+  const gone = new Set<string>()
   let largeTotal = 0
   function forget(key: string) {
     small.delete(key)
+    gone.delete(key)
     const old = large.get(key)
     if (old) { large.delete(key); largeTotal -= old.bytes }
   }
@@ -346,11 +353,15 @@ export function createRecentReplies<T>({ count = RECENT_COMMANDS, largeBytes = R
         if (largeTotal <= budget || oldest === key) break
         large.delete(oldest)
         largeTotal -= entry.bytes
+        gone.add(oldest)
+        if (gone.size > count) gone.delete(gone.values().next().value!)
       }
     },
     get(key: string): T | undefined {
       return small.get(key) ?? large.get(key)?.frame
     },
+    /** Whether the command ran and its answer, too large to keep, was let go. */
+    dropped: (key: string) => gone.has(key),
     get size() { return small.size + large.size },
     get largeBytes() { return largeTotal },
   }
@@ -450,7 +461,7 @@ export type EngineExtensions = DaemonExtensions & { hooks: EngineHooks; prompts:
 
 export type DaemonOptions = RemoteListenerOptions & {
   /** Session sync timings (tests shorten them): a device's round interval, a lease's length and how long an idle held session waits before it goes back to the hub. */
-  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number; codeRoots?: string[] }
+  sync?: { tickMs?: number; leaseMs?: number; idleReleaseMs?: number; followMs?: number; codeRoots?: string[]; roundRequests?: number }
   /**
    * `descendants`: every local client that descends from this process is agent-origin unless the user opened its terminal
    * here. On for the real daemon; off by default so a host that starts its own clients (tests, embeddings) is not refused.
@@ -1118,7 +1129,10 @@ export async function startDaemon(options: DaemonOptions) {
    * in that folder asks, so `today.json` is read when such a session is listed and never for the others; older Today chats made in
    * a project folder keep listing under that project.
    */
-  const todayMark = (sessionId: SessionId, directory: string): { today?: true } => (directory === todayDirectory() && isTodaySession(sessionId) ? { today: true } : {})
+  /** Today chats older than the days `today.json` keeps (today-past.ts): read when a session of Today's folder is first listed. */
+  let todayPast: Set<string> | undefined
+  const pastToday = () => (todayPast ??= new Set(readTodayPast(options.dir)))
+  const todayMark = (sessionId: SessionId, directory: string): { today?: true } => (directory === todayDirectory() && (isTodaySession(sessionId) || pastToday().has(sessionId)) ? { today: true } : {})
   /** What a Today rule says of a memory proposed in `directory` with `category`: the most specific rule wins (project and kind, project, kind). */
   function todayMemoryRule(directory: string | undefined, category: string): "accept" | "decline" | undefined {
     const rules = todayPrefs().rules
@@ -2806,6 +2820,7 @@ export async function startDaemon(options: DaemonOptions) {
       dir: options.dir,
       now: () => clock.now(),
       prefs: { get: todayPrefs, set: (next) => { todayPrefsNow = next } },
+      retire: (sessionIds) => { todayPast = new Set(addTodayPast(options.dir, sessionIds)) },
       sessions: (since) => sessionAutomation.list({ roots: true, since, hideEmpty: true, limit: 120 }).map(brief),
       waiting: () => sessionAutomation.list({ roots: true, state: "waiting", limit: 30 }).map(brief),
       pending: () => {
@@ -3373,10 +3388,7 @@ export async function startDaemon(options: DaemonOptions) {
       if ("ok" in safe) throw new Error(safe.message)
       return safe.text
     },
-    notify: async (sessionId, text, delivery) => {
-      const remote = await submitToOwner(sessionId, text)
-      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
-    },
+    notify: (sessionId, text, delivery) => noticeToOwner(sessionId, text, delivery),
     submit: async (sessionId, text) => {
       const remote = await submitToOwner(sessionId, text)
       if (remote.held) return remote.queueId
@@ -3397,6 +3409,17 @@ export async function startDaemon(options: DaemonOptions) {
     const done = await forward(command)
     if (!done.ok) throw new Error(`${refusal} (${done.message.replace(/^\[SYNC\]: /, "")})`)
     return { held: true, queueId: done.result?.queueId as QueueId | undefined }
+  }
+  /**
+   * A notice (a session's message, or the answer to one) for a session here, or for a chat another machine owns: there it is queued as a
+   * notice too, so it neither ends a cancel the user made nor interrupts a running turn, as `notify` does here.
+   */
+  async function noticeToOwner(sessionId: SessionId, text: string, delivery?: "queue" | "steer"): Promise<QueueId | undefined> {
+    const refusal = syncGuard?.(sessionId, "queue.added")
+    if (!refusal) return actorFor(sessionId)?.notify(text, undefined, false, delivery)
+    const sent = syncNotice?.(sessionId, text, delivery)
+    if (!sent) throw new Error(refusal)
+    try { return await sent } catch (error) { throw new Error(`${refusal} (${(error instanceof Error ? error.message : String(error)).replace(/^\[SYNC\]: /, "")})`) }
   }
   sessionObservers.push(agentCommands.observe)
   // A message to a chat the hub owns is answered there: its turn start and end come back as copied events, and the sender's notice and waiting count follow them.
@@ -3473,10 +3496,7 @@ export async function startDaemon(options: DaemonOptions) {
     create: (request) => sessionStarter.start(request),
     info: (sessionId) => store.sessionInfo(sessionId),
     state: (sessionId) => foregroundOf(sessionId) ?? "idle",
-    notify: async (sessionId, text, delivery) => {
-      const remote = await submitToOwner(sessionId, text)
-      return remote.held ? remote.queueId : actorFor(sessionId)?.notify(text, undefined, false, delivery)
-    },
+    notify: (sessionId, text, delivery) => noticeToOwner(sessionId, text, delivery),
   })
   sessionObservers.push(peers.observe)
   sessionObservers.push(mflowHooks.observe)
@@ -4093,6 +4113,8 @@ export async function startDaemon(options: DaemonOptions) {
   /** Set once sync has loaded: a prompt to a session another machine owns is refused before it is queued, with that machine's name. */
   let syncGuard: import("./sync").Sync["guard"] | undefined
   let syncRoute: import("./sync").Sync["route"] | undefined
+  /** Set with sync: a notice for a chat the hub owns, queued on the hub as a notice (never as the user's prompt). */
+  let syncNotice: import("./sync").Sync["notice"] | undefined
   let syncFocus: import("./sync").Sync["focus"] | undefined
   /** Set with `syncRoute`: the hub's name and folder of a chat the hub owns, which lists and the footer show. */
   let syncHubOf: import("./sync").Sync["hubOf"] | undefined
@@ -4114,6 +4136,7 @@ export async function startDaemon(options: DaemonOptions) {
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
+    syncNotice = service.notice
     syncFocus = service.focus
     syncHubWorkflows = service.workflows
     syncOpenChild = service.openChild
@@ -4132,7 +4155,7 @@ export async function startDaemon(options: DaemonOptions) {
     return result
   }
   const syncPorts = (): import("./sync").SyncPorts => ({
-    dir: options.dir, store, now: () => clock.now(), ...(options.sync?.codeRoots ? { codeRoots: () => options.sync!.codeRoots! } : {}), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
+    dir: options.dir, store, now: () => clock.now(), ...(options.sync?.codeRoots ? { codeRoots: () => options.sync!.codeRoots! } : {}), ...(options.sync?.roundRequests ? { roundRequests: options.sync.roundRequests } : {}), tickMs: options.sync?.tickMs ?? 5_000, leaseMs: options.sync?.leaseMs ?? 60_000, idleReleaseMs: options.sync?.idleReleaseMs ?? 10 * 60_000,
     pause: yieldToKeys, watch: (label) => loopWatch.begin(label),
     busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
     watched: (id) => { for (const connection of connections) if (connection.subscriptions.has(id)) return true; return false },
@@ -4174,13 +4197,20 @@ export async function startDaemon(options: DaemonOptions) {
       if (syncGuard?.(message.to, "queue.added")) return { ok: false, message: "that session is not on this machine" }
       return peers.receive(message, reply)
     },
+    notice: async (sessionId, text, delivery) => {
+      // Only a chat this machine writes takes it; one a device holds now is refused like its prompts.
+      const refusal = syncGuard?.(sessionId, "queue.added")
+      if (refusal) throw new Error(refusal)
+      // A device is a remote client: its notice may start a turn only on an engine `remoteEngines` allows, and that turn has a remote client's tools.
+      const model = agentModelOf(sessionId, catalog) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+      const engineRefusal = remoteEngineRefusal({ engine: modelEngine(model, catalog) ?? options.info?.engine, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: false })
+      if (engineRefusal) throw new Error(engineRefusal)
+      return actorFor(sessionId)?.notify(text, undefined, false, delivery, false, undefined, remoteTurnOptions(undefined))
+    },
     remoteReply: ({ from, session, title, device, answer, ended }) => {
-      threads.noteAnswer(session, answer)
+      threads.noteAnswer(from, session, answer)
       const text = redactSecrets(peerReply({ to: session as SessionId, title, answer, ended, machine: device })).text
-      void (async () => {
-        const remote = await submitToOwner(from, text)
-        if (!remote.held) await actorFor(from)?.notify(text, undefined, false)
-      })().catch(() => undefined)
+      void noticeToOwner(from, text).catch(() => undefined)
     },
     followMs: options.sync?.followMs ?? 10 * 60_000,
     parity: async ({ remote }) => {
@@ -4484,6 +4514,10 @@ export async function startDaemon(options: DaemonOptions) {
     }
     const cached = recentCommands.get(cacheKey(connection, command.id))
     if (cached && command.type !== "trace.configure") return send(connection, cached)
+    // A retry of a command that ran and whose large answer was let go: a read runs again, anything else could undo a newer change.
+    if (!cached && recentCommands.dropped(cacheKey(connection, command.id)) && !isReadOnlyCommand(command.type) && !REREAD_SAFE.has(command.type)) {
+      return reply(connection, command.id, { ok: false, code: "duplicate_command", message: "[DAEMON]: this command already ran and its answer was too large to keep; read the current state instead of sending it again" })
+    }
     if (!connection.clientId) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: hello required first" })
     // A sub-agent or workflow task of a hub chat that is not here yet is copied (read-only) the first time a terminal asks for it.
     if (syncOpenChild && !connection.peer && !connection.remoteAddress && (command.type === "client.subscribe" || command.type === "session.get" || command.type === "session.inspect" || command.type === "session.events") && !store.hasSession(command.sessionId)) await syncOpenChild(command.sessionId)
@@ -4611,6 +4645,8 @@ export async function startDaemon(options: DaemonOptions) {
           return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error) })
         }
       case "session.create": {
+        // `hub: true` is taken off when the chat is sent to the hub: here it means no hub took it (sync off, or a client that is not this machine's own).
+        if (command.hub === true) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a chat on the hub needs sync on this machine (`mendcode sync`); nothing was created here" })
         if (!connection.remoteAddress && !connection.peer) void publishGraphGate(command.directory)
         if ((connection.remoteAddress || connection.peer) && command.choice && ["opencode", "cursor"].includes(command.choice.model.split(":")[0]!)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: this engine runs local tools and is local only" })
         let selectedAgent = command.agent
@@ -5150,7 +5186,10 @@ export async function startDaemon(options: DaemonOptions) {
         }
         // A prompt a session's own shell sends to a chat carries the exclusions of the turn that ran the shell: `mendcode send` is not a way past `tell`'s exclusion.
         if (connection.agent?.sessionId && safe.type === "user.submit") {
-          const excluded = toolInheritance.carried(connection.agent.sessionId as SessionId)?.excludeTools
+          const carried = toolInheritance.carried(connection.agent.sessionId as SessionId)
+          // An allow-list or offline cannot ride on one prompt (a turn's options carry exclusions only): such a session's shell sends no prompt at all.
+          if (carried?.tools !== undefined || carried?.offline) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: this session runs with a tool allow-list or offline, so its shell cannot send a prompt to a chat; use `threads` from the session instead" })
+          const excluded = carried?.excludeTools
           if (excluded?.length) safe = { ...safe, turnOptions: { ...safe.turnOptions, excludeTools: [...new Set([...(safe.turnOptions?.excludeTools ?? []), ...excluded])] } }
         }
         // Only the submitted text grants resource reads; attached thread/PR/agent context does not.
@@ -7417,6 +7456,8 @@ export async function startDaemon(options: DaemonOptions) {
         if (!connection.peer || connection.peer.readOnly || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: session sync needs a remote sync or full token" })
         // Writing a file into this machine's folders is more than syncing sessions: it takes a run or full token.
         if (command.input.op === "file-put" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: copying a file to this machine needs a token made with `remote token create --sync --run`" })
+        // A notice starts a turn on a chat here, like a prompt: a run or full token.
+        if (command.input.op === "notice" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a message to a chat on this machine needs a token made with `remote token create --sync --run`" })
         // Cloning and checking out a project here runs git with this machine's access: the same run or full token.
         if (command.input.op === "code" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: getting a project's code ready on this machine needs a token made with `remote token create --sync --run`" })
         try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run") }) }

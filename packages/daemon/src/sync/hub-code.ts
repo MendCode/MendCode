@@ -68,15 +68,17 @@ export function createHubCode(input: { find(id: string): Promise<string | undefi
   return {
     /** Starts getting a snapshot ready, or answers how far it got. */
     start(snapshot: SyncCodeSnapshot): Job {
-      const known = jobs.get(snapshot.sha)
+      // A job is one project's folder at one commit: two chats of one monorepo at the same HEAD (or two forks sharing a commit) get their own.
+      const key = JSON.stringify([snapshot.project.id, snapshot.project.rel ?? "", snapshot.branch, snapshot.sha])
+      const known = jobs.get(key)
       // A failure is answered once; asking again tries again.
-      if (known?.state === "failed") jobs.delete(snapshot.sha)
+      if (known?.state === "failed") jobs.delete(key)
       if (known) return known
-      jobs.set(snapshot.sha, { state: "working" })
+      jobs.set(key, { state: "working" })
       if (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value!)
       void prepare(snapshot).then(
-        (directory) => { ready.add(directory); jobs.set(snapshot.sha, { state: "ready", directory }) },
-        (error) => jobs.set(snapshot.sha, { state: "failed", reason: error instanceof Error ? error.message.replace(/^\[SYNC\]: /, "") : String(error) }),
+        (directory) => { ready.add(directory); jobs.set(key, { state: "ready", directory }) },
+        (error) => jobs.set(key, { state: "failed", reason: error instanceof Error ? error.message.replace(/^\[SYNC\]: /, "") : String(error) }),
       )
       return { state: "working" }
     },
