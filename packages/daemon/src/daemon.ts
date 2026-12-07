@@ -4201,7 +4201,11 @@ export async function startDaemon(options: DaemonOptions) {
       // Only a chat this machine writes takes it; one a device holds now is refused like its prompts.
       const refusal = syncGuard?.(sessionId, "queue.added")
       if (refusal) throw new Error(refusal)
-      return actorFor(sessionId)?.notify(text, undefined, false, delivery)
+      // A device is a remote client: its notice may start a turn only on an engine `remoteEngines` allows, and that turn has a remote client's tools.
+      const model = agentModelOf(sessionId, catalog) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+      const engineRefusal = remoteEngineRefusal({ engine: modelEngine(model, catalog) ?? options.info?.engine, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: false })
+      if (engineRefusal) throw new Error(engineRefusal)
+      return actorFor(sessionId)?.notify(text, undefined, false, delivery, false, undefined, remoteTurnOptions(undefined))
     },
     remoteReply: ({ from, session, title, device, answer, ended }) => {
       threads.noteAnswer(from, session, answer)

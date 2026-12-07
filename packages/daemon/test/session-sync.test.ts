@@ -701,6 +701,8 @@ test("a session on the device messages a chat the hub owns: the message runs on 
   // It is queued there as a notice, as it would be here: not the user's prompt, so it never ends a cancel or interrupts a turn.
   const queued = events(hub.daemon, seed).find((event) => event.type === "queue.added" && event.text.includes("hello from the laptop"))
   expect(queued).toMatchObject({ notice: true })
+  // A device is a remote client: the turn its notice starts has a remote client's tools, kept with the queued notice.
+  expect((queued as { turnOptions?: { excludeTools?: string[] } }).turnOptions?.excludeTools?.length ?? 0).toBeGreaterThan(0)
   // The device's daemon still answers: writing the hub's chat here would have thrown outside any reply and stopped it.
   expect(await device.client.send({ type: "session.list" } as never)).toMatchObject({ ok: true })
 })
@@ -717,6 +719,22 @@ test("a notice for a hub chat needs a run token: a plain sync token is refused n
   cleanups.push(() => peer.close())
   const refused = await peer.send({ type: "sync.peer", input: { op: "notice", sessionId: seed, text: "hi" } } as never)
   expect(refused).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("--sync --run") } })
+  expect(userTexts(events(hub.daemon, seed))).toEqual(["first"])
+})
+
+test("a device's notice cannot start a hub chat on an engine remote clients may not run", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  hub.daemon.store.setSessionModel(seed, { model: "acp:helper" } as never)
+  const token = remoteTokens(hub.dir).create({ name: "runner", sync: true, run: true } as never).token
+  const peer = createClient({ name: "runner", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token }, reconnect: false })
+  await peer.connect()
+  cleanups.push(() => peer.close())
+  const refused = await peer.send({ type: "sync.peer", input: { op: "notice", sessionId: seed, text: "run pi for me" } } as never)
+  expect(refused).toMatchObject({ ok: false })
   expect(userTexts(events(hub.daemon, seed))).toEqual(["first"])
 })
 

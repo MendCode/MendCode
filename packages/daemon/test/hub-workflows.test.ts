@@ -33,6 +33,31 @@ test("a run that ends while the hub's first list is still being read ends on the
   expect(runs.map((run) => run.state)).toEqual(["completed"])
 })
 
+test("a live change that comes while the held changes are still being applied lands after them, never under an older one", async () => {
+  let answer: (runs: WorkflowSummary[]) => void = () => {}
+  let slow = 1
+  const emitted: Array<{ workflow: WorkflowSummary; deleted?: boolean }> = []
+  const workflows = createHubWorkflows({
+    hub: "vps",
+    now: () => 0,
+    send: async (command) => command.type === "workflow.list" ? { ok: true, result: { workflows: await new Promise<WorkflowSummary[]>((resolve) => { answer = resolve }) } } : { ok: true, result: {} },
+    hasChats: () => true,
+    // The held change's folder takes a while to map, so a live change has every chance to overtake it.
+    local: async (directory) => { if (directory === "/hub/slow" && slow-- > 0) await Bun.sleep(40); return directory.replace("/hub", "/here") },
+    toRemote: (directory) => directory.replace("/here", "/hub"),
+    emit: (event) => void emitted.push(event),
+  })
+  const listed = async () => ((await workflows.merge({}, { ok: true, result: { workflows: [] } })) as { ok: true; result: { workflows: WorkflowSummary[] } }).result.workflows
+  const first = listed()
+  await Bun.sleep(0)
+  await workflows.changed({ type: "workflow.changed", workflow: summary("running", 10, { workflowId: "wf_2", directory: "/hub/slow" }) })
+  answer([])
+  await Bun.sleep(5)
+  await workflows.changed({ type: "workflow.changed", workflow: summary("completed", 20, { workflowId: "wf_2", directory: "/hub/slow" }) })
+  await first
+  expect((await listed()).find((run) => run.workflowId === "wf_2")?.state).toBe("completed")
+})
+
 test("a deletion that arrives while the first list is read removes the run once the list is in", async () => {
   let answer: (runs: WorkflowSummary[]) => void = () => {}
   const { workflows, listed } = hubWorkflows(() => new Promise((resolve) => { answer = resolve }))
