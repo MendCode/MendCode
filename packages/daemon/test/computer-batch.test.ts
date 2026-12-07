@@ -113,3 +113,75 @@ test("a single action the helper refused before any effect is audited as failed 
   expect(stale.output).toContain("stale")
   expect(stale.output).toContain("not delivered")
 })
+
+test("a click, drag or scroll is refused with WINDOW_CHANGED when the window was resized or moved to another display scale since the observation", async () => {
+  for (const change of [{ width: 700, scale: 2 }, { width: 640, scale: 1 }]) {
+    const { f, session } = await controlled()
+    f.ax.state.nodes[0]!.bounds = { x: 0, y: 0, width: 640, height: 480 }
+    f.ax.state.windowBounds = { x: 0, y: 0, width: 640, height: 480 }
+    f.ax.state.scale = 2
+    const observed = await run(f, session.computerSessionID, "return await tools.observe({})")
+    f.ax.state.windowBounds = { x: 10, y: 10, width: change.width, height: 480 }
+    f.ax.state.scale = change.scale
+    const result = await f.port.code!({ computerSessionID: session.computerSessionID, code: `await tools.click({ revision: ${(observed.value as { revision: number }).revision}, nodeID: "0.1" })` }, signal())
+    expect(result.isError).toBe(true)
+    expect(result.output).toContain("WINDOW_CHANGED")
+    expect(result.output).toContain("not delivered")
+    expect(f.ax.actions).toEqual([])
+  }
+})
+
+test("an unchanged window, a window that only moved, and accessibility actions pass the window check", async () => {
+  const { f, session } = await controlled()
+  f.ax.state.nodes[0]!.bounds = { x: 0, y: 0, width: 640, height: 480 }
+  f.ax.state.windowBounds = { x: 0, y: 0, width: 640, height: 480 }
+  f.ax.state.scale = 2
+  const first = await run(f, session.computerSessionID, `const o = await tools.observe({}); await tools.click({ revision: o.revision, nodeID: "0.1" }); return true`)
+  expect(first.ok).toBe(true)
+  f.ax.state.windowBounds = { x: 300, y: 200, width: 640, height: 480 }
+  const moved = await run(f, session.computerSessionID, `const o = await tools.observe({}); await tools.click({ revision: o.revision, nodeID: "0.1" }); return true`)
+  expect(moved.ok).toBe(true)
+  f.ax.state.windowBounds = { x: 0, y: 0, width: 900, height: 480 }
+  f.ax.calls.length = 0
+  const pressed = await run(f, session.computerSessionID, `const o = await tools.observe({}); await tools.press({ revision: o.revision, nodeID: "0.1" }); return true`)
+  expect(pressed.ok).toBe(true)
+  expect(f.ax.calls).not.toContain("windows")
+})
+
+test("an action says it was sent, not that it worked, and whether another app came to the front while it ran", async () => {
+  const { f, session } = await controlled()
+  const calm = await run(f, session.computerSessionID, `const o = await tools.observe({}); return await tools.press({ revision: o.revision, nodeID: "0.1" })`)
+  expect(calm.value).toMatchObject({ outcome: "dispatched", sent: true, foregroundChanged: false, delivery: "delivered_unverified" })
+  expect(calm.value).not.toHaveProperty("foreground")
+  const other = { pid: 7, bundleID: "local.other", appName: "Other App" }
+  f.ax.state.onAction = async () => { f.ax.state.front = other }
+  const stolen = await run(f, session.computerSessionID, `const o = await tools.observe({}); return await tools.batch({ revision: o.revision, steps: [{ action: "press", nodeID: "0.1" }] })`)
+  expect(stolen.value).toMatchObject({ ok: true, sent: true, foregroundChanged: true, foreground: "Other App" })
+})
+
+test("every computer error ends with one next action: observe again, another action, or do not repeat", async () => {
+  const { withNext } = await import("../src/computer-advice")
+  expect(withNext("Semantic observation is stale; observe again before acting")).toBe("Semantic observation is stale; observe again before acting. Next: Observe again, then act on the new revision.")
+  expect(withNext("Node does not support click")).toContain("Next: Use an action the node lists")
+  expect(withNext("The element under the center covers it")).toContain("Do not repeat the click")
+  expect(withNext("AXPress failed", "AXPress failed delivery unknown")).toContain("Do not repeat the action")
+  expect(withNext("Something new went wrong")).toContain("Next: Observe again and check the app")
+  expect(withNext(withNext("Node does not support click")).match(/Next:/g)).toHaveLength(1)
+  const { f, session } = await controlled()
+  const observed = await run(f, session.computerSessionID, "return await tools.observe({})")
+  const result = await f.port.code!({ computerSessionID: session.computerSessionID, code: `await tools.press({ revision: ${(observed.value as { revision: number }).revision + 5}, nodeID: "0.1" })` }, signal())
+  expect(result.isError).toBe(true)
+  expect(result.output.match(/Next:/g)).toHaveLength(1)
+  const missing = await f.port.observe!({ computerSessionID: crypto.randomUUID() }, signal())
+  expect(missing.output).toContain("Next: Start a new session")
+})
+
+test("each action says how it reached the app: the element's own action first, a posted event otherwise, never the user's pointer", async () => {
+  const { f, session } = await controlled()
+  const report = await run(f, session.computerSessionID, `const o = await tools.observe({}); return await tools.batch({ revision: o.revision, steps: [{ action: "press", nodeID: "0.1" }, { action: "typeText", nodeID: "0.2", value: "x" }] })`)
+  expect(report.value).toMatchObject({ steps: [{ method: "accessibility", disruption: "none" }, { method: "posted_event", disruption: "event_to_app" }] })
+  // A helper that answers a click with the rung it took (AXPress when the element is pressable) is believed over the default.
+  f.ax.os.action = async () => ({ method: "accessibility" })
+  const click = await run(f, session.computerSessionID, `const o = await tools.observe({}); return await tools.click({ revision: o.revision, nodeID: "0.1" })`)
+  expect(click.value).toMatchObject({ sent: true, method: "accessibility", disruption: "none" })
+})

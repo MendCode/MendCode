@@ -6,8 +6,14 @@ import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { createBlobStaging } from "../sync-blobs"
 import { blobRefs, canonical, parseSyncEvents, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { applyMemory, memoryToWire } from "./memories"
-import { createProjectIndex } from "./projects"
+import { createProjectIndex, homeCodeRoots } from "./projects"
 import type { SyncPorts } from "./index"
+
+/** A long turn's opening pages held for at most this many chats, each within the size a device carries in one go. */
+const MAX_HELD_SESSIONS = 4
+const MAX_HELD_EVENTS = 20_000
+const MAX_HELD_BYTES = 16 * 1024 * 1024
+type HeldPart = { holder: string; base: number; events: SessionEvent[]; bytes: number }
 
 /**
  * The hub: the always-on daemon that owns sessions. Devices read its change feed and histories, and write a session only while
@@ -18,9 +24,12 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   const leaseMs = ports.leaseMs
   /** Every lease, also released ones (until 0), so an epoch never repeats. */
   const leases = new Map<string, SyncLease>(state.leases.list().map((lease) => [lease.sessionId, lease]))
-  const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: [], now: ports.now })
+  const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: [], now: ports.now, codeRoots: () => ports.codeRoots?.() ?? homeCodeRoots() })
   const staging = createBlobStaging(ports.store)
+  /** The opening pages of long turns devices are handing over (see `holdPart`). */
+  const heldParts = new Map<SessionId, HeldPart>()
   let uploads: ReturnType<typeof import("./uploads").createUploads> | undefined
+  let hubCode: ReturnType<typeof import("./hub-code").createHubCode> | undefined
   const live = (lease: SyncLease | undefined) => lease !== undefined && lease.until > ports.now()
   const store: Store = ports.store
 
@@ -76,12 +85,34 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     }
   }
 
+  /**
+   * Keeps the first pages of a turn longer than one page until the push that settles it: in memory, for a few chats, within the
+   * size a device carries. A part that does not follow the held ones (the hub restarted, or another device wrote) starts over
+   * only when it starts right after what the hub stores; otherwise the device is told to hand the chat over again.
+   */
+  function holdPart(input: { holder: string; sessionId: SessionId; hubLast: number; events: SessionEvent[]; held?: HeldPart }) {
+    const { events } = input
+    if (!input.held && events[0]!.seq !== input.hubLast + 1) throw new SyncRefusal("conflict", "a part of a long turn went missing on the hub; hand the session over again")
+    for (const ref of blobRefs(events).copied) if (!staging.stored(ref.sha256, ref.bytes)) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} was not uploaded first`)
+    const kept = [...input.held?.events ?? [], ...events]
+    const bytes = (input.held?.bytes ?? 0) + events.reduce((sum, event) => sum + JSON.stringify(event).length, 0)
+    if (kept.length > MAX_HELD_EVENTS || bytes > MAX_HELD_BYTES) {
+      heldParts.delete(input.sessionId)
+      throw new SyncRefusal("invalid", "one of its turns is too large to copy to the hub")
+    }
+    heldParts.delete(input.sessionId)
+    heldParts.set(input.sessionId, { holder: input.holder, base: input.hubLast, events: kept, bytes })
+    if (heldParts.size > MAX_HELD_SESSIONS) heldParts.delete(heldParts.keys().next().value!)
+    return { lastSeq: input.hubLast, stored: 0, held: kept.at(-1)!.seq, epoch: leases.get(input.sessionId)?.epoch ?? 0 }
+  }
+
   async function push(holder: string, input: Extract<SyncPeerInput, { op: "push" }>) {
     const exists = store.hasSession(input.sessionId)
     let directory: string
     if (!exists) {
       if (!input.create) throw new SyncRefusal("invalid", "no such session on the hub")
-      const resolved = await projects.resolve({ directory: input.create.directory, ...(input.create.project ? { project: input.create.project } : {}) })
+      // A folder this hub got ready for this handover (`mendcode move`) is taken as it is.
+      const resolved = hubCode?.prepared(input.create.directory) ? { directory: input.create.directory, mapped: true } : await projects.resolve({ directory: input.create.directory, ...(input.create.project ? { project: input.create.project } : {}) })
       if (!resolved.mapped || !existsSync(resolved.directory)) throw new SyncRefusal("forbidden", `the project ${input.create.project?.id ?? input.create.directory} is not on the hub: clone it there (or add a pathMap rule to sync.json) and hand the session over again`)
       directory = resolved.directory
     } else {
@@ -102,9 +133,14 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       const resent = new Map(incoming.map((event) => [event.seq, canonical(event)]))
       if (!stored || stored.hasMore || stored.events.some((event) => resent.get(event.seq) !== canonical(event))) throw new SyncRefusal("conflict", `the hub's copy moved on (seq ${hubLast}, the device saw ${input.base})`)
     }
-    const events = incoming.filter((event) => event.seq > hubLast)
-    if (!events.length) return { lastSeq: hubLast, stored: 0, epoch: leases.get(input.sessionId)?.epoch ?? 0 }
+    const fresh = incoming.filter((event) => event.seq > hubLast)
+    if (!fresh.length) return { lastSeq: hubLast, stored: 0, epoch: leases.get(input.sessionId)?.epoch ?? 0 }
+    const held = heldParts.get(input.sessionId)
+    const follows = held !== undefined && held.holder === holder && held.base === hubLast && fresh[0]!.seq === held.events.at(-1)!.seq + 1
+    if (input.part) return holdPart({ holder, sessionId: input.sessionId, hubLast, events: fresh, ...(follows ? { held } : {}) })
+    const events = follows ? [...held!.events, ...fresh] : fresh
     if (settledPrefix(events) !== events.length) throw new SyncRefusal("invalid", "only settled turns can be pushed")
+    heldParts.delete(input.sessionId)
     for (const ref of blobRefs(events).copied) if (!staging.stored(ref.sha256, ref.bytes)) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} was not uploaded first`)
     const lastSeq = Math.max(input.lastSeq, events.at(-1)!.seq)
     const added = store.projectSync.ingest({ sessionId: input.sessionId, events, messages: syncedMessages(events), lastSeq, ...(!exists && input.create ? { create: { directory, title: input.create.title, createdAt: input.create.createdAt } } : {}) })
@@ -303,6 +339,15 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         return { ok: true }
       }
       case "blob-put": return staging.put(input.input)
+      case "code": {
+        hubCode ??= (await import("./hub-code")).createHubCode({
+          find: async (id) => (await projects.resolve({ directory: "", project: { id, rel: "" } })).directory || undefined,
+          codeRoots: () => ports.codeRoots?.() ?? homeCodeRoots(),
+        })
+        const job = hubCode.start(input.snapshot)
+        if (job.state === "failed") throw new SyncRefusal("invalid", job.reason)
+        return job
+      }
       case "file-put": {
         root(input.sessionId)
         return (uploads ??= (await import("./uploads")).createUploads(ports.dir)).put(holder, input)

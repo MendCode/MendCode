@@ -193,7 +193,9 @@ test("observe, waitFor, windows, press and setValue work while the user is in an
   const report = data<ComputerCodeReport>(await f.port.code!({ computerSessionID: session.computerSessionID, code }, signal()))
   expect(report).toMatchObject({ ok: true, value: { matched: true, windows: 1 } })
   expect(f.ax.actions.map((a) => a.action)).toEqual(["press", "setValue"])
-  expect(f.ax.calls).not.toContain("foreground")
+  // The front app is only read after an action, to say whether it changed; no action asks for the app to be in front.
+  expect(report.value).toBeDefined()
+  expect(f.ax.calls.filter((call) => call === "foreground")).toHaveLength(4)
   expect(f.ax.calls).toContain("identify")
   expect((await f.observe(session.computerSessionID)).target).toMatchObject({ pid: 42, bundleID: "local.editor" })
 })

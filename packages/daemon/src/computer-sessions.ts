@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
-import { ComputerSessionInput, ComputerObserveInput, ComputerCodeInput, ComputerNode, ComputerActionInput, type ComputerTarget, type ComputerObservation, type ComputerObserveReport, type ComputerSessionReport, type SessionId } from "@mendcode/protocol"
+import { ComputerSessionInput, ComputerObserveInput, ComputerCodeInput, ComputerNode, ComputerActionInput, type ComputerObservedWindow, type ComputerTarget, type ComputerObservation, type ComputerObserveReport, type ComputerSessionReport, type SessionId } from "@mendcode/protocol"
 import { fail, type ComputerActivation, type ToolResult } from "@mendcode/tools"
-import { NotDelivered, type BatchOutcome, type ComputerAccessibility, type SemanticAction } from "./computer-accessibility"
+import { NotDelivered, defaultRung, type Rung, type BatchOutcome, type ComputerAccessibility, type SemanticAction } from "./computer-accessibility"
+import { withNext } from "./computer-advice"
 import { runComputerProgram } from "./computer-program"
 import { POOR_TREE_HINT, poorObservation } from "./computer-hints"
 import { renderTree, shownMap, treeChanges, type Shown } from "./computer-tree"
@@ -15,6 +16,8 @@ const NO_EFFECT = "No change was seen in the app after the action: it may not ha
 const same = (a: ComputerTarget, b: ComputerTarget) => a.pid === b.pid && a.bundleID === b.bundleID
 const MUTATIONS = ["press", "setValue", "click", "typeText", "key", "scroll", "drag"] as const
 const mutations = new Set<string>(MUTATIONS)
+/** Actions that land on a screen position, so they depend on the window's size and display. */
+const POINTER = new Set<string>(["click", "drag", "scroll"])
 const fields: Record<string, string[]> = { press: [], setValue: ["value"], click: ["button", "count"], typeText: ["value"], key: ["key", "modifiers"], scroll: ["direction", "amount"], drag: ["toNodeID"] }
 /** A batch: up to 16 steps, each an action name and that action's fields, all on the observation `revision` names. */
 /**
@@ -64,7 +67,7 @@ const delivered = (error: unknown, dispatched: boolean) => dispatched && !(error
 /** Every failed action says whether repeating it is safe, so a program never has to guess from the message. */
 function disposed(error: unknown, maybeDelivered: boolean) {
   const message = error instanceof Error ? error.message : "Computer action failed"
-  return new Error(`${message} (${maybeDelivered ? "delivery unknown: the input may have reached the app; observe and check before repeating it" : "not delivered: nothing reached the app; observe again before retrying"})`)
+  return new Error(`${withNext(message, maybeDelivered ? `${message} delivery unknown` : message)} (${maybeDelivered ? "delivery unknown: the input may have reached the app; observe and check before repeating it" : "not delivered: nothing reached the app; observe again before retrying"})`)
 }
 
 /**
@@ -176,7 +179,9 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       }
       state.revision++
       state.lastActiveAt = now()
-      state.observation = { revision: state.revision, target: state.target, nodes, truncated, observedAt: now(), ...(result.scope === "app" ? { scope: "app" as const } : {}) }
+      const root = nodes[0]
+      const window = result.scope !== "app" && root?.role === "AXWindow" && root.bounds ? { width: root.bounds.width, height: root.bounds.height, ...(result.scale ? { scale: result.scale } : {}) } : undefined
+      state.observation = { revision: state.revision, target: state.target, nodes, truncated, observedAt: now(), ...(result.scope === "app" ? { scope: "app" as const } : {}), ...(window ? { window } : {}) }
       return structuredClone(state.observation)
     } catch (error) { state.observation = undefined; throw error }
     finally { state.busy = false }
@@ -189,6 +194,31 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
     for (const key of Object.keys(input)) if (!["revision", "nodeID", ...fields[action]!].includes(key)) throw new Error(`Unexpected ${key} for ${action}`)
     if ((action === "setValue" || action === "typeText") && typeof input.value !== "string" || action === "key" && !input.key || action === "drag" && !input.toNodeID) throw new Error("Invalid native action input")
     return input
+  }
+  /** How the input reached the app, so a program can see that the least disruptive way was used and anything else is explicit. */
+  const rungFacts = (method: Rung) => ({ method, disruption: method === "accessibility" ? "none" : "event_to_app" } as const)
+  const front = (signal: AbortSignal) => os.foreground(signal).catch(() => undefined)
+  /** Whether the app in front differs after an action from before it: input posted to one app can still bring up another's window. */
+  function foregroundFacts(before: ComputerTarget | undefined, after: ComputerTarget | undefined) {
+    if (!before || !after) return {}
+    const changed = !same(before, after)
+    return { foregroundChanged: changed, ...(changed ? { foreground: after.appName || after.bundleID } : {}) }
+  }
+  /**
+   * A click, drag or scroll lands where the observation put the node. When the window was resized, or moved to a display with another
+   * scale, since that observation, those positions are stale: nothing is sent and the model is told to observe again. A backend
+   * that cannot list windows, or a window it cannot find, leaves the checks the helper makes itself.
+   */
+  async function sameWindow(state: State, seen: ComputerObservedWindow | undefined, steps: SemanticAction[], signal: AbortSignal) {
+    if (!seen || !os.windows || !steps.some((step) => POINTER.has(step.action))) return
+    const live = await os.windows(state.target, signal)
+    const window = live.find((one) => one.id === state.target.windowID) ?? live.find((one) => one.focused) ?? (live.length === 1 ? live[0] : undefined)
+    if (!window?.bounds) return
+    const resized = Math.abs(window.bounds.width - seen.width) > 1 || Math.abs(window.bounds.height - seen.height) > 1
+    const rescaled = seen.scale !== undefined && window.scale !== undefined && seen.scale !== window.scale
+    if (!resized && !rescaled) return
+    const was = `${Math.round(seen.width)}x${Math.round(seen.height)}${seen.scale ? ` at ${seen.scale}x` : ""}`, is = `${Math.round(window.bounds.width)}x${Math.round(window.bounds.height)}${window.scale ? ` at ${window.scale}x` : ""}`
+    throw new NotDelivered(`WINDOW_CHANGED: the window was ${was} when observed and is ${is} now, so the observed positions are stale; nothing was sent. Next: observe again, then act on the new revision.`)
   }
   /** The action against the session's current observation: its revision and age, and a node there that offers it. */
   function located(state: State, input: ComputerActionInput, action: SemanticAction["action"]): SemanticAction {
@@ -212,6 +242,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       signal = AbortSignal.any([signal, state.abort.signal])
       if (state.mode !== "control") throw new Error(OBSERVE_ONLY)
       if (state.busy || actionInFlight || capturing) throw new Error("Another ComputerSession operation is running")
+      const seen = state.observation?.window
       const semantic = located(state, input, action)
       // Every action reaches the bound app where it is: AXPress and AXSetValue go to the element, keys, text, pointer events and drags
       // are posted to its process (the helper checks the point against that app's own window, not what is on top of the screen).
@@ -221,11 +252,15 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       try {
         return await inputLease(signal, async () => {
           await target(state, signal)
-          await os.indicator(signal, async () => { await target(state, signal); dispatched = true; await os.action(state.target, semantic, signal) })
+          await sameWindow(state, seen, [semantic], signal)
+          const before = await front(signal)
+          let method: Rung | undefined
+          await os.indicator(signal, async () => { await target(state, signal); dispatched = true; method = (await os.action(state.target, semantic, signal))?.method })
+          const after = await front(signal)
           active(id, sessionId, signal)
           state.lastActiveAt = now()
           state.audit.push({ action, revision: input.revision, nodeID: input.nodeID, result: "dispatched", at: now() })
-          return { ok: true, revision: state.revision, action, nodeID: input.nodeID, outcome: "dispatched", ...DISPOSITION.dispatched, verified: false, next: "Observe again and check the intended postcondition; dispatch is not proof of success." }
+          return { ok: true, revision: state.revision, action, nodeID: input.nodeID, outcome: "dispatched", sent: true, ...rungFacts(method ?? defaultRung(action)), ...foregroundFacts(before, after), ...DISPOSITION.dispatched, verified: false, next: "Observe again and check the intended postcondition; dispatch is not proof of success." }
         })
       } catch (error) { state.audit.push({ action, revision: input.revision, nodeID: input.nodeID, result: delivered(error, dispatched) ? "unknown" : "failed", at: now() }); throw error }
       finally { state.busy = false; state.audit = state.audit.slice(-64) }
@@ -235,11 +270,12 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
   async function oneByOne(target: ComputerTarget, steps: SemanticAction[], signal: AbortSignal) {
     const outcomes: BatchOutcome[] = []
     for (const [index, step] of steps.entries()) {
-      try { await os.action(target, step, signal) } catch (error) {
+      let method: Rung | undefined
+      try { method = (await os.action(target, step, signal))?.method } catch (error) {
         outcomes.push({ index, outcome: error instanceof NotDelivered ? "failed" : "unknown", error: error instanceof Error ? error.message : "Computer action failed" })
         break
       }
-      outcomes.push({ index, outcome: "dispatched" })
+      outcomes.push({ index, outcome: "dispatched", method })
     }
     return outcomes
   }
@@ -260,12 +296,14 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       signal = AbortSignal.any([signal, state.abort.signal])
       if (state.mode !== "control") throw new Error(OBSERVE_ONLY)
       if (state.busy || actionInFlight || capturing) throw new Error("Another ComputerSession operation is running")
+      const seen = state.observation?.window
       const steps = fieldsOf.map((step) => located(state, step.input, step.action))
       if (Buffer.byteLength(JSON.stringify(steps)) > BATCH_BYTES) throw new Error("Batch input exceeds 120 KB; send long text in its own typeText or setValue")
       state.busy = true
       state.observation = undefined
       state.revision++
       const outcomes: (BatchOutcome | undefined)[] = steps.map(() => undefined)
+      let before: ComputerTarget | undefined, after: ComputerTarget | undefined
       const audit = (result: (index: number) => Audit["result"] | undefined) => {
         steps.forEach((step, index) => { const value = result(index); if (value) state.audit.push({ action: step.action, revision: request.revision, nodeID: step.nodeID, result: value, at: now() }) })
         state.audit = state.audit.slice(-64)
@@ -273,6 +311,8 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       try {
         await inputLease(signal, async () => {
           await target(state, signal)
+          await sameWindow(state, seen, steps, signal)
+          before = await front(signal)
           await os.indicator(signal, async () => {
             await target(state, signal)
             dispatched = true
@@ -281,6 +321,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
             if (reported.length > steps.length || reported.some((outcome, index) => outcome.index !== index || outcome.outcome !== "dispatched" && index !== reported.length - 1)) throw new Error("The native batch report does not match its steps")
             for (const outcome of reported) outcomes[outcome.index] = outcome
           })
+          after = await front(signal)
         })
       } catch (error) {
         // Refused before its first step, nothing was sent; broken off after it, any step not reported may have run.
@@ -293,10 +334,10 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       state.lastActiveAt = now()
       const results = steps.map((step, index) => {
         const outcome = outcomes[index]?.outcome ?? "not_started", error = outcomes[index]?.error
-        return { index, action: step.action, nodeID: step.nodeID, outcome, ...DISPOSITION[outcome], ...(error ? { error: error.slice(0, 512) } : {}) }
+        return { index, action: step.action, nodeID: step.nodeID, outcome, ...(outcome === "dispatched" ? rungFacts(outcomes[index]?.method ?? defaultRung(step.action)) : {}), ...DISPOSITION[outcome], ...(error ? { error: error.slice(0, 512) } : {}) }
       })
       const stopped = results.findIndex((result) => result.outcome !== "dispatched")
-      return { ok: stopped < 0, revision: state.revision, steps: results, ...(stopped >= 0 ? { stopped: { index: stopped, reason: "step_failed" } } : {}), verified: false, next: "Observe again and check the intended postconditions; dispatch is not proof of success." }
+      return { ok: stopped < 0, revision: state.revision, sent: results.some((result) => result.outcome === "dispatched"), ...foregroundFacts(before, after), steps: results, ...(stopped >= 0 ? { stopped: { index: stopped, reason: "step_failed" } } : {}), verified: false, next: "Observe again and check the intended postconditions; dispatch is not proof of success." }
     } catch (error) { throw disposed(error, delivered(error, dispatched)) }
   }
   /**
@@ -356,7 +397,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
   }
   const result = (title: string, data: unknown, meta: ToolResult["meta"] = {}): ToolResult => ({ title, output: JSON.stringify(data), truncated: false, isError: false, meta })
   async function guarded(title: string, action: () => Promise<ToolResult>): Promise<ToolResult> {
-    try { return await action() } catch (error) { return fail({ title, message: error instanceof Error ? error.message : "Computer operation failed" }) }
+    try { return await action() } catch (error) { return fail({ title, message: withNext(error instanceof Error ? error.message : "Computer operation failed") }) }
   }
   return {
     inputLease,
@@ -521,7 +562,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
               return { ...result, verified: seen, ...(seen ? {} : { next: NO_EFFECT }), after: { revision: latest.revision, effect: seen ? "changed" : "none_seen", changed: changed.slice(0, 20).map(({ id, role, name, value }) => ({ id, role, name, ...(value !== undefined ? { value } : {}) })), ...(changed.length > 20 ? { more: changed.length - 20 } : {}), ...(removed ? { removed } : {}) } }
             }
             try {
-              const execute = () => runComputerProgram(input.code, bounded, (name, raw) => operation(name, withinRange(raw)).catch((error) => { throw readableIssue(name, error) }))
+              const execute = () => runComputerProgram(input.code, bounded, (name, raw) => operation(name, withinRange(raw)).catch((error) => { const issue = readableIssue(name, error); throw issue instanceof Error ? new Error(withNext(issue.message)) : issue }))
               const operation = async (name: string, args: unknown) => {
                 active(state.id, sessionId, bounded)
                 // Reads take no arguments; extra ones (a revision, a screenshot flag) are ignored rather than refused.
