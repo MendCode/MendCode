@@ -1462,3 +1462,73 @@ test("every command the table forwards or refuses has a sample, so a new one can
   const samples = hubSamples(createIdFactory()("session"))
   for (const type of [...HUB_KINDS.held, ...HUB_KINDS.now, ...HUB_KINDS.asks, ...HUB_KINDS.refused]) expect(samples[type]?.type).toBe(type)
 })
+
+/** The unattended timeout is whole minutes; its one-minute timer runs as a few hundred milliseconds here. */
+function shortMinute() {
+  const real = globalThis.setTimeout
+  globalThis.setTimeout = ((handler: never, ms?: number, ...rest: never[]) => real(handler, ms === 60_000 ? 400 : ms, ...rest)) as unknown as typeof setTimeout
+  cleanups.push(() => { globalThis.setTimeout = real })
+}
+const denied = (daemon: Daemon, id: SessionId) => events(daemon, id).some((event) => event.type === "server.request.resolved" && event.resolution !== "answered")
+const requestOf = (daemon: Daemon, id: SessionId) => events(daemon, id).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }> | undefined
+
+test("a hub chat a device has open is attended: its approval waits past the unattended timeout and runs when the device approves", async () => {
+  shortMinute()
+  const { hub, device, seed } = await runPair({ run: true })
+  expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
+  expect(await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(device.daemon, seed) !== undefined, "the approval reached the device")
+  await Bun.sleep(1_200)
+  expect(requestOf(hub.daemon, seed)).toBeDefined()
+  expect(events(hub.daemon, seed).some((event) => event.type === "server.request.resolved")).toBe(false)
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: requestOf(device.daemon, seed)!.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask first (approve)"), "the approved call ran on the hub")
+}, 30_000)
+
+test("a hub chat no device has open is rejected after the unattended timeout, and a device closing it starts the wait again", async () => {
+  shortMinute()
+  const { hub, device, seed } = await runPair({ run: true })
+  expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
+  expect(await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(hub.daemon, seed) !== undefined, "the approval was asked on the hub")
+  // The person leaves the chat on the device: the hub is told, and the wait that was running ends with the old message.
+  await device.client.send({ type: "client.unsubscribe", sessionId: seed } as never)
+  await until(() => denied(hub.daemon, seed), "nobody was attached, so the hub rejected it", 8_000)
+  const reason = events(hub.daemon, seed).filter((event) => event.type === "item.completed").map((event) => (event as { text?: string }).text ?? "").join("\n")
+  expect(reason).toContain("ask first (deny)")
+}, 30_000)
+
+test("a device without a run token does not count as attending the chat", async () => {
+  shortMinute()
+  const { hub, device, seed } = await runPair({ run: false })
+  expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
+  await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)
+  expect(await hub.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => denied(hub.daemon, seed), "the hub rejected it: a read-only device cannot answer", 8_000)
+}, 30_000)
+
+test("switching the mode while an approval waits changes the mode for the next call only, on the hub as in a local chat; the waiting one is still answered", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  // Local chat on the hub: the pending approval stays pending after the mode changes.
+  expect(await hub.client.send({ type: "user.submit", sessionId: seed, text: "ask local", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(hub.daemon, seed) !== undefined, "the local approval is waiting")
+  expect(await hub.client.send({ type: "session.permission.set", sessionId: seed, mode: "full" })).toMatchObject({ ok: true })
+  await Bun.sleep(300)
+  expect(events(hub.daemon, seed).some((event) => event.type === "server.request.resolved")).toBe(false)
+  expect(await hub.client.send({ type: "request.resolve", sessionId: seed, requestId: requestOf(hub.daemon, seed)!.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask local (approve)"), "the local approval ran")
+  // The same from the device: the forwarded mode lands on the hub, the waiting request is untouched and the device still answers it.
+  expect(await hub.client.send({ type: "session.permission.set", sessionId: seed, mode: "ask" })).toMatchObject({ ok: true })
+  await until(() => events(device.daemon, seed).some((event) => event.type === "session.permission" && event.mode === "ask"), "the device saw the hub's mode")
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask remote", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => events(device.daemon, seed).filter((event) => event.type === "server.request").length === 2, "the remote approval reached the device")
+  const waiting = events(device.daemon, seed).filter((event) => event.type === "server.request").at(-1) as Extract<SessionEvent, { type: "server.request" }>
+  expect(await device.client.send({ type: "session.permission.set", sessionId: seed, mode: "full" })).toMatchObject({ ok: true })
+  await until(() => hub.daemon.store.permissionModeOf(seed) === "full", "the hub took the device's mode")
+  await Bun.sleep(300)
+  expect(events(hub.daemon, seed).filter((event) => event.type === "server.request.resolved").length).toBe(1)
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: waiting.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask remote (approve)"), "the remote approval ran after the mode change")
+}, 30_000)

@@ -123,6 +123,8 @@ export function createSync(ports: SyncPorts) {
       waiting: (from: SessionId) => hub?.remote.waiting(from) ?? 0,
       pending: (to: string) => hub?.remote.pending(to) ?? false,
     },
+    /** Hub: whether a connected device has the chat open (its approvals are answered there, so nobody-attached timeouts do not apply). */
+    attended: (sessionId: SessionId) => hub?.attended(sessionId) ?? false,
     /** At daemon start: the role the data dir says, if any. */
     boot(asHub: boolean) {
       startDevice()

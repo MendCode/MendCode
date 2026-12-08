@@ -220,7 +220,7 @@ Daemon admission limits come from `settings.set`:
 | `subagentDepth` | 1 | 0 disables |
 | `subagentMaxChildren` | 4 | `/settings` → Subagents → `at once` |
 | `subagentMaxDescendants` | 16 | `/settings` → Subagents → `whole tree` |
-| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a terminal or paired phone that has the session open keeps it waiting; 0 waits for ever |
+| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a terminal or paired phone that has the session open keeps it waiting, and so does a device synced with a run token that has the hub's chat open (it tells the hub with `attend`; see [sync](sync.md)); 0 waits for ever |
 | `subagentApprovalTimeout` | 10 | `settings.set` only; minutes a background sub-agent's approval waits before it is rejected as timed out (0 waits for ever) |
 
 The last two are also in `/settings` under Subagents; the limit error names the current number and that row.

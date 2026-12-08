@@ -611,9 +611,28 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
   /** The set of followed chats may have changed: the wait in flight is asked again with the new set (on the same connection), or the tail starts. */
   function tailChanged() {
+    void pushAttend()
     if (!tailing) return startTail()
     const key = followed().join(",")
     if (key !== tailKey) retargetTail?.()
+  }
+
+  /**
+   * Tells the hub which of its chats a person has open on this machine, so it does not reject their approvals as unanswered while this device is
+   * connected. Sent when the set changes and after every new live connection (the hub forgets it with the connection); a hub that refuses it is left alone.
+   */
+  let attendKey = ""
+  let attendRefused = false
+  async function pushAttend(force = false) {
+    if (stopped || attendRefused) return
+    const ids = [...live].filter(([sessionId, entry]) => entry.watch && ports.watched?.(sessionId as SessionId)).map(([sessionId]) => sessionId).sort().slice(0, SYNC_TAIL_SESSIONS)
+    const key = ids.join(",")
+    if (key === attendKey && !force) return
+    attendKey = key
+    try { await call({ op: "attend", sessions: ids as SessionId[] }, false) } catch (error) {
+      attendKey = ""
+      if (error instanceof SyncRefusal) attendRefused = true
+    }
   }
 
   /** The hub's connection for the live tail: its own, so a wait for news never holds up a round or a command. */
@@ -623,6 +642,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); inboxFrame(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
     await next.connect()
     tailClient = next as unknown as typeof client
+    attendRefused = false
+    void pushAttend(true)
     return tailClient!
   }
   /**

@@ -1030,7 +1030,9 @@ export async function startDaemon(options: DaemonOptions) {
   /** Requests of a top-level session nobody has open end after `unattendedApprovalTimeout` minutes (unattended-requests.ts); loaded by the first such request. */
   let unattended: ReturnType<typeof CreateUnattendedRequests> | undefined
   let unattendedLoading: Promise<void> | undefined
-  const watched = (sessionId: SessionId) => [...connections].some((connection) => connection.subscriptions.has(sessionId) && (isHumanTerminal(connection) || (connection.remoteAddress !== undefined && connection.remoteAddress !== "http" && connection.peer !== undefined && !connection.peer.readOnly)))
+  /** Set with sync, on a hub: whether a connected device has the chat open (a device's screen counts as someone watching). */
+  let syncAttended: ((sessionId: SessionId) => boolean) | undefined
+  const watched = (sessionId: SessionId) => syncAttended?.(sessionId) === true || [...connections].some((connection) => connection.subscriptions.has(sessionId) && (isHumanTerminal(connection) || (connection.remoteAddress !== undefined && connection.remoteAddress !== "http" && connection.peer !== undefined && !connection.peer.readOnly)))
   function observeUnattended(event: SessionEvent) {
     if (unattended) return unattended.observe(event)
     if (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0) return
@@ -4134,6 +4136,7 @@ export async function startDaemon(options: DaemonOptions) {
   const syncService = () => sync ??= import("./sync").then(({ createSync }) => {
     const service = createSync(syncPorts())
     syncRemote = service.remote
+    syncAttended = service.attended
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
