@@ -8,6 +8,7 @@ import type { SessionEvent, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import { remoteTokens } from "../src/remote"
 import { canonical } from "../src/sync/ingest"
+import { HUB_KINDS, hubSamples } from "./hub-command-samples"
 
 /**
  * A chat running on the hub for a device (docs/sync.md, "Running on the hub"): its events reach the device as the hub stores them,
@@ -515,3 +516,24 @@ test("the same picture attached twice keeps each prompt's own name and label", a
   const labels = ["first look", "second look"].map((text) => (events(hub, seed).find((event) => event.type === "queue.added" && event.text === text) as unknown as { attachments: Array<{ label?: string }> }).attachments[0]!.label)
   expect(labels).toEqual(["[Image 1]", "[Image 2]"])
 }, 60_000)
+
+test("a change to a hub chat waits while the hub is away and goes out in order when it is back; what cannot wait says the hub is away", async () => {
+  const { hub, device, link, seed } = await pair()
+  const samples = hubSamples(seed)
+  link.pause()
+  // Changes of the chat's own state are held, like a prompt.
+  const held = HUB_KINDS.held.filter((type) => type !== "session.permission.set")
+  const order = ["session.permission.set", ...held]
+  for (const type of order) expect(await device.client.send(samples[type] as never)).toMatchObject({ ok: true, result: { held: true } })
+  expect((await deviceStatus(device)).held).toBe(order.length)
+  expect(hub.daemon.store.permissionModeOf(seed)).not.toBe("full")
+  // An undo, a fork or a merge is never replayed later, and a read is of no use later: they say so now, naming the hub.
+  for (const type of [...HUB_KINDS.now, ...HUB_KINDS.asks]) expect(await device.client.send(samples[type] as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("is not connected") } })
+  expect(await device.client.send({ type: "settings.set", sessionId: seed, patch: { models: {} } } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("is not connected") } })
+  expect((await deviceStatus(device)).held).toBe(order.length)
+
+  link.resume()
+  await until(() => hub.daemon.store.permissionModeOf(seed) === "full", "the held mode change reached the hub")
+  await until(async () => (await deviceStatus(device)).held === undefined, "nothing is held any more")
+  expect(events(hub, seed).some((event) => event.type === "goal.changed")).toBe(true)
+}, 30_000)

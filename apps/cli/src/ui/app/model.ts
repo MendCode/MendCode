@@ -237,7 +237,9 @@ export function createModel(ctx: AppContext, actions: { loadPage(name: Parameter
     }
     else if (action.type === "roles") {
       for (const [role, choice] of Object.entries(action.roles)) if (choice && choice.model !== state.modelReport?.roles[role as keyof ModelRoles]?.model) changeModelPrefs(noteRecent(state.modelPrefs, choice.model))
-      const saved = await input.send({ type: "settings.set", patch: { models: Object.keys(action.roles).length ? action.roles : null } })
+      // The roles of a chat another machine owns (the permission reviewer among them) are that machine's: its daemon makes the change, and the list below shows its answer.
+      const hubChat = [...state.sessions, ...state.paletteSessions].find((listed) => listed.sessionId === state.sessionId)?.hub
+      const saved = await input.send({ type: "settings.set", ...(hubChat && state.sessionId ? { sessionId: state.sessionId } : {}), patch: { models: Object.keys(action.roles).length ? action.roles : null } })
       if (!saved.ok) state.modelError = saved.error.message
       takeModels(await input.send({ type: "models.list", ...(state.sessionId ? { sessionId: state.sessionId } : {}) }))
     }

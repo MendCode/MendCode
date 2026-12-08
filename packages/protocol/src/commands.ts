@@ -1191,6 +1191,8 @@ export const AcpChats = lazySchema(() => z.strictObject({
 export const SettingsSet = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("settings.set"),
+  /** The chat of another machine (a sync hub's) whose model roles this changes: the change is made on that machine, with only `models` in the patch. */
+  sessionId: SessionId.optional(),
   /** Names renamed in a later version (`profiles` is now `areas`) are read as their current names. */
   patch: z.record(z.string(), z.unknown()).transform(currentSettingKeys),
 }))

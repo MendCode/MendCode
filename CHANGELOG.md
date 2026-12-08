@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- In a chat that runs on another machine, the Permissions screen and the rest of the chat's own state now act on that machine: the mode keys, granting and revoking, the reviewer model, the goal, `/undo` and `/redo`, `/fork`, tools and context settings. A change made while the machine is away waits and goes out when it is back; what cannot wait says the machine is away, and what a device may not do (a raw shell line, environment and secrets, sharing) says why instead of the generic notice.
 - `/compact` in a chat that runs on another machine now runs there, like a message does, instead of only showing that the chat is owned elsewhere.
 - The left session list is calmer to read: project names stand out, ages and counts line up in one muted column, titles break at a word, a remote project shows a small `@` instead of its hub's name, `+` appears only on the selected row, the open chat is highlighted, and projects you have not used lately start folded. The earlier look stays available as `sidebarStyle: classic` (`/customize` › Sidebar look).
 - The pet on the start screen stays drawn while a picker or card is open (the model picker, for one); only a picture the card actually covers is hidden, and it is back when the card closes.

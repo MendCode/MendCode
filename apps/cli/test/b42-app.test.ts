@@ -54,3 +54,20 @@ test("conversation footer uses the current agent color without adding a status r
   expect(spans.filter((span) => span.text === "Build")).toContainEqual(expect.objectContaining({ fgHex: "#22cc88" }))
   expect(h.text().filter((row) => row.includes("Build") && row.includes("Large") && !row.includes("local:large"))).toHaveLength(1)
 })
+
+test("the model roles of a chat another machine owns are saved on that machine, naming the chat; a local chat sends no chat", async () => {
+  const local = await b42Harness(100, 40)
+  await local.type("/model roles\r")
+  for (let i = 0; i < MODEL_PAGE_ROWS.indexOf("permissionReviewer"); i++) await local.app.onKey("\x1b[B")
+  await local.app.onKey("\x1b[C")
+  const own = local.sentOf("settings.set").at(-1) as { sessionId?: string; patch: { models?: Record<string, unknown> } }
+  expect(own.patch.models?.permissionReviewer).toBeDefined()
+  expect(own.sessionId).toBeUndefined()
+
+  const hub = await b42Harness(100, 40)
+  hub.app.onGlobal({ type: "session.activity", gseq: 1, at: 1, sessionId: hub.sessionId, directory: "/project", title: "Hub chat", state: "idle", updatedAt: 2, hub: "vps" } as never)
+  await hub.type("/model roles\r")
+  for (let i = 0; i < MODEL_PAGE_ROWS.indexOf("permissionReviewer"); i++) await hub.app.onKey("\x1b[B")
+  await hub.app.onKey("\x1b[C")
+  expect(hub.sentOf("settings.set").at(-1)).toMatchObject({ sessionId: hub.sessionId, patch: { models: { permissionReviewer: expect.anything() } } })
+})

@@ -4113,6 +4113,7 @@ export async function startDaemon(options: DaemonOptions) {
   /** Set once sync has loaded: a prompt to a session another machine owns is refused before it is queued, with that machine's name. */
   let syncGuard: import("./sync").Sync["guard"] | undefined
   let syncRoute: import("./sync").Sync["route"] | undefined
+  let syncRefusal: import("./sync").Sync["refusal"] | undefined
   /** Set with sync: a notice for a chat the hub owns, queued on the hub as a notice (never as the user's prompt). */
   let syncNotice: import("./sync").Sync["notice"] | undefined
   let syncFocus: import("./sync").Sync["focus"] | undefined
@@ -4136,6 +4137,7 @@ export async function startDaemon(options: DaemonOptions) {
     syncGuard = service.guard
     syncHubOf = service.hubOf
     syncRoute = service.route
+    syncRefusal = service.refusal
     syncNotice = service.notice
     syncFocus = service.focus
     syncHubWorkflows = service.workflows
@@ -4522,9 +4524,9 @@ export async function startDaemon(options: DaemonOptions) {
     // A sub-agent or workflow task of a hub chat that is not here yet is copied (read-only) the first time a terminal asks for it.
     if (syncOpenChild && !connection.peer && !connection.remoteAddress && (command.type === "client.subscribe" || command.type === "session.get" || command.type === "session.inspect" || command.type === "session.events") && !store.hasSession(command.sessionId)) await syncOpenChild(command.sessionId)
     // A change to files or a terminal for a chat the hub owns would act on this machine's copy of the project, not the chat's: it is refused, naming where it would act.
-    if (syncHubOf && !connection.peer && !connection.remoteAddress && (command.type === "git.commit" || command.type === "git.push" || command.type === "git.pr.create" || command.type === "git.publish" || command.type === "git.init" || command.type === "file.edit" || command.type === "pty.create" || command.type === "session.agent.set") && command.sessionId) {
+    if (syncHubOf && !connection.peer && !connection.remoteAddress && (command.type === "git.commit" || command.type === "git.push" || command.type === "git.pr.create" || command.type === "git.publish" || command.type === "git.init" || command.type === "file.edit" || command.type === "pty.create") && command.sessionId) {
       const owner = syncHubOf(command.sessionId)
-      if (owner) return reply(connection, command.id, { ok: false, code: "forbidden", message: command.type === "session.agent.set" ? `[SYNC]: the agent of a chat that runs on ${owner.hub} is chosen on ${owner.hub}; this machine's copy would change only a label` : `[SYNC]: this chat runs on ${owner.hub}, so ${command.type.replace(".", " ")} here would act on this machine's copy of the project (${command.type === "pty.create" ? "its terminal" : "its files"}), not on the chat's; do it on ${owner.hub}, or start a chat in this folder here` })
+      if (owner) return reply(connection, command.id, { ok: false, code: "forbidden", message: `[SYNC]: this chat runs on ${owner.hub}, so ${command.type.replace(".", " ")} here would act on this machine's copy of the project (${command.type === "pty.create" ? "its terminal" : "its files"}), not on the chat's; do it on ${owner.hub}, or start a chat in this folder here` })
     }
     // What only the machine that runs a chat can do: stopping, pausing or ending its background work here would change nothing there, so it says so instead of answering ok.
     if (syncHubOf && !connection.peer && !connection.remoteAddress && (command.type === "background.stop" || command.type === "session.control") && !syncRoute?.(command)) {
@@ -4533,7 +4535,12 @@ export async function startDaemon(options: DaemonOptions) {
     }
     // A chat the hub owns runs on the hub: this daemon forwards the prompt, the cancel or the answer, and a new chat in the hub's folder, and the turn comes back through the mirror.
     // It happens here, after the admission checks and the command deduplication of handleOnce: an agent-origin client is held to its own rules, and a retry gets the first answer.
-    if (syncRoute && !connection.peer && (command.type === "user.submit" || command.type === "turn.cancel" || command.type === "request.resolve" || command.type === "session.create" || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set" || command.type === "session.compact" || command.type === "models.list" || command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || command.type === "changes.query" || command.type === "changes.file" || command.type === "git.status" || command.type === "files.search" || command.type === "file.view" || command.type === "background.list" || command.type === "background.stop" || command.type === "context.query" || command.type.startsWith("queue."))) {
+    // What a device is not trusted with, or would only change here, says so with the reason; the rest of a hub chat's commands are forwarded below.
+    if (syncRefusal && !connection.peer && !connection.remoteAddress) {
+      const refused = syncRefusal(command)
+      if (refused) return reply(connection, command.id, { ok: false, code: "forbidden", message: refused })
+    }
+    if (syncRoute && !connection.peer) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
