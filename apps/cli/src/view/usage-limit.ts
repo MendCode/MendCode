@@ -4,6 +4,7 @@ import { fit, panelGrid, spread } from "./deck"
 import { wrapSpans } from "./markdown"
 import { onColor } from "./panel-box"
 import { truncateEnd } from "./session-list"
+import { clockTime, shortDay } from "./time"
 
 /**
  * A turn paused by the provider's usage limit (docs/usage-limit.md) in the terminal: the transcript notice, the bar
@@ -19,14 +20,11 @@ export type LimitAction = "schedule" | "cancel" | "snooze" | "resume" | "dismiss
 export type UsageLimitView = { state: "paused" | "scheduled" | "snoozed" | "ready"; provider?: string; message: string; resetsAt?: number; turnId?: string; at: number }
 export type LimitCard = { state: "paused" | "scheduled" | "resumed"; provider?: string; resetsAt?: number; message: string; at: number }
 
-const TIME = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" })
-const DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" })
-
 /** `2:10 AM` for today, `Oct 9, 2:10 AM` for another day. */
 export function resetClock(resetsAt: number, now: number): string {
   const date = new Date(resetsAt)
-  const time = TIME.format(date).replace(/[  ]/g, " ")
-  return date.toDateString() === new Date(now).toDateString() ? time : `${DAY.format(date)}, ${time}`
+  const time = clockTime(date)
+  return date.toDateString() === new Date(now).toDateString() ? time : `${shortDay(date)}, ${time}`
 }
 
 /** `3h 12m`, `45m`, `now`: how far a reset is. */
