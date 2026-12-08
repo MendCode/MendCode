@@ -1008,6 +1008,23 @@ test("with the hub unreachable, a chat in the hub's folder is refused saying the
   expect(created).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("hub is not connected") } })
 })
 
+test("a mode picked on a device for a hub chat is the hub's mode, never a local one; a device's own default does not change it; a mode change with the hub away is held and said so, not lost", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  // The device's own default is for chats started here: setting it changes nothing of the hub's chat.
+  const before = hub.daemon.store.permissionModeOf(seed)
+  expect(await device.client.send({ type: "settings.set", patch: { defaultPermission: "full" } } as never)).toMatchObject({ ok: true })
+  expect(hub.daemon.store.permissionModeOf(seed)).toBe(before)
+  // The picker's 4th entry (ask, smart, edits, full) is the host's full, and the device's copy never holds a mode of its own.
+  expect(await device.client.send({ type: "session.permission.set", sessionId: seed, mode: "full" })).toMatchObject({ ok: true })
+  expect(hub.daemon.store.permissionModeOf(seed)).toBe("full")
+  await until(() => modeShown(device.daemon, seed) === "full", "the device shows the hub's full")
+  expect(device.daemon.store.permissionModeOf(seed)).not.toBe("full")
+  // With the hub away the reply says the change is held, and the hub's mode is untouched.
+  await hub.stop()
+  expect(await device.client.send({ type: "session.permission.set", sessionId: seed, mode: "ask" })).toMatchObject({ ok: true, result: { held: true } })
+  expect(modeShown(device.daemon, seed)).toBe("full")
+})
+
 /** A hub folder with subfolders, files and a hidden folder, under the pair's hub project. */
 function seedHubFolders(hubFolder: string) {
   for (const name of ["alpha", "beta", ".hidden"]) mkdirSync(path.join(hubFolder, name), { recursive: true })

@@ -60,6 +60,8 @@ export function createSettings(ctx: AppContext, actions: {
   async function setPermission(next: PermissionMode) {
     const reply = await input.send({ type: "session.permission.set", sessionId: state.sessionId, mode: next })
     report(reply)
+    // A chat another machine runs keeps its mode there: while that machine is away the change waits, and the footer keeps showing the host's mode.
+    if (reply.ok && reply.result?.held === true) say(`permission ${next} waits until the machine that runs this chat is reachable; the footer shows its current mode`, "info")
     requestFrame()
     return reply.ok
   }

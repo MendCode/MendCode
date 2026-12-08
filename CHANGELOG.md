@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The keys 1-4 on the `/permissions` page now pick ask, smart, edits and full, the same order as the command palette and `/permissions <mode>`, and the page lists the modes in that order. A mode change says `permission: <mode>` once the chat's own machine has applied it, and a change waiting for an unreachable machine says so. The default-permission setting now says it only covers new chats started on this machine, never a chat that exists or one a sync hub runs.
+
 - A chat that runs on another machine no longer has its approval rejected as "no one was attached" while you have it open on your device: the device tells the machine it is watching, and the wait only ends when nobody, there or here, has the chat open.
 - In a chat that runs on another machine, the Permissions screen and the rest of the chat's own state now act on that machine: the mode keys, granting and revoking, the reviewer model, the goal, `/undo` and `/redo`, `/fork`, tools and context settings. A change made while the machine is away waits and goes out when it is back; what cannot wait says the machine is away, and what a device may not do (a raw shell line, environment and secrets, sharing) says why instead of the generic notice.
 - `/compact` in a chat that runs on another machine now runs there, like a message does, instead of only showing that the chat is owned elsewhere.
