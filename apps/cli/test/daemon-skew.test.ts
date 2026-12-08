@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient, type CommandInput } from "@mendcode/client"
@@ -37,6 +37,14 @@ describe("a daemon older than this client", () => {
     const daemon = fakeDaemon({ buildId: "dev-old" })
     expect(await stopIfStale(daemon, "dev-new")).toBe("stopped")
     expect(daemon.sent).toEqual(["daemon.status", "daemon.shutdown"])
+  })
+
+  test("the pid of a daemon that agreed to stop is handed on, so its replacement can start beside it; a refusal hands nothing", async () => {
+    const stopping: Array<number | undefined> = []
+    expect(await stopIfStale(fakeDaemon({ buildId: "dev-old", status: { ...IDLE, pid: 4242 } }), "dev-new", { stopping: (pid) => stopping.push(pid) })).toBe("stopped")
+    expect(await stopIfStale(fakeDaemon({ buildId: "dev-old" }), "dev-new", { stopping: (pid) => stopping.push(pid) })).toBe("stopped")
+    expect(await stopIfStale(fakeDaemon({ buildId: "dev-old", status: { ...IDLE, pid: 4242 }, shutdown: { ok: false, error: { code: "busy" } } }), "dev-new", { stopping: (pid) => stopping.push(pid) })).toBe("busy")
+    expect(stopping).toEqual([4242, undefined])
   })
 
   test("a daemon that predates the client count is judged by its work alone", async () => {
@@ -136,6 +144,41 @@ describe("a real older daemon", () => {
       expect(await stopIfStale(renewed, expected)).toBe("fresh")
       renewed.close()
     } finally {
+      await terminateDaemon(dir)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test.skipIf(process.platform === "win32")("the replacement starts while the stopping daemon still holds the data directory, takes over only once it lets go, and the stop's time is not counted against its start", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mendd-handover-"))
+    // A live process named by the lock stands in for a daemon that agreed to stop and is still stopping.
+    const stopping = Bun.spawn(["sleep", "60"], { stdout: "ignore", stderr: "ignore" })
+    writeFileSync(path.join(dir, "mendd.lock"), String(stopping.pid))
+    const waiting = () => Bun.spawnSync(["ps", "-axo", "pid=,args="]).stdout.toString().split("\n").filter((line) => line.includes(`--after-pid ${stopping.pid}`) && line.includes(dir))
+    try {
+      let settled = false
+      const replacing = ensureDaemon({ dir, engine: "faux", timeoutMs: 1_000, after: stopping.pid }).finally(() => { settled = true })
+      // The new daemon process exists before the old one let go: its start overlaps the stop.
+      for (let i = 0; i < 500 && waiting().length === 0; i++) await Bun.sleep(10)
+      expect(waiting()).toHaveLength(1)
+      // Held longer than the start timeout: still waiting, not listening, not failed.
+      await Bun.sleep(1_500)
+      expect(settled).toBe(false)
+      expect(existsSync(path.join(dir, "mendd.sock"))).toBe(false)
+      const released = Date.now()
+      rmSync(path.join(dir, "mendd.lock"))
+      stopping.kill()
+      const up = await replacing
+      expect(up.started).toBe(true)
+      expect(Date.now()).toBeGreaterThanOrEqual(released)
+      const client = await connect(dir, "handover")
+      const status = await client.send({ type: "daemon.status" })
+      client.close()
+      const pid = status.ok ? Number(status.result?.pid) : 0
+      expect(pid).not.toBe(stopping.pid)
+      expect(waiting().some((line) => Number(line.trim().split(/\s+/)[0]) === pid)).toBe(true)
+    } finally {
+      stopping.kill()
       await terminateDaemon(dir)
       rmSync(dir, { recursive: true, force: true })
     }

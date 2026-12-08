@@ -67,6 +67,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   // A plain terminal launch never evaluates the headless run, the herdr/tuios reporters (only inside such a pane), the completion script or the session export.
   for (const file of ["run", "herdr", "support-output", "export", "automation", "remote-setup", "remote-setup-projects", "sync-automation", "remote-code"]) expect(inputs.has(`apps/cli/src/${file}.ts`), file).toBe(false)
   expect(inputs.has("packages/store/src/sync-state.ts")).toBe(false)
+  // A daemon replacing another (`--after-pid`, a terminal switching to a new build) loads its wait only then.
+  expect(inputs.has("packages/program/src/handover.ts")).toBe(false)
   // Domain mode (off by default): the gateway package loads only for `gateway …`, device pairing for `remote login|logout`
   // or an HTTPS attach with a saved pairing, and the daemon's HTTP Unix socket only with `--unix-socket`.
   for (const file of ["cli", "server", "webauthn", "cbor", "setup", "units", "page", "device-key", "state", "audit"]) expect(inputs.has(`packages/gateway/src/${file}.ts`), file).toBe(false)

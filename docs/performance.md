@@ -480,6 +480,48 @@ Where the time went, and what changed:
 Left: the runtime start itself (about 50 ms) and the terminal's modules (about 40 ms) are the floor of any `execve`; the first
 frame lays out the window's 400 blocks (about 20 ms without the DFG tier), which the scrollbar needs.
 
+### Fixed, `/restart` into a new build (2026-12-07)
+
+The path the first fix did not cover: a build installed under an open terminal, then `/restart`. The terminal starts the new
+binary, which finds the older daemon, stops it (idle, nobody else attached) and starts its own. Measured in a pseudo-terminal of
+160 by 45 against a separate daemon (`--process daemon`), a session of 400 messages, the binary replaced at its path the way an
+install does and `/restart` typed once "New build installed" showed; three restarts per run, compiled builds
+(`dist/probe/restart-nb.ts`, not committed). Milliseconds from Enter, medians:
+
+| | base | change |
+|---|---:|---:|
+| old daemon gone (its lock released) | 1,195 | 197 |
+| new daemon listening | 1,373 | 363 |
+| new process enters the screen | 1,525 | 513 |
+| Enter to a typed key shown | 1,589 | 578 |
+| same build, Enter to a typed key shown | 257 | 261 |
+
+Where the time went, and what changed:
+
+- About a second was macOS checking an executable it had never run at that path (the first run of a freshly copied binary takes
+  1.05 s, the second 0.06 s; copying it elsewhere first does not help, the path counts). The terminal now runs the new binary once
+  with `--version`, in the background, when it notices the install (relaunch.ts `warmBinary`), so `/restart` finds it checked.
+- The new daemon started only after the old one had removed its socket, and the client gave that wait 3 s: an old daemon that
+  took longer to stop met a new one that failed on the data directory's lock, waited, was started again without the lean JIT
+  options, and after 5 s the start was retried with "the daemon is slow to start; still waiting…" written to stderr, over the
+  previous frame, in the prompt row. Now the new daemon is started at once with `--after-pid <old>`: it loads while the old one
+  stops and opens the store the moment the lock is let go (packages/program/src/handover.ts); the client counts only a daemon that
+  is not the old one, and the old one's stop does not count against the new one's start (at most 30 s).
+- A wait the start still reports goes on the last row of the frame, dimmed, with the cursor put back (connect-patiently.ts
+  `startNoteWriter`); an error after it leaves the alternate screen first, so it is read on the shell's screen.
+- The old process drew one last frame before handing over: the slash menu closed and "switching to the new build…" over the
+  prompt. Before, the menu stayed drawn over the chat until the new process painted.
+- The same lock fight without a restart: a terminal opened while the previous daemon was stopping (or frozen mid-exit by the
+  computer's sleep) failed after 5 s with "the daemon exited with code 1". A start that loses the lock to a daemon that neither
+  answers nor lets go now waits for it (at most 30 s, said once on screen) and starts again with the same environment; a
+  daemon whose start throws writes why to `logs/daemon-start-failure.txt`, and the error quotes it.
+- A restart into a new build kept the screen like a plain restart does (`keepFrame`) instead of clearing it and pushing the
+  window title once more.
+
+Left: about 165 ms from the lock released to the new daemon listening (opening the store and starting the daemon's services),
+and about 150 ms from there to the new terminal entering the screen (its handshake and the chat's window), measured on a small
+data directory; a large one adds the store's open time to the first part.
+
 ### Fixed, solo terminal
 
 start-up garbage. A fresh prompt held 41 MB of JS heap of which 24 survived a full collection, and nothing collected it, because the daemon's idle collection only followed a finished turn and the screen's every eighth frame.
