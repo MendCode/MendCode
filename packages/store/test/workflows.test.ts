@@ -120,6 +120,22 @@ describe("store.workflows", () => {
     store.close()
   })
 
+  test("activeIn is true only for an unfinished run of that folder, without parsing any run", () => {
+    const { store } = open()
+    expect(store.workflows.activeIn("/repo")).toBe(false)
+    store.workflows.save(run({ state: "completed" }))
+    expect(store.workflows.activeIn("/repo")).toBe(false)
+    for (const state of ["running", "needs_input", "verifying"] as const) {
+      const live = run({ state })
+      store.workflows.save(live)
+      expect(store.workflows.activeIn("/repo")).toBe(true)
+      expect(store.workflows.activeIn("/other")).toBe(false)
+      store.workflows.remove(live.workflowId)
+      expect(store.workflows.activeIn("/repo")).toBe(false)
+    }
+    store.close()
+  })
+
   test("a run over the size bound is refused and the stored one is untouched", () => {
     const { store } = open()
     const saved = run()
