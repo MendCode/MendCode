@@ -15,7 +15,7 @@ import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import { moveLongPastes } from "./paste-upload"
-import { createOutbox, linkDown, OUTBOX_NOTICE } from "./outbox"
+import { createOutbox, heldForHub, linkDown, OUTBOX_HUB_NOTICE, OUTBOX_NOTICE } from "./outbox"
 
 /** Plain text split over several terminal reads still counts as one paste while the reads follow each other this closely. */
 export const PASTE_BURST_MS = 40
@@ -88,7 +88,10 @@ export function createInput(ctx: AppContext, actions: {
     },
     refused: (entry, message) => {
       fail(message)
-      void input.send({ type: "prompt.record", sessionId: entry.sessionId as SessionId, text: entry.text, kind: "draft" }).catch(() => undefined)
+      const typed = entry.typed ?? entry.text
+      // Back into the prompt it left when that is empty; otherwise one ↑ away in the prompt history.
+      if (state.sessionId === entry.sessionId && editor.isEmpty()) { editor.replaceAll(typed); requestFrame() }
+      else void input.send({ type: "prompt.record", sessionId: entry.sessionId as SessionId, text: typed, kind: "draft" }).catch(() => undefined)
     },
   })
 
@@ -396,8 +399,10 @@ export function createInput(ctx: AppContext, actions: {
     // What the message was made of (its pastes, its images and files) is kept for this run, so it comes back into the prompt as it was composed.
     if (!executable) actions.rememberComposed({ texts: [text, composed.text], pastes: livePastes(typed.pastes, typed.text), attachments: sending })
     state.clearPending = stillHere && state.tuiProfile.submitScroll === "clear"
-    // Sent while a turn runs, it is queued: the row shows now, and the daemon's own queue (or the reply) takes its place.
-    const optimistic = !executable && stillHere && state.transcript.foreground !== "idle" ? { sessionId: submissionSession as string, preview: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), delivery } : undefined
+    // Sent while a turn runs, it is queued: the row shows now, and the daemon's own queue (or the reply) takes its place. A chat another
+    // machine runs shows it now too: its answer comes back from that machine, and the message must not look gone meanwhile.
+    const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
+    const optimistic = !executable && stillHere && (state.transcript.foreground !== "idle" || hubChat) ? { sessionId: submissionSession as string, preview: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), delivery } : undefined
     if (optimistic) { (state.optimisticQueue ??= []).push(optimistic); requestFrame() }
     let reply: Awaited<ReturnType<typeof input.send>>
     let sentCommand: Parameters<typeof input.send>[0] | undefined
@@ -408,10 +413,13 @@ export function createInput(ctx: AppContext, actions: {
     }
     // The link was down (no reply, a closed connection): the daemon may or may not have the message. It is kept once, with its
     // request id, and sent again when the connection is back; the daemon answers a repeated id with the first answer.
-    if (!reply.ok && sentCommand?.type === "user.submit" && linkDown(reply.error.message)) {
+    // The daemon holds it because the machine that runs the chat is out of reach: it stays a waiting row, asked about until it went
+    // out (the row goes and the chat shows it) or was given up (it comes back to the prompt with the reason).
+    const forHub = sentCommand?.type === "user.submit" && heldForHub(reply)
+    if (sentCommand?.type === "user.submit" && (forHub || !reply.ok && linkDown(reply.error.message))) {
       state.clearPending = false
-      outbox.hold({ sessionId: submissionSession, command: sentCommand, text: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200) })
-      say(OUTBOX_NOTICE, "info")
+      outbox.hold({ sessionId: submissionSession, command: sentCommand, text: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), typed: text }, forHub)
+      say(forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE, "info")
       return requestFrame()
     }
     // A message that could not go comes back to the prompt it left, unless something newer is there now (another session,

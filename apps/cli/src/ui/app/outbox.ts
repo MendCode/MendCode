@@ -1,10 +1,11 @@
 import type { CommandInput } from "@mendcode/client"
 
 /**
- * Messages that could not reach the daemon because the link was down (a reply that never came, a closed connection).
- * Each is kept once, with the `clientRequestId` it was first sent under, and sent again when the connection returns or
- * after a growing pause. The daemon answers a repeated `clientRequestId` with the first answer, so a message it did
- * receive but could not confirm is never queued twice.
+ * Messages that have not reached the machine that runs their chat yet: the link to this machine's daemon was down (a reply that
+ * never came, a closed connection), or the daemon holds the message because the hub that runs the chat is out of reach. Each is kept
+ * once, shown as waiting, with the `clientRequestId` it was first sent under, and sent again (asked about again) until there is an
+ * answer. The daemon answers a repeated `clientRequestId` with what became of the first send, so a message is never queued twice and
+ * never leaves the screen without an answer: it is delivered, or it is refused and comes back to the prompt with the reason.
  */
 
 type SendReply = { ok: true; result?: Record<string, unknown> | undefined } | { ok: false; error: { message: string } }
@@ -13,7 +14,10 @@ export type OutboxEntry = {
   sessionId: string
   /** The `user.submit` as first sent, `clientRequestId` included. */
   command: CommandInput
+  /** The row's preview. */
   text: string
+  /** What was typed, whole: it goes back into the prompt when the message is refused. */
+  typed?: string
 }
 
 /** Failures that say the link was down, not that the daemon refused the message. */
@@ -23,9 +27,17 @@ export function linkDown(message: string): boolean {
   return LINK_DOWN.test(message)
 }
 
+/** The daemon took the message but holds it: the machine that runs the chat is out of reach, and it is sent when that is back. */
+export function heldForHub(reply: SendReply): boolean {
+  return reply.ok && reply.result?.held === true
+}
+
 export const OUTBOX_NOTICE = "offline · will send when reconnected"
+export const OUTBOX_HUB_NOTICE = "the machine that runs this chat is out of reach · will send when it is back"
 /** Pauses between retries while the connection looks up but the daemon does not answer; the last one repeats. */
 export const OUTBOX_RETRY_MS = [3_000, 8_000, 20_000, 45_000] as const
+/** How often a message the daemon holds for the hub is asked about: a local question, so the row goes soon after it was delivered. */
+export const OUTBOX_HUB_RETRY_MS = 2_000
 
 export function createOutbox({ send, connected, changed, sent, refused, setTimer = (run, ms) => setTimeout(run, ms), clearTimer = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>) }: {
   send(command: CommandInput): Promise<SendReply>
@@ -43,11 +55,13 @@ export function createOutbox({ send, connected, changed, sent, refused, setTimer
   let timer: unknown
   let attempt = 0
   let flushing = false
+  /** The first entry waits on the hub (the daemon holds it), not on this machine's daemon. */
+  let hubWait = false
 
   const schedule = () => {
     if (timer !== undefined || entries.length === 0) return
-    const wait = OUTBOX_RETRY_MS[Math.min(attempt, OUTBOX_RETRY_MS.length - 1)]!
-    attempt++
+    const wait = hubWait ? OUTBOX_HUB_RETRY_MS : OUTBOX_RETRY_MS[Math.min(attempt, OUTBOX_RETRY_MS.length - 1)]!
+    if (!hubWait) attempt++
     timer = setTimer(() => { timer = undefined; void flush() }, wait)
   }
 
@@ -59,6 +73,8 @@ export function createOutbox({ send, connected, changed, sent, refused, setTimer
         const entry = entries[0]!
         if (!connected()) break
         const reply = await send(entry.command)
+        if (heldForHub(reply)) { hubWait = true; break }
+        hubWait = false
         if (reply.ok) { entries.shift(); changed(entries); sent(entry, reply); continue }
         if (linkDown(reply.error.message)) break
         entries.shift()
@@ -66,13 +82,14 @@ export function createOutbox({ send, connected, changed, sent, refused, setTimer
         refused(entry, reply.error.message)
       }
     } finally { flushing = false }
-    if (entries.length === 0) { attempt = 0; return }
+    if (entries.length === 0) { attempt = 0; hubWait = false; return }
     schedule()
   }
 
   return {
-    /** Keeps `entry` to send later; it is tried again at once when the connection is up. */
-    hold(entry: OutboxEntry) {
+    /** Keeps `entry` to send later; it is tried again at once when the connection is up. `hub`: the daemon already holds it for the hub. */
+    hold(entry: OutboxEntry, hub = false) {
+      if (entries.length === 0) hubWait = hub
       entries.push(entry)
       changed(entries)
       schedule()

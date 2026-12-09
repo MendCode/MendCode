@@ -43,7 +43,7 @@ export function petStore(settings: Settings = { tier: "full" }) {
 export type PetStore = ReturnType<typeof petStore>
 
 /** A screen that takes an image layer, as a terminal with a graphics protocol does: the app then places pictures instead of half blocks. */
-function graphicsScreen(width: number, height: number) {
+export function graphicsScreen(width: number, height: number) {
   let layer: { protocol?: string } | undefined
   return {
     size: { width, height },

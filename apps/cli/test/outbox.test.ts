@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createOutbox, linkDown, OUTBOX_RETRY_MS, type OutboxEntry } from "../src/ui/app/outbox"
+import { createOutbox, linkDown, OUTBOX_HUB_RETRY_MS, OUTBOX_RETRY_MS, type OutboxEntry } from "../src/ui/app/outbox"
 
 const entry = (text: string): OutboxEntry => ({ sessionId: "ses_1", text, command: { type: "user.submit", sessionId: "ses_1" as never, text, attachments: [], clientRequestId: `req-${text}` } })
 const down = { ok: false as const, error: { message: "[CLIENT]: no reply to user.submit within 15000 ms" } }
@@ -68,6 +68,34 @@ describe("messages the link could not carry", () => {
     expect(h.sentIds).toEqual(["req-one", "req-two", "req-three"])
     expect(h.done).toEqual(["one", "three"])
     expect(h.refused).toEqual(["two: daemon rejected user.submit · invalid text"])
+    expect(h.outbox.count()).toBe(0)
+  })
+
+  test("a message the daemon holds for the hub stays until an answer says it went, asked about at the hub pace with its first request id", async () => {
+    const held = { ok: true, result: { held: true } }
+    const h = harness([held, held, { ok: true, result: { queueId: "q1" } }])
+    h.outbox.hold(entry("far"), true)
+    expect(h.timers.at(-1)!.ms).toBe(OUTBOX_HUB_RETRY_MS)
+    await h.outbox.reconnected()
+    expect(h.outbox.count()).toBe(1)
+    expect(h.done).toEqual([])
+    const next = h.timers.filter((t) => t.live).at(-1)!
+    expect(next.ms).toBe(OUTBOX_HUB_RETRY_MS)
+    next.live = false
+    next.run()
+    await Bun.sleep(0)
+    expect(h.outbox.count()).toBe(1)
+    await h.outbox.reconnected()
+    expect(h.done).toEqual(["far"])
+    expect(h.outbox.count()).toBe(0)
+    expect(new Set(h.sentIds)).toEqual(new Set(["req-far"]))
+  })
+
+  test("a held message the daemon gave up on is refused with the daemon's reason", async () => {
+    const h = harness([{ ok: false, error: { message: "[SYNC]: vps could not be reached for 10 minutes, so this message was not sent" } }])
+    h.outbox.hold(entry("late"), true)
+    await h.outbox.reconnected()
+    expect(h.refused).toEqual(["late: [SYNC]: vps could not be reached for 10 minutes, so this message was not sent"])
     expect(h.outbox.count()).toBe(0)
   })
 

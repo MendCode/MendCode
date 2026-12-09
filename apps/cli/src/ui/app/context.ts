@@ -491,6 +491,8 @@ export type AppState = {
   /** Inline images of the transcript (loaded lazily with the first image on screen) and the cell size the graphics layer was made for. */
   imageCards?: import("./image-cards").ImageCards | undefined
   imageCellPixels?: import("../../pets/frames").CellPixels | undefined
+  /** The terminal draws pictures (images.ts chose a protocol) but the image layer is still loading: what needs pictures waits blank instead of drawing a fallback. */
+  imagesPending?: boolean
   reducedMotion: boolean
   /** Screen-reader mode is on: this run asked for it or the saved setting did. It forces reduced motion and drops the live clock. */
   accessible: boolean

@@ -1725,6 +1725,11 @@ export async function startDaemon(options: DaemonOptions) {
     const main = rolesFor(store.settings.get(), store.sessionDirectory(sessionId)).main
     return main && catalog.allows?.(main.model) !== false ? main : { model: catalog.defaults.model }
   }
+  /** The model the session's last call ran on, from its newest events (a hub chat's copy here names no model of its own). */
+  function lastUsedModel(sessionId: SessionId, catalog: ModelCatalog): ModelChoice | undefined {
+    const model = store.recentUsage(sessionId, 1)[0]?.model
+    return model ? { model: catalogModel(catalog, model)?.id ?? model } : undefined
+  }
   /**
    * The default is for new sessions (docs/sessions.md, "The default model and running sessions"). A session that follows it and already
    * ran keeps following it on the same engine, but a default moved to another engine (Claude Code, pi, an ACP agent, or back to the
@@ -7196,9 +7201,11 @@ export async function startDaemon(options: DaemonOptions) {
           if (store.meta.get(followedKey(command.sessionId))) store.meta.set(followedKey(command.sessionId), "")
           usageLimit.revalidate(command.sessionId)
           reasoning.port.manual(command.sessionId)
-        } else if (sessionId) keepSessionEngine(sessionId)
+        } else if (sessionId && !syncHubOf?.(sessionId)) keepSessionEngine(sessionId)
         const roles = rolesFor(store.settings.get(), sessionId ? store.sessionInfo(sessionId)?.directory : undefined)
-        const session = sessionId ? store.sessionModel(sessionId) : undefined
+        // A hub chat whose hub could not answer (it was never asked while reachable) shows the model it last answered with, never this machine's default.
+        const hubUsed = sessionId && command.type === "models.list" && syncHubOf?.(sessionId) && !store.sessionModel(sessionId) ? lastUsedModel(sessionId, catalog) : undefined
+        const session = sessionId ? store.sessionModel(sessionId) ?? hubUsed : undefined
         // A switch to another engine tells what will be handed over with the next message (the transcript's turns, within the cap); a remote client is not told.
         const switchedTo = command.type === "session.model.set" && !connection.remoteAddress && !connection.peer ? engineKeyOf(resolveModel({ role: "main", session, roles, catalog }), catalog) : undefined
         const idle = command.type === "session.model.set" && !store.turns.list(command.sessionId).some((turn) => turn.status === "running")
@@ -7213,7 +7220,7 @@ export async function startDaemon(options: DaemonOptions) {
         // A model's `modelContext` (a window or compaction point made permanent for it) is listed beside the catalog's window.
         const withSetting = (model: ModelInfo) => { const contextSetting = modelContextOf(compactSettings, model); return contextSetting ? { ...model, contextSetting } : model }
         const models = catalog.selectable ? listed.models.map((model) => { const compactAtTokens = model.engine === "claude" ? Number(claudeCompactEnv({ model: model.id, settings: compactSettings, on: featureOn(compactSettings, "claude_compact", { safeMode: options.safeMode === true }) })?.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || undefined : modelCompactAt({ model, providers: compactProviders, settings: compactSettings }); return withSetting(compactAtTokens ? { ...model, compactAtTokens } : model) }) : listed.models.map(withSetting)
-        return reply(connection, command.id, { ok: true, result: { ...listed, ...(bound ? { effective: bound } : {}), models, ...(sessionId ? { reasoning: reasoning.report(store.sessionInfo(sessionId)!.directory, sessionId) } : {}), ...(handoff ? { handoff } : {}) } })
+        return reply(connection, command.id, { ok: true, result: { ...listed, ...(bound ? { effective: bound } : hubUsed ? { effective: hubUsed } : {}), models, ...(sessionId ? { reasoning: reasoning.report(store.sessionInfo(sessionId)!.directory, sessionId) } : {}), ...(handoff ? { handoff } : {}) } })
       }
       case "reasoning.status": {
         const directory = canonicalDir(command.directory)

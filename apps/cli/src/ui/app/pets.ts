@@ -2,12 +2,13 @@ import { createPetPickerState } from "../lazy-pages"
 import type { AppContext } from "./context"
 import { IMAGE_ONLY_REASON, petNeedsImages, usablePetRef } from "../../pets/image-gate"
 import { followPet } from "./pet-follow"
+import { picturesOn } from "./images"
 import type { TuiProfile } from "../../view/tui-profile"
 
 export function createPets(ctx: AppContext, actions: { changeProfile(patch: Partial<TuiProfile>): void }) {
   const { input, state, requestFrame, now, say } = ctx
   /** Whether this terminal draws pictures (the test the prompt's pet and the start screen use). */
-  const graphicsOn = () => (input.screen.imageProtocol === undefined ? input.pets?.images === true : input.screen.imageProtocol !== "off")
+  const graphicsOn = () => picturesOn(ctx)
 
   async function packagePets() {
     if (!input.pets || input.remote) return
