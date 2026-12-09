@@ -215,7 +215,7 @@ The result is what the permission review sees.
 | Setting | Effect | Default |
 |---|---|---|
 | `shellCommandPrefix` | Placed before the command in the same shell | Off unless set |
-| `loginShell` | Starts POSIX shells with `-l` | Off unless set |
+| `loginShell` | Runs POSIX shells as login shells. The login shell runs once per session (again after 10 minutes, or when its profile files or the starting environment change) and its variables and, for bash and zsh, functions are saved to an owner-only file that later commands source; if that fails each command starts a login shell as before | Off unless set |
 
 ## Config problems
 
