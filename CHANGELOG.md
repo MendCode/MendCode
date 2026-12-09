@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- In the compaction arcade, the ball in Breakout and Pong now glides in smaller, more frequent steps at the same speed, Pong's ball is easier to see, and Breakout's ball crosses less from side to side, so you can follow where it is.
 - In the left list every project keeps its `+` again, so a click starts a new chat in any folder without first moving the keyboard to it.
 - A pet that needs pictures, such as MendGirl, now shows from the first frame at start: the built-in Mend no longer appears for a moment before it, on the start screen or beside the prompt.
 - The terminal no longer closes when the daemon it hosts cannot start: it connects to the daemon that is running or starts a separate one.

@@ -10,9 +10,13 @@ export const paddleStride = (cols: number) => (cols >= 16 ? 3 : 2)
 /** The ball moves a cell a tick along its heading, which is measured from the vertical in radians. */
 type Ball = { x: number; y: number; vx: number; vy: number; stale: number; nudges: number }
 
-/** Steepest and shallowest heading off the vertical: the ball is never exactly vertical nor close to horizontal. */
+/** Half a cell every half step: the same pace as a cell every 125 ms, drawn twice as often so the ball glides instead of jumping. */
+const BREAKOUT_STEP_MS = 62.5
+const BALL_SPEED = 0.5
+
+/** Steepest and shallowest heading off the vertical: the ball is never exactly vertical nor close to horizontal, so it climbs more than it crosses. */
 const MIN_ANGLE = (12 * Math.PI) / 180
-const MAX_ANGLE = (60 * Math.PI) / 180
+const MAX_ANGLE = (50 * Math.PI) / 180
 /** Wall and paddle bounces without a brick before the ball's heading is turned a little. */
 export const STALE_BOUNCES = 8
 const NUDGE = (9 * Math.PI) / 180
@@ -38,11 +42,11 @@ const heading = (ball: Ball) => Math.atan2(ball.vx, Math.abs(ball.vy))
  * times without breaking a brick has its heading turned, so it cannot repeat one path forever. `broke` is the brick it
  * took, `lost` a ball that went past the paddle.
  */
-export function moveBall(input: { ball: Ball; cols: number; paddle: number; paddleY: number; brick: (x: number, y: number) => boolean }): { ball: Ball; broke?: { x: number; y: number }; lost?: boolean } {
-  const { cols, paddle, paddleY, brick } = input
+export function moveBall(input: { ball: Ball; cols: number; paddle: number; paddleY: number; brick: (x: number, y: number) => boolean; /** Share of a cell this move covers (1, a whole cell). */ speed?: number }): { ball: Ball; broke?: { x: number; y: number }; lost?: boolean } {
+  const { cols, paddle, paddleY, brick, speed = 1 } = input
   let { x, y, vx, vy, stale, nudges } = input.ball
-  let nx = x + vx
-  let ny = y + vy
+  let nx = x + vx * speed
+  let ny = y + vy * speed
   if (nx < 0) { nx = -nx; vx = -vx; stale++ }
   else if (nx > cols - 1) { nx = 2 * (cols - 1) - nx; vx = -vx; stale++ }
   if (ny < 0) { ny = -ny; vy = -vy; stale++ }
@@ -75,6 +79,7 @@ export const breakout: ArcadeDefinition = {
   id: "breakout",
   label: "Breakout",
   ticks: true,
+  stepMs: BREAKOUT_STEP_MS,
   min: { cols: 10, rows: 8 },
   start({ cols, rows, random, best }) {
     const next = seeded(Math.floor(random() * 0xffffffff))
@@ -124,7 +129,7 @@ export const breakout: ArcadeDefinition = {
       },
       tick() {
         if (!launched || paused || over() || cleared()) return
-        const moved = moveBall({ ball, cols, paddle, paddleY, brick: (x, y) => bricks[y]?.[x] === true })
+        const moved = moveBall({ ball, cols, paddle, paddleY, brick: (x, y) => bricks[y]?.[x] === true, speed: BALL_SPEED })
         ball = moved.ball
         if (moved.broke) {
           bricks[moved.broke.y]![moved.broke.x] = false
