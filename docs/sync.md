@@ -8,7 +8,7 @@ Sync is off by default. With it off, nothing of it loads, no table is created an
 
 ```sh
 mendcode remote setup vps.tailnet.ts.net --ssh user@vps --sync      # or: remote pair HOST --ssh USER@HOST --sync
-mendcode sync now                                                   # sync once now; it also runs every few seconds
+mendcode sync now                                                   # sync once now; a hub tells the device when there is news
 mendcode sync status
 ```
 
@@ -134,6 +134,8 @@ A chat can start in any folder of the hub from this machine in one step, with no
 ### Live streaming
 
 While sync is on, the device keeps one extra connection to the hub that follows up to 16 of the hub's chats (`sync.peer` op `tail` with `push`, up to 20 s per wait): the chats live here first (one this machine runs on the hub, one a terminal holds open), then those the hub's change feed says run a turn, then the copies the hub changed most recently. The hub sends new events on that connection as it stores them: the first after a pause at once, a steady stream at most every 80 ms with what arrived meanwhile, so streamed text, a turn that starts or ends, and the running and idle marks in the lists reach this machine one network trip after the hub stored them, and opening a chat that ran meanwhile finds it already copied. A hub built before `push` gets plain long polls instead: it answers as soon as a followed chat has news (after gathering what arrives within 15 ms on a current hub). A hub that does not know `tail` at all is simply polled; the device asks again after 10 minutes. The same ordering and de-duplication rules apply, and a batch that would leave a gap is asked for again. The polling round stays on as a 1.5 s safety net while a chat runs here, and takes over at 300 ms when the push does not work. The hub holds at most one wait per device; a quiet device sends one wait every 20 s.
+
+The same connection carries the hub's change feed (`feed` on the `tail`: the device's `changes` and `memories` cursors). The hub answers with a `sync.feed` frame at once and again whenever its session or memory cursors move (checked when an event or a device write happens, and once every 2 s while a device listens), and the device asks `changes` or `memories` only after a frame shows a cursor past its own. While the feed works, an idle device sends the hub no request: its own round is only a check once a minute (everything is compared again then, and `mendcode sync now` always does), and between those a round looks only at what was marked: a rename, archive or pin of a copy here, a turn that ended in a chat this machine holds, a new or running chat for the roster, a lease coming due. A hub built before the feed refuses the field and is polled every few seconds as before.
 
 A round copies a chat's running turn as far as it got when the hub says the chat is busy, and the next round takes only what is new, instead of fetching the whole running turn again until it ends. Commands for the hub's chats (prompt, cancel, approval, queue actions) go out in the order given on the shared connection beside the rounds, without waiting for a round to finish, and the answer comes back as soon as the hub took the command; the turn's events follow on the live connection.
 
