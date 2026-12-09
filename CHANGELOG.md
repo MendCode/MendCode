@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The terminal no longer closes when the daemon it hosts cannot start: it connects to the daemon that is running or starts a separate one.
+- A message sent while the link to the daemon or hub is down is kept once, shown as waiting ("offline · will send when reconnected") and sent by itself when the connection returns, without being queued twice or left in the prompt.
 - With `loginShell` on, the login shell now runs once per session and its environment is reused, so each command starts faster. If that cannot be done, commands run in a login shell as before.
 - On Windows, commands run in Git Bash when Git for Windows is installed (set `shell` to keep PowerShell).
 - Command output filters also fold progress lines of `cargo`, `npm`/`pnpm`/`yarn`/`bun` installs, `pip install` and `go build`; errors and summaries stay and the full output remains readable.

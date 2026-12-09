@@ -15,6 +15,7 @@ import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import { moveLongPastes } from "./paste-upload"
+import { createOutbox, linkDown, OUTBOX_NOTICE } from "./outbox"
 
 /** Plain text split over several terminal reads still counts as one paste while the reads follow each other this closely. */
 export const PASTE_BURST_MS = 40
@@ -73,6 +74,23 @@ export function createInput(ctx: AppContext, actions: {
   const { input, state, now, editor, fail, report, requestFrame, say } = ctx
   const { attachPasted, syncMentions, syncDraft, saveScratch, saveGoalEdit, loadMemories, submitPlanDraft, remember, recordCommand, runExtensionCommand, runSlash, expandCustom, endScratchEdit, endGoalEdit } = actions
   const tokenize = createKeyTokenizer()
+  // Messages the link could not carry: shown as waiting in the queue, sent again when the connection returns (outbox.ts).
+  const outbox = createOutbox({
+    send: (command) => input.send(command),
+    connected: () => state.connection === "connected",
+    changed: (entries) => {
+      state.optimisticQueue = [...(state.optimisticQueue ?? []).filter((entry) => !entry.offline), ...entries.map((entry) => ({ sessionId: entry.sessionId, preview: entry.text, offline: true as const }))]
+      requestFrame()
+    },
+    sent: (entry) => {
+      if (state.sessionId === entry.sessionId) say("sent", "info")
+      requestFrame()
+    },
+    refused: (entry, message) => {
+      fail(message)
+      void input.send({ type: "prompt.record", sessionId: entry.sessionId as SessionId, text: entry.text, kind: "draft" }).catch(() => undefined)
+    },
+  })
 
   /**
    * A terminal without bracketed paste delivers a paste as plain text and newlines in one read, and each newline would send
@@ -382,10 +400,19 @@ export function createInput(ctx: AppContext, actions: {
     const optimistic = !executable && stillHere && state.transcript.foreground !== "idle" ? { sessionId: submissionSession as string, preview: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), delivery } : undefined
     if (optimistic) { (state.optimisticQueue ??= []).push(optimistic); requestFrame() }
     let reply: Awaited<ReturnType<typeof input.send>>
+    let sentCommand: Parameters<typeof input.send>[0] | undefined
     try {
-      reply = await input.send(executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId: crypto.randomUUID(), ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
+    }
+    // The link was down (no reply, a closed connection): the daemon may or may not have the message. It is kept once, with its
+    // request id, and sent again when the connection is back; the daemon answers a repeated id with the first answer.
+    if (!reply.ok && sentCommand?.type === "user.submit" && linkDown(reply.error.message)) {
+      state.clearPending = false
+      outbox.hold({ sessionId: submissionSession, command: sentCommand, text: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200) })
+      say(OUTBOX_NOTICE, "info")
+      return requestFrame()
     }
     // A message that could not go comes back to the prompt it left, unless something newer is there now (another session,
     // text typed while it was sent): that stays, and the message is one ↑ away in the prompt history.
@@ -546,5 +573,5 @@ export function createInput(ctx: AppContext, actions: {
     requestFrame()
   }
 
-  return { onInput, submit, onEscape }
+  return { onInput, submit, onEscape, reconnected: outbox.reconnected }
 }
