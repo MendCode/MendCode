@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- In the left list every project keeps its `+` again, so a click starts a new chat in any folder without first moving the keyboard to it.
 - A pet that needs pictures, such as MendGirl, now shows from the first frame at start: the built-in Mend no longer appears for a moment before it, on the start screen or beside the prompt.
 - The terminal no longer closes when the daemon it hosts cannot start: it connects to the daemon that is running or starts a separate one.
 - A message for a chat that runs on another machine shows at once, stays as a waiting row while that machine is out of reach, and comes back to the prompt with the reason if it cannot be sent; it no longer disappears. Such a chat keeps showing its own model while that machine is away, not this machine's default.
