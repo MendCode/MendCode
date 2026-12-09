@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- When the model asks for several reads, searches, code lookups or web fetches in one step, they now run at the same time (up to six), so the step finishes sooner. Edits, commands and anything that asks for approval still run one at a time in order, and results reach the model in the order it asked.
+
 - Typing no longer stalls for a second every few seconds on a machine that syncs with a hub and has workflow runs saved: checking whether a chat is busy no longer reads every saved run.
 
 - The keys 1-4 on the `/permissions` page now pick ask, smart, edits and full, the same order as the command palette and `/permissions <mode>`, and the page lists the modes in that order. A mode change says `permission: <mode>` once the chat's own machine has applied it, and a change waiting for an unreachable machine says so. The default-permission setting now says it only covers new chats started on this machine, never a chat that exists or one a sync hub runs.
