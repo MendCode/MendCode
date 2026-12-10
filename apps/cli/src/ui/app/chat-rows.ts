@@ -1,3 +1,4 @@
+import { createEmojiGate } from "../../emoji/gate"
 import { reviewActivityView } from "../lazy-pages"
 import { HOME_RECENT_MS, HOME_WORKING, inProject } from "../../view/project-scope"
 import { featureOn, ideSelectionKey } from "@mendcode/protocol/wire"
@@ -106,6 +107,9 @@ export function createChatRows(ctx: AppContext, actions: {
   const { compactionLive } = actions
   const { statusRow, suggestionPool, requestPanel, extOn, slotContext, topbarRow, dockRows, promptSlotRows, chatWidth } = actions
 
+  /** Custom emoji (`mendcode emoji add`): nothing but a `stat` every few seconds until one exists. */
+  const emojiGate = createEmojiGate({ dataDir: input.dataDir, protocol: () => input.screen.imageProtocol, requestFrame: () => ctx.requestFrame() })
+
   /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
   let loopback: LoopbackProbe | undefined
   const loopbackProbe = () => loopback ??= createLoopbackProbe({ now, changed: () => ctx.requestFrame() })
@@ -201,7 +205,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const popupBuilt: Line[] = menu
       ? actions.slashMenu.draw(width, Math.max(3, height - 9))
       : mentionActive
-        ? renderPopup({ items: state.mentionResults.map((entry) => ({ label: `@${entry.path}${entry.kind === "dir" ? "/" : ""}`, ...(entry.description ? { note: entry.description } : {}), ...(entry.kind === "resource" ? { suffix: "MCP" } : entry.kind === "agent" ? { suffix: "agent" } : entry.kind === "thread" ? { suffix: "thread" } : {}) })), width, selected: mentionSelected, maxRows: popupRowsMax }).rows
+        ? renderPopup({ items: state.mentionResults.map((entry) => ({ label: entry.kind === "emoji" ? `${entry.glyph ?? ""} :${entry.path}:`.trim() : `@${entry.path}${entry.kind === "dir" ? "/" : ""}`, ...(entry.description ? { note: entry.description } : {}), ...(entry.custom ? { suffix: "custom" } : entry.kind === "resource" ? { suffix: "MCP" } : entry.kind === "agent" ? { suffix: "agent" } : entry.kind === "thread" ? { suffix: "thread" } : {}) })), width, selected: mentionSelected, maxRows: popupRowsMax }).rows
         : []
     const popup: Line[] = menu || !mentionActive ? popupBuilt : barRows("mention", popupBuilt, width)
     const inset: Line = rich ? [{ text: " ".repeat(PROMPT_MARGIN + 1) }] : []
@@ -416,7 +420,8 @@ export function createChatRows(ctx: AppContext, actions: {
     // The address under the pointer is underlined on every row it covers, the way a browser shows a link.
     const underHover = (lines: Line[]) => hovered ? lines.map((line) => line.some((span) => span.link === hovered) ? line.map((span) => span.link === hovered ? { ...span, underline: true } : span) : line) : lines
     // The home is laid out as if the slash menu were closed and cut at the bottom, so the logo keeps its size and place while one types.
-    const body: Line[] = inlineBody ? plainRows(inlineBody) : cleared ? plainRows(cleared) : (lifted ? lifted.rows : home ? emptyState(width, bodyHeight + popup.length).slice(0, bodyHeight) : underHover(linked(visible.map((l) => l.spans))))
+    const emojiBody = (lines: Line[]) => emojiGate.lines(lines)
+    const body: Line[] = inlineBody ? plainRows(inlineBody) : cleared ? plainRows(cleared) : (lifted ? lifted.rows : home ? emptyState(width, bodyHeight + popup.length).slice(0, bodyHeight) : emojiBody(underHover(linked(visible.map((l) => l.spans)))))
     // A transcript shorter than the body starts under the top bar after one blank row and the free rows sit between its last
     // message and the prompt; once it overflows the view follows the bottom. One with earlier history still to read is only the
     // newest part of a longer chat: it sits at the bottom, over the prompt, while the pages above it come in. That history is the
@@ -526,6 +531,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const placements = drawPet({ rows, bottom: topbar.length + body.length, floor: sheet.length === 0 && above.length === (working ? 1 : 0) + agentRows.length ? bodyEnd + above.length : topbar.length + body.length, top: topbar.length, width, shown: petShown && !lifted && !(home && homeMascot.drawn) })
     // The start screen's pet mascot, where the terminal draws pictures: over the blank cells the home reserved for it.
     if (home && !inlineBody && !cleared) placements.push(...homeMascot.placement(topbar.length).filter((placement) => placement.row + placement.rows <= topbar.length + body.length))
+    if (!inlineBody && !home && !cleared) placements.push(...emojiGate.placements(topbar.length + padTop))
     if (!inlineBody && !home && !cleared) placements.push(...transcriptPlacements({ visible, top: topbar.length + padTop, labelRows: new Set([...labelRows].map((row) => topbar.length + row)), clear: placements }))
     const dockTop = bodyEnd + asciiMascot.length + requestAbove.length + queue.rows.length + limit.rows.length + chips.length + voiceRows.length + vimRows.length + noticeRows.length + shortcutRows.length + (toastAbove ? 1 : 0)
     if (state.scratchArea) state.scratchArea.top += dockTop

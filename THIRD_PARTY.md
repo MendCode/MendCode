@@ -228,3 +228,9 @@ follows agent-desktop's `CONCEPTS.md`.
 
    END OF TERMS AND CONDITIONS
 ```
+
+## gemoji
+
+The emoji shortcode names in `apps/cli/src/view/emoji-data.ts` come from
+[gemoji](https://github.com/wooorm/gemoji) (the data of [github/gemoji](https://github.com/github/gemoji)), distributed under the
+MIT License, Copyright (c) 2014 Titus Wormer. `scripts/emoji-shortcodes.ts` generates the file.

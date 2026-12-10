@@ -156,7 +156,7 @@ RULES.plugins = RULES.profile!
 /** `plugin list|enable|disable|…` is the profile command of that name; any other `plugin <module>` installs an extension (RULES.plugin). */
 const PLUGIN_PROFILE_WORDS = new Set(["list", "status", "enable", "disable", "config", "remove", "restore", "new", "check"])
 /** First words that only read or work inside the session's own authority; the first known first word decides. */
-const SAFE_HEADS = new Set(["run", "session", "sessions", "ps", "logs", "kill", "attach", "docs", "status", "doctor", "context", "usage", "stats", "export", "db", "generate", "completion", "help", "apply", "pr", "acp", "app-server", "ai", "system", "setup", "budget", "remote"])
+const SAFE_HEADS = new Set(["run", "session", "sessions", "ps", "logs", "kill", "attach", "docs", "status", "doctor", "context", "usage", "stats", "export", "db", "generate", "completion", "help", "apply", "pr", "acp", "app-server", "ai", "system", "setup", "budget", "remote", "emoji"])
 const APPROVAL_FLAGS = ["--approve", "--dangerously-skip-permissions"]
 
 /** Words of one command line, split into simple commands; quotes are resolved, substitutions are returned to be read on their own. */

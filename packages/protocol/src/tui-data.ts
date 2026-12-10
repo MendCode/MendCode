@@ -255,6 +255,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "viewerFocus": false,
   "wheelLines": 3,
   "rightClickPaste": false,
+  "emojiShortcodes": true,
   "altScreen": true,
   "accessible": false,
   "glyphs": "auto",

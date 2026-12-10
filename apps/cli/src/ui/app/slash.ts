@@ -844,6 +844,12 @@ export function createSlash(ctx: AppContext, actions: {
       case "recap":
         await actions.sessionNav.recapCommand(parsed.args)
         break
+      case "emoji": {
+        const listing = input.dataDir ? (await import("../../emoji/store")).listEmojis(input.dataDir) : undefined
+        const how = "add one with `mendcode emoji add NAME FILE|URL`"
+        say(listing?.emojis.length ? `custom emoji: ${listing.emojis.map((emoji) => `:${emoji.name}:`).join(" ")} · ${how}` : `no custom emoji yet · ${how}`, "info")
+        break
+      }
       case "changelog":
         await actions.sessionNav.changelogCommand()
         break

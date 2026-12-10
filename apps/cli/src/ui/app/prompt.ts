@@ -10,6 +10,8 @@ import { osc52Copy } from "../osc52"
 import { contentSize, draftSize, unsentNotice, type UnsentDraft } from "../drafts"
 import { actionHint } from "../keymap"
 import { parseCommentDraft, readableMessage } from "../../view/reply-comments"
+import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
+import { graphemes } from "../../view/editor"
 import { agentMentions, commandMentions, findMentionToken, findSlashToken, threadMentions, wantsThreads, type MentionEntry } from "../../view/mentions"
 import { worthKeeping, type RecallEntry, type RecallKind } from "../../view/prompt-search"
 import type { AppContext } from "./context"
@@ -551,7 +553,18 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const row = lines[editor.cursor.row] ?? ""
     const token = slashActive || state.shellMode ? undefined : findMentionToken(row, editor.cursor.col)
     const slash = token || slashActive || state.shellMode ? undefined : findSlashToken(row, editor.cursor.col, editor.cursor.row === 0)
+    const emoji = token || slash || slashActive || state.shellMode || !state.tuiProfile.emojiShortcodes ? undefined : findEmojiToken(lines, editor.cursor.row, editor.cursor.col)
     state.mentionSuggestion = 0
+    // `:fi` offers emoji names from the table, which loads here on first use and redraws the list once it is in.
+    if (emoji) {
+      state.mentionToken = emoji
+      state.mentionLastQuery = undefined
+      const loaded = loadedEmojiTable()
+      const mine = customEmojiNames(input.dataDir)
+      state.mentionResults = loaded ? emojiMentions(loaded, emoji.query, 50, mine) : []
+      if (!loaded) void loadEmojiTable().then(() => { if (state.mentionToken === emoji) { state.mentionResults = emojiMentions(loadedEmojiTable()!, emoji.query, 50, mine); requestFrame() } }).catch(() => undefined)
+      return
+    }
     // A command named mid-prompt is completed from the list already loaded: no search.
     if (slash) {
       state.mentionToken = slash
@@ -569,6 +582,23 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     state.mentionLastQuery = token.query
     state.mentionPending = token.query
     if (!state.mentionInFlight) void runMentionSearch(input.directory)
+  }
+
+  /**
+   * A `:name:` the user just closed becomes its emoji, in place. Called after a typed `:` only (pasted text and restored drafts stay
+   * as written); the table is loaded here, and only when the text before the cursor already looks like a shortcode.
+   */
+  async function convertShortcode() {
+    if (!state.tuiProfile.emojiShortcodes || state.shellMode) return
+    const lines = editor.lines()
+    const { row, col } = editor.cursor
+    const before = graphemes(lines[row] ?? "").slice(0, col).join("")
+    if (!endsInShortcode(before) || (lines.length === 1 && /^\//.test(lines[0] ?? ""))) return
+    const emoji = await loadEmojiTable()
+    const now = editor.cursor
+    if (editor.lines()[now.row] !== lines[row] || now.row !== row || now.col !== col) return
+    const found = completedShortcode(emoji, lines, row, col)
+    if (found) editor.replaceCurrentLine(found.start, col, found.glyph)
   }
 
   /** Execution stays in the daemon; Tab only inserts the invocation. */
@@ -604,5 +634,5 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     return { name: match[1]!.toLowerCase(), args: match[2] ?? "" }
   }
 
-  return { insertPasted, expandedPrompt, expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, liveOnes, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, expandCustom }
+  return { insertPasted, expandedPrompt, expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, liveOnes, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom }
 }

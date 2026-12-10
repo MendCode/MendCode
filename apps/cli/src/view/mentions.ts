@@ -5,7 +5,7 @@ import { labelString, sessionLabel } from "./session-label"
 import { suggestionWindowStart } from "./commands"
 import { textWidth } from "./wrap"
 
-export type MentionEntry = { path: string; kind: "file" | "dir" | "resource" | "agent" | "thread" | "command"; description?: string }
+export type MentionEntry = { path: string; kind: "file" | "dir" | "resource" | "agent" | "thread" | "command" | "emoji"; description?: string; /** The emoji an `emoji` entry inserts. */ glyph?: string; /** A custom emoji (`mendcode emoji add`): inserted as `:name:` text and drawn as a picture. */ custom?: true }
 
 const MAX_AGENT_SUGGESTIONS = 5
 const MAX_THREAD_SUGGESTIONS = 5
@@ -41,7 +41,7 @@ export function agentMentions(agents: ReadonlyArray<{ name: string; description:
   const inside = usable.filter((agent) => !agent.name.toLowerCase().startsWith(needle) && agent.name.toLowerCase().includes(needle))
   return [...starts, ...inside].slice(0, MAX_AGENT_SUGGESTIONS).map((agent): MentionEntry => ({ path: agent.name, kind: "agent", ...(agent.description ? { description: agent.description } : {}) }))
 }
-export type MentionToken = { start: number; query: string; slash?: true }
+export type MentionToken = { start: number; query: string; slash?: true; /** A `:name` that completes to an emoji. */ emoji?: true }
 
 /**
  * `/name` typed after other text (a skill or custom command called mid-prompt): the nearest `/` before the cursor that starts a

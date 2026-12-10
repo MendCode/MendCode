@@ -249,6 +249,9 @@ const viewCommand = parseViewCommand(argv)
 // A starter is this program's own template in a new file, so a session may write one; replacing a view the user already has (`--force`) stays the user's.
 if (viewCommand?.action === "scaffold" && viewCommand.force) refuseFromSession(viewCommand.dir, "replaces an extension view the user has")
 if (viewCommand) process.exit(runViewCommand(viewCommand, { dataDir: viewCommand.dir ?? envDataDir(), out: process.stdout, err: process.stderr }))
+// `emoji add|rm|list|pack …` works on the emoji files of the data directory: no daemon, no terminal. It loads only when named.
+const emojiCommand = argv.includes("emoji") ? (await import("./emoji-command")).parseEmojiCommand(argv) : undefined
+if (emojiCommand) process.exit(await (await import("./emoji-command")).runEmojiCommand(emojiCommand, { dataDir: envDataDir(), out: process.stdout, err: process.stderr }))
 const toolDesignCommand = parseToolDesignCommand(argv)
 // The file is this program's own template in a new name, like a view starter; replacing one the user has (`--force`) stays the user's.
 if (toolDesignCommand && toolDesignCommand.force) refuseFromSession(toolDesignCommand.dir, "replaces a tool design the user has")

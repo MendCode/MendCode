@@ -63,6 +63,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "label", group: "session", aliases: [], summary: "Bookmark the latest message" },
   { name: "recap", group: "context", aliases: [], summary: "Summarize this session" },
   { name: "changelog", group: "more", aliases: [], summary: "Show MendCode changes" },
+  { name: "emoji", group: "more", aliases: [], summary: "Show your custom emoji" },
   { name: "whatsnew", group: "more", feature: "whats_new", aliases: [], summary: "Show changes that fit how you work" },
   { name: "export", group: "session", aliases: [], summary: "Export the transcript" },
   { name: "import", group: "session", aliases: [], summary: "Import a Claude Code or Codex session" },
