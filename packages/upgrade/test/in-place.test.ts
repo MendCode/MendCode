@@ -97,6 +97,15 @@ describe("smoke run", () => {
     writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 })
     await expect(smokeRun(slow, 200)).rejects.toThrow("does not start")
   })
+
+  test("a program that ignores SIGTERM and keeps its pipes open is killed at the deadline and the wait ends", async () => {
+    const box = installed()
+    const stubborn = path.join(box.installDir, "stubborn")
+    writeFileSync(stubborn, "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n", { mode: 0o755 })
+    const started = Date.now()
+    await expect(smokeRun(stubborn, 200, 200)).rejects.toThrow("does not start")
+    expect(Date.now() - started).toBeLessThan(3_000)
+  })
 })
 
 describe("reading GitHub", () => {

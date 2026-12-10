@@ -2942,6 +2942,17 @@ describe("claude engine network failures", () => {
     h.engine.stop()
   })
 
+  test("a network outage does not spend the provider-failure retries that come after it", async () => {
+    const offline = Array.from({ length: 4 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)")) } }))
+    const overloaded = Array.from({ length: 2 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: 503 overloaded")) } }))
+    const back = fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); streamText(api, 0, "back"); api.push(result()) } })
+    const h = engineWith([...offline, ...overloaded, back], { ...instant, retries: 2 })
+    const turn = turnInput()
+    expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+    expect(h.spawned).toHaveLength(7)
+    h.engine.stop()
+  })
+
   test("transientFailure tells network, provider and real errors apart", () => {
     expect(transientFailure("[CLAUDE]: API Error: Can't reach the API server (ENOTFOUND)")).toBe("network")
     expect(transientFailure("[CLAUDE]: API Error: 529 overloaded_error")).toBe("transient")

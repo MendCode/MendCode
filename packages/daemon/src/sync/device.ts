@@ -11,6 +11,7 @@ import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDi
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex, homeCodeRoots } from "./projects"
 import { syncTarget, type SyncConfig } from "./config"
+import { releaseCopiedChildren } from "./repair"
 import type { SyncPorts } from "./index"
 
 /** Requests one sync round may send: a large backlog drains over several rounds instead of holding the hub. */
@@ -1473,7 +1474,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     // The copy is deleted and made again with seqs it already had: a terminal showing it would stop hearing it, so none may.
     if (head && ports.watched?.(sessionId)) throw new SyncRefusal("busy", "the chat is open in a terminal; switch that terminal to another chat, repair, then open it again")
     if (head && !ports.deleteSession(sessionId)) throw new SyncRefusal("busy", "a turn is running here or the session is shared; wait for it to end")
-    for (const kid of ports.store.sessionChildren(sessionId)) if (rows.get(kid)?.role === "mirror") { ports.deleteSession(kid); drop(kid) }
+    const stayed = releaseCopiedChildren({ children: ports.store.sessionChildren(sessionId), isCopy: (kid) => rows.get(kid)?.role === "mirror", deleteSession: (kid) => ports.deleteSession(kid), forget: drop })
+    if (stayed.length) ports.log(`[SYNC]: session ${sessionId}: ${stayed.length} sub-agent${stayed.length === 1 ? "" : "s"} could not be removed (a turn is running or it is shared) and keep their copy of ${hub}`)
     drop(sessionId)
     live.delete(sessionId)
     let meta: Partial<Meta> = {}

@@ -9,6 +9,14 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- After a chat sends a message to a chat of another project, it can read the answer to that message without asking again; later answers of that chat, written for someone else, still ask first.
+- An update whose downloaded program ignores the stop request during its start check is now ended at the deadline instead of hanging the update.
+- A Claude Code turn that waited out a network outage no longer has fewer retries left for provider overloads that follow it.
+- The workflow list of a device that follows a hub no longer goes back to an earlier state of a run, and a long list is cut to the newest runs that fit, with the rest counted, instead of failing.
+- Moving two folders of one repository to a hub at the same commit no longer fails the second one while it creates the shared worktree.
+- `mendcode sync repair` keeps a sub-agent it could not remove (a turn is running in it) marked as the hub's.
+- A sleeping triangle bot keeps its mouth and breathes again.
+
 - A link to a port on this machine (such as `http://localhost:5173/`) that nothing answers now shows muted with "(not responding)" after it. It is checked only while it is on screen.
 - `/ports` and a click on a loopback link (such as `http://localhost:5173/`) in a chat that runs on another machine now forward that port to this machine and open it, through the connection the chat already uses. Nothing is forwarded until you click or ask, and a forward ends when you leave the chat or close the terminal.
 - A chat that runs on another machine now tells its model so, in one short line: `localhost` in its answers is that machine's, and a dev server it starts reaches you only through the `/ports` forward.
