@@ -1432,6 +1432,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       originOf(workflowId: string): string | undefined {
         return db.query<{ origin: string | null }, [string]>("SELECT json_extract(payload, '$.originSessionId') AS origin FROM workflows WHERE id = ?").get(workflowId)?.origin ?? undefined
       },
+      /** Whether a run of this folder is still working, from the row's own columns: no run is parsed (busy checks call it per chat, per sync round). */
+      activeIn(directory: string): boolean {
+        return db.query("SELECT 1 FROM workflows WHERE directory = ? AND state IN ('running', 'needs_input', 'verifying') LIMIT 1").get(directory) !== null
+      },
       /** Whether any run is not finished: one indexed lookup, so a daemon with no live workflow never loads the service (P6). */
       hasLive(): boolean {
         return db.query(`SELECT 1 FROM workflows WHERE state NOT IN (${FINISHED_WORKFLOW_SQL}) LIMIT 1`).get() !== null

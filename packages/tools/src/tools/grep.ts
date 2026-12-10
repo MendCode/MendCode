@@ -194,6 +194,7 @@ export default defineTool({
   description:
     "Regex search of file contents: path:line:text, at most 500 matches, lines cut at 1000 characters. Skips node_modules, .git and binary files.",
   permission: "read",
+  concurrent: true,
   args: z.object({
     pattern: z.string().min(1).describe("Regular expression"),
     path: z.string().optional().describe("File or directory to search (default: project root)"),
