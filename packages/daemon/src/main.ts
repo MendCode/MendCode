@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import "@mendcode/protocol/zod-config"
-import { dataDirFromEnv, defaultDataDirNow, isDefaultDataDir, mendEnv, sameDir } from "@mendcode/program/data-dir"
+import { dataDirFromEnv, defaultDataDirNow, isDefaultDataDir, mendEnv, recordStartFailure, sameDir } from "@mendcode/program/data-dir"
 import { engineEnvironment } from "./engine-environment"
 import { instructionControls, projectSources } from "./project-control"
 import { remoteInstructions } from "./remote-instructions"
@@ -484,6 +484,10 @@ const createFauxEngine = engineName !== "native" && engineName !== "codex" ? (aw
 const otlp = otlpFromEnvironment(process.env)
 /** The home whose other programs this daemon may read: the user's for the default data directory, a given one for tests, none for a private `--dir`. */
 const foreignRoot = process.env.MENDCODE_FOREIGN_HOME || (atDefaultDir ? homedir() : undefined)
+// `--after-pid N`: a terminal on a newer build asked daemon N to stop and started this one at the same time. Everything above
+// (the runtime, the modules, the prompts) loaded while N stopped; the store is opened the moment N lets go of the data directory.
+const afterPid = Number(arg("after-pid"))
+if (Number.isSafeInteger(afterPid) && afterPid > 1 && !hosting.active) await (await import("@mendcode/program/handover")).waitForHandover(dir, afterPid)
 export const daemon = await startDaemon({
   acpChats: {
     known: (agent) => acpAgents.get(agent) !== undefined,
@@ -1148,6 +1152,11 @@ export const daemon = await startDaemon({
     userBrowser?.stop()
     void Promise.allSettled([mcp.stop(), lsp.stop(), formatter.stop()]).finally(() => hosting.active ? hosting.onStopped?.() : process.exit(0))
   },
+}).catch((error: unknown) => {
+  // A detached daemon's stderr goes nowhere: why it could not start (the data directory held by another process, a broken
+  // store) is left where the terminal that started it reads it (launcher.ts `startFailureDetail`).
+  if (!hosting.active) recordStartFailure(dir, error)
+  throw error
 })
 daemonReady = daemon
 // A host owns the terminal and the signals; only a process that is the daemon prints the ready line and exits on SIGINT/SIGTERM.

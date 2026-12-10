@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
-import { existsSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs"
 import path from "node:path"
-import { dataDirFromEnv, defaultDataDirNow, mendEnv, sameDir } from "@mendcode/program/data-dir"
+import { dataDirFromEnv, defaultDataDirNow, mendEnv, sameDir, START_FAILURE_FILE } from "@mendcode/program/data-dir"
 import { inspectLockOwner, type OwnerProbe } from "@mendcode/program/daemon-identity"
 import { defaultLocalTransport, localEndpointPath, readLocalEndpoint } from "@mendcode/client/local-endpoint"
 import { droppedEnvArgs, hostSessionEnvNames, withoutHostSessionEnv } from "@mendcode/client/inherited-env"
@@ -110,9 +110,13 @@ export function leanClientEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undef
  * Two clients racing here are safe: the store's writer lock lets only one daemon survive,
  * and the loser's client simply connects to the winner.
  */
-export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; engine?: string; cwd?: string; logLevel?: "DEBUG" | "INFO" | "WARN" | "ERROR"; printLogs?: boolean; pure?: boolean; safeMode?: boolean; trace?: boolean; /** Solo mode (solo.ts): when nothing is running and no installed service owns startup, this process hosts the daemon. */ solo?: boolean } = {}): Promise<{ socketPath: string; tcp: boolean; dir: string; started: boolean; host?: import("./solo").SoloHost }> {
+export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; engine?: string; cwd?: string; logLevel?: "DEBUG" | "INFO" | "WARN" | "ERROR"; printLogs?: boolean; pure?: boolean; safeMode?: boolean; trace?: boolean; /** Solo mode (solo.ts): when nothing is running and no installed service owns startup, this process hosts the daemon. */ solo?: boolean; /** The pid of a daemon that was just asked to stop: the next one starts now, beside it, and takes the data directory when it lets go (handover.ts). */ after?: number; /** Said once when the start waits on a previous daemon that still holds the data directory. */ onWait?(note: string): void } = {}): Promise<{ socketPath: string; tcp: boolean; dir: string; started: boolean; host?: import("./solo").SoloHost }> {
   const dir = options.dir ?? envDataDir()
-  const found = await liveDaemon(dir)
+  // A stopping daemon may still answer for a moment: while it holds the data directory, only the daemon that replaces it counts.
+  const handover = options.after === undefined ? undefined : await import("@mendcode/program/handover")
+  const holding = () => handover !== undefined && handover.holdsDataDir(dir, options.after!)
+  const live = async () => (holding() ? undefined : liveDaemon(dir))
+  const found = await live()
   if (found) return { ...found, started: false }
   // A `daemon restart` in progress starts the next daemon itself, with the environment it was given: wait for that one.
   // Loaded only here, when no daemon answered: a terminal that finds its daemon reads nothing more at start.
@@ -120,7 +124,7 @@ export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; 
   if (restartPending(dir)) {
     do {
       await Bun.sleep(50)
-      const up = await liveDaemon(dir)
+      const up = await live()
       if (up) return { ...up, started: false }
     } while (restartPending(dir))
   }
@@ -132,6 +136,8 @@ export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; 
     const service = createUserService({ dir, cwd: options.cwd ?? process.cwd(), command })
     const status = await service.status()
     if (status.installed && sameDir(status.dataDir, dir)) {
+      // The service manager runs one process: the one it replaces lets go first.
+      if (handover) await handover.waitForHandover(dir, options.after!)
       await service.control("start")
       const deadline = Date.now() + (options.timeoutMs ?? 5_000)
       while (Date.now() < deadline) {
@@ -153,35 +159,74 @@ export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; 
   // detached = setsid(): the daemon gets its own session and no controlling terminal, so it survives
   // closing this terminal (no SIGHUP) and its children (e.g. codex app-server) can never compete with
   // the client's raw-mode TTY or be stopped by terminal job control.
-  const deadline = Date.now() + (options.timeoutMs ?? 5_000)
+  const timeoutMs = options.timeoutMs ?? 5_000
+  let deadline = Date.now() + timeoutMs
+  // Replacing a daemon: the time it takes to stop is not the new one's start, so the deadline runs from when it lets go (at most HANDOVER_WAIT_MS).
+  const handoverDeadline = Date.now() + (handover?.HANDOVER_WAIT_MS ?? 0)
   let lastExit: number | null = null
+  const spawnedAt = Date.now()
   // A Claude Code shell's session variables stay with this command: the daemon and everything its sessions start never see them.
   const dropped = droppedEnvArgs(hostSessionEnvNames(process.env))
-  for (const env of daemonEnvs({ ...withoutHostSessionEnv(process.env), ...(options.trace === undefined ? {} : { MENDCODE_TRACE: options.trace ? "1" : "0" }) })) {
+  const envs = daemonEnvs({ ...withoutHostSessionEnv(process.env), ...(options.trace === undefined ? {} : { MENDCODE_TRACE: options.trace ? "1" : "0" }) })
+  let lockWaits = 0
+  for (let index = 0; index < envs.length; index++) {
+    const env = envs[index]!
     const [executable, ...args] = daemonCommand()
-    const child = spawn(executable!, [...args, "--dir", dir, ...engineArgs, ...dropped], { detached: true, windowsHide: true, stdio: ["ignore", "ignore", options.printLogs ? "inherit" : "ignore"], env })
+    const child = spawn(executable!, [...args, "--dir", dir, ...engineArgs, ...(handover ? ["--after-pid", String(options.after)] : []), ...dropped], { detached: true, windowsHide: true, stdio: ["ignore", "ignore", options.printLogs ? "inherit" : "ignore"], env })
     child.unref()
     // A daemon that dies at once (Bun rejecting the JSC option after an upgrade) is retried with the next environment.
     while (Date.now() < deadline && child.exitCode === null) {
-      const up = await liveDaemon(dir)
+      const up = await live()
       if (up) return { ...up, started: true }
-      await Bun.sleep(20)
+      if (holding()) deadline = Math.max(deadline, Math.min(handoverDeadline, Date.now() + timeoutMs))
+      await Bun.sleep(handover ? 10 : 20)
     }
     if (child.exitCode === null) break
     lastExit = child.exitCode
+    // Who held the data directory when it exited: a live daemon (or a terminal hosting one) means it lost the lock, not that
+    // this environment cannot run.
+    const holder = inspectLockOwner({ dir })
+    const lostLock = holder.state === "daemon" || (holder.state === "foreign" && holder.mendcode === true)
     // It lost the data directory to another daemon (a terminal handing its daemon off, a second terminal opened at the same
     // instant) that holds the lock but does not listen yet: that one is the daemon to attach to.
     const owner = await ownerListening(dir, deadline)
     if (owner) return { ...owner, started: false }
+    if (!lostLock || lockWaits >= 3) continue
+    // The holder neither answers nor lets go: a daemon still stopping, or one the computer's sleep froze mid-exit. It is waited
+    // for (at most HANDOVER_WAIT_MS), then the same environment starts again with a fresh deadline: the exit was the lock.
+    lockWaits++
+    options.onWait?.(`waiting for the previous daemon (process ${holder.pid}) to finish stopping…`)
+    const { waitForHandover, HANDOVER_WAIT_MS } = await import("@mendcode/program/handover")
+    await waitForHandover(dir, holder.pid, { timeoutMs: HANDOVER_WAIT_MS })
+    const up = await live()
+    if (up) return { ...up, started: false }
+    deadline = Date.now() + timeoutMs
+    index--
   }
-  throw new Error(`[CLI]: daemon did not start within ${options.timeoutMs ?? 5_000} ms (dir ${dir})${startFailureDetail(dir, lastExit)}`)
+  throw new Error(`[CLI]: daemon did not start within ${options.timeoutMs ?? 5_000} ms (dir ${dir})${startFailureDetail(dir, lastExit, undefined, spawnedAt)}`)
 }
 
-/** What explains a daemon that did not come up: that it exited (and with what), and who the data directory's lock names. */
-export function startFailureDetail(dir: string, exitCode: number | null, probe?: OwnerProbe) {
+/**
+ * What explains a daemon that did not come up: that it exited (and with what), the reason it recorded for itself (packages/daemon
+ * main.ts writes `START_FAILURE_FILE` when its start throws; only one written since `since` counts), and who the lock names.
+ */
+export function startFailureDetail(dir: string, exitCode: number | null, probe?: OwnerProbe, since?: number) {
   const lock = inspectLockOwner({ dir, ...(probe ? { probe } : {}) })
-  const parts = [exitCode === null ? undefined : `the daemon exited with code ${exitCode}`, lock.state === "none" ? undefined : `mendd.lock: ${lock.detail}`].filter(Boolean)
+  const reason = exitCode === null ? undefined : recordedStartFailure(dir, since)
+  const parts = [exitCode === null ? undefined : `the daemon exited with code ${exitCode}${reason ? ` (${reason})` : ""}`, lock.state === "none" ? undefined : `mendd.lock: ${lock.detail}`].filter(Boolean)
   return parts.length ? `; ${parts.join("; ")}` : ""
+}
+
+/** The first line of the reason a daemon recorded when its start failed, if it was written at or after `since`. */
+export function recordedStartFailure(dir: string, since = 0) {
+  const file = path.join(dir, START_FAILURE_FILE)
+  try {
+    if (statSync(file).mtimeMs < since - 1_000) return undefined
+    const line = readFileSync(file, "utf8").split("\n").find((text) => text.trim())?.trim()
+    return line ? line.replace(/^(\[[A-Z-]+\]: )+/, "").slice(0, 300) : undefined
+  } catch {
+    return undefined
+  }
 }
 
 type Shutdownable = {
@@ -202,13 +247,17 @@ export function daemonInUse(status: Record<string, unknown> | undefined) {
  * left alone and "busy" is returned. Daemons from before the handshake carried a build id cannot be stopped over
  * the protocol; one that predates `clients` in its status is judged by its work alone.
  */
-export async function stopIfStale(client: Shutdownable, expectedBuildId: string): Promise<"fresh" | "stopped" | "busy" | "legacy"> {
+export async function stopIfStale(client: Shutdownable, expectedBuildId: string, { stopping }: { /** The pid of the daemon that agreed to stop, when its status gave one: the next daemon can start beside it (`ensureDaemon({ after })`). */ stopping?(pid: number | undefined): void } = {}): Promise<"fresh" | "stopped" | "busy" | "legacy"> {
   if (client.daemonBuildId === expectedBuildId) return "fresh"
   if (!client.daemonBuildId || client.daemonBuildId === "unknown") return "legacy"
   const status = await client.send({ type: "daemon.status" })
   if (status.ok && daemonInUse(status.result)) return "busy"
   const reply = await client.send({ type: "daemon.shutdown" })
-  if (reply.ok) return "stopped"
+  if (reply.ok) {
+    const pid = Number(status.ok ? status.result?.pid : undefined)
+    stopping?.(Number.isSafeInteger(pid) && pid > 1 ? pid : undefined)
+    return "stopped"
+  }
   return reply.error?.code === "busy" ? "busy" : "legacy"
 }
 
@@ -299,6 +348,22 @@ export async function ownerListening(dir: string, deadline: number) {
 export async function waitForSocketGone(socketPath: string, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline && existsSync(socketPath)) await Bun.sleep(20)
+}
+
+/**
+ * Runs the binary at `file` once with `--version`, detached from this terminal (no input, no output), so the system's first-run
+ * check of a newly installed executable (about a second on macOS) happens before `/restart` needs it. `--version` starts nothing,
+ * and the data directory given (this terminal's) skips the start's one-time data move, so it reads nothing either.
+ */
+export function warmBinary(file: string, dataDir: string, spawnProcess: typeof spawn = spawn) {
+  try {
+    const child = spawnProcess(file, ["--dir", dataDir, "--version"], { detached: true, windowsHide: true, stdio: "ignore", env: { ...process.env, MENDCODE_RELAUNCHED: undefined } })
+    child.on("error", () => {})
+    child.unref()
+    return child
+  } catch {
+    return undefined
+  }
 }
 
 /** `mendcode dev` (dev-mode.ts): the checkout's own CLI, on this terminal, resolved with its exit code. */

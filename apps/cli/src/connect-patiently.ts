@@ -46,6 +46,29 @@ export async function startPatiently<T>(input: { start: () => Promise<T>; onWait
   }
 }
 
+type StartOutput = { isTTY?: boolean; rows?: number; write(text: string): unknown }
+
+/**
+ * Where the start says it is still waiting. Normally a line on stderr, before the terminal is touched. A process `/restart` started
+ * finds the previous process's frame still on the alternate screen, its own not drawn yet: a line written there lands in the middle
+ * of that frame (in the prompt row, where the cursor was), so it goes on the frame's last row, dimmed, with the cursor put back.
+ * The first frame paints over it. `leave` gives the shell's screen back before an error is printed.
+ */
+export function startNoteWriter({ handingOver, out, err }: { handingOver: boolean; out: StartOutput; err: StartOutput }) {
+  let inFrame = handingOver && out.isTTY === true
+  return {
+    say(text: string) {
+      if (!inFrame) return void err.write(`mendcode: ${text}\n`)
+      out.write(`\x1b7\x1b[${Math.max(1, out.rows ?? 24)};1H\x1b[2K\x1b[2m ${text}\x1b[22m\x1b8`)
+    },
+    leave() {
+      if (!inFrame) return
+      inFrame = false
+      out.write("\x1b[?25h\x1b[?1049l")
+    },
+  }
+}
+
 /** What the terminal prints when its daemon cannot be reached at start: a readable line, never the error's source frame. */
 export function startFailureMessage(error: unknown, dir: string) {
   const text = (error instanceof Error ? error.message : String(error)).replace(/^(\[(CLI|CLIENT)\]: )+/, "")
