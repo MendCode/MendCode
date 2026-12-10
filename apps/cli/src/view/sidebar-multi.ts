@@ -10,7 +10,7 @@ import { fit, spread } from "./deck"
 import { onColor } from "./panel-box"
 import { relativeTime, truncateEnd } from "./session-list"
 import { botStateMark } from "./bot-state-mark"
-import { hubBadge, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
+import { hubBadge, hubSign, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
 import { ACTIVE_TOGGLE_ID, buttonId, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
 import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
 import { FRESH_MS, rankProjects, type SidebarProjectsFrom } from "./sidebar-projects"
@@ -396,7 +396,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // Compacting takes the time's place, and the sub-agents at work follow it (`↳2`), as in the one-folder list.
       const clock: Span = isCompacting(session) ? { text: "compacting", fg: "info" } : { text: age, fg: "muted" }
       // Quiet: a remote chat is one `@` before its age; its hub's name is in the top bar once it is open.
-      const remote: Line = !quiet ? hubBadge(session) : session.hub && mixed ? [{ text: "@ ", fg: "info" }] : []
+      const remote: Line = !quiet ? hubBadge(session) : session.hub && mixed ? [hubSign(input.ascii)] : []
       const metaOf = (withNumber: boolean): Line => quiet ? [...remote, clock, ...agentsSpans(session, input.ascii), ...(pr ? prSpans(pr, withNumber) : [])] : [clock, ...remote, ...agentsSpans(session, input.ascii), ...(pr ? prSpans(pr, withNumber) : [])]
       const used = indent.length + 2 + room
       // The PR state word keeps its place; when the title would be left with under ten cells the number goes first.
@@ -632,7 +632,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
           if (quiet) {
             // The name is the anchor (bold while its sessions show), cut at both ends; a remote project is one `@` before the count, which lines up with the ages under it.
             // A project's `+` stays on every header, so a chat can be started in any folder with the pointer, not only from the keyboard's row.
-            const right: Line = [...(hubChat ? [{ text: "@ ", fg: "info" as const }] : []), ...count, ...plus]
+            const right: Line = [...(hubChat ? [hubSign(input.ascii)] : []), ...count, ...plus]
             push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(label, inner - lineWidth(right) - 4), fg: "text", bold: open || holdsCurrent || id === picked }], right, inner), id, undefined, { col: 0, open }, { holds: !open && holdsCurrent, plus: true })
           } else {
             const right: Line = [...(hubChat ? hubBadge(hubChat) : []), ...count, ...plus]

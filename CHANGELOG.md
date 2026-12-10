@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- With Nerd Font glyphs, a chat that runs on another machine is marked with a cloud instead of `@` in the session list and on the workflows page.
+
 ## v0.0.22 - 2026-12-10
 
 Sync, chats on another machine and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so; `/ports` forwards a port of a remote chat to this one, and session sync no longer polls. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions. Long chats stay fast and light, independent reads and searches in one step run at the same time, `/restart` into a new build is faster and an open terminal only switches when you ask, and commands run in Git Bash on Windows. The items are listed under v0.0.22-beta.2 and v0.0.22-beta.1.

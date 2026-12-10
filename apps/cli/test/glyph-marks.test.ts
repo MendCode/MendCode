@@ -27,7 +27,18 @@ describe("glyph(): the standalone marks follow the glyph mode", () => {
 })
 
 describe("the marks views route through the set", () => {
-  const NAMES = ["pick", "fold", "unfold", "child", "dash", "bullet", "idleDot", "pending", "cross", "box", "tick", "checked", "warn", "botWorking", "botIdle", "botWaiting", "botProblem"] as const
+  const NAMES = ["pick", "fold", "unfold", "child", "dash", "bullet", "idleDot", "pending", "cross", "box", "tick", "checked", "warn", "botWorking", "botIdle", "botWaiting", "botProblem", "hub"] as const
+
+  test("a chat on another machine is marked with a cloud in Nerd Font glyphs and @ otherwise", () => {
+    const draw = (ascii: boolean) => renderMultiSidebar({ sessions: [{ sessionId: "s1", title: "Chat", state: "idle", queued: 0, updatedAt: 1, directory: "/work/app", hub: "vps" }] as never, current: "s1", directory: "/work/app", focused: true, selected: "s1", height: 12, now: 2, sections: ["projects"], scope: "all", icons: false, open: new Map(), ascii, style: "quiet" } as never).rows.map((row) => row.map((span) => span.text).join("")).join("\n")
+    setGlyphMode("nerd")
+    expect(draw(false)).toContain(" ")
+    expect(draw(false)).not.toContain("@ ")
+    expect(draw(true)).toContain("@ ")
+    setGlyphMode("unicode")
+    expect(draw(false)).toContain("@ ")
+    expect(draw(false)).not.toContain("")
+  })
 
   test("every set names every mark, each one cell wide, and the ASCII ones are printable ASCII", () => {
     for (const mode of ["unicode", "nerd", "ascii"] as const) for (const name of NAMES) {

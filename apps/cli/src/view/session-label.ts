@@ -1,6 +1,6 @@
 import type { SessionDraft, SessionSummary } from "@mendcode/protocol"
 import { WORKFLOW_SESSION_PREFIX } from "@mendcode/protocol/wire"
-import type { ColorName, Span } from "../ui/theme"
+import { glyph, type ColorName, type Span } from "../ui/theme"
 import { textWidth, truncateEnd } from "./wrap"
 
 /**
@@ -94,7 +94,11 @@ export function withPushedDraft(session: SessionSummary, pushed: SessionDraft | 
 }
 
 /** A chat the sync hub owns and runs (its copy here shows the mapped folder): ` @name` after the age, so no list reads it as a local chat. */
-export const hubBadge = (session: { hub?: string | undefined }): Span[] => session.hub ? [{ text: ` @${truncateEnd(session.hub, 10)}`, fg: "info" }] : []
+// The hub mark is `@`, or a cloud with Nerd Font glyphs; a cloud reads as a word apart, so a space follows it.
+const hubMark = (): string => (glyph("hub") === "@" ? "@" : `${glyph("hub")} `)
+export const hubBadge = (session: { hub?: string | undefined }): Span[] => session.hub ? [{ text: ` ${hubMark()}${truncateEnd(session.hub, 10)}`, fg: "info" }] : []
+/** The bare hub mark of a quiet row, with its trailing space; ASCII chrome keeps `@`. */
+export const hubSign = (ascii?: boolean): Span => ({ text: `${ascii ? "@" : glyph("hub")} `, fg: "info" })
 
 /**
  * Where a chat's folder reads in the footer and the top bar: a hub's chat shows the hub's own folder as `<hub>:~/projects/app` (the
