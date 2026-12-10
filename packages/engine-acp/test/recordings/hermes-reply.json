@@ -1,0 +1,66 @@
+{
+ "agent": "hermes",
+ "flow": "reply",
+ "observed": {
+  "outcomes": [
+   "ok"
+  ],
+  "found": [
+   true
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": false,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"image\":true},\"sessionCapabilities\":{\"fork\":{},\"list\":{},\"resume\":{}}},\"agentInfo\":{\"name\":\"hermes-agent\",\"version\":\"0.20.5\"},\"authMethods\":[{\"description\":\"\",\"id\":\"openai-codex\",\"name\":\"openai-codex runtime credentials\"},{\"args\":[\"--setup\"],\"description\":\"\",\"id\":\"hermes-setup\",\"name\":\"Configure Hermes provider\",\"type\":\"terminal\"}],\"protocolVersion\":1}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"currentHermesSessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"rootHermesSessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"models\":{\"availableModels\":[{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5-5\",\"name\":\"Claude Code · claude-opus-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5-5\",\"name\":\"Claude Code · claude-sonnet-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5\",\"name\":\"Claude Code · claude-opus-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5\",\"name\":\"Claude Code · claude-sonnet-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-4-8\",\"name\":\"Claude Code · claude-opus-4-8\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-haiku-4-5-20251001\",\"name\":\"Claude Code · claude-haiku-4-5-20251001\"}],\"currentModelId\":\"openai-codex:gpt-6-luna\"},\"modes\":{\"availableModes\":[{\"description\":\"\",\"id\":\"default\",\"name\":\"Default\"},{\"description\":\"\",\"id\":\"accept_edits\",\"name\":\"Accept Edits\"},{\"description\":\"\",\"id\":\"dont_ask\",\"name\":\"Don't Ask\"}],\"currentModeId\":\"default\"},\"sessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\"}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"prompt\":[{\"type\":\"text\",\"text\":\"Reply with exactly the word PONG and nothing else.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"update\":{\"availableCommands\":[],\"sessionUpdate\":\"available_commands_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"update\":{\"size\":272000,\"used\":9056,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"update\":{\"content\":{\"text\":\"P\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"update\":{\"content\":{\"text\":\"ONG\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"60acae30-c10f-4822-87bd-ea46d3cf26ce\",\"update\":{\"size\":272000,\"used\":13680,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"cachedReadTokens\":0,\"inputTokens\":11466,\"outputTokens\":6,\"thoughtTokens\":0,\"totalTokens\":11472}}}"
+   }
+  ]
+ ]
+}

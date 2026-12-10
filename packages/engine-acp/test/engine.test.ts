@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createIdFactory, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import type { EngineEvent, EnginePort, EngineRequest, EngineResolution, TurnInput } from "@mendcode/kernel"
-import { ACP_MODEL_PREFIX, acpAgentKey, createAcpAgents, createAcpEngine, createUpdateMapper, parseAcpAgents, planCard, withAcpEngine, type AcpAgentConfig, type AcpModelOption } from "../src"
+import { ACP_MODEL_PREFIX, acpAgentKey, agentAsksEnv, createAcpAgents, createAcpEngine, createUpdateMapper, parseAcpAgents, planCard, signInCommand, withAcpEngine, type AcpAgentConfig, type AcpModelOption } from "../src"
 import { spawnAcp } from "../src/transport"
 
 const ids = createIdFactory()
@@ -343,6 +343,25 @@ describe("the agent's own models", () => {
     expect(await up.engine.runTurn(turnInput({ text: "which mode", mode: () => "full" }).input)).toMatchObject({ status: "ok" })
   })
 
+  test("Codex's adapter modes: full is agent-full-access, every mode that asks is read-only, so its own agent mode never runs commands unasked", async () => {
+    let mode: PermissionMode = "ask"
+    const { engine, received } = setup({ env: { FAKE_ACP_STATE: "1", FAKE_ACP_MODES: "agent,read-only,agent-full-access" } })
+    const sessionId = ids("session")
+    const modeIn = async (next: PermissionMode) => {
+      mode = next
+      const turn = turnInput({ sessionId, text: "which mode", mode: () => mode })
+      await engine.runTurn(turn.input)
+      return completedText(turn.events, "agent_message")[0]
+    }
+    expect(await modeIn("ask")).toBe("read-only")
+    expect(await modeIn("full")).toBe("agent-full-access")
+    expect(await modeIn("edits")).toBe("read-only")
+    expect(received().filter((message) => message.method === "session/set_mode").map((message) => message.params.modeId)).toEqual(["read-only", "agent-full-access", "read-only"])
+    // A mode MendCode does not know is not assumed to ask: a refused step down from it fails the turn.
+    const refused = setup({ env: { FAKE_ACP_STATE: "1", FAKE_ACP_MODES: "agent,read-only", FAKE_ACP_MODE_REFUSE: "read-only" } })
+    expect(await refused.engine.runTurn(turnInput({ text: "which mode", mode: () => "ask" }).input)).toMatchObject({ status: "error", code: "acp_mode" })
+  })
+
   test("an agent with no modes is never sent session/set_mode", async () => {
     const { engine, received } = setup({ env: { FAKE_ACP_MODELS: "1" } })
     await engine.runTurn(turnInput({ text: "hello", mode: () => "full" }).input)
@@ -553,6 +572,34 @@ describe("cancel, failures and recovery", () => {
     const outcome = await engine.runTurn(turnInput().input)
     expect(outcome).toMatchObject({ status: "error", code: "acp_auth" })
     expect((outcome as any).message).toContain("sign in")
+  })
+
+  test("sign-in names the command the agent's authMethods give, also when only the prompt asks for it", async () => {
+    const kimi = [{ id: "login", name: "Login", _meta: { "terminal-auth": { command: "/usr/local/bin/kimi", args: ["login"], type: "terminal" } } }]
+    const atStart = setup({ env: { FAKE_ACP_AUTH: "1", FAKE_ACP_AUTH_METHODS: JSON.stringify(kimi) } })
+    expect(await atStart.engine.runTurn(turnInput().input)).toMatchObject({ status: "error", code: "acp_auth", message: expect.stringContaining("run `kimi login` in a terminal") })
+    const atPrompt = setup({ env: { FAKE_ACP_AUTH_METHODS: JSON.stringify([{ id: "opencode-login", name: "Login", description: "Run `opencode auth login` in the terminal" }]) } })
+    expect(await atPrompt.engine.runTurn(turnInput({ text: "signed out" }).input)).toMatchObject({ status: "error", code: "acp_auth", message: expect.stringContaining("run `opencode auth login` in a terminal") })
+  })
+
+  test("signInCommand reads terminal methods, the agent's own command with its setup arguments, and quoted commands", () => {
+    expect(signInCommand([{ id: "openai", name: "Runtime" }, { id: "setup", type: "terminal", args: ["--setup"] }], { command: "/opt/agent/bin/hermes", args: ["acp"] })).toBe("hermes acp --setup")
+    expect(signInCommand([{ id: "chat-gpt", name: "ChatGPT", description: "Use ChatGPT to authenticate" }], { command: "codex-acp" })).toBeUndefined()
+    expect(signInCommand(undefined, { command: "x" })).toBeUndefined()
+  })
+
+  test("OpenCode started by MendCode asks before edits, shell and fetches, unless its permissions were set", () => {
+    const previous = process.env.OPENCODE_PERMISSION
+    delete process.env.OPENCODE_PERMISSION
+    try {
+      expect(JSON.parse(agentAsksEnv({ command: "/usr/local/bin/opencode" }).OPENCODE_PERMISSION!)).toEqual({ edit: "ask", bash: "ask", webfetch: "ask" })
+      expect(agentAsksEnv({ command: "gemini" })).toEqual({})
+      process.env.OPENCODE_PERMISSION = "{}"
+      expect(agentAsksEnv({ command: "opencode" })).toEqual({})
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_PERMISSION
+      else process.env.OPENCODE_PERMISSION = previous
+    }
   })
 
   test("a model that is not a configured agent is refused, not guessed", async () => {

@@ -61,4 +61,9 @@ describe("ACP tool calls as MendCode's own cards", () => {
     expect(titles).toEqual(["Thinking about it", "edit: /p/notes.txt"])
     expect(texts).toEqual(["done", "oldString not found"])
   })
+
+  test("a call announced with its text and path but no input and no status (Hermes) still gets a card", () => {
+    const { titles } = mapped([{ sessionUpdate: "tool_call", toolCallId: "tc-1", title: "write: /p/note.txt", kind: "edit", locations: [{ path: "/p/note.txt" }], content: [{ type: "content", content: { type: "text", text: "Preparing write to /p/note.txt." } }] }])
+    expect(titles).toHaveLength(1)
+  })
 })

@@ -1,0 +1,50 @@
+{
+ "agent": "kimi",
+ "flow": "reply",
+ "observed": {
+  "outcomes": [
+   "error:acp_auth"
+  ],
+  "found": [
+   false
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": false,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true,\"sse\":false},\"promptCapabilities\":{\"audio\":false,\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{\"list\":{},\"resume\":{}}},\"agentInfo\":{\"name\":\"Kimi Code CLI\",\"version\":\"1.37.0\"},\"authMethods\":[{\"_meta\":{\"terminal-auth\":{\"command\":\"/home/user/.local/bin/kimi\",\"args\":[\"login\"],\"label\":\"Kimi Code Login\",\"env\":{},\"type\":\"terminal\"}},\"description\":\"\",\"id\":\"login\",\"name\":\"Login with Kimi account\"}],\"protocolVersion\":1}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"models\":{\"availableModels\":[],\"currentModelId\":\"\"},\"modes\":{\"availableModes\":[{\"description\":\"\",\"id\":\"default\",\"name\":\"Default\"}],\"currentModeId\":\"default\"},\"sessionId\":\"7b2c7a86-e94b-4df6-87e4-65017e3dd7ef\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7b2c7a86-e94b-4df6-87e4-65017e3dd7ef\",\"update\":{\"availableCommands\":[],\"sessionUpdate\":\"available_commands_update\"}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"7b2c7a86-e94b-4df6-87e4-65017e3dd7ef\",\"prompt\":[{\"type\":\"text\",\"text\":\"Reply with exactly the word PONG and nothing else.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32000,\"message\":\"Authentication required\",\"data\":null}}"
+   }
+  ]
+ ]
+}

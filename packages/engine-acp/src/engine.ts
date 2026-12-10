@@ -49,6 +49,8 @@ type Connection = {
   /** The agent session was created by `session/new` and has had no prompt yet: the next one carries `appendSystem`. */
   unprompted?: boolean
   capabilities: { loadSession: boolean; image: boolean; audio: boolean; embedded: boolean; http: boolean }
+  /** The command the agent's `authMethods` name for signing in, when it names one. */
+  signIn?: string
   /** The agent's `model` config option, when it offers one, and the value in force. */
   modelOption?: { configId?: string; current?: string }
   /** The agent's session modes (ACP `modes`) and the one in force. */
@@ -101,6 +103,40 @@ export type AcpEngineOptions = {
 
 const fail = (code: string, message: string): TurnOutcome => ({ status: "error", code, message: `[ACP]: ${message}` })
 
+const commandName = (command: string) => command.slice(command.lastIndexOf("/") + 1)
+
+/**
+ * The sign-in command an agent's `authMethods` name: a terminal method (`_meta["terminal-auth"]` as Kimi CLI sends it, or
+ * `type: "terminal"` with arguments for the agent's own command, as Hermes does), else a command quoted in a description
+ * (OpenCode's "Run `opencode auth login`"). MendCode never runs it: signing in may open a browser or ask for a key.
+ */
+export function signInCommand(methods: unknown, config: { command: string; args?: string[] | undefined }): string | undefined {
+  if (!Array.isArray(methods)) return undefined
+  const words = (list: unknown) => (Array.isArray(list) ? list.filter((word): word is string => typeof word === "string") : [])
+  for (const method of methods as Json[]) {
+    const terminal = method?._meta?.["terminal-auth"]
+    if (typeof terminal?.command === "string") return [commandName(terminal.command), ...words(terminal.args)].join(" ")
+    if (method?.type === "terminal") return [commandName(config.command), ...(config.args ?? []), ...words(method.args)].join(" ")
+  }
+  for (const method of methods as Json[]) {
+    const quoted = typeof method?.description === "string" ? /`([^`]{2,80})`/.exec(method.description)?.[1] : undefined
+    if (quoted) return quoted
+  }
+  return undefined
+}
+
+/**
+ * OpenCode allows edits, shell and fetches by default and lists no session mode that asks, so in MendCode's ask mode it ran
+ * commands nobody approved. Started by MendCode it asks for them (`OPENCODE_PERMISSION`), and MendCode answers by its own mode:
+ * full approves at once. A value the user set, in the daemon's environment or the agent's `env`, wins.
+ */
+export function agentAsksEnv(config: { command: string }): Record<string, string> {
+  if (commandName(config.command) !== "opencode" || process.env.OPENCODE_PERMISSION !== undefined) return {}
+  return { OPENCODE_PERMISSION: JSON.stringify({ edit: "ask", bash: "ask", webfetch: "ask" }) }
+}
+
+const signInMessage =(agent: string, command: string | undefined) => `agent "${agent}" needs you to sign in; ${command ? `run \`${command}\` in a terminal` : "run its own login command"}, then send the message again`
+
 function permissionDetail(params: Json): string {
   const tool: Json = params.toolCall ?? {}
   const parts = [toolContentText(tool.content), tool.rawInput === undefined ? "" : JSON.stringify(tool.rawInput, null, 2)].filter((part) => part !== "")
@@ -114,20 +150,22 @@ function permissionDetail(params: Json): string {
  * offered, so the agent works in its own sandbox. One process per session stays up between turns.
  */
 /** Session mode ids an agent commonly lists for each MendCode permission mode, first match wins. */
+// Codex's adapter (codex-acp) lists `read-only`, `agent` and `agent-full-access`; in `read-only` it asks before every edit and command
+// and runs what MendCode approves, so it serves every mode that asks, edits too (MendCode approves the writes itself).
+const ASKING_MODES = ["default", "read-only"]
 const MODE_IDS: Partial<Record<PermissionMode, string[]>> = {
-  full: ["dont_ask", "bypassPermissions", "bypass_permissions", "yolo"],
-  edits: ["accept_edits", "acceptEdits"],
-  ask: ["default"],
+  full: ["dont_ask", "bypassPermissions", "bypass_permissions", "yolo", "agent-full-access"],
+  edits: ["accept_edits", "acceptEdits", ...ASKING_MODES],
+  ask: ASKING_MODES,
   // Plan and smart need the agent to ask: MendCode answers (or rejects) only the requests the agent sends.
-  plan: ["default"],
-  smart: ["default"],
+  plan: ASKING_MODES,
+  smart: ASKING_MODES,
 }
 
-/** How freely an agent mode acts: 2 skips every approval, 1 accepts edits, 0 asks. */
+/** How freely an agent mode acts: 2 skips every approval, 1 accepts edits (or is a mode MendCode does not know, such as Codex's `agent`), 0 asks. */
 function modeFreedom(id: string | undefined): number {
   if (id === undefined || MODE_IDS.full?.includes(id)) return 2
-  if (MODE_IDS.edits?.includes(id)) return 1
-  return 0
+  return ASKING_MODES.includes(id) ? 0 : 1
 }
 
 /** The agent mode id for a MendCode permission mode; undefined when the agent lists none (its mode stays as it is). */
@@ -296,7 +334,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
   function open(sessionId: SessionId, agent: string, config: AcpAgentConfig): Connection {
     const cwd = options.cwdFor(sessionId)
     const environment = options.environment?.(sessionId)
-    const transport = options.transportFactory?.({ agent, config, cwd, env: environment?.values ?? {} }) ?? spawnAcp({ command: config.command, args: config.args ?? [], env: { ...config.env, ...environment?.values }, cwd })
+    const transport = options.transportFactory?.({ agent, config, cwd, env: environment?.values ?? {} }) ?? spawnAcp({ command: config.command, args: config.args ?? [], env: { ...agentAsksEnv(config), ...config.env, ...environment?.values }, cwd })
     const connection: Connection = { sessionId, agent, envKey: environmentKey(environment), transport, rpc: undefined as unknown as RpcPeer, ready: Promise.resolve(""), capabilities: { loadSession: false, image: false, audio: false, embedded: false, http: false }, closed: false }
     connection.rpc = createRpcPeer({
       transport,
@@ -321,6 +359,8 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       const capabilities: Json = init?.agentCapabilities ?? {}
       if (options.mcpServers?.length && capabilities.mcpCapabilities?.http !== true) throw new AcpRpcError("agent does not advertise HTTP MCP support; disable its thread bridge opt-in or use an HTTP-capable agent")
       connection.capabilities = { loadSession: capabilities.loadSession === true, image: capabilities.promptCapabilities?.image === true, audio: capabilities.promptCapabilities?.audio === true, embedded: capabilities.promptCapabilities?.embeddedContext === true, http: capabilities.mcpCapabilities?.http === true }
+      const signIn = signInCommand(init?.authMethods, config)
+      if (signIn) connection.signIn = signIn
       return establishSession(connection, cwd)
     })()
     // A failed start is reported by runTurn; without this a connection nobody awaits would be an unhandled rejection.
@@ -348,6 +388,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
     } catch (error) {
       const tail = connection.transport.stderrTail()
       close(connection)
+      if (error instanceof AcpRpcError && error.code === AUTH_REQUIRED) throw new AcpRpcError(signInMessage(agent, connection.signIn), AUTH_REQUIRED)
       // An agent that died while starting explains itself on stderr.
       if (tail && !(error instanceof AcpRpcError && error.code !== undefined)) throw new Error(`${error instanceof Error ? error.message : String(error)}: ${tail.slice(-500)}`)
       throw error
@@ -381,7 +422,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
 
   function startMessage(error: unknown, agent: string): TurnOutcome {
     const message = error instanceof Error ? error.message : String(error)
-    if (error instanceof AcpRpcError && error.code === AUTH_REQUIRED) return fail("acp_auth", `agent "${agent}" needs you to sign in; run its own login command first`)
+    if (error instanceof AcpRpcError && error.code === AUTH_REQUIRED) return fail("acp_auth", message)
     if (/ENOENT|not found|No such file/i.test(message)) return fail("acp_missing", `could not start agent "${agent}": command not found (check acp-agents.json)`)
     return fail("acp_start", `agent "${agent}" did not start: ${message}`)
   }
@@ -537,8 +578,9 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
           (error: unknown) => {
             turn.mapper.finish("error")
             if (turn.interrupted) return turn.finish({ status: "ok" })
-            const code = error instanceof AcpRpcError && error.code === AUTH_REQUIRED ? "acp_auth" : "acp_turn_failed"
-            turn.finish(fail(code, error instanceof Error ? error.message : String(error)))
+            // An agent may accept the session and ask for sign-in only at the prompt (Kimi CLI does).
+            if (error instanceof AcpRpcError && error.code === AUTH_REQUIRED) return turn.finish(fail("acp_auth", signInMessage(agent, connection.signIn)))
+            turn.finish(fail("acp_turn_failed", error instanceof Error ? error.message : String(error)))
           },
         )
       })

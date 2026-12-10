@@ -1,0 +1,82 @@
+{
+ "agent": "hermes",
+ "flow": "tool",
+ "observed": {
+  "outcomes": [
+   "ok"
+  ],
+  "found": [
+   true
+  ],
+  "asked": [],
+  "toolCards": 2,
+  "agentRequests": [],
+  "loaded": false,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"image\":true},\"sessionCapabilities\":{\"fork\":{},\"list\":{},\"resume\":{}}},\"agentInfo\":{\"name\":\"hermes-agent\",\"version\":\"0.20.5\"},\"authMethods\":[{\"description\":\"\",\"id\":\"openai-codex\",\"name\":\"openai-codex runtime credentials\"},{\"args\":[\"--setup\"],\"description\":\"\",\"id\":\"hermes-setup\",\"name\":\"Configure Hermes provider\",\"type\":\"terminal\"}],\"protocolVersion\":1}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"currentHermesSessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"rootHermesSessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"models\":{\"availableModels\":[{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5-5\",\"name\":\"Claude Code · claude-opus-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5-5\",\"name\":\"Claude Code · claude-sonnet-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5\",\"name\":\"Claude Code · claude-opus-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5\",\"name\":\"Claude Code · claude-sonnet-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-4-8\",\"name\":\"Claude Code · claude-opus-4-8\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-haiku-4-5-20251001\",\"name\":\"Claude Code · claude-haiku-4-5-20251001\"}],\"currentModelId\":\"openai-codex:gpt-6-luna\"},\"modes\":{\"availableModes\":[{\"description\":\"\",\"id\":\"default\",\"name\":\"Default\"},{\"description\":\"\",\"id\":\"accept_edits\",\"name\":\"Accept Edits\"},{\"description\":\"\",\"id\":\"dont_ask\",\"name\":\"Don't Ask\"}],\"currentModeId\":\"default\"},\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\"}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"prompt\":[{\"type\":\"text\",\"text\":\"Create a file named note.txt in the current directory whose whole content is the word hello. Use your file or shell tool, do not ask me anything, then say DONE.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"availableCommands\":[],\"sessionUpdate\":\"available_commands_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"size\":272000,\"used\":9056,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"content\":[{\"content\":{\"text\":\"Loading skill 'docx' (SKILL.md)\",\"type\":\"text\"},\"type\":\"content\"}],\"kind\":\"read\",\"locations\":[],\"title\":\"skill view (docx)\",\"toolCallId\":\"tc-1b3dadf20f31\",\"sessionUpdate\":\"tool_call\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"content\":[{\"content\":{\"text\":\"**Skill loaded**\\n\\n- **Name:** `docx`\\n- **File:** `docx/SKILL.md`\\n- **Description:** Create, read, edit, template, and review Word .docx files.\\n- **Content:** 10,766 chars loaded into agent context\\n- **Linked files:** 9\\n\\n**Sections**\\n- Docx Skill\\n- When to Use\\n- Prerequisites\\n- How to Run\\n- Quick Reference\\n- Procedure\\n- Converting to PDF\\n- Pitfalls\\n\\n_Full skill content is available to the agent but hidden here to keep ACP readable._\",\"type\":\"text\"},\"type\":\"content\"}],\"kind\":\"read\",\"status\":\"completed\",\"toolCallId\":\"tc-1b3dadf20f31\",\"sessionUpdate\":\"tool_call_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"currentHermesSessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"rootHermesSessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"title\":\"Create note.txt with hello\",\"updatedAt\":\"2026-12-10T15:54:07.188785+00:00\",\"sessionUpdate\":\"session_info_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"content\":[{\"content\":{\"text\":\"$ printf hello > note.txt && test \\\"$(cat note.txt)\\\" = hello && printf 'verified: ' && cat note.txt\",\"type\":\"text\"},\"type\":\"content\"}],\"kind\":\"execute\",\"locations\":[],\"title\":\"terminal: printf hello > note.txt && test \\\"$(cat note.txt)\\\" = hello && printf 'verified...\",\"toolCallId\":\"tc-7cd0ac5105bb\",\"sessionUpdate\":\"tool_call\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"content\":[{\"content\":{\"text\":\"terminal result\\n- **output:** verified: hello\\n- **exit_code:** 0\",\"type\":\"text\"},\"type\":\"content\"}],\"kind\":\"execute\",\"status\":\"completed\",\"toolCallId\":\"tc-7cd0ac5105bb\",\"sessionUpdate\":\"tool_call_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"content\":{\"text\":\"\\n\\nDONE\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"bc15b1d0-72ce-47b9-b8fd-09bfbc73d61d\",\"update\":{\"size\":272000,\"used\":17226,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"cachedReadTokens\":33536,\"inputTokens\":41401,\"outputTokens\":71,\"thoughtTokens\":0,\"totalTokens\":41472}}}"
+   }
+  ]
+ ]
+}
