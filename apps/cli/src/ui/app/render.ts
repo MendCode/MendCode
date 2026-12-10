@@ -58,6 +58,7 @@ import type { ImagePlacement } from "../image-layer"
 import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { renderAutomationLedger } from "../lazy-pages"
+import { coverOf, uncovered } from "./image-cover"
 import { sessionDisplayTitle } from "./display-title"
 import { botsShown, customizeShowsBots } from "./bots-gate"
 import { withBots } from "../../view/session-list"
@@ -248,7 +249,10 @@ export function createRender(ctx: AppContext, actions: {
         : { ...cursor, col: cursor.col + chatOffset }
       const sideCursor = chat.open && chat.focused && (right.right || panel) ? { row: right.right ? ((state.rightChatArea?.top ?? 0) + (state.rightChatArea?.height ?? height) - 2) : panel!.top + panel!.height - 2, col: (right.right ? chatOffset + chatCols + 5 : chatOffset + 4) + sideInput(chat, right.right || chatCols).cursor } : shiftedCursor
 
-      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, paint || modal || quick || asideCard || rewind || goalView || returnView || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])])
+      // A picture stays unless a card is over it: the pet keeps its place while a picker or card opens elsewhere on the screen.
+      const coverOfCard = (shown: { rows: Line[]; top: number; left: number } | undefined, shift: number) => shown ? coverOf({ rows: shown.rows, top: shown.top, left: shown.left + shift, measure: lineWidthOf }) : undefined
+      const covers = [coverOfCard(paint, 0), coverOfCard(modal, 0), coverOfCard(quick, chatOffset), coverOfCard(asideCard, chatOffset), coverOfCard(rewind, chatOffset), coverOfCard(goalView, chatOffset), coverOfCard(returnView, chatOffset), coverOfCard(psView, chatOffset)].filter((cover) => cover !== undefined)
+      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, toast.length ? [] : uncovered([...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])], covers))
     } else {
       if (state.rightTick) {
         clearInterval(state.rightTick)
