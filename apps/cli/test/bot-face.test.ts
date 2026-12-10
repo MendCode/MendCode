@@ -520,6 +520,15 @@ describe("the text face is pixel art made of half blocks", () => {
     }
   })
 
+  test("a sleeping face keeps its mouth and breathes (two different frames) in every shape, the triangle included", () => {
+    for (const shape of BOT_SHAPES) for (const mouth of ["smile", "flat", "small"] as const) {
+      const [first, second] = [0, 1].map((frame) => pixelFace({ shape, eyes: "round", mouth, state: "sleeping", frame }))
+      expect(first).not.toEqual(second)
+      // Two eyes and a mouth: more than the four eye pixels.
+      for (const grid of [first!, second!]) expect(grid.flat().filter((pixel) => pixel === 2).length).toBeGreaterThanOrEqual(5)
+    }
+  })
+
   test("the eyes and mouth styles of the name change the pixels", () => {
     const seen = new Set<string>()
     for (let i = 0; i < 40; i++) seen.add(look(botFace({ name: `bot-${i}`, shape: "circle", color: "info", state: "thinking", size: "card", capability: UNICODE }).lines))

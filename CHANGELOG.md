@@ -9,6 +9,29 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+## v0.0.22 - 2026-12-10
+
+Sync, chats on another machine and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so; `/ports` forwards a port of a remote chat to this one, and session sync no longer polls. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions. Long chats stay fast and light, independent reads and searches in one step run at the same time, `/restart` into a new build is faster and an open terminal only switches when you ask, and commands run in Git Bash on Windows. The items are listed under v0.0.22-beta.2 and v0.0.22-beta.1.
+
+### Upgrade notes
+
+- Same code as v0.0.22-beta.2.
+
+## v0.0.22-beta.2 - 2026-12-10
+
+Chats that run on another machine get most of this release. Messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so, and `/ports` forwards a port of a remote chat to this one. Session sync no longer polls, `/restart` into a new build is faster and cleaner, and an open terminal only switches when you ask. Independent reads and searches in one step run at the same time, the login shell is reused, commands run in Git Bash on Windows, and the left session list is calmer to read.
+
+- After a chat sends a message to a chat of another project, it can read the answer to that message without asking again; later answers of that chat, written for someone else, still ask first.
+- An update whose downloaded program ignores the stop request during its start check is now ended at the deadline instead of hanging the update.
+- A Claude Code turn that waited out a network outage no longer has fewer retries left for provider overloads that follow it.
+- The workflow list of a device that follows a hub no longer goes back to an earlier state of a run, and a long list is cut to the newest runs that fit, with the rest counted, instead of failing.
+- Moving two folders of one repository to a hub at the same commit no longer fails the second one while it creates the shared worktree.
+- `mendcode sync repair` keeps a sub-agent it could not remove (a turn is running in it) marked as the hub's.
+- A sleeping triangle bot keeps its mouth and breathes again.
+
+- A link to a port on this machine (such as `http://localhost:5173/`) that nothing answers now shows muted with "(not responding)" after it. It is checked only while it is on screen.
+- `/ports` and a click on a loopback link (such as `http://localhost:5173/`) in a chat that runs on another machine now forward that port to this machine and open it, through the connection the chat already uses. Nothing is forwarded until you click or ask, and a forward ends when you leave the chat or close the terminal.
+- A chat that runs on another machine now tells its model so, in one short line: `localhost` in its answers is that machine's, and a dev server it starts reaches you only through the `/ports` forward.
 - In the compaction arcade, the ball in Breakout and Pong now glides in smaller, more frequent steps at the same speed, Pong's ball is easier to see, and Breakout's ball crosses less from side to side, so you can follow where it is.
 - In the left list every project keeps its `+` again, so a click starts a new chat in any folder without first moving the keyboard to it.
 - A pet that needs pictures, such as MendGirl, now shows from the first frame at start: the built-in Mend no longer appears for a moment before it, on the start screen or beside the prompt.
@@ -35,14 +58,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - The browser extension can now organize all your open tabs (groups, order, pins, duplicates, bookmarks) after you approve a plan, with undo; it is off until you turn on "Let MendCode organize my tabs" in the extension popup, and the updated extension asks for the bookmarks and sessions permissions.
 - An open terminal no longer restarts by itself when a new build is installed: it says so above the prompt and switches only when you type `/restart`.
 - `/restart` is quicker and smoother: the chat comes back in one frame with its history, sidebar and panel in place, the window title no longer flickers, and slash commands answer Enter sooner.
-
-## v0.0.22 - 2026-12-06
-
-Sync and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and a device with a run token reads, stops and approves a hub chat's work on the hub. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions, and your own terminal can run against a versioned client contract. Long chats stay fast and light, typing stays responsive while an answer streams, upgrades replace the program you run after checking it starts, and computer use says what an action really did.
-
-### Upgrade notes
-
-- Same code as v0.0.22-beta.1.
 
 ## v0.0.22-beta.1 - 2026-12-06
 

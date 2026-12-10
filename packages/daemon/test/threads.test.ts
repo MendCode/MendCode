@@ -465,4 +465,21 @@ describe("threads list, compact", () => {
     expect((await port(me).message({ sessionId: farShort, text: "hi there", elsewhere: true })).ok).toBe(true)
     expect(text(await port(me).message({ sessionId: farShort, text: "no flag" }))).toContain("no session")
   })
+
+  test("a message to another project's session lets this one read that message's answer, never a later answer to someone else", async () => {
+    const { create, say, of, port } = await boot()
+    const me = await create("/work/app", "me")
+    const away = await create("/work/other", "far away")
+    expect((await port(me).message({ sessionId: away, text: "first question", elsewhere: true })).ok).toBe(true)
+    await until(() => of(away).filter((event) => event.type === "turn.completed").length === 1)
+    // Someone else asks the far session something unrelated before this one reads its answer.
+    await say(away, "unrelated private question")
+    expect(port(me).granted(away)).toBe(true)
+    const read = text(await port(me).wait({ sessionId: away, elsewhere: true, timeoutSeconds: 5 }))
+    expect(read).toContain("first question")
+    expect(read).not.toContain("unrelated private question")
+    // It stays that answer however many turns the far session runs after it.
+    await say(away, "another unrelated question")
+    expect(text(await port(me).wait({ sessionId: away, elsewhere: true, timeoutSeconds: 5 }))).not.toContain("another unrelated question")
+  })
 })
