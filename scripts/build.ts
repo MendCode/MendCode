@@ -27,6 +27,9 @@ mkdirSync(path.dirname(outfile), { recursive: true })
 // it (apps/cli/src/fast-help.ts). A cross-build has none: its help runs the full program.
 const host = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`
 const helpDir = !target || target === host ? mkdtempSync(path.join(tmpdir(), "mendcode-help-table-")) : undefined
+let code = 1
+// The temporary help table goes whether capturing it, spawning the build or the build itself fails.
+try {
 if (helpDir) writeFileSync(path.join(helpDir, "help.json"), JSON.stringify(await captureHelpTable({ root })))
 const child = Bun.spawn([
   // --splitting: the daemon, the pages and every other lazily imported module stay separate chunks inside the executable and are read and parsed
@@ -40,8 +43,10 @@ const child = Bun.spawn([
   ...(target ? [`--target=bun-${target}`] : []),
   path.join(root, "apps/cli/src/entry.ts"), "--outfile", outfile,
 ], { cwd: path.dirname(outfile), stdout: "inherit", stderr: "inherit", env: { ...process.env, ...(helpDir ? { [HELP_TABLE_ENV]: path.join(helpDir, "help.json") } : {}) } })
-const code = await child.exited
-if (helpDir) rmSync(helpDir, { recursive: true, force: true })
+code = await child.exited
+} finally {
+  if (helpDir) rmSync(helpDir, { recursive: true, force: true })
+}
 // bun leaves one executable-sized temp file per compile next to the output; whether the build worked or not, old ones go.
 removeBunBuildLeftovers(path.dirname(outfile))
 if (code !== 0) process.exit(code)

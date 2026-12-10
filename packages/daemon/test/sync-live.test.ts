@@ -664,3 +664,19 @@ test("a change to a hub chat waits while the hub is away and goes out in order w
   await until(async () => (await deviceStatus(device)).held === undefined, "nothing is held any more")
   expect(events(hub, seed).some((event) => event.type === "goal.changed")).toBe(true)
 }, 30_000)
+
+test("a hub that dropped and came back before the away time still announces the next time it stays out of reach", async () => {
+  const { device, link, seed } = await pair({ awayMs: 300 })
+  const changed: string[] = []
+  const watcher = createClient({ socketPath: device.daemon.socketPath, name: "watcher", reconnect: false, timeoutMs: 10_000, onGlobal: (event) => { if (event.type === "session.activity" && event.sessionId === seed && event.hubAway) changed.push(event.sessionId) } })
+  await watcher.connect()
+  cleanups.push(() => watcher.close())
+  link.pause()
+  expect(await submit(device, seed, "short gap")).toMatchObject({ ok: true, result: { held: true } })
+  link.resume()
+  await until(async () => (await deviceStatus(device)).held === undefined && (await deviceStatus(device)).connected, "the link is back before the away time")
+  changed.length = 0
+  link.pause()
+  expect(await submit(device, seed, "long gap")).toMatchObject({ ok: true, result: { held: true } })
+  await until(() => changed.includes(seed), "the chat was announced as away")
+}, 40_000)

@@ -25,6 +25,7 @@ export function readZip(bytes: Uint8Array): ZipEntry[] {
   for (let i = 0; i < count; i++) {
     if (at + 46 > view.length || view.readUInt32LE(at) !== 0x02014b50) throw new TypeError("[EMOJI]: the zip is damaged")
     const method = view.readUInt16LE(at + 10)
+    const crc = view.readUInt32LE(at + 16)
     const packed = view.readUInt32LE(at + 20)
     const size = view.readUInt32LE(at + 24)
     const nameLength = view.readUInt16LE(at + 28)
@@ -42,6 +43,7 @@ export function readZip(bytes: Uint8Array): ZipEntry[] {
     if (method !== 0 && method !== 8) throw new TypeError(`[EMOJI]: ${name} uses a zip method this does not read`)
     const data = method === 0 ? body : inflateRawSync(body, { maxOutputLength: size + 1 })
     if (data.length !== size) throw new RangeError(`[EMOJI]: ${name} is not the size the zip says`)
+    if (crc32(data) !== crc) throw new RangeError(`[EMOJI]: ${name} fails its checksum, the zip is damaged`)
     out.push({ name, data: new Uint8Array(data) })
   }
   return out

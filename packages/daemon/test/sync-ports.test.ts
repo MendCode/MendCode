@@ -214,3 +214,30 @@ test("bytes both ways: a body larger than one chunk crosses and comes back whole
   const answer = await (await fetch(`http://127.0.0.1:${local}/`, { method: "POST", body: "y".repeat(200_000), headers: { connection: "close" } })).text()
   expect(answer).toBe(`200000:${big}`)
 }, 30_000)
+
+test("two forwards opened at once share one connection to the hub", async () => {
+  const { createHubPorts } = await import("../src/sync/hub-ports")
+  const { createDevicePorts } = await import("../src/sync/device-ports")
+  const server = devServer("served")
+  const hub = createHubPorts({ now: Date.now })
+  cleanups.push(() => hub.stop())
+  const client = {
+    async send({ input }: { input: Record<string, any> }) {
+      const result = input.op === "port-open" ? await hub.open("laptop", { sessionId: input.sessionId, port: server })
+        : input.op === "port-write" ? await hub.write("laptop", input as never)
+          : input.op === "port-read" ? await hub.read("laptop", input as never)
+            : hub.close("laptop", input as never)
+      return { ok: true as const, result: result as Record<string, unknown> }
+    },
+    close() {},
+  }
+  let upConnections = 0
+  const device = createDevicePorts({
+    hub: "hub",
+    connect: async (name) => { if (name === "sync-ports") upConnections++; await Bun.sleep(30); return client as never },
+    forwardable: () => true, named: () => [], log: () => {},
+  })
+  cleanups.push(() => device.stop())
+  await Promise.all([device.open({ sessionId: "ses_a" as SessionId, port: await free() }), device.open({ sessionId: "ses_b" as SessionId, port: await free() })])
+  expect(upConnections).toBe(1)
+}, 30_000)

@@ -123,6 +123,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       if (value) {
         downSince = 0
         clearTimeout(awayTimer)
+        awayTimer = undefined
         if (announcedAway) announceLink()
       } else if (!downSince) {
         downSince = ports.now()

@@ -240,3 +240,11 @@ test("a plan refused for a model is retried once with the default, and the worki
   const bad: FetchLike = async () => new Response('{"error":{"code":"no_matching_rule"}}', { status: 401 })
   expect(await run(codexApi(bad, { model: "chatgpt/gpt-image-2.8-other" }))).toMatchObject({ ok: false, message: "this ChatGPT plan can't use gpt-image-2.8-other; use gpt-image-2.5-flare" })
 })
+
+test("a retry that fails for another reason than the plan reports that reason, not the plan", async () => {
+  const fetch: FetchLike = async (_url, init) => JSON.parse(String(init.body)).tools[0].model === "gpt-image-2.7-other"
+    ? new Response('{"error":{"code":"no_matching_rule"}}', { status: 401 })
+    : sse([{ type: "response.failed", response: { error: { message: "content policy" } } }])
+  const result = await run(codexApi(fetch, { model: "chatgpt/gpt-image-2.7-other" }))
+  expect(result).toMatchObject({ ok: false, message: expect.stringContaining("content policy") })
+})

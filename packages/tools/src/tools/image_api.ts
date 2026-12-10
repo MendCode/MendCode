@@ -296,6 +296,8 @@ export function createImageApi(input: {
         rememberedModel.set(refused, DEFAULT_CODEX_IMAGE_MODEL)
         return { ...retry, fellBackFrom: refused }
       }
+      // The default failed for its own reason (timeout, cancel, server error): that reason is what the caller needs, not a claim about the plan.
+      if (!PLAN_REFUSED.test(retry.message)) return retry
       return { ok: false, message: `this ChatGPT plan can't use ${refused}; use ${DEFAULT_CODEX_IMAGE_MODEL}` }
     }
     const configured = input.settings.model ? imageModelRef(input.settings.model) : undefined

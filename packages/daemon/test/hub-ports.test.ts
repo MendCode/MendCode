@@ -23,6 +23,10 @@ test("a loopback address with a port is read from a link or from text, and only 
   expect(loopbackPort("http://[::1]:3000/")).toBe(3000)
   expect(loopbackPort("http://0.0.0.0:4000")).toBe(4000)
   for (const other of ["http://localhost/", "http://localhost.evil.com:80/", "http://example.com:5173/", "http://10.0.0.5:5173/", "http://localhost:99999/", "ftp://localhost:21/", "http://127.0.0.1.nip.io:80/"]) expect(loopbackPort(other)).toBeUndefined()
+  expect(loopbackPort("http://localhost:3000@evil.example/")).toBeUndefined()
+  expect(rewriteLoopback("http://localhost:3000@evil.example/", 6000)).toBe("http://localhost:3000@evil.example/")
+  expect(loopbackPort("http://localhost:3000?x=1")).toBe(3000)
+  expect(loopbackPort("http://localhost:3000")).toBe(3000)
   expect(loopbackPorts("Local: http://localhost:5173/, also 127.0.0.1:3000 and [::1]:3000; not mylocalhost:9, nor localhost:70000")).toEqual([5173, 3000])
   expect(loopbackMentions("listening on localhost:8080", 8080)).toBe(true)
   expect(loopbackMentions("listening on localhost:8080", 80)).toBe(false)
@@ -97,4 +101,12 @@ test("a device that does not read is cut once its unread bytes pass the cap, ins
   // It was cut before everything arrived: the cap is 8 MiB of the 12 the server sent.
   expect(total).toBeLessThan(12 * 1024 * 1024)
   expect(stream).toBeTruthy()
+})
+
+test("a device that opens many streams at once never holds more than its share", async () => {
+  const hub = createHubPorts({ now: Date.now, dial: async () => { await Bun.sleep(20); return new net.Socket() } })
+  cleanups.push(() => hub.stop())
+  const results = await Promise.allSettled(Array.from({ length: 40 }, () => hub.open("laptop", { sessionId: session, port: 1 })))
+  expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(32)
+  expect(hub.count()).toBe(32)
 })
