@@ -196,7 +196,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
     return input
   }
   /** How the input reached the app, so a program can see that the least disruptive way was used and anything else is explicit. */
-  const rungFacts = (method: Rung) => ({ method, disruption: method === "accessibility" ? "none" : "event_to_app" } as const)
+  const rungFacts = (method: Rung) => ({ method, disruption: method === "accessibility" ? "none" : method === "system_input" ? "real_input_to_the_app_in_front" : "event_to_app" } as const)
   const front = (signal: AbortSignal) => os.foreground(signal).catch(() => undefined)
   /** Whether the app in front differs after an action from before it: input posted to one app can still bring up another's window. */
   function foregroundFacts(before: ComputerTarget | undefined, after: ComputerTarget | undefined) {
@@ -493,7 +493,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
               revision: observation.revision, target: observation.target, ...(observation.scope ? { scope: observation.scope } : {}), truncated: observation.truncated, observedAt: observation.observedAt, nodeCount: observation.nodes.length,
               ...(delta ?? { tree: renderTree(observation.nodes) }),
               ...(hint ? { hint } : {}),
-              ...(input.screenshot ? { screenshotFallback: "Call computer_capture for visual evidence: no arguments for the main display, or region set to the window's bounds (the @x,y wxh of the first line); windowID there is a macOS number, not this session's handle; preview pixels are not control coordinates." } : {}),
+              ...(input.screenshot ? { screenshotFallback: "Call computer_capture for visual evidence: no arguments for the main display, or region set to the window's bounds (the @x,y wxh of the first line); windowID there is the system's window number, not this session's handle; preview pixels are not control coordinates." } : {}),
             }
             return result("Computer semantic observation", report, { computerSessionID: input.computerSessionID, revision: observation.revision, nodeCount: observation.nodes.length, truncated: observation.truncated })
           })

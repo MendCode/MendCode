@@ -8,6 +8,7 @@ import { withNext } from "./computer-advice"
 import { createMacAccessibility, type ComputerAccessibility } from "./computer-accessibility"
 import { createComputerSessions } from "./computer-sessions"
 import { createNativeComputer } from "./computer-native"
+import { COMPUTER_SYSTEMS, helperOptions } from "./computer-helpers"
 
 const KEY_CODES = { tab: 48, escape: 53, enter: 36, space: 49, left: 123, right: 124, down: 125, up: 126 } as const
 const FRONTMOST = 'tell application "System Events" to get unix id of first application process whose frontmost is true'
@@ -56,7 +57,7 @@ export function createComputerControl(store: Store, dir: string, options: Comput
     stopping.signal.throwIfAborted()
     if ((typeof options.enabled === "function" ? options.enabled() : options.enabled) !== true) throw new Error("Computer capture and keyboard control are off; switch them on with /tier computer on (or MENDCODE_COMPUTER=1 when the daemon starts)")
     if (!store.hasSession(sessionId)) throw new Error("Unknown session")
-    if (platform !== "darwin") throw new Error("Native computer capture and keyboard control are available on macOS only")
+    if (!COMPUTER_SYSTEMS.has(platform)) throw new Error("Native computer capture and keyboard control are available on macOS, Linux and Windows only")
   }
   function trim<T>(map: Map<string, T>) {
     while (map.size >= LIMIT) map.delete(map.keys().next().value!)
@@ -69,11 +70,13 @@ export function createComputerControl(store: Store, dir: string, options: Comput
     return result.stdout.trim()
   }
   async function processID(signal: AbortSignal) {
+    // Linux and Windows: the helper says which app is in front.
+    if (platform !== "darwin") return (await accessibility.foreground(signal).catch(() => undefined))?.pid
     const value = await command(["/usr/bin/osascript", "-e", FRONTMOST], signal).catch(() => "")
     const pid = /^\d+$/.test(value) ? Number(value) : 0
     return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
   }
-  const accessibility = options.accessibility ?? (options.run ? createMacAccessibility(run) : createNativeComputer(dir))
+  const accessibility = options.accessibility ?? (options.run ? createMacAccessibility(run) : createNativeComputer(dir, helperOptions(platform, dir)))
   const semantic = createComputerSessions(accessibility, now, available, stopping.signal, (id) => captures.delete(id))
   /** Set by the first capture that worked: only then may a poor tree bring a screenshot of its own (no permission is asked unasked). */
   let captureWorked = false
@@ -132,7 +135,9 @@ export function createComputerControl(store: Store, dir: string, options: Comput
             await evict(directory)
             let pid: number | undefined
             let target: import("@mendcode/protocol").ComputerTarget | undefined
-            if (!input.region && input.windowID == null) {
+            // Linux and Windows capture every display at once, so the app in front is known whatever the layout.
+            if (!input.region && input.windowID == null && platform !== "darwin") pid = await processID(signal)
+            else if (!input.region && input.windowID == null) {
               const displays = await command(["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"], signal).catch(() => "{}")
               try {
                 const gpus = JSON.parse(displays).SPDisplaysDataType
@@ -147,19 +152,28 @@ export function createComputerControl(store: Store, dir: string, options: Comput
             const captureID = randomUUID()
             const filePath = path.join(directory, `${captureID}.png`)
             await writeFile(filePath, new Uint8Array(), { flag: "wx", mode: 0o600 })
-            const shot = ["/usr/sbin/screencapture", "-x", "-t", "png", ...(input.region ? ["-R", `${input.region.x},${input.region.y},${input.region.width},${input.region.height}`] : input.windowID != null ? ["-l", String(input.windowID)] : ["-m"]), filePath]
-            // An unknown window ID fails the same way as a missing permission; say which input to change before blaming the permission.
-            if (input.windowID != null) await command(shot, signal).catch((error) => { throw signal.aborted ? error : new Error(`No on-screen window has the macOS window ID ${input.windowID} (a ComputerSession windowID is not one), or Screen Recording permission is missing for the terminal that started MendCode (not for "MendCode Computer Use"). Capture the main display with no arguments, or a region such as an observed window's bounds.`) })
-            else await command(shot, signal)
-            await chmod(filePath, 0o600)
-            let bytes = await readFile(filePath)
-            const original = size(bytes)
-            const resized = Math.max(original.width, original.height) > PREVIEW
-            if (resized) {
-              // sips runs as its own process: encoding never holds the daemon's thread.
-              await command(["/usr/bin/sips", "-Z", String(PREVIEW), filePath], signal)
-              bytes = await readFile(filePath)
+            let bytes: Buffer, resized: boolean
+            if (platform !== "darwin") {
+              if (!accessibility.capture) throw new Error("Screenshots are unavailable on this system")
+              // The helper reads the screen and writes the PNG itself, already at most PREVIEW pixels on its longest edge, in its own process.
+              resized = (await accessibility.capture({ path: filePath, region: input.region, windowID: input.windowID, max: PREVIEW }, signal)).resized === true
               await chmod(filePath, 0o600)
+              bytes = await readFile(filePath)
+            } else {
+              const shot = ["/usr/sbin/screencapture", "-x", "-t", "png", ...(input.region ? ["-R", `${input.region.x},${input.region.y},${input.region.width},${input.region.height}`] : input.windowID != null ? ["-l", String(input.windowID)] : ["-m"]), filePath]
+              // An unknown window ID fails the same way as a missing permission; say which input to change before blaming the permission.
+              if (input.windowID != null) await command(shot, signal).catch((error) => { throw signal.aborted ? error : new Error(`No on-screen window has the macOS window ID ${input.windowID} (a ComputerSession windowID is not one), or Screen Recording permission is missing for the terminal that started MendCode (not for "MendCode Computer Use"). Capture the main display with no arguments, or a region such as an observed window's bounds.`) })
+              else await command(shot, signal)
+              await chmod(filePath, 0o600)
+              bytes = await readFile(filePath)
+              const original = size(bytes)
+              resized = Math.max(original.width, original.height) > PREVIEW
+              if (resized) {
+                // sips runs as its own process: encoding never holds the daemon's thread.
+                await command(["/usr/bin/sips", "-Z", String(PREVIEW), filePath], signal)
+                bytes = await readFile(filePath)
+                await chmod(filePath, 0o600)
+              }
             }
             const dimensions = size(bytes)
             if (bytes.length > MAX_BYTES || Math.max(dimensions.width, dimensions.height) > PREVIEW) throw new Error("Capture did not produce a bounded PNG; capture a smaller region")
@@ -201,15 +215,17 @@ export function createComputerControl(store: Store, dir: string, options: Comput
             captures.delete(input.captureID)
             semantic.consume(input.captureID)
             let before: import("@mendcode/protocol").ComputerTarget | undefined, after: import("@mendcode/protocol").ComputerTarget | undefined
+            let posted = !!accessibility.navigation
             await semantic.inputLease(signal, async () => {
               before = await accessibility.foreground(signal).catch(() => undefined)
-              if (accessibility.navigation) await accessibility.indicator(signal, () => accessibility.navigation!(capture.pid, input.key, signal))
+              if (accessibility.navigation) await accessibility.indicator(signal, async () => { posted = (await accessibility.navigation!(capture.pid, input.key, signal))?.method !== "system_input" })
               else await command(["/usr/bin/osascript", "-e", KEY_SCRIPT, String(capture.pid), String(KEY_CODES[input.key])], signal)
               after = await accessibility.foreground(signal).catch(() => undefined)
             })
             const front = before && after ? { foregroundChanged: before.pid !== after.pid || before.bundleID !== after.bundleID } : {}
-            // The last rung of the ladder, and the only one that is the real keyboard: used only when the helper cannot post the key to the app.
-            const rung = accessibility.navigation ? { method: "posted_event", disruption: "event_to_app" } : { method: "system_keyboard", disruption: "real_keyboard_to_the_app_in_front" }
+            // The last rung of the ladder, and the only one that is the real keyboard: used when the helper cannot post the key to the app
+            // (and always on Linux and Windows, where a key reaches the app in front through the system's own input).
+            const rung = posted ? { method: "posted_event", disruption: "event_to_app" } : { method: "system_keyboard", disruption: "real_keyboard_to_the_app_in_front" }
             return { title, output: JSON.stringify({ captureID: input.captureID, key: input.key, pressed: true, sent: true, ...rung, ...front }), meta: { captureID: input.captureID, key: input.key }, truncated: false, isError: false }
           } catch (error) {
             return fail({ title, message: signal.aborted ? "cancelled" : withNext(error instanceof Error ? error.message : "Computer key failed") })

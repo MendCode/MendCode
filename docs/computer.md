@@ -1,11 +1,13 @@
-Control a macOS app through its accessibility tree while you keep working in another app. Native Computer is off by default in every tier; the separate [browser](browser.md) tool is not your existing browser.
+Control a desktop app through its accessibility tree on macOS, Linux (X11) and Windows. Native Computer is off by default in every tier; the separate [browser](browser.md) tool is not your existing browser.
 
 ## Native Computer
 
-1. Enable the tools with `/tier computer on` on macOS, in any tier. The change applies to the next turn without a restart.
+1. Enable the tools with `/tier computer on`, in any tier. The change applies to the next turn without a restart.
 2. To remove the tools again, run `/tier computer off`.
 
-A daemon that listens on a non-loopback address keeps it off. Disabled means no helper, compilation, capture or OS permission request. Native control is macOS-only.
+A daemon that listens on a non-loopback address keeps it off. Disabled means no helper, compilation, capture or OS permission request.
+
+The tools are the same on every system. What differs is how input reaches the app: see [Linux and Windows](#linux-and-windows). The rest of this page describes macOS unless it says otherwise.
 
 ## Setup
 
@@ -52,6 +54,38 @@ The daemon talks to the app over a private socket in `<dir>/computer-native/`. I
 The daemon owns a persistent private stdio broker retaining **real AXUIElement objects**, not reconstructed child indices. Apps/windows and the JavaScript heap are not persisted as authority.
 
 Restart, shutdown or cancellation cannot replay an action.
+
+## Linux and Windows
+
+The same five tools, the same tree format and the same roles (`AXButton`, `AXTextField`, `AXWindow`…) work on Linux and Windows. Nothing is downloaded and nothing loads until a computer tool runs.
+
+### Linux
+
+- **Needs:** an X11 session, `python3`, `python3-gi` with `gir1.2-atspi-2.0` (the accessibility tree) and `libxtst6` (keys and clicks). Most desktop distributions have them.
+- **Helper:** a Python script written to `<dir>/computer-native/` on first use. It talks to the X server and to AT-SPI directly; no package is installed.
+- **Apps:** `bundleID` is the program's file name (`gedit`, `mousepad`, or the script a Python app runs). Starting one that is not running runs that program.
+- **Without AT-SPI:** the window itself is the only node, so observe hints at a screenshot.
+- **Wayland:** listing apps and observing them work through AT-SPI. Keys, clicks and screenshots are not supported on Wayland yet; the tools say so and send nothing. Log in to an X11 session ("on Xorg") to control apps.
+
+### Windows
+
+- **Needs:** the .NET Framework 4.8 that ships with Windows 10 and 11.
+- **Helper:** built on first use by the system's own C# compiler (`csc.exe`) into `<dir>/computer-native/`. It uses UI Automation for the tree, SendInput for keys and the pointer, and GDI for screenshots.
+- **Apps:** `bundleID` is the executable's file name, such as `notepad.exe`. Starting one that is not running opens it without taking the focus where the app allows it.
+- **Window IDs:** `computer_capture` takes a window handle as its `windowID`.
+
+### What differs from macOS
+
+| | macOS | Linux (X11) | Windows |
+|---|---|---|---|
+| Press, set a value | accessibility, in the background | AT-SPI, in the background | UI Automation, in the background |
+| Type text | event posted to the app | inserted through AT-SPI, in the background | real keyboard input, app in front |
+| Keys, clicks, drags | events posted to the app | real input (XTest), app in front | real input (SendInput), app in front |
+| Scroll | event posted to the app | real wheel input, app in front | the area's own scrolling, else the real wheel |
+| Indicator | cursor next to the target | "MendCode" badge, top right | "MendCode" badge, top right |
+| Reopen a window | yes | no | no |
+
+Real input is sent only while the bound app is in front; otherwise the action is refused with nothing sent, and `method` says `system_input`. A pointer moved for a click, scroll or drag goes back where it was. `command` in a key's modifiers means Ctrl, and `option` means Alt.
 
 ## Virtual cursor
 
@@ -532,7 +566,7 @@ Direct local-owner clients must obtain target/mode consent before invoking start
 
 ### Unsupported access and apps
 
-There is no arbitrary-coordinate API, shell access through the helper, unrestricted REPL, hidden screenshots, automated OS consent, CAPTCHA bypass or Windows/Linux driver.
+There is no arbitrary-coordinate API, shell access through the helper, unrestricted REPL, hidden screenshots, automated OS consent or CAPTCHA bypass. Wayland control is not supported yet.
 
 Applications can refuse operation when they have incomplete accessibility trees, canvas controls, context menus outside the selected window or unsupported focus semantics. A menu bar and status items are read only while no window of the app has focus.
 

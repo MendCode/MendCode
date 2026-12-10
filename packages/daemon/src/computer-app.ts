@@ -5,9 +5,9 @@ import path from "node:path"
 import { z } from "zod"
 import { runManaged } from "@mendcode/tools"
 import sourceFile from "../assets/computer.swift" with { type: "file" }
+import { APP_NAME, type Link } from "./computer-link"
 
-/** The native helper as an app: one name, one bundle identifier and one path, so System Settings lists a single "MendCode Computer Use". */
-export const APP_NAME = "MendCode Computer Use"
+export { APP_NAME }
 export const BUNDLE_ID = "com.mendcode.computer-use"
 const EXECUTABLE = "mendcode-computer"
 const PLIST = `<?xml version="1.0" encoding="UTF-8"?>
@@ -27,8 +27,7 @@ const PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 /** Every build satisfies the same requirement, so the grant macOS stores for the app is not tied to one build's hash. Ad-hoc signing has no certificate to anchor it. */
 const REQUIREMENT = `designated => identifier "${BUNDLE_ID}"\n`
 
-/** The helper as the daemon sees it: lines in, lines out, and the process behind them. */
-export type Link = { write(text: string): Promise<void>; reader: ReadableStreamDefaultReader<Uint8Array>; end(): void; kill(signal: NodeJS.Signals): void; alive(): boolean; exited: Promise<unknown> }
+export { launchChild, type Link } from "./computer-link"
 
 export function appPath(dir: string) { return path.join(dir, `${APP_NAME}.app`) }
 
@@ -77,19 +76,6 @@ export async function removeOldHelpers(dir: string): Promise<string[]> {
     removed.push(name)
   }
   return removed
-}
-
-/** The helper as a plain child of the caller: macOS then attributes Accessibility to the terminal or daemon that started it. Used for stand-ins in tests. */
-export async function launchChild(executable: string): Promise<Link> {
-  const child = Bun.spawn([executable], { stdin: "pipe", stdout: "pipe", stderr: "ignore" })
-  return {
-    async write(text) { child.stdin.write(text); await child.stdin.flush() },
-    reader: child.stdout.getReader(),
-    end() { try { void Promise.resolve(child.stdin.end()).catch(() => {}) } catch { /* already closed */ } },
-    kill(signal) { child.kill(signal) },
-    alive: () => child.exitCode === null,
-    exited: child.exited,
-  }
 }
 
 function socketPath(dir: string) {

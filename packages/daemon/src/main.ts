@@ -637,7 +637,7 @@ export const daemon = await startDaemon({
     // Interactive sessions need a pseudo-terminal: macOS and Linux under Bun, Windows only with MENDCODE_CONPTY=1. Elsewhere the model only sees `shell`.
     if (ptyAvailable()) builtinTools.push(shellSession)
     // Registered wherever they can work; the feature `computer` (off until `/tier computer on`) keeps them out of the model's tool list.
-    if (process.platform === "darwin" || process.env.MENDCODE_COMPUTER === "1") builtinTools.push(...createComputerTools())
+    if (process.platform === "darwin" || process.platform === "linux" || process.platform === "win32" || process.env.MENDCODE_COMPUTER === "1") builtinTools.push(...createComputerTools())
     if (process.env.MENDCODE_BROWSER === "1") builtinTools.push(browserTool)
     if (process.platform !== "win32") builtinTools.push(createUserBrowserTool({ port: userBrowserPort }))
     // An installed extension reconnects as soon as the browser runs: the bridge listens from the start then.

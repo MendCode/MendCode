@@ -1,0 +1,77 @@
+name: computer-cross
+
+# Computer use on a real Linux desktop and a real Windows desktop: each job opens a small probe app and drives it through the same port the
+# computer tools use (list apps, observe, set and type text, press, click with the pointer, keys, screenshots). On demand only
+# (`gh workflow run computer-cross.yml --ref <branch>`): it opens windows and sends real input, so it is not part of every pull request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: computer-cross-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.16.0
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - name: Install locked dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.17.0 --activate
+          pnpm install --frozen-lockfile --config.minimumReleaseAge=10080
+      - name: A desktop to drive (X server, window manager, AT-SPI, GTK)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends xvfb openbox dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 libxtst6
+      - name: Drive a GTK app on X11
+        run: |
+          dbus-run-session -- bash -c '
+            Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+            export DISPLAY=:99
+            sleep 1
+            openbox >/dev/null 2>&1 &
+            sleep 1
+            MENDCODE_COMPUTER_REAL=1 bun test packages/daemon/test/computer-linux-real.test.ts packages/daemon/test/computer-cross.test.ts
+          '
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.16.0
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - name: Install locked dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.17.0 --activate
+          pnpm install --frozen-lockfile --config.minimumReleaseAge=10080
+      - name: Drive a WinForms app with UI Automation and SendInput
+        env:
+          MENDCODE_COMPUTER_REAL: "1"
+        run: bun test packages/daemon/test/computer-windows-real.test.ts packages/daemon/test/computer-cross.test.ts

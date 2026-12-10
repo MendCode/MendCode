@@ -27,6 +27,8 @@ const child = Bun.spawn([
   // larger and the daemon 10 MB (docs/performance.md).
   process.execPath, "build", "--compile", "--splitting", "--minify", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig",
   "--define", `MENDCODE_COMPILED_BUILD_ID=${JSON.stringify(computeBuildId(process.env, "release"))}`,
+  // The system the binary runs on: it carries only that system's computer-use helper (packages/daemon/src/computer-helpers.ts).
+  "--define", `MENDCODE_TARGET_OS=${JSON.stringify(target ? (target.startsWith("windows") ? "win32" : target.split("-")[0]) : process.platform)}`,
   ...(execArgv ? [`--compile-exec-argv=${execArgv}`] : []),
   ...(target ? [`--target=bun-${target}`] : []),
   path.join(root, "apps/cli/src/entry.ts"), "--outfile", outfile,

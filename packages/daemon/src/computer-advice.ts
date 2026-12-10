@@ -6,7 +6,7 @@ const RULES: [RegExp, string][] = [
   [/delivery unknown|may have reached the app|effects (?:may be partial|are unknown)|result may be partial|value was not confirmed/i, "Do not repeat the action: observe again and check whether it took effect."],
   [/observe-only/i, "Start a new ComputerSession with mode \"control\" on the same app."],
   [/Secure field|secure or unknown|is secure/i, "Do not type secrets or into secure fields: ask the user to enter it themselves."],
-  [/control are off|macOS only|Unknown session/i, "Do not retry: tell the user what is off (/tier computer on) or that it is unavailable here."],
+  [/control are off|macOS only|Windows only|Unknown session/i, "Do not retry: tell the user what is off (/tier computer on) or that it is unavailable here."],
   [/Another capture is running|blocked while the action indicator/i, "Wait for the running operation to finish, then try once more."],
   [/No on-screen window|bounded PNG/i, "Capture the main display with no arguments, or a smaller region such as the window's bounds."],
   [/Another (?:ComputerSession operation|native computer program|computer program) is running/i, "Wait for the running operation to finish, then try once more."],
