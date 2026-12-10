@@ -680,6 +680,20 @@ test("a prompt to a mirrored hub chat runs on the hub; its approval is answered 
   sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
 })
 
+test("/compact on a mirrored hub chat is forwarded to the hub like a prompt, and a device cannot pick the compaction's model", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  const before = events(hub.daemon, seed).length
+  const sent = await device.client.send({ type: "session.compact", sessionId: seed, instructions: "keep the decisions" })
+  expect(sent).toMatchObject({ ok: true })
+  expect(JSON.stringify(sent)).not.toContain("owned by")
+  await until(() => events(hub.daemon, seed).length > before, "the hub took the compaction")
+  const refused = await device.client.send({ type: "session.compact", sessionId: seed, model: { model: "other/model" } })
+  expect(refused).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("cannot pick another") } })
+  const plain = await runPair({ run: false })
+  const blocked = await plain.device.client.send({ type: "session.compact", sessionId: plain.seed })
+  expect(blocked).toMatchObject({ ok: false })
+})
+
 test("a session on the device messages a chat the hub owns: the message runs on the hub and the device's daemon keeps running", async () => {
   const hubFolder = path.join(tempDir("hubroot"), "app")
   mkdirSync(hubFolder, { recursive: true })

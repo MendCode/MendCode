@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- `/compact` in a chat that runs on another machine now runs there, like a message does, instead of only showing that the chat is owned elsewhere.
+- The left session list is calmer to read: project names stand out, ages and counts line up in one muted column, titles break at a word, a remote project shows a small `@` instead of its hub's name, `+` appears only on the selected row, the open chat is highlighted, and projects you have not used lately start folded. The earlier look stays available as `sidebarStyle: classic` (`/customize` › Sidebar look).
 - The pet on the start screen stays drawn while a picker or card is open (the model picker, for one); only a picture the card actually covers is hidden, and it is back when the card closes.
 - The browser extension can now organize all your open tabs (groups, order, pins, duplicates, bookmarks) after you approve a plan, with undo; it is off until you turn on "Let MendCode organize my tabs" in the extension popup, and the updated extension asks for the bookmarks and sessions permissions.
 - An open terminal no longer restarts by itself when a new build is installed: it says so above the prompt and switches only when you type `/restart`.
