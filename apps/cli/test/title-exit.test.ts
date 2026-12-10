@@ -49,6 +49,24 @@ describe("/restart keeps the frame", () => {
     expect(next.writes.join("")).not.toContain("\x1b[2J")
   })
 
+  test("the window title stays through the handover: the old process does not pop it and the new one does not push another", () => {
+    const old = fakeOutput()
+    const before = createScreen(old.output as never, {})
+    before.enter()
+    before.setTitle("MendCode | fix")
+    old.writes.length = 0
+    before.leave(true)
+    expect(old.writes.join("")).not.toContain("\x1b[23;0t")
+    const next = fakeOutput()
+    const after = createScreen(next.output as never, {}, { keepFrame: true })
+    after.enter()
+    expect(next.writes.join("")).not.toContain("\x1b[22;0t")
+    // The one push of the first process is popped by the last one, so the shell's title comes back once.
+    after.setTitle("MendCode | fix")
+    after.leave()
+    expect(next.writes.join("")).toContain("\x1b[23;0t")
+  })
+
   test("a plain exit leaves the alternate screen", () => {
     const { writes, output } = fakeOutput()
     const screen = createScreen(output as never, {})

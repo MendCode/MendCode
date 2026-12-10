@@ -188,6 +188,16 @@ describe("daemon environments", () => {
     expect(daemonEnvs(started)[0]).toEqual({ PATH: "/bin", BUN_JSC_useFTLJIT: "0", BUN_JSC_thresholdForJITAfterWarmUp: "8000", BUN_JSC_thresholdForJITSoon: "2000", MENDCODE_V2_LEAN_JIT: "1" })
   })
 
+  test("forgetting the lean options returns them, so /restart starts the same lean process in one exec instead of restarting twice", () => {
+    const started = leanClientEnv({ PATH: "/bin" })!
+    const dropped = forgetLeanJit(started)
+    expect(started).toEqual({ PATH: "/bin" })
+    // The process /restart starts from the returned options is already lean: it does not restart itself again.
+    expect(leanClientEnv({ ...started, ...dropped })).toBeUndefined()
+    expect({ ...started, ...dropped }).toEqual(leanClientEnv({ PATH: "/bin" })!)
+    expect(forgetLeanJit({ PATH: "/bin" })).toEqual({})
+  })
+
   test("a daemon and a terminal that hosts one compile functions late too, and both forget every option they started with", () => {
     for (const env of [daemonEnvs({ PATH: "/bin" })[0]!, leanClientEnv({ PATH: "/bin" })!]) {
       expect(env.BUN_JSC_thresholdForJITAfterWarmUp).toBe("8000")

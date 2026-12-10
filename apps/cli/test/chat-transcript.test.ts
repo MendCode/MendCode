@@ -3,7 +3,7 @@ import { createIdFactory, type BlobRef, type SessionEvent, type TurnId } from "@
 import { glyphs, sgr } from "../src/ui/theme"
 import { defineTheme, mix } from "../src/themes/define"
 import { highlight } from "../src/view/syntax"
-import { formatDuration, formatElapsed, todayTimeOrDateTime } from "../src/view/time"
+import { clockTime, formatDuration, formatElapsed, shortDay, todayTimeOrDateTime } from "../src/view/time"
 import { parsePatch, renderToolCard } from "../src/view/tool-card"
 import { createTranscript, type PresentationMode } from "../src/view/transcript"
 import { createTurnState } from "../src/view/turn-state"
@@ -169,6 +169,16 @@ describe("user message", () => {
     expect(todayTimeOrDateTime(at, NOW)).toBe("3:45 PM · 9/27/2026")
     expect(todayTimeOrDateTime(NOW, NOW)).toBe("3:50 PM")
     expect(todayTimeOrDateTime(0, NOW)).toBe("")
+  })
+
+  test("times written by hand read as en-US formatting does, midnight and noon included", () => {
+    const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" })
+    const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" })
+    for (let minute = 0; minute < 24 * 60; minute += 7) {
+      const date = new Date(2026, 0, 31, 0, minute)
+      expect(clockTime(date)).toBe(time.format(date).replace(/[  ]/g, " "))
+    }
+    for (let month = 0; month < 12; month++) expect(shortDay(new Date(2026, month, 9))).toBe(day.format(new Date(2026, month, 9)))
   })
 
   test("text over 18 lines or 2400 characters is cut and says what is hidden; ctrl+o opens it", () => {
