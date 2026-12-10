@@ -1,0 +1,19 @@
+pkgbase = mendcode-bin
+	pkgdesc = {{SUMMARY}}
+	pkgver = {{VERSION}}
+	pkgrel = 1
+	url = {{HOMEPAGE}}
+	arch = x86_64
+	arch = aarch64
+	license = {{LICENSE}}
+	depends = glibc
+	provides = mendcode
+	conflicts = mendcode
+	options = !strip
+	options = !debug
+	source_x86_64 = mendcode-{{VERSION}}-linux-x64::{{URL_LINUX_X64}}
+	sha256sums_x86_64 = {{SHA_LINUX_X64}}
+	source_aarch64 = mendcode-{{VERSION}}-linux-arm64::{{URL_LINUX_ARM64}}
+	sha256sums_aarch64 = {{SHA_LINUX_ARM64}}
+
+pkgname = mendcode-bin

@@ -46,7 +46,7 @@ test("B40 --method and -m parse; unsupported package managers fail before networ
   expect(isUpgradeCommand(["--dir", "/tmp/data", "update", "1.0.1"])).toBe(true)
   expect(parseUpgradeArgs(["update", "1.0.1"])).toMatchObject({ ok: true, command: { target: "1.0.1" } })
   const h = box(), fake = fakePorts([candidate()])
-  for (const method of ["npm", "pnpm", "bun", "brew", "choco", "scoop"]) await expect(runUpgrade(h.request({ method }), fake.ports)).rejects.toThrow("not published")
+  for (const method of ["npm", "pnpm", "bun", "brew", "choco", "scoop"]) await expect(runUpgrade(h.request({ method }), fake.ports)).rejects.toThrow(`${method} upgrades are done by ${method} itself`)
   expect(fake.requested).toEqual([])
   expect(existsSync(h.dataDir)).toBe(false)
 })

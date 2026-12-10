@@ -1,0 +1,44 @@
+# Generated for {{TAG}} by scripts/packaging/generate.ts from the release's SHA256SUMS; do not edit by hand.
+class Mendcode < Formula
+  desc "{{SUMMARY}}"
+  homepage "{{HOMEPAGE}}"
+  version "{{VERSION}}"
+  license "{{LICENSE}}"
+
+  on_macos do
+    on_arm do
+      url "{{URL_DARWIN_ARM64}}"
+      sha256 "{{SHA_DARWIN_ARM64}}"
+    end
+    on_intel do
+      url "{{URL_DARWIN_X64}}"
+      sha256 "{{SHA_DARWIN_X64}}"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "{{URL_LINUX_ARM64}}"
+      sha256 "{{SHA_LINUX_ARM64}}"
+    end
+    on_intel do
+      url "{{URL_LINUX_X64}}"
+      sha256 "{{SHA_LINUX_X64}}"
+    end
+  end
+
+  def install
+    # The release binary is one self-contained file whose program is appended to it: it is installed as it is, never stripped.
+    bin.install Dir["mendcode-#{version}-*"].first => "mendcode"
+  end
+
+  def caveats
+    <<~EOS
+      Update with `brew upgrade mendcode`; `mendcode upgrade` leaves a Homebrew install to Homebrew.
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/mendcode --version")
+  end
+end

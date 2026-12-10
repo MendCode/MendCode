@@ -17,7 +17,7 @@ const LOCAL_GATE = "./.github/actions/checks"
 /** Every `uses:` of a workflow or action is pinned to a commit with its version in a comment; the one local action is the shared gate. */
 function expectPinned(steps: Step[], text: string) {
   for (const step of steps) {
-    if (!step.uses || step.uses === LOCAL_GATE) continue
+    if (!step.uses || step.uses.startsWith("./.github/actions/")) continue
     expect(step.uses).toMatch(/^[\w/-]+@[0-9a-f]{40}$/)
     expect(text).toMatch(new RegExp(`${step.uses} # v[0-9]`))
   }
@@ -45,7 +45,9 @@ test("release YAML has five native targets, a single test gate and scoped write 
   expect(matrix.map((row) => row.target).sort()).toEqual(["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "windows-x64"])
   expect(matrix.find((row) => row.target === "windows-x64")?.suffix).toBe(".exe")
   for (const [name, job] of Object.entries(workflow.jobs)) {
-    if (name !== "release") expect(job.permissions).toBeUndefined()
+    // npm's provenance needs an OIDC token; it gets no write access to the repository.
+    if (name === "npm") expect(job.permissions).toEqual({ contents: "read", "id-token": "write" })
+    else if (name !== "release") expect(job.permissions).toBeUndefined()
     expectPinned(job.steps, source)
   }
   expectPinned(gate.runs.steps, gateSource)

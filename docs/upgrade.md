@@ -19,7 +19,7 @@ mendcode upgrade [target] [--channel stable|beta|dev|nightly] [--method direct|c
 | `target` | an exact version/tag, or `latest`; exact targets resolve by tag, including older releases outside the latest 100 |
 | `--require-signature` | refuse to install without a verified cosign signature; without it, a missing `cosign` means the SHA256 check alone, and the result says so (a signature that fails is always refused; an install only) |
 | `--allow-unsigned` | accepted for older scripts; the SHA256 check alone without `cosign` is now the default |
-| `--method M`, `-m M` | `direct` or `curl` uses the verified binary installer; npm/pnpm/bun/brew/choco/scoop upgrades fail before networking because no packages are published |
+| `--method M`, `-m M` | `direct` or `curl` uses the verified binary installer, even over a copy a package manager installed; npm/pnpm/bun/brew/choco/scoop fail before networking, because those managers update their own copy |
 | `--inspect` | read local channel/version/recovery metadata and verify rollback availability, without network or writes |
 | `--set --channel C` | persist the channel without checking or installing |
 | `--check` | only report; nothing is downloaded or written (the channel is not remembered either) |
@@ -103,6 +103,14 @@ Releases contain direct binaries `mendcode-<version>-<os>-<arch>` plus `SHA256SU
 | OS | `darwin|linux|windows`, from `process.platform` |
 | Architecture | `arm64|x64`, from `process.arch` (Windows: `x64` only) |
 | Version | Release tag without its leading `v`; a dev tag stays unchanged |
+
+### Installed by a package manager
+
+A copy that npm, Homebrew, Scoop, winget, Nix or the system's package manager installed is updated by that manager, so its records
+keep describing the file that is there. `mendcode upgrade` recognises where those managers put the program and stops before any
+download with the command to run instead (`brew upgrade mendcode`, `npm install -g mendcode@latest`, `scoop update mendcode`,
+`winget upgrade MendCode.MendCode`). `--check` still reports a newer release and names the same command. `--method direct` replaces
+the copy in place anyway.
 
 ### Windows
 

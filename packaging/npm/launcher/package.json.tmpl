@@ -1,0 +1,15 @@
+{
+  "name": "mendcode",
+  "version": "{{VERSION}}",
+  "description": "{{SUMMARY}}",
+  "homepage": "{{HOMEPAGE}}",
+  "repository": { "type": "git", "url": "git+{{HOMEPAGE}}.git" },
+  "bugs": "{{HOMEPAGE}}/issues",
+  "license": "{{LICENSE}}",
+  "keywords": ["ai", "agent", "coding-agent", "cli", "terminal"],
+  "bin": { "mendcode": "bin/mendcode" },
+  "files": ["bin/mendcode", "install.js", "platform.js"],
+  "scripts": { "postinstall": "node install.js" },
+  "engines": { "node": ">=18" },
+  "optionalDependencies": {{OPTIONAL_DEPENDENCIES}}
+}

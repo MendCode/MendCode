@@ -8,6 +8,7 @@ import type { UpgradePorts } from "./ports"
 import { channelOf, decide, isNightlyTag, type Channel, type Decision, type Platform, type ReleaseAsset, parseReleases, pickRelease, platformAsset, WINDOWS_REINSTALL } from "./releases"
 import { CHECKSUMS_ASSET, GITHUB_API, MAX_BUNDLE_BYTES, MAX_DOWNLOAD_BYTES, PROVENANCE_ASSET, RELEASE_INDEX_ASSET, RELEASES_PER_PAGE, SIGSTORE_SUFFIX, UPGRADE_REPO, UPGRADE_REPO_ENV, UPGRADE_REPO_PLACEHOLDER } from "./settings"
 import { readState, writeState } from "./state"
+import { packageManagerOf, type PackageManager } from "./package-manager"
 
 const REPO_SLUG = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/
 
@@ -62,6 +63,8 @@ export type UpgradeResult = {
   rollbackAvailable?: boolean
   /** What vouched for the installed binary: GitHub provenance, the release's cosign signature, or only its SHA256 (`allowUnsigned`). */
   verification?: Verification
+  /** The package manager that installed the running program: it, not `upgrade`, updates it. */
+  packageManager?: PackageManager
 }
 
 async function remote<T>(step: string, run: () => Promise<T>) {
@@ -80,15 +83,20 @@ const STATUS_OF: Record<Decision, UpgradeStatus> = { update: "update-available",
  * under `<dataDir>/bin`. `check` writes nothing; every write stays inside the data directory.
  */
 export async function runUpgrade(request: UpgradeRequest, ports: UpgradePorts): Promise<UpgradeResult> {
-  if (request.method && !["direct", "curl"].includes(request.method)) throw new UpgradeError("unsupported-method", `MendCode ${request.method} upgrades are not published; use --method direct`)
+  if (request.method && !["direct", "curl"].includes(request.method)) throw new UpgradeError("unsupported-method", `MendCode ${request.method} upgrades are done by ${request.method} itself; use --method direct for the verified binary installer`)
   const dataDir = resolveDataDir({ dataDir: request.dataDir, home: request.home })
-  if (request.check) return performUpgrade(request, ports)
+  const packageManager = packageManagerOf(request.installPath)
+  // A program a package manager installed is updated by it; an explicit --method direct still replaces it in place.
+  if (packageManager && !request.check && !request.method) throw new UpgradeError("package-managed", `${request.installPath} was installed by ${packageManager.name}; update it with ${packageManager.update}`)
+  if (request.check) return withPackageManager(await performUpgrade(request, ports), packageManager)
   const release = await ports.fs.lock(dataDir)
   try {
     await adoptLegacyBin(ports.fs, dataDir)
     return await performUpgrade(request, ports)
   } finally { await release() }
 }
+
+const withPackageManager = (result: UpgradeResult, packageManager: PackageManager | undefined): UpgradeResult => packageManager ? { ...result, packageManager } : result
 
 /**
  * One installed program is one target whatever data directory each command names: its staging file, backup and rename are

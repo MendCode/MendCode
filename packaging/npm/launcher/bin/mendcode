@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+"use strict"
+// The launcher npm links as `mendcode`. When the install script ran (npm does by default) this file was replaced by the binary
+// itself, so node is not in the way; otherwise (pnpm, bun, --ignore-scripts, Windows) it starts the binary and passes everything on.
+const { spawn } = require("node:child_process")
+const { binaryPath } = require("../platform.js")
+
+const binary = binaryPath()
+if (binary instanceof Error) {
+  process.stderr.write(`${binary.message}\n`)
+  process.exit(1)
+}
+
+const child = spawn(binary, process.argv.slice(2), { stdio: "inherit", windowsHide: false })
+// The terminal sends Ctrl-C to the binary too: the launcher only waits for it. Termination requests are passed on.
+process.on("SIGINT", () => {})
+for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal))
+child.on("error", (error) => {
+  process.stderr.write(`mendcode could not start ${binary}: ${error.message}\n`)
+  process.exit(1)
+})
+child.on("exit", (code, signal) => {
+  if (signal) {
+    process.removeAllListeners(signal)
+    process.kill(process.pid, signal)
+  } else process.exit(code ?? 1)
+})

@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- MendCode can be installed with npm (`npm install -g mendcode`), Homebrew, Scoop, winget, the AUR (`mendcode-bin`) and Nix, and every stable and beta release carries a `.deb` and an `.rpm`; each channel opens with the first release after it is set up. A copy a package manager installed is updated by it, and `mendcode upgrade` names that manager's command instead of replacing it.
 - An OpenCode agent started by MendCode now asks before edits, shell commands and fetches, so ask mode holds for it; in full mode MendCode still approves them at once.
 - Codex's ACP adapter now follows MendCode's permission mode: full runs in its full-access mode, every other mode in its read-only mode, where it asks before edits and commands.
 - A tool call an ACP agent announces with its text but no input yet (Hermes does) now shows its card.

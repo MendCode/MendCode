@@ -17,6 +17,7 @@ export type UpgradeErrorCode =
   | "busy"
   | "unsupported-method"
   | "downgrade"
+  | "package-managed"
 
 export class UpgradeError extends Error {
   constructor(

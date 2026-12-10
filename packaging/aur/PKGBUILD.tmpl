@@ -1,0 +1,23 @@
+# Generated for {{TAG}} by scripts/packaging/generate.ts from the release's SHA256SUMS; pushed to the AUR by the release workflow.
+pkgname=mendcode-bin
+pkgver={{VERSION}}
+pkgrel=1
+pkgdesc="{{SUMMARY}}"
+arch=('x86_64' 'aarch64')
+url="{{HOMEPAGE}}"
+license=('{{LICENSE}}')
+depends=('glibc')
+provides=('mendcode')
+conflicts=('mendcode')
+# The release binary carries its program appended to it: stripping it would cut that off.
+options=('!strip' '!debug')
+source_x86_64=("mendcode-{{VERSION}}-linux-x64::{{URL_LINUX_X64}}")
+source_aarch64=("mendcode-{{VERSION}}-linux-arm64::{{URL_LINUX_ARM64}}")
+sha256sums_x86_64=('{{SHA_LINUX_X64}}')
+sha256sums_aarch64=('{{SHA_LINUX_ARM64}}')
+
+package() {
+  local target=linux-x64
+  [ "$CARCH" = aarch64 ] && target=linux-arm64
+  install -Dm755 "$srcdir/mendcode-$pkgver-$target" "$pkgdir/usr/bin/mendcode"
+}

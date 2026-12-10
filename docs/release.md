@@ -228,6 +228,41 @@ It inventories all locked packages (including development, optional and other-pl
 and workspace importers; the root is the metadata component. It is not an exact bundle composition,
 license audit, vulnerability scan or inventory of Bun's embedded native dependencies.
 
+## Package managers
+
+A stable or beta release also carries a `.deb` and an `.rpm` of each Linux binary, built in the release job by
+[nfpm](https://nfpm.goreleaser.com) and signed and hashed like every other file: `mendcode_<version>_amd64.deb`, `_arm64.deb`,
+`mendcode-<version>.x86_64.rpm` and `.aarch64.rpm`. A beta's package version is `1.2.3~beta.4`, which apt and dnf order before
+`1.2.3`. They install the binary as `/usr/bin/mendcode`.
+
+Once the release is published, one job per package manager publishes it there. Each job downloads what it needs from the release,
+checks the cosign signature of `SHA256SUMS` against this workflow at the tag and every file against it
+(`.github/actions/release-assets`), then writes the package files from those checksums with
+`bun scripts/packaging/generate.ts <channel> --release <dir> --out <dir>`. The templates are in `packaging/<channel>/`, the
+generators in `scripts/packaging/channels/` (adding a package manager is adding a file there). A job whose secret is not set is
+skipped and the run's summary says so; the release does not fail. Nightlies and dev builds go to no package manager.
+
+| Channel | Publishes | Stable | Beta | Turned on by | One-time setup |
+|---|---|---|---|---|---|
+| npm | `mendcode` and `@mendcode/cli-<target>` | `latest` tag | `beta` tag | secret `NPM_TOKEN` | npm organization `mendcode`; an automation (or granular, publish) token |
+| Homebrew | `Formula/mendcode.rb` in `<owner>/homebrew-tap` | yes | no | secret `HOMEBREW_TAP_TOKEN` | the repository `MendCode/homebrew-tap`; a token with contents write on it |
+| Scoop | `bucket/mendcode.json` in `<owner>/scoop-bucket` | yes | no | secret `SCOOP_BUCKET_TOKEN` | the repository `MendCode/scoop-bucket`; a token with contents write on it |
+| winget | a pull request to `microsoft/winget-pkgs` (wingetcreate) | yes | no | secret `WINGET_TOKEN` | a classic token with `public_repo` of the account that forks winget-pkgs |
+| AUR | `mendcode-bin` over SSH | yes | no | secret `AUR_SSH_PRIVATE_KEY` | an AUR account with that key's public half; the first push creates the package |
+| Nix | `flake.nix`, `package.nix`, `sources.json` in `<owner>/nix` | yes | no | secret `NIX_FLAKE_TOKEN` | the repository `MendCode/nix`; a token with contents write on it |
+| apt and dnf | the `.deb` and `.rpm` to Cloudsmith | yes | no | secret `CLOUDSMITH_API_KEY` | a Cloudsmith repository (variable `CLOUDSMITH_REPOSITORY`, default `mendcode/mendcode`) |
+
+The three repository tokens may be one fine-grained token with contents write on the three repositories. The npm job publishes the
+platform packages before the launcher and skips a version that is already there, so rerunning a failed job finishes it. The AUR job
+checks the PKGBUILD with `makepkg --printsrcinfo` and `--verifysource` in an Arch Linux container before it pushes, and trusts only
+the AUR's published host key. winget's pull request is merged by Microsoft's validation and review, which takes a day or more.
+
+A package-managed copy is updated by its manager: `mendcode upgrade` recognises where npm, Homebrew, Scoop, winget, Nix and the
+system packages put the program and names the manager's command instead of replacing it ([upgrade](upgrade.md#installed-by-a-package-manager)).
+
+Not packaged: Alpine (`apk`) and Snap. The release binaries need glibc, and Alpine uses musl; an Alpine package needs a musl build of
+its own. A snap needs classic confinement for a coding agent, which the Snap Store grants only after a manual review.
+
 ## Install
 
 The short form, for a public repository:
