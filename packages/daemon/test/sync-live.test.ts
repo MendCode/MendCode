@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -49,13 +49,15 @@ const engine = () => ({
   compact: async () => ({ status: "ok" }),
 }) as unknown as EnginePort
 
-type Relay = { port: number; delay(ms: number): void; cut(): void; pause(): void; resume(): void; olderHub(): void; prePushHub(): void; upBytes(): number; swallowDown(on: boolean): void; swallowUp(text: string | undefined): void; swallowed(): number }
+type Relay = { port: number; delay(ms: number): void; cut(): void; pause(): void; resume(): void; blackhole(): void; olderHub(): void; prePushHub(): void; upBytes(): number; swallowDown(on: boolean): void; swallowUp(text: string | undefined): void; swallowed(): number }
 /**
  * A TCP relay in front of the hub: `cut` drops every connection, `pause` also refuses new ones, `olderHub` hides the `tail` op like a
  * build that lacks it, `prePushHub` refuses a pushed tail like a build that knows only long polls (both start from new connections).
  */
 function relay(target: number): Relay {
   let paused = false
+  /** Connections are taken and nothing ever comes back, like a network that drops every packet. */
+  let dropping = false
   let older = false
   let prePush = false
   /** Every answer of the hub reaches the device this much later, in the same order. */
@@ -93,6 +95,7 @@ function relay(target: number): Relay {
         socket.data = { early: [] }
         if (paused) { socket.end(); return }
         open.add(socket)
+        if (dropping) return
         const up = await Bun.connect({ hostname: "127.0.0.1", port: target, socket: { data(_up, data) { if (swallowingDown) { swallowedChunks++; return } const bytes = new Uint8Array(data); if (lag) setTimeout(() => send(socket, bytes), lag); else send(socket, bytes) }, drain(up) { flush(up) }, close() { socket.end() }, error() {} } })
         open.add(up)
         socket.data.up = up
@@ -116,7 +119,8 @@ function relay(target: number): Relay {
     delay: (ms) => { lag = ms },
     cut: () => { for (const socket of [...open]) socket.end(); open.clear() },
     pause() { paused = true; this.cut() },
-    resume() { paused = false },
+    resume() { paused = false; if (dropping) { dropping = false; this.cut() } },
+    blackhole() { dropping = true; this.cut() },
     olderHub() { older = true; this.cut() },
     prePushHub() { prePush = true; this.cut() },
     upBytes: () => sentUp,
@@ -368,6 +372,72 @@ test("a held command whose link ends while it is sent stays held and reaches the
   await until(async () => (await deviceStatus(device)).held === undefined, "nothing is held any more")
   expect(turnsDone(hub, seed)).toBe(before + 1)
 }, 40_000)
+
+const prompt = (sessionId: SessionId, text: string, clientRequestId: string) => ({ type: "user.submit" as const, sessionId, text, attachments: [], clientRequestId })
+
+test("a prompt sent while the network to the hub drops every packet is held within seconds, asked about again without a second copy, and reaches the hub once", async () => {
+  const { hub, device, link, seed } = await pair()
+  const before = turnsDone(hub, seed)
+  link.blackhole()
+  const started = Date.now()
+  // A terminal waits 15 s for an answer: the device answers long before, instead of waiting out its 30 s connection timeout.
+  expect(await device.client.send(prompt(seed, "through the gap", "req-gap"))).toMatchObject({ ok: true, result: { held: true } })
+  expect(Date.now() - started).toBeLessThan(5_000)
+  // The terminal asks again with the same request id: still waiting, and still one message.
+  expect(await device.client.send(prompt(seed, "through the gap", "req-gap"))).toMatchObject({ ok: true, result: { held: true } })
+  expect((await deviceStatus(device)).held).toBe(1)
+
+  link.resume()
+  await until(() => turnsDone(hub, seed) >= before + 1, "the held prompt reached the hub", 15_000)
+  await until(async () => (await deviceStatus(device)).held === undefined, "nothing is held any more")
+  // Asked again once it went: the hub's answer, not a hold, and nothing is sent twice.
+  const after = await device.client.send(prompt(seed, "through the gap", "req-gap"))
+  expect(after.ok).toBe(true)
+  expect((after as { result?: { held?: boolean } }).result?.held).toBeUndefined()
+  await Bun.sleep(500)
+  expect(turnsDone(hub, seed)).toBe(before + 1)
+  expect(events(hub, seed).filter((event) => event.type === "queue.added" && event.text === "through the gap")).toHaveLength(1)
+}, 40_000)
+
+test("a held prompt the hub refuses, or one that waited too long, is answered with the reason to whoever asks about it again", async () => {
+  const { hub, device, link, seed } = await pair()
+  link.pause()
+  expect(await device.client.send(prompt(seed, "too old", "req-old"))).toMatchObject({ ok: true, result: { held: true } })
+  setSystemTime(new Date(Date.now() + 11 * 60_000))
+  try {
+    expect(await device.client.send(prompt(seed, "too old", "req-old"))).toMatchObject({ ok: false, error: { message: expect.stringContaining("was not sent") } })
+  } finally { setSystemTime() }
+  expect((await deviceStatus(device)).held).toBeUndefined()
+  link.resume()
+  await Bun.sleep(1_000)
+  expect(events(hub, seed).some((event) => event.type === "queue.added" && event.text === "too old")).toBe(false)
+}, 30_000)
+
+test("the model of a hub chat is the hub's also while the hub is away: its last report, else the model its last call ran on", async () => {
+  const { hub, device, link, seed } = await pair()
+  hub.daemon.store.setSessionModel(seed, { model: "hub-model", effort: "medium" })
+  expect(await device.client.send({ type: "models.list", sessionId: seed })).toMatchObject({ ok: true, result: { session: { model: "hub-model", effort: "medium" } } })
+  link.blackhole()
+  const started = Date.now()
+  expect(await device.client.send({ type: "models.list", sessionId: seed })).toMatchObject({ ok: true, result: { session: { model: "hub-model", effort: "medium" } } })
+  expect(Date.now() - started).toBeLessThan(5_000)
+  // A prompt sent from here does not change the hub chat's model.
+  expect(await device.client.send(prompt(seed, "keep the model", "req-model"))).toMatchObject({ ok: true })
+  link.resume()
+  await until(() => events(hub, seed).some((event) => event.type === "queue.added" && event.text === "keep the model") || turnsDone(hub, seed) > 1, "the prompt reached the hub", 15_000)
+  expect(hub.daemon.store.sessionModel(seed)).toMatchObject({ model: "hub-model", effort: "medium" })
+  expect(device.daemon.store.sessionModel(seed)).toBeUndefined()
+}, 40_000)
+
+test("a hub chat never asked while the hub was reachable shows the model its last call ran on, not this machine's default", async () => {
+  const { hub, device, link, seed } = await pair()
+  hub.daemon.store.sessionSink.append({ type: "usage.recorded", sessionId: seed, turnId: "trn_01M0000000000000" as never, provider: "claude", model: "claude-opus-5-5", input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 } as never)
+  await device.client.send({ type: "sync.control", input: { action: "now" } } as never)
+  await until(() => events(device, seed).some((event) => event.type === "usage.recorded"), "the hub's last call reached the copy")
+  link.pause()
+  expect(await device.client.send({ type: "models.list", sessionId: seed })).toMatchObject({ ok: true, result: { effective: { model: "claude-opus-5-5" } } })
+  expect(device.daemon.store.sessionModel(seed)).toBeUndefined()
+}, 30_000)
 
 test("a new chat is not held while the hub is away: it is refused saying the hub is not connected", async () => {
   const { device, link } = await pair()

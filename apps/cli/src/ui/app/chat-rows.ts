@@ -50,6 +50,7 @@ import { activeTheme, type ColorName, type Line } from "../theme"
 import { subagentColor } from "../../view/agent-color"
 import { mendBeat, mendChatLines } from "../../view/mend-sprite"
 import { usablePetRef } from "../../pets/image-gate"
+import { picturesOn } from "./images"
 import { promptPetKind, type PromptPetKind } from "./pet-fallback"
 import type { ViewLine } from "../../view/transcript"
 import { CHART_KEY } from "../../view/chart-picture"
@@ -637,7 +638,7 @@ export function createChatRows(ctx: AppContext, actions: {
     return textMascot() ? mascotRows(phase) : mendChatLines(phase, mendBeat(state.spinFrame, !state.reducedMotion))
   }
 
-  const petGraphics = () => (input.screen.imageProtocol === undefined ? input.pets?.images === true : input.screen.imageProtocol !== "off")
+  const petGraphics = () => picturesOn(ctx)
   let mendPet: typeof import("../../pets/mend-pet") | undefined
   let mendPetLoading = false
 
@@ -719,7 +720,7 @@ export function createChatRows(ctx: AppContext, actions: {
 
   /** Mend stands beside the prompt when chosen, and in place of a pet that half blocks would draw as noise (no pictures here). */
   function promptPet(): PromptPetKind {
-    const graphics = input.screen.imageProtocol === undefined ? input.pets?.images === true : input.screen.imageProtocol !== "off"
+    const graphics = petGraphics()
     return promptPetKind({ chosen: usablePetRef(state.tuiProfile.pet || state.settingsNow.pet || "", graphics), graphics, loaded: state.pet !== undefined, halfBlockLegible: state.pet?.halfBlockLegible(state.tuiProfile.petSize) ?? true })
   }
   const drawsMend = () => promptPet() === "mend"
@@ -749,7 +750,7 @@ export function createChatRows(ctx: AppContext, actions: {
       const lines = activityArt()
       return lines.length <= room ? { cols: rowsWidth(lines.map((line) => line.map((span) => span.text).join(""))), rows: lines.length } : undefined
     }
-    const graphics = input.screen.imageProtocol === undefined ? input.pets?.images : input.screen.imageProtocol !== "off"
+    const graphics = petGraphics()
     const drawn = state.pet?.draw(state.pet.box(state.tuiProfile.petSize, !graphics), state.imageCellPixels)
     return drawn && drawn.rows <= room ? { cols: drawn.cols, rows: drawn.rows } : undefined
   }
@@ -787,6 +788,8 @@ export function createChatRows(ctx: AppContext, actions: {
         state.petArea = { top: first, bottom: at.floor, from, to: at.width - PROMPT_MARGIN }
         // As for an image pet: kitty's picture is transparent around Mend, the other protocols replace the cells they cover.
         if (input.screen.imageProtocol !== "kitty") for (let i = 0; i < picture.rows; i++) at.rows[first + i] = withRightBlock(at.rows[first + i]!, at.width, [{ text: " ".repeat(picture.cols) }], picture.cols)
+        // While the image layer loads the place stays blank: the picture is made once, at the cell size the layer is made for.
+        if (state.imagesPending) return []
         // iTerm2 and sixel redraw a picture by replacing it, which flickers: there Mend keeps one frame a phase, as image pets do.
         const moving = !state.reducedMotion && input.screen.imageProtocol !== "iterm2" && input.screen.imageProtocol !== "sixel"
         const drawn = mendPet.mendPicture(activityPhase(), picture.cols, picture.rows, state.imageCellPixels ?? { width: 8, height: 16 }, mendBeat(state.spinFrame, moving))
@@ -803,7 +806,7 @@ export function createChatRows(ctx: AppContext, actions: {
       }
       return []
     }
-    const graphics = input.screen.imageProtocol === undefined ? input.pets?.images : input.screen.imageProtocol !== "off"
+    const graphics = petGraphics()
     const drawn = at.shown ? state.pet?.draw(state.pet.box(state.tuiProfile.petSize, !graphics), state.imageCellPixels) : undefined
     const draw = drawn && at.bottom - drawn.rows >= at.top ? drawn : undefined
     state.pet?.setVisible(draw !== undefined)
@@ -815,7 +818,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // other protocols replace the cells they cover, and the text pet is cells itself: for those the rows are cut at its edge.
     const seeThrough = graphics && draw.image !== undefined && input.screen.imageProtocol === "kitty"
     if (!seeThrough) for (let i = 0; i < draw.rows; i++) at.rows[first + i] = withRightBlock(at.rows[first + i]!, at.width, graphics ? blank : (draw.lines[i] ?? blank), draw.cols)
-    if (!graphics || !draw.image) return []
+    if (!graphics || !draw.image || state.imagesPending) return []
     return [{ slot: "pet", align: "bottom", key: draw.image.key, image: draw.image.image, row: first, col: at.width - PROMPT_MARGIN - draw.cols, cols: draw.cols, rows: draw.rows }]
   }
 
