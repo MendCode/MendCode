@@ -109,6 +109,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "privacy", group: "context", aliases: [], summary: "Toggle optional local chat encryption" },
   { name: "secrets", group: "context", aliases: [], summary: "Manage pasted secrets" },
   { name: "ps", group: "agents", aliases: [], summary: "Show or stop background commands" },
+  { name: "ports", group: "agents", aliases: [], summary: "Show and forward a hub chat's ports" },
   { name: "approvals", group: "agents", aliases: [], summary: "Jump to children waiting for approval" },
   { name: "tasks", group: "agents", feature: "subagents", aliases: [], summary: "Browse child sessions" },
   { name: "relaunch", group: "agents", aliases: [], summary: "Start again the sub-agents esc stopped" },
@@ -204,7 +205,7 @@ export function runsOnSelect(command: SlashCommand) {
   return command.custom !== true && command.ext !== true && !ARGUMENT_COMMANDS.has(command.name)
 }
 
-const OPTIONAL_ARGUMENTS = new Set(["bot", "limit","daemon", "pr", "context-window", "rename", "view", "agent", "model", "permissions", "fork", "recap", "export", "import", "sandbox", "add-dir", "fast", "autoflow", "advisor", "output-style", "language", "experimental", "tier", "sidebar", "find", "stash", "copy", "diagram", "mcp", "mcps", "footer", "theme", "pet", "mascot", "prompt-chrome", "presentation", "message-rendering", "submit-scroll", "timestamps", "scrollbar", "jump-to-latest", "activity", "comments", "prompt-mode", "username", "queue", "compound", "release-channel", "tsm", "mflow", "remote-control", "vim", "multiline", "prompt-history", "backlog", "whatsnew"])
+const OPTIONAL_ARGUMENTS = new Set(["ports", "bot", "limit","daemon", "pr", "context-window", "rename", "view", "agent", "model", "permissions", "fork", "recap", "export", "import", "sandbox", "add-dir", "fast", "autoflow", "advisor", "output-style", "language", "experimental", "tier", "sidebar", "find", "stash", "copy", "diagram", "mcp", "mcps", "footer", "theme", "pet", "mascot", "prompt-chrome", "presentation", "message-rendering", "submit-scroll", "timestamps", "scrollbar", "jump-to-latest", "activity", "comments", "prompt-mode", "username", "queue", "compound", "release-channel", "tsm", "mflow", "remote-control", "vim", "multiline", "prompt-history", "backlog", "whatsnew"])
 export function takesArguments(command: SlashCommand) {
   return command.name === "panel" || !runsOnSelect(command) || OPTIONAL_ARGUMENTS.has(command.name)
 }

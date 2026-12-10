@@ -1,0 +1,219 @@
+import net from "node:net"
+import { SYNC_PORT_CHUNK_BYTES, SYNC_PORT_QUEUE_BYTES, SYNC_TAIL_MAX_WAIT_MS, type SessionId, type SyncPeerInput } from "@mendcode/protocol"
+import { SyncRefusal } from "./ingest"
+
+/** The wait of one `port-read`, and how long the hub may stay unreachable before every forward ends. */
+const READ_WAIT_MS = Math.min(20_000, SYNC_TAIL_MAX_WAIT_MS)
+const HUB_LOST_MS = 30_000
+const RETRY_MS = 1_000
+
+type Reply = { ok: true; result?: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }
+export type PortClient = { send(command: { type: "sync.peer"; input: SyncPeerInput }): Promise<Reply>; close(): void }
+export type PortForward = { sessionId: SessionId; hubPort: number; localPort: number; connections: number }
+type Forward = PortForward & { server: net.Server; sockets: Set<net.Socket>; owners: Set<symbol> }
+type Live = { socket: net.Socket; forward: Forward; closing: boolean }
+
+/**
+ * The device's half of a port forward (docs/sync.md, "Ports of a hub chat"): a listener on this machine's loopback for each forwarded port, whose
+ * connections become streams on the hub's authenticated sync connection (`port-open`, `port-write`, `port-read`, `port-close`). It never binds
+ * beyond `127.0.0.1`. Two connections to the hub carry it, one for the short requests and one for the long wait for the hub's bytes, so a write
+ * never queues behind a wait; both exist only while a forward is open. Loaded by the first forward.
+ */
+export function createDevicePorts(options: {
+  hub: string
+  connect(name: string, timeoutMs: number): Promise<PortClient>
+  /** Whether the chat is a hub chat this machine may forward for. */
+  forwardable(sessionId: SessionId): boolean
+  /** The loopback ports the chat's own text names, newest last. */
+  named(sessionId: SessionId): number[]
+  log(message: string): void
+  /** Called when the set of forwards changed. */
+  changed?(): void
+}) {
+  const forwards = new Map<string, Forward>()
+  const streams = new Map<string, Live>()
+  let up: PortClient | undefined
+  let down: PortClient | undefined
+  let loop: Promise<void> | undefined
+  let stopped = false
+  const keyOf = (sessionId: SessionId, hubPort: number) => `${sessionId}:${hubPort}`
+
+  async function call(client: PortClient, input: SyncPeerInput): Promise<Record<string, unknown>> {
+    const reply = await client.send({ type: "sync.peer", input })
+    if (reply.ok) return reply.result ?? {}
+    throw new SyncRefusal(reply.error.code === "forbidden" ? "forbidden" : reply.error.code === "busy" ? "busy" : "invalid", reply.error.message.replace(/^\[SYNC\]: /, ""))
+  }
+  async function upClient() {
+    return up ??= await options.connect("sync-ports", 30_000)
+  }
+  function endStream(id: string, live: Live) {
+    streams.delete(id)
+    live.forward.sockets.delete(live.socket)
+    live.forward.connections = live.forward.sockets.size
+    live.socket.destroy()
+  }
+  function listen(server: net.Server, port: number): Promise<number> {
+    return new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen({ host: "127.0.0.1", port }, () => { server.off("error", reject); resolve((server.address() as net.AddressInfo).port) })
+    })
+  }
+  /** The same port as the hub's when free here, otherwise any free one. */
+  async function bind(server: net.Server, hubPort: number): Promise<number> {
+    try { return await listen(server, hubPort) } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== "EADDRINUSE" && code !== "EACCES") throw error
+      return listen(server, 0)
+    }
+  }
+
+  function accept(forward: Forward, socket: net.Socket) {
+    socket.setNoDelay(true)
+    forward.sockets.add(socket)
+    forward.connections = forward.sockets.size
+    let id: string | undefined
+    let closing = false
+    /** Bytes read before the hub answered, and later ones, go out in order, one request at a time. */
+    let writes: Promise<void> = Promise.resolve()
+    let pending = 0
+    const opened = (async () => {
+      try { id = String((await call(await upClient(), { op: "port-open", sessionId: forward.sessionId, port: forward.hubPort })).stream) } catch (error) {
+        options.log(`[SYNC]: a forwarded connection to ${options.hub} port ${forward.hubPort} was refused: ${error instanceof Error ? error.message : String(error)}`)
+        forward.sockets.delete(socket); forward.connections = forward.sockets.size
+        socket.destroy()
+        return
+      }
+      streams.set(id, { socket, forward, closing: false })
+      startLoop()
+    })()
+    socket.on("data", (chunk: Buffer) => {
+      // A reader that outruns the hub is cut instead of buffered without end.
+      if (pending + chunk.length > SYNC_PORT_QUEUE_BYTES) { socket.destroy(); return }
+      pending += chunk.length
+      writes = writes.then(async () => {
+        await opened
+        if (id === undefined || closing) return
+        for (let at = 0; at < chunk.length; at += SYNC_PORT_CHUNK_BYTES) await call(await upClient(), { op: "port-write", stream: id, data: chunk.subarray(at, at + SYNC_PORT_CHUNK_BYTES).toString("base64") })
+      }).catch(() => { socket.destroy() }).finally(() => { pending -= chunk.length })
+    })
+    const hangUp = () => {
+      if (closing) return
+      closing = true
+      void writes.finally(async () => {
+        await opened
+        if (id === undefined) return
+        try { if (up) await call(up, { op: "port-close", stream: id }) } catch {}
+        const live = streams.get(id)
+        if (live) endStream(id, live)
+      })
+    }
+    socket.on("end", hangUp)
+    socket.on("close", hangUp)
+    socket.on("error", hangUp)
+  }
+
+  /** The long wait for what the hub's side of any stream sent; runs only while a forward exists. */
+  function startLoop() {
+    if (loop || stopped) return
+    loop = (async () => {
+      let lostSince = 0
+      while (!stopped && forwards.size) {
+        try {
+          down ??= await options.connect("sync-ports-read", READ_WAIT_MS + 15_000)
+          const reply = await call(down, { op: "port-read", waitMs: READ_WAIT_MS }) as { streams?: Array<{ stream: string; data?: string; closed?: true }> }
+          lostSince = 0
+          for (const item of reply.streams ?? []) {
+            const live = streams.get(item.stream)
+            if (!live) { if (up) void call(up, { op: "port-close", stream: item.stream }).catch(() => {}); continue }
+            if (item.data) live.socket.write(Buffer.from(item.data, "base64"))
+            if (item.closed) { live.closing = true; live.socket.end(); setTimeout(() => endStream(item.stream, live), 2_000).unref?.() }
+          }
+        } catch (error) {
+          try { down?.close() } catch {}
+          down = undefined
+          lostSince ||= Date.now()
+          if (Date.now() - lostSince > HUB_LOST_MS || error instanceof SyncRefusal && error.code === "forbidden") {
+            options.log(`[SYNC]: ${options.hub} is out of reach, so its forwarded ports are closed`)
+            closeAll()
+            break
+          }
+          await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+        }
+      }
+    })().finally(() => { loop = undefined; if (!forwards.size) release() })
+  }
+  /** Both connections to the hub end when no forward is left. */
+  function release() {
+    try { up?.close() } catch {}
+    try { down?.close() } catch {}
+    up = undefined
+    down = undefined
+  }
+
+  function closeForward(forward: Forward) {
+    forwards.delete(keyOf(forward.sessionId, forward.hubPort))
+    forward.server.close()
+    for (const socket of forward.sockets) socket.destroy()
+    for (const [id, live] of [...streams]) if (live.forward === forward) { streams.delete(id); if (up) void call(up, { op: "port-close", stream: id }).catch(() => {}) }
+    options.changed?.()
+    if (!forwards.size) setTimeout(() => { if (!forwards.size) release() }, 250).unref?.()
+  }
+  function closeAll() {
+    for (const forward of [...forwards.values()]) closeForward(forward)
+  }
+  function closeMatching(input: { sessionId: SessionId; port?: number }): number {
+    let closed = 0
+    for (const forward of [...forwards.values()]) {
+      if (forward.sessionId !== input.sessionId || input.port !== undefined && forward.hubPort !== input.port) continue
+      closeForward(forward)
+      closed++
+    }
+    return closed
+  }
+  const view = (forward: Forward): PortForward => ({ sessionId: forward.sessionId, hubPort: forward.hubPort, localPort: forward.localPort, connections: forward.connections })
+
+  return {
+    /**
+     * Forwards `hubPort` of the hub to this machine's loopback for as long as `owner` (a client's connection) lasts. The hub is asked once first, so a port
+     * nobody listens on, or one the chat does not name, is refused here with the reason instead of leaving a dead listener.
+     */
+    async open(input: { sessionId: SessionId; port: number; owner?: AbortSignal }): Promise<PortForward & { reused: boolean }> {
+      if (stopped) throw new SyncRefusal("invalid", "sync is stopping")
+      if (!options.forwardable(input.sessionId)) throw new SyncRefusal("invalid", `this chat does not run on ${options.hub}, so there is nothing to forward`)
+      const existing = forwards.get(keyOf(input.sessionId, input.port))
+      const attach = (forward: Forward) => {
+        if (input.owner && !input.owner.aborted) {
+          const owner = Symbol("owner")
+          forward.owners.add(owner)
+          input.owner.addEventListener("abort", () => { forward.owners.delete(owner); if (!forward.owners.size) closeForward(forward) }, { once: true })
+        }
+      }
+      if (existing) { attach(existing); return { ...view(existing), reused: true } }
+      const probe = await call(await upClient(), { op: "port-open", sessionId: input.sessionId, port: input.port })
+      await call(up!, { op: "port-close", stream: String(probe.stream) }).catch(() => {})
+      const server = net.createServer()
+      const forward: Forward = { sessionId: input.sessionId, hubPort: input.port, localPort: 0, connections: 0, server, sockets: new Set(), owners: new Set() }
+      forward.localPort = await bind(server, input.port)
+      server.on("connection", (socket) => accept(forward, socket))
+      server.on("error", () => closeForward(forward))
+      forwards.set(keyOf(input.sessionId, input.port), forward)
+      attach(forward)
+      startLoop()
+      options.changed?.()
+      return { ...view(forward), reused: false }
+    },
+    close: closeMatching,
+    /** A chat is gone (deleted, or no longer the hub's): its forwards end. */
+    closeChat: (sessionId: SessionId) => closeMatching({ sessionId }),
+    list(sessionId: SessionId): { named: Array<{ port: number; localPort?: number }>; forwards: PortForward[] } {
+      const mine = [...forwards.values()].filter((forward) => forward.sessionId === sessionId)
+      return {
+        named: options.named(sessionId).map((port) => { const open = mine.find((forward) => forward.hubPort === port); return { port, ...(open ? { localPort: open.localPort } : {}) } }),
+        forwards: mine.map(view),
+      }
+    },
+    count: () => forwards.size,
+    stop() { stopped = true; closeAll(); release() },
+  }
+}
+export type DevicePorts = ReturnType<typeof createDevicePorts>

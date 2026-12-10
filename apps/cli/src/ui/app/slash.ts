@@ -1,5 +1,6 @@
 import type { createSession } from "./session"
 import { hubNote } from "../../view/hub-notes"
+import { portsFor } from "./ports-lazy"
 import type { createTranscriptActions } from "./transcript-actions"
 import type { createScratch } from "./scratch"
 import { runBacklogCommand } from "./backlog"
@@ -274,6 +275,7 @@ export function createSlash(ctx: AppContext, actions: {
     if (await actions.shareStaticCommand(text)) { editor.clear(); return true }
     if (await actions.sandboxCommand(text)) { editor.clear(); return true }
     if (await actions.addDirCommand(text)) { editor.clear(); return true }
+    if (/^\/ports(?:\s|$)/.test(text.trim())) { editor.clear(); await (await portsFor(ctx)).command(text); return true }
     if (await actions.remoteControlCommand(text)) { editor.clear(); return true }
     if (await actions.voiceCommand(text)) { editor.clear(); return true }
     if (await actions.consoleCommand(text)) { editor.clear(); return true }

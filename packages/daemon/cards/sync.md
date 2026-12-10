@@ -16,3 +16,5 @@ Projects match by git remote plus the path in the repo; pathMap rules cover the 
 Keep the hub set up like this machine: {{program}} sync parity [REMOTE] compares (profiles, skills, agents, themes, prompt files, MCP servers, graft version); sync parity --apply brings the hub level through an import with backups (config-bundle rollback undoes it). MCP servers arrive pending and sign in on the hub; credentials, settings and the terminal look never travel; code that runs on its own needs --code; a held-back folder needs --allow-flagged PATH. It uses the saved remote's full token (a sync token cannot). sync enable REMOTE --follow (or sync follow on|off) repeats it every 10 minutes and on sync now, without code.
 
 Check: {{program}} sync status (owner and state of each session), sync now (one round now). Files: sync.json (device: remote, token file, pathMap), sync-hub.json (this machine is a hub), remote/REMOTE.sync-token.
+
+Ports: click a hub chat's localhost:PORT link, or /ports [open|close PORT], to forward it here.

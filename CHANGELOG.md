@@ -9,6 +9,9 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A link to a port on this machine (such as `http://localhost:5173/`) that nothing answers now shows muted with "(not responding)" after it. It is checked only while it is on screen.
+- `/ports` and a click on a loopback link (such as `http://localhost:5173/`) in a chat that runs on another machine now forward that port to this machine and open it, through the connection the chat already uses. Nothing is forwarded until you click or ask, and a forward ends when you leave the chat or close the terminal.
+- A chat that runs on another machine now tells its model so, in one short line: `localhost` in its answers is that machine's, and a dev server it starts reaches you only through the `/ports` forward.
 - In the compaction arcade, the ball in Breakout and Pong now glides in smaller, more frequent steps at the same speed, Pong's ball is easier to see, and Breakout's ball crosses less from side to side, so you can follow where it is.
 - In the left list every project keeps its `+` again, so a click starts a new chat in any folder without first moving the keyboard to it.
 - A pet that needs pictures, such as MendGirl, now shows from the first frame at start: the built-in Mend no longer appears for a moment before it, on the start screen or beside the prompt.

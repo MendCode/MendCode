@@ -116,6 +116,10 @@ Set `fileOpener` in `/customize` > Input & keys > File opener:
 
 Targets are printable ASCII, at most 2048 characters, with a fixed list of schemes. Message text never carries escape sequences; only the span's own link is written.
 
+### Links to this machine's own ports
+
+A link to `localhost`, `127.0.0.1`, `[::1]` or `0.0.0.0` with a port, in a chat that runs on this machine, is checked once when it is on screen: a connection to that port that nothing answers within 300 ms shows the link muted, with "(not responding)" after it when its row has room. The answer is kept for about 10 seconds; the link is checked again only when it is drawn after that, never in the background, and nothing is checked while no such link is on screen. Clicking it still opens it. In a chat that runs on another machine the same links are that machine's ports and are not checked here; see [ports of a hub chat](sync.md#ports-of-a-hub-chat).
+
 ### Plain clicks and dragging
 
 While MendCode reads the mouse, the terminal never sees a click. MendCode opens a plain-clicked web address in the default browser itself; dragging over it still selects.

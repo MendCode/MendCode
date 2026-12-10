@@ -40,6 +40,7 @@ import { sessionChildren } from "./session-children"
 import { fit, lineWidth } from "../../view/deck"
 import { backgroundRows, backgroundName } from "../../view/background-row"
 import { linkRows } from "../../view/links"
+import { createLoopbackProbe, markDeadLinks, type LoopbackProbe } from "../../view/loopback-probe"
 import { homeLook, renderWelcomeReplacement, type HomeBots } from "../../view/home"
 import { mascotPhase, mascotRows } from "../../view/mascot"
 import { createHomeMascot, wordmarkInPlaceOfMascot } from "./home-mascot"
@@ -103,6 +104,11 @@ export function createChatRows(ctx: AppContext, actions: {
   const { input, state, now, editor, view, glyphs: g, homeTipText, leader } = ctx
   const { compactionLive } = actions
   const { statusRow, suggestionPool, requestPanel, extOn, slotContext, topbarRow, dockRows, promptSlotRows, chatWidth } = actions
+
+  /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
+  let loopback: LoopbackProbe | undefined
+  const loopbackProbe = () => loopback ??= createLoopbackProbe({ now, changed: () => ctx.requestFrame() })
+  const chatRunsElsewhere = () => [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)
 
   /** The sticky row of the last prompt drawn, by the prompt's text and the width: a long pasted prompt is not collapsed and cut again on every frame of the answer under it. */
   let stuck: { text: string; width: number; row: Line | undefined } | undefined
@@ -400,7 +406,8 @@ export function createChatRows(ctx: AppContext, actions: {
     if (!inlineBody && !home && !cleared) wantImages(visible)
     const links = state.tuiProfile.hyperlinks ? { cwd: input.directory ?? "", ...(input.home ? { home: input.home } : {}), opener: state.tuiProfile.fileOpener } : undefined
     const plainRows = (lines: Line[]) => links ? linkRows(lines.map((spans) => ({ spans, text: spans.map((span) => span.text).join("") })), links) : lines
-    const linked = (lines: Line[]) => links ? linkRows(visible, links) : lines
+    // A link to this machine's own port that nothing answers shows muted and says so (docs/layout.md, "Links").
+    const linked = (lines: Line[]) => links ? markDeadLinks(linkRows(visible, links), { dead: (port) => loopbackProbe().dead(port), skip: chatRunsElsewhere, width: tw, measure: textWidth }) : lines
     const hovered = state.hoverLink
     // The address under the pointer is underlined on every row it covers, the way a browser shows a link.
     const underHover = (lines: Line[]) => hovered ? lines.map((line) => line.some((span) => span.link === hovered) ? line.map((span) => span.link === hovered ? { ...span, underline: true } : span) : line) : lines
