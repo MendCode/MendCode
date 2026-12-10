@@ -59,6 +59,13 @@ export function createSlashMenu(ctx: AppContext, actions: { suggestionPool(): Sl
     const summary = state.sessions.find((listed) => listed.sessionId === state.sessionId) ?? state.paletteSessions.find((listed) => listed.sessionId === state.sessionId)
     return summary?.hub !== undefined
   }
+  /**
+   * The last menu built for a bare command word (`/res`) and everything it was built from. The model is asked for several times per
+   * key and per frame, at more than one size (the key's handler, the menu's own keys, the frame), and building it sorts and matches
+   * the whole catalog: it is built once while none of that changed. The size only picks the layout (narrow `columns` are `groups`)
+   * and rides along in the model. A line with arguments (`/cd src/`) reads folders and is built every time.
+   */
+  let built: { key: string; profile: unknown; settings: unknown; recents: unknown; bindings: unknown; model: MenuModel | undefined } | undefined
   function model(width = input.screen.size.width, height = Math.max(3, input.screen.size.height - 9)) {
     // A recalled line is walked past with ↑/↓ and sent with Enter as it was entered; the menu comes back with the first edit.
     if (state.recall.index >= 0) return undefined
@@ -67,7 +74,18 @@ export function createSlashMenu(ctx: AppContext, actions: { suggestionPool(): Sl
       state.suggestion = 0
       previous = editor.text
     }
-    return slashMenuModel({ text: editor.text, ...(input.directory && !input.remote ? { directory: input.directory } : {}), ...(runsOnHub() ? { hubFolders } : {}), custom: actions.suggestionPool(), profile: state.tuiProfile, settings: state.settingsNow, recents, state: navigation, selected: state.suggestion, width, height, bindings: state.bindings, ascii: state.tuiProfile.accessible || asciiChrome(state) })
+    const custom = actions.suggestionPool()
+    const ascii = state.tuiProfile.accessible || asciiChrome(state)
+    const cacheable = /^\/[^\s/]*$/.test(editor.text)
+    const narrow = state.tuiProfile.slashMenu === "columns" && width < 90
+    const key = cacheable ? [editor.text, state.suggestion, narrow, ascii, navigation.group, navigation.expanded.join("\u0001"), custom.map((command) => `${command.name}\u0002${command.summary}\u0002${command.group}\u0002${command.custom ? 1 : 0}${command.ext ? 1 : 0}${command.mcp ? 1 : 0}${command.workflow ?? ""}`).join("\u0001")].join("\u0000") : ""
+    if (cacheable && built && built.key === key && built.profile === state.tuiProfile && built.settings === state.settingsNow && built.recents === recents && built.bindings === state.bindings) {
+      const kept = built.model
+      return kept && (kept.width !== width || kept.height !== height) ? { ...kept, width, height } : kept
+    }
+    const next = slashMenuModel({ text: editor.text, ...(input.directory && !input.remote ? { directory: input.directory } : {}), ...(runsOnHub() ? { hubFolders } : {}), custom, profile: state.tuiProfile, settings: state.settingsNow, recents, state: navigation, selected: state.suggestion, width, height, bindings: state.bindings, ascii })
+    built = cacheable ? { key, profile: state.tuiProfile, settings: state.settingsNow, recents, bindings: state.bindings, model: next } : undefined
+    return next
   }
   /** The public data of a command: what a custom view sees. */
   const publicCommand = ({ name, aliases, summary, group, shortcut, setting, custom, ext, mcp }: { name: string; aliases: readonly string[]; summary: string; group: string; shortcut?: string | undefined; setting?: string | undefined; custom?: true | undefined; ext?: true | undefined; mcp?: true | undefined }) => ({ name, aliases, summary, group, ...(shortcut ? { shortcut } : {}), ...(setting ? { setting } : {}), ...(custom ? { custom } : {}), ...(ext ? { ext } : {}), ...(mcp ? { mcp } : {}) })
