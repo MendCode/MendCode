@@ -232,6 +232,7 @@ if (argv.includes("daemon") || argv.includes("service")) {
 // `view list|scaffold` writes files only: no daemon, no terminal.
 if (argv[0] === "customize") {
   const args = argv.slice(1).filter((value, index, all) => value !== "--dir" && all[index - 1] !== "--dir" && !value.startsWith("--dir="))
+  if (args.includes("--help")) { process.stdout.write(`${(await import("./help-text")).CUSTOMIZE_HELP}\n`); process.exit(0) }
   if (args[0] !== "restore" || args.some((value) => value.startsWith("--"))) {
     process.stderr.write("usage: mendcode customize restore [id] [--dir PATH] (local only)\n")
     process.exit(2)

@@ -1,6 +1,11 @@
 #!/usr/bin/env bun
 export {}
 
+// `--help`, `--version` and `<command> --help` print the answer the build captured from the full program (fast-help.ts) without
+// loading it; arguments the build has no answer for go on below. `-h`/`-v` are the same words, as the global options read them.
+const words = process.argv.slice(2, 4).map((word) => word === "-h" ? "--help" : word === "-v" ? "--version" : word)
+if (process.argv.length <= 4 && (words.includes("--help") || words.includes("--version") || words[0] === "help") && (await import("./fast-help")).printHelp(words)) process.exit(0)
+
 // Keep daemon validation and storage out of the terminal client's startup graph.
 if (process.argv[2] === "__daemon") await import("../../../packages/daemon/src/main")
 // The sandboxed process a workflow script runs in: it loads only the script runtime, never the CLI or the daemon.
