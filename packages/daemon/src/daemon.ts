@@ -10,6 +10,7 @@ import { planHandoff } from "./handoff"
 import { threadMcpEnabled, type BridgeEngine } from "./thread-mcp-policy"
 import { createHostMcp } from "./host-mcp"
 import { createIdleGc } from "./idle-gc"
+import { routesOf } from "./command-routes"
 import { createIdleDeltaFold } from "./idle-delta-fold"
 import { createSessionSharing } from "./session-sharing"
 import { createMflow } from "./mflow"
@@ -389,6 +390,12 @@ const TREE_TASK_DEPTH = 4
 const oneLine = (text: string, max: number) => redactSecrets(text).text.replace(/\s+/g, " ").trim().slice(0, max)
 /** The session a child in its own worktree came from (its project's agents and trust apply); undefined for any other session. */
 const worktreeParent = (task: { parentId: string; worktree?: unknown } | undefined) => (task?.worktree ? task.parentId : undefined)
+
+/** A connection past `hello`: every command it sends after that has a client id. */
+type AdmittedConnection = Connection & { clientId: string }
+/** What a slice of the command handler (`dispatchCommand`) answers for a command type it does not hold. */
+const UNHANDLED: unique symbol = Symbol("unhandled")
+type CommandSlice = (connection: AdmittedConnection, command: Command) => Promise<void | typeof UNHANDLED>
 
 type Connection = {
   id: number
@@ -4590,6 +4597,33 @@ export async function startDaemon(options: DaemonOptions) {
     if (command.type === "loop.activate" && !added) { const loop = loops.get(command.loopId as Parameters<typeof loops.get>[0]); if (loop) { toolInheritance.clearLoop(loop.loopId, loop.sessionId); loops.mark(loop.loopId, undefined) } }
     const fired = command.type === "loop.fire" || command.type === "loop.control" && command.action === "run" ? loops.get(command.loopId as Parameters<typeof loops.get>[0]) : undefined
     if (added && fired) toolInheritance.limitRun(fired.loopId, added, fired.runs)
+    return dispatchCommand(connection as AdmittedConnection, command)
+  }
+
+  /**
+   * The commands are answered by a dozen functions of about 20 KB of source each instead of one of 280 KB. The runtime throws away
+   * the compiled form of a function that has not been compiled to machine code a few seconds after compiling it, at its next full
+   * collection, and compiles it again on its next call: one function held every command, so a command after a pause (a prompt, the
+   * end of a turn, the status the terminal asks for) paid about 40 ms to compile all of them. Now it pays for its own slice.
+   * A command goes to the slice whose source holds its `case` (`routesOf`); a slice answers `UNHANDLED` for a command it does not
+   * hold, and a command the routes miss tries the slices in turn and the one that answered is remembered.
+   */
+  let commandSlices: CommandSlice[] | undefined
+  let sliceOf: Map<string, CommandSlice> | undefined
+  async function dispatchCommand(connection: AdmittedConnection, command: Command): Promise<void> {
+    commandSlices ??= [commands1, commands2, commands3, commands4, commands5, commands6, commands7, commands8, commands9, commands10, commands11, commands12, commands13]
+    sliceOf ??= routesOf(commandSlices)
+    const routed = sliceOf.get(command.type)
+    if (routed && await routed(connection, command) !== UNHANDLED) return
+    for (const slice of commandSlices) {
+      if (slice === routed) continue
+      if (await slice(connection, command) === UNHANDLED) continue
+      sliceOf.set(command.type, slice)
+      return
+    }
+  }
+
+  async function commands1(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
     switch (command.type) {
       case "tui.control.register":
       case "tui.control.send":
@@ -4820,6 +4854,12 @@ export async function startDaemon(options: DaemonOptions) {
         return reply(connection, command.id, readSessionHistory(store, command))
       case "session.timeline":
         return reply(connection, command.id, history.timeline(command.sessionId))
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands2(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "session.tree": {
         if (!store.hasSession(command.sessionId)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         // The tree of a sub-agent starts at the session that started it, so its siblings and parent show.
@@ -4965,6 +5005,12 @@ export async function startDaemon(options: DaemonOptions) {
           return reply(connection, command.id, { ok: false, code: "internal", message: `[DAEMON]: ${(error instanceof Error ? error.message : String(error)).slice(0, 500)}` })
         }
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands3(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "session.export":
         return reply(connection, command.id, history.export(command))
       case "console.get": case "console.listOrgs": case "console.configure": case "console.login": case "console.poll": case "console.cancel": case "console.logout": case "console.switchOrg": case "console.open": case "console.accounts":
@@ -5057,6 +5103,12 @@ export async function startDaemon(options: DaemonOptions) {
         connection.subscriptions.delete(command.sessionId)
         maybeEvict(command.sessionId)
         return reply(connection, command.id, { ok: true })
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands4(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "user.submit":
       case "user.shell":
       case "queue.promote":
@@ -5326,6 +5378,12 @@ export async function startDaemon(options: DaemonOptions) {
         const done = await prWatch.control({ sessionId: command.sessionId, action: command.action, pr: command.pr })
         return reply(connection, command.id, done.ok ? { ok: true, result: { text: done.text, watches: done.watches } } : { ok: false, code: "invalid_command", message: `[DAEMON]: ${done.message}` })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands5(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "pr.review": {
         // Runs gh and git here and posts with the user's own login: never for a remote or peer client.
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: the PR reviewer runs gh on this machine and is local only" })
@@ -5592,6 +5650,12 @@ export async function startDaemon(options: DaemonOptions) {
         }
         return reply(connection, command.id, { ok: true, result: { loop } })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands6(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "loop.interpret": {
         if (!completeBudgeted) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: reading a schedule phrase needs the native engine" })
         const directory = command.directory ?? options.defaultDirectory
@@ -5849,6 +5913,12 @@ export async function startDaemon(options: DaemonOptions) {
         })
         return reply(connection, command.id, { ok: true, result: { memoryId } })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands7(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "memory.update": {
         const draft = store.memories.get(command.memoryId)
         const details = draft?.details?.action ? { ...draft.details, action: { ...draft.details.action, ...(command.text ? { text: redactSecrets(command.text).text } : {}), ...(command.category !== undefined ? { categoryID: command.category, categoryIDs: command.category ? [command.category] : [] } : {}), ...(command.scope === "user" || command.scope === "project" ? { scope: command.scope } : {}) } } : undefined
@@ -6142,6 +6212,12 @@ export async function startDaemon(options: DaemonOptions) {
         const active = activeRecipe(recipes, rolesFor(store.settings.get(), command.directory))
         return reply(connection, command.id, { ok: true, result: { recipes, ...(active ? { active } : {}) } })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands8(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "compound.get":
       case "compound.configure":
       case "compound.start":
@@ -6422,6 +6498,12 @@ export async function startDaemon(options: DaemonOptions) {
         const pending = { hooks: report.pending.hooks, tools: tools.tools.filter((tool) => tool.source === "project" && !tool.trusted).length, extensions: listed.filter((entry) => entry.source !== "user" && !entry.trusted).length, ...(mcpHeld ? { mcp: mcpHeld } : {}) }
         return reply(connection, command.id, { ok: true, result: { ...report, pending } })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands9(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "plugins.install":
       case "plugins.auth-methods":
       case "plugins.auth-start":
@@ -6691,6 +6773,12 @@ export async function startDaemon(options: DaemonOptions) {
         const report = command.type === "formatter.status" ? await options.formatter.status({ cwd: command.directory }) : await options.formatter.file({ cwd: command.directory, path: command.path })
         return reply(connection, command.id, { ok: true, result: report })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands10(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "mcp.auth": {
         const action = command.action ?? "start"
         const mcp = options.mcp
@@ -6954,6 +7042,12 @@ export async function startDaemon(options: DaemonOptions) {
           return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error instanceof Error ? error.message : error).slice(0, 300) })
         }
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands11(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "session.context-window": {
         if (!store.hasSession(command.sessionId)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         const choice = options.models ? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), store.sessionInfo(command.sessionId)?.directory), catalog: options.models }) : undefined
@@ -7181,6 +7275,12 @@ export async function startDaemon(options: DaemonOptions) {
         const inspected = skills.inspect(directory)
         return reply(connection, command.id, { ok: true, result: { skills: inspected.skills.map((entry) => ({ ...entry, enabled: skills.enabled(directory, entry.name) })), findings: inspected.diagnostics } })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands12(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "models.list":
       case "session.model.set": {
         const sessionId = command.sessionId
@@ -7466,6 +7566,12 @@ export async function startDaemon(options: DaemonOptions) {
         })
         return reply(connection, command.id, { ok: true, result: { ...recentContext(store, command.sessionId, command.limit), limits: { ...limits, idleCompaction: idleCompaction.status(command.sessionId) } } })
       }
+      default: return UNHANDLED
+    }
+  }
+
+  async function commands13(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
+    switch (command.type) {
       case "debug.query":
       case "db.query": {
         try {
@@ -7733,6 +7839,7 @@ export async function startDaemon(options: DaemonOptions) {
           return reply(connection, command.id, error instanceof PtyError ? { ok: false, code: error.code, message: error.message } : { ok: false, code: "internal", message: "[DAEMON]: terminal operation failed" })
         }
       }
+      default: return UNHANDLED
     }
   }
 

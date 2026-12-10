@@ -773,6 +773,46 @@ frame 437-445 / 429-446 ms, stream frame p95 6.5-7.0 / 2.0-2.1 ms. The change dr
 its own) and the prune takes longer because it yields to the keys. The longest key is still about 100 ms: daemon command handlers
 on a large store (the session list, the bot list) run in one piece; they are next.
 
+### Fixed, solo terminal: CPU of a turn (2026-12-10)
+
+A first turn of the weigh-in question (`real.ts`: the prompt typed key by key on the home, a read of one file, a short answer)
+cost about 1 s of CPU against pi's 0.16 s. Profiled with `BUN_OPTIONS=--cpu-prof` on a build that keeps function names, the
+turn's main-thread samples were: drawing about 280 ms (the home's logo measured again on every key, about 40 ms), the daemon's
+command handler about 110 ms, the engine and the session actor about 120 ms; the memory governor's full collections run on the
+collector's threads besides.
+
+- The handler was one function of 280 KB of source. With the terminal's lean JIT settings it stays in the interpreter, and the
+  runtime throws away an interpreted function's compiled form a few seconds after compiling it, at the next full collection: the
+  first command after a pause (`draft.set` at Enter, `background.list` at the end of the turn, `daemon.status`) compiled the whole
+  handler again, about 40 ms each time (logged per command; `BUN_JSC_forceCodeBlockToJettisonDueToOldAge=1` makes every command
+  pay it). It is now thirteen functions of about 20 KB (`commands1` to `commands13` in `packages/daemon/src/daemon.ts`), and a
+  command goes to the one whose source holds its `case` (`command-routes.ts`), so it pays for 20 KB.
+- The home's identities are built once per look, density and width (`logoArt` in `apps/cli/src/view/home.ts`).
+- Tried, no gain: every JIT tier (`MENDCODE_JIT=1`, 1.13 s against 1.01, 11 MB more after the turn) and the DFG tier without the
+  raised thresholds (1.11 s).
+- Tried, not kept: no governor at all (`MENDCODE_GC_FRAMES=0`: 0.14 s less, but 3 MB more footprint after the turn and 5 MB more
+  peak), and young-generation collections with a full one every fourth (about 2 MB more footprint after a faux turn).
+
+Measured on an M-series Mac shared with other work (load 3 to 4 during the runs), 5 alternating rounds of `real.ts
+mendcode-balanced 1` per side and of pi, `chatgpt/gpt-6-luna` at low effort, medians [range]:
+
+| | base 98b7d1ecd | change | pi |
+|---|---:|---:|---:|
+| turn CPU | 1.61 s [1.55-1.87] | 1.37 s [1.27-1.69] | 0.21 s [0.15-0.23] |
+| footprint ready / after / rest | 63 / 68 / 67 MB | 64 / 68 / 66 MB | 81 / 74 / 74 MB |
+| peak footprint | 76 MB | 75 MB | 98 MB |
+| frames in the turn | 164 | 158 | 93 |
+| binary | 73,406,816 B | 73,406,816 B | |
+
+The whole machine was slower than in the morning's runs (the same base measured 1.0 s then); the difference between the columns is
+what counts.
+
+On the faux engine (`fauxturn.ts MODE=real`, not committed: the same prompt typed on the home, then a 4 s tool and a short answer),
+the turn's main-thread profile samples went from 274 to 174 (drawing 140 → 81, commands 43 → 15), and the process CPU of that turn from 1,060 to 932 ms (medians of 6
+alternating rounds). What is left is spread thin:
+laying out the running block, the working row and the panels on each spinner tick (about 1 ms a frame), the engine's stream
+parsing and the store, and the collector's own threads. pi's turn stays well below.
+
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 
 22 MB). `--bytecode` needs CommonJS output in Bun 1.3.13 and the entries use top-level await.

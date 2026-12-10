@@ -409,7 +409,15 @@ function actionsPanel(width: number, room = 5): Line[] {
  * The identities the centered home tries, largest first: the shipped logo's mark over the big title, then the mark over the
  * name (`logoLockups`), or the one identity a look draws; `plain` is the name alone, the last resort. Each art fits `width`.
  */
-function logoArt(input: { look: HomeLook | undefined; product: string; allowArt: boolean; width: number; center: (spans: Span[]) => Line }): { arts: Line[][]; plain: Line[] } {
+function logoArt(input: { look: HomeLook | undefined; product: string; allowArt: boolean; width: number; /** Centers in `width` columns: the memo below keys on the width. */ center: (spans: Span[]) => Line }): { arts: Line[][]; plain: Line[] } {
+  // The home is drawn again on every typed key; its identity changes only with the look, the name, the density and the width.
+  const key = JSON.stringify([input.look ?? null, input.product, input.allowArt, input.width])
+  if (keptLogo?.key !== key) keptLogo = { key, value: buildLogoArt(input) }
+  return keptLogo.value
+}
+let keptLogo: { key: string; value: { arts: Line[][]; plain: Line[] } } | undefined
+
+function buildLogoArt(input: Parameters<typeof logoArt>[0]): { arts: Line[][]; plain: Line[] } {
   const look = input.look
   const kind = look?.logoKind ?? "wordmark"
   const all = kind === "wordmark" && isShippedWordmark(look)
@@ -418,8 +426,8 @@ function logoArt(input: { look: HomeLook | undefined; product: string; allowArt:
   const identities = sized(all, look?.logoSize)
   const tagline = look?.tagline ? [input.center([{ text: shortenMiddle(look.tagline, input.width), fg: "muted" }])] : []
   const plain = look?.logoKind === "none" ? [] : [input.center([{ text: input.product, fg: "text" }]), ...tagline]
-  const fitting = input.allowArt ? identities.filter((rows) => input.width >= rowsWidth(rows) + 12) : []
-  const arts = fitting.map((rows) => [...rows.map((row) => input.center([{ text: row + " ".repeat(rowsWidth(rows) - textWidth(row)), fg: "text" }])), ...tagline])
+  const fitting = input.allowArt ? identities.map((rows) => ({ rows, wide: rowsWidth(rows) })).filter(({ wide }) => input.width >= wide + 12) : []
+  const arts = fitting.map(({ rows, wide }) => [...rows.map((row) => input.center([{ text: row + " ".repeat(wide - textWidth(row)), fg: "text" }])), ...tagline])
   return { arts, plain }
 }
 
