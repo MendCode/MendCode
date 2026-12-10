@@ -1,6 +1,7 @@
 import { estimateTokens } from "@mendcode/protocol/wire"
 import { ansi } from "./ansi"
 import { git } from "./git"
+import { packages } from "./packages"
 import { repeats } from "./repeats"
 import { search } from "./search"
 import { tests } from "./tests"
@@ -8,7 +9,7 @@ import { tsc } from "./tsc"
 import type { FilterInput, OutputFilter } from "./types"
 
 /** The filters in the order they run: colour first, then the command-specific ones, then repeats. Adding one is adding a file here. */
-export const OUTPUT_FILTERS: readonly OutputFilter[] = [ansi, tests, git, tsc, search, repeats]
+export const OUTPUT_FILTERS: readonly OutputFilter[] = [ansi, tests, git, packages, tsc, search, repeats]
 /** Tools whose output is a command's text; everything else (read, grep, edit…) is already shaped by its tool. */
 const COMMAND_TOOLS = new Set(["shell", "shell_output"])
 /** A filter pays for its one-line header only when it removes at least this many estimated tokens. */
