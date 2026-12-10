@@ -45,6 +45,8 @@ export type SyncPorts = {
   notice?(sessionId: SessionId, text: string, delivery: "queue" | "steer" | undefined): Promise<import("@mendcode/protocol").QueueId | undefined>
   /** Hub: a device's session answered a message `from` wrote to it, or could not take it; the answer goes to `from` as a notice. */
   remoteReply?(reply: { from: SessionId; session: string; title: string; device: string; answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused" }): void
+  /** Hub: whether a port must never be forwarded (this daemon's own listeners). */
+  refusePort?(port: number): boolean
   /** How often a following device compares with its hub. */
   followMs: number
   log(message: string): void
@@ -137,8 +139,12 @@ export function createSync(ports: SyncPorts) {
       if (device) throw new SyncRefusal("forbidden", "this machine syncs with another hub; it does not serve as one")
       return startHub().handle(holder, input, gone, push, runScope)
     },
-    async control(input: SyncControlInput): Promise<Record<string, unknown>> {
+    /** `owner`: the asking client's connection; a port it opened is forwarded only while it lasts. */
+    async control(input: SyncControlInput, owner?: AbortSignal): Promise<Record<string, unknown>> {
       switch (input.action) {
+        case "ports":
+          if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
+          return device.portControl(input, owner)
         case "status": return device ? { mode: "device", ...device.status() } : hub ? { mode: "hub", leases: hub.leases().map((lease) => ({ sessionId: lease.sessionId, holder: lease.holder, until: lease.until })) } : { mode: "off" }
         case "reload": {
           await device?.stop()
@@ -173,7 +179,7 @@ export function createSync(ports: SyncPorts) {
           return device.control(input.action, input.sessionId, input.code)
       }
     },
-    async stop() { await device?.stop() },
+    async stop() { await device?.stop(); hub?.stopPorts() },
   }
 }
 export type Sync = ReturnType<typeof createSync>
