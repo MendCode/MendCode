@@ -63,7 +63,7 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   // Bot faces (text, generated picture, avatar check and frame clock) load when a bot is drawn, never at start.
   for (const file of ["apps/cli/src/ui/app/bots.ts", "apps/cli/src/view/bot.ts", "apps/cli/src/view/bot-face.ts", "apps/cli/src/view/bot-face-image.ts", "apps/cli/src/view/bot-face-anim.ts", "apps/cli/src/view/bot-avatar.ts"]) expect(inputs.has(file), file).toBe(false)
   // The bots sidebar (all projects, bots section, icons column, a bot's page) loads with the first frame that needs it.
-  for (const file of ["apps/cli/src/ui/app/sidebar-bots.ts", "apps/cli/src/ui/app/bots-probe.ts", "apps/cli/src/view/sidebar-multi.ts", "apps/cli/src/view/bot-icon.ts", "apps/cli/src/view/bot-look.ts", "apps/cli/src/view/bot-card-page.ts"]) expect(inputs.has(file), file).toBe(false)
+  for (const file of ["apps/cli/src/ui/app/sidebar-bots.ts", "apps/cli/src/ui/app/bots-probe.ts", "apps/cli/src/view/sidebar-multi.ts", "apps/cli/src/view/sidebar-quiet.ts", "apps/cli/src/view/bot-icon.ts", "apps/cli/src/view/bot-look.ts", "apps/cli/src/view/bot-card-page.ts"]) expect(inputs.has(file), file).toBe(false)
   // A plain terminal launch never evaluates the headless run, the herdr/tuios reporters (only inside such a pane), the completion script or the session export.
   for (const file of ["run", "herdr", "support-output", "export", "automation", "remote-setup", "remote-setup-projects", "sync-automation", "remote-code"]) expect(inputs.has(`apps/cli/src/${file}.ts`), file).toBe(false)
   expect(inputs.has("packages/store/src/sync-state.ts")).toBe(false)

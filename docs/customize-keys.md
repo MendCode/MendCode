@@ -281,6 +281,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | Key | Row label |
 |---|---|
 | `sidebar` | Sidebar |
+| `sidebarStyle` | Sidebar look |
 | `sidebarProjects` | Sidebar projects |
 | `sidebarPreviewCount` | Sessions per project |
 | `sidebarProjectCount` | Projects shown |
