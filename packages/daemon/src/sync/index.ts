@@ -20,6 +20,8 @@ export type SyncPorts = {
   watched?(sessionId: SessionId): boolean
   /** Calls `listener` for every event this daemon appends to a session of its own (the hub's live chats). */
   observe(listener: (event: SessionEvent) => void): void
+  /** Calls `listener` when a session's listing changed (a rename, archive, pin or busy state): what a device sends to its hub or lists in its roster follows it. */
+  onActivity?(listener: (sessionId: SessionId) => void): void
   changed(sessionId: SessionId): void
   /** Tells this machine's own terminals that a hub workflow run changed (`workflow.changed`, not stored). */
   workflowChanged(event: { workflow: import("@mendcode/protocol").WorkflowSummary; deleted?: boolean }): void
