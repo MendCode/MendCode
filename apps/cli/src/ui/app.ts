@@ -145,6 +145,7 @@ import { createFind } from "./app/find"
 import { createComposerRecovery } from "./app/composer-recovery"
 import { botsHidden } from "./app/bots-gate"
 import { createInline } from "./app/inline"
+import { refreshLiveTasks } from "./app/live-tasks"
 
 const STATE_LABEL: Record<ForegroundState, string> = {
   idle: "ready",
@@ -188,6 +189,8 @@ export function createApp(input: AppInput) {
   const schedule = input.schedule ?? pacedFrames()
   /** Until when the first frame waits for the chat's history (`firstFrameHeld`); 0 once it is drawn. */
   let firstFrameHeldUntil = 0
+  /** The opening chat's sub-agents are on their way: the held first frame waits for them too, so the Agents strip comes with the chat. */
+  let openingTasks = false
   let heldFrame: ReturnType<typeof setTimeout> | undefined
   // One glyph object for the whole app, changed in place when the `glyphs` setting resolves to another set (glyph-mode.ts).
   const g = { ...(input.glyphs ?? defaultGlyphs()) }
@@ -1379,7 +1382,13 @@ export function createApp(input: AppInput) {
 
   function requestFrame() {
     // The held first frame goes out as soon as the history is on the transcript, not a frame's wait later.
-    if (firstFrameHeldUntil && appState.paging?.ready === true) return render()
+    // Released here, not by the hold's own check: older pages may be loading by the time the sub-agents' answer lands.
+    if (firstFrameHeldUntil && appState.paging?.ready === true && !openingTasks) {
+      firstFrameHeldUntil = 0
+      if (heldFrame) clearTimeout(heldFrame)
+      heldFrame = undefined
+      return render()
+    }
     tickFrame()
   }
 
@@ -1392,7 +1401,7 @@ export function createApp(input: AppInput) {
   function firstFrameHeld() {
     if (!firstFrameHeldUntil) return false
     const left = firstFrameHeldUntil - performance.now()
-    if (left > 0 && appState.page === "chat" && appState.paging?.loading === true) {
+    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || openingTasks && appState.paging !== undefined)) {
       appState.frameScheduled = false
       heldFrame ??= setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
       return true
@@ -1459,6 +1468,15 @@ export function createApp(input: AppInput) {
       // the first frame or the chat, which opens at once and asks for its own frame. Unanswered, the sidebar keeps the profile's cards.
       firstFrameHeldUntil = performance.now() + FIRST_FRAME_HOLD_MS
       const filling = Promise.allSettled([rightBar.loadSpec(), images.syncImages()])
+      // The sub-agents are asked for with the history (main.ts sends both at launch) and the held first frame waits for both: the
+      // Agents strip comes with the chat, not a frame later pushing the prompt down.
+      if (!input.remote) {
+        openingTasks = true
+        void refreshLiveTasks(ctx).finally(() => {
+          openingTasks = false
+          requestFrame()
+        })
+      }
       await openTranscript()
       await applyStartup()
       // A project with hooks, tools or extensions waiting for trust asks before anything of it runs; never blocks the start.

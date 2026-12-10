@@ -258,7 +258,7 @@ export function createSession(ctx: AppContext, actions: {
       const line = rows[screenRow]
       scroll = { follow: false, offset: local.offset, unseen: local.unseen, ...(line?.itemId !== undefined && line.row !== undefined ? { anchor: { itemId: line.itemId, row: line.row, screenRow } } : {}) }
     }
-    return { transcript, turnState: state.turnState, compactionFacts: state.compactionFacts, paging: { firstSeq: paging.firstSeq, more: paging.more, loadedEarlier: paging.loadedEarlier, loaded }, scroll, profile: profileKey(), secrets: state.secretTails.size > 0 || state.secretsMissing.size > 0 }
+    return { transcript, turnState: state.turnState, compactionFacts: state.compactionFacts, paging: { firstSeq: paging.firstSeq, more: paging.more, loadedEarlier: paging.loadedEarlier, loaded }, scroll, profile: profileKey(), secrets: state.secretTails.size > 0 || state.secretsMissing.size > 0, ...(state.liveTasks ? { liveTasks: state.liveTasks } : {}) }
   }
 
   /** A deleted chat is not kept: nothing could catch it up. */
@@ -306,7 +306,8 @@ export function createSession(ctx: AppContext, actions: {
     const back = kept.take(next)
     if (left) kept.keep(previousSession, left)
     state.sessionId = next
-    state.liveTasks = undefined
+    // A kept chat draws its sub-agents as it left them, so its strip does not wait for the list asked here.
+    state.liveTasks = back?.liveTasks
     void refreshLiveTasks(ctx)
     // The pending comments belong to the session they were made in: they wait in its saved draft and come back with it.
     ctx.comments.reset(next)

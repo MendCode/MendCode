@@ -1,8 +1,8 @@
 import path from "node:path"
-import type { ImageGenerationSettings, ModelInfo, Settings } from "@mendcode/protocol"
+import { featureOn, type ImageGenerationSettings, type ModelInfo, type Settings } from "@mendcode/protocol"
 import type { ModelProvider } from "@mendcode/engine-native"
 import { codexSubscriptionHeaders } from "@mendcode/engine-native"
-import { createImageGenTool, imageModelRef, selectImageProvider, type ImageApiCredentials, type FetchLike } from "@mendcode/tools"
+import { createImageGenTool, imageModelRef, imageSetupProblem, selectImageProvider, type ImageApiCredentials, type FetchLike } from "@mendcode/tools"
 import { modelAllowed } from "./models"
 import { matchingRule, policyRules } from "../../engine-native/src/permission-rules"
 
@@ -29,6 +29,30 @@ export function createPetImageApi(input: { settings: Settings; credentials?(prov
   }
 }
 
+/**
+ * Whether an unset `image_generation.enabled` counts as on: a harness session (Claude Code) always, a native one where the tier includes
+ * `image_default` (not minimalist unless `features.image_default` says so), and only with a usable credential. `MENDCODE_IMAGE_GEN=0` turns it off.
+ */
+export function imageGenImplicit(input: { settings: Settings; host: boolean; safeMode?: boolean; credential: boolean; env?: Record<string, string | undefined> }): boolean {
+  return (input.env ?? process.env).MENDCODE_IMAGE_GEN !== "0" && (input.host || featureOn(input.settings, "image_default", { safeMode: input.safeMode === true })) && input.credential
+}
+
+const IMAGE_QUERY = /\b(image|images|picture|pictures|logo|logos|photo|photos|illustration|draw|drawing|art|artwork|icon|icons|generate)\b/i
+
+/**
+ * What `tool_search` says for an image query when `image_gen` is not offered and the user did not turn it off: what is missing.
+ * Undefined when the tool is offered, when `enabled: false` or `MENDCODE_IMAGE_GEN=0` removed it on purpose, or when the query is not about images.
+ */
+export function imageGenSearchHint(input: { query: string; settings: Settings; env?: Record<string, string | undefined>; tierAllows: boolean; credential: boolean; /** What stops an explicitly enabled image_gen (`imageSetupProblem`). */ problem?: string }): string | undefined {
+  const env = input.env ?? process.env
+  const enabled = input.settings.image_generation?.enabled
+  if (IMAGE_QUERY.test(input.query) && enabled === true && input.problem) return `image_gen is enabled but not offered: ${input.problem}`
+  if (!IMAGE_QUERY.test(input.query) || enabled !== undefined || env.MENDCODE_IMAGE_GEN === "0" || selectImageProvider(env)) return undefined
+  if (!input.tierAllows) return "image_gen is off in this tier. Tell the user to turn it on: settings image_generation.enabled true (or /tier image_default on); it needs a ChatGPT login or an OpenAI key."
+  if (!input.credential) return "image_gen needs a credential: tell the user to log in to ChatGPT (/connect chatgpt) or save an OpenAI key (/connect openai), then it is offered from the next turn."
+  return undefined
+}
+
 /** Evaluated at turn start so settings/provider changes need no daemon restart. */
 export function createDaemonImageGenTool(input: {
   dir: string
@@ -42,6 +66,8 @@ export function createDaemonImageGenTool(input: {
    * OpenAI provider key. For a harness with no image tool of its own (Claude Code); a native session has the provider's hosted one.
    */
   implicit?(): boolean
+  /** Whether a ChatGPT login can sign image requests (the `codex-oauth` adapter); absent counts as yes. */
+  subscription?(): boolean
   env?: Record<string, string | undefined>
   fetch?: FetchLike
 }) {
@@ -61,6 +87,7 @@ export function createDaemonImageGenTool(input: {
     managedDir: path.join(input.dir, "generated_images"),
     subscriptionHeaders: input.subscriptionHeaders ?? codexSubscriptionHeaders(),
     ...(input.credentials ? { credentials: input.credentials } : {}),
+    usable: (cfg) => imageSetupProblem({ settings: cfg, ...(input.credentials ? { credentials: input.credentials } : {}), subscription: input.subscription?.() ?? true }),
     validate(settings: ImageGenerationSettings) {
       const ref = settings.model && imageModelRef(settings.model)
       if (ref && !modelAllowed(ref.provider === "openai" && settings.adapter === "codex-oauth" ? `chatgpt/${ref.model}` : canonicalModel(settings.model!), input.settings())) return "Image model is excluded by provider/model policy"

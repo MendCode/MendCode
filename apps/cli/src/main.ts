@@ -557,6 +557,8 @@ let listener: Listener | undefined
 let globalListener: ((event: GlobalEvent) => void) | undefined
 let app: ReturnType<typeof CreateApp> | undefined
 const earlyGlobals: GlobalEvent[] = []
+/** The opening chat's sub-agents, asked for with its window; a sub-agent that changes before the app takes the answer makes it stale. */
+let openingTasks: ReturnType<ReturnType<typeof createClient>["send"]> | undefined
 
 /** Settles once a daemon that was asked to stop has released its socket; a reconnect must not land on the dying one. */
 let pendingStop: Promise<void> = Promise.resolve()
@@ -587,7 +589,10 @@ async function connect(after?: number) {
     trace: traceEnabled,
     onEvent: (event) => (listener ?? app)?.onEvent(event),
     // The daemon pushes the last quota right after the handshake, before the app exists; keep it.
-    onGlobal: (event) => (globalListener ? globalListener(event) : app ? app.onGlobal(event) : void earlyGlobals.push(event)),
+    onGlobal: (event) => {
+      if (event.type === "task.changed") openingTasks = undefined
+      return globalListener ? globalListener(event) : app ? app.onGlobal(event) : void earlyGlobals.push(event)
+    },
     onConnection: (state) => app?.onConnection(state),
     // The schema detail of a command the daemon refused stays in the debug log; the user sees "daemon rejected X · /daemon restart".
     onRejected: ({ command, detail }) => log("DEBUG", `daemon rejected ${command}: ${detail}`),
@@ -925,6 +930,9 @@ try {
 /** The chat's opening window, asked for as soon as the session is known: the daemon reads it while this process builds the app (taken once, by the first open). */
 let openingWindow = startup?.kind === "tui" ? client.loadWindow(sessionId!) : undefined
 openingWindow?.catch(() => undefined)
+// Its sub-agents with it: the Agents strip is in the chat's first frame, not a round trip after it (taken once, by the first `task.list`).
+openingTasks = startup?.kind === "tui" && !remoteAttach ? client.send({ type: "task.list", sessionId: sessionId! }) : undefined
+openingTasks?.catch(() => undefined)
 
 /** `--ephemeral`: the session is removed once the turn is over (a turn that just ended can still report busy for a moment). */
 async function deleteSession(target: SessionId) {
@@ -1154,7 +1162,12 @@ app = createApp({
   ...(traceEnabled ? { trace: (sample: import("@mendcode/protocol").TraceSample) => client.recordTrace(sample) } : {}),
   sessionId: sessionId!,
   screen,
-  send: (c) => client.send(c),
+  send: (c) => {
+    if (c.type !== "task.list" || !openingTasks) return client.send(c)
+    const early = openingTasks
+    openingTasks = undefined
+    return c.sessionId === sessionId ? early : client.send(c)
+  },
   subscribe: (id, afterSeq) => client.subscribe(id, afterSeq),
   events: {
     loadWindow: (id) => {

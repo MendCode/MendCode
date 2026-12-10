@@ -62,8 +62,8 @@ import {
 } from "@mendcode/engine-native"
 import { createModelsDev } from "./models-dev"
 import { acpAgentName } from "./acp-registry"
-import { BUILTIN_TOOLS, sandboxPolicy, canonicalDir, shellSession, createToolDefine, createWebSearchTool, loopTool, worktreeTool, prWatchTool, createComputerTools, browserTool, createUserBrowserTool, type Tool, aiConfigTool, agentProcesses } from "@mendcode/tools"
-import { createDaemonImageGenTool } from "./image-generation"
+import { BUILTIN_TOOLS, sandboxPolicy, canonicalDir, shellSession, createToolDefine, createWebSearchTool, loopTool, worktreeTool, prWatchTool, createComputerTools, browserTool, createUserBrowserTool, type Tool, aiConfigTool, agentProcesses, imageSetupProblem } from "@mendcode/tools"
+import { createDaemonImageGenTool, imageGenImplicit, imageGenSearchHint } from "./image-generation"
 import { ptyAvailable } from "./pty-native"
 import { createAcpAgents } from "../../engine-acp/src/agents"
 import { connectorAgents, connectorBot, lazyHermesConnector } from "./bot-connector-agents"
@@ -621,12 +621,22 @@ export const daemon = await startDaemon({
     const keyedTools = [createWebSearchTool(subscriptionSearch ? { subscription: subscriptionSearch } : {})].filter((tool): tool is Tool => tool !== undefined)
     // A Claude Code session (`host`) has no image tool of its own: the ChatGPT login or an OpenAI key makes image_gen work there unconfigured,
     // as the hosted `image_generation` does for a native session. MENDCODE_IMAGE_GEN=0 turns both off.
-    const imageGenTool = (host = false) => createDaemonImageGenTool({ dir, settings: () => store.settings.get(), provider: routedProvider(), models: () => modelCatalog.list(), credentials: (id) => providerService.imageTransport?.(id), subscriptionHeaders, ...(host ? { implicit: () => process.env.MENDCODE_IMAGE_GEN !== "0" && (subscriptionBackend() || providerService.imageTransport?.("openai") !== undefined) } : {}) })
+    const imageCredential = () => subscriptionBackend() || providerService.imageTransport?.("openai") !== undefined
+    const imageTierAllows = () => featureOn(store.settings.get(), "image_default", { safeMode })
+    // Native sessions get it where the tier includes `image_default`; a Claude Code session (`host`) always does. Either way only with a credential.
+    const imageGenTool = (host = false) => createDaemonImageGenTool({ dir, settings: () => store.settings.get(), provider: routedProvider(), models: () => modelCatalog.list(), credentials: (id) => providerService.imageTransport?.(id), subscriptionHeaders, subscription: subscriptionBackend, implicit: () => imageGenImplicit({ settings: store.settings.get(), host, safeMode, credential: imageCredential() }) })
+    const imageProblem = (cfg: Parameters<typeof imageSetupProblem>[0]["settings"]) => imageSetupProblem({ settings: cfg, credentials: (id) => providerService.imageTransport?.(id), subscription: subscriptionBackend() })
+    const imageSearchHint = (query: string) => {
+      const settings = store.settings.get()
+      const cfg = settings.image_generation
+      const problem = cfg?.enabled === true ? imageProblem(cfg) : undefined
+      return imageGenSearchHint({ query, settings, tierAllows: imageTierAllows(), credential: imageCredential(), ...(problem ? { problem } : {}) })
+    }
     const builtinTools = [...BUILTIN_TOOLS, ...keyedTools, diagnosticsTool, questionTool, todoTool, createSkillTool(skills, { docs: `${PROGRAM_NAME} docs skills` }), createRememberTool(memory.propose, memory), createMemoryGraphTool(memory), createToolDefine({ userDir: dir }), workflowStartTool, workflowScriptTool, workflowStatusTool, createSidebarTool(dir, (directory, widgets) => emitGlobal({ type: "sidebar.changed", ...(directory ? { directory } : {}), widgets })), sessionsTool, tellTool, threadsTool, ...BOT_TOOLS, packagesTool, sessionMetaTool, todayTool, loopTool, worktreeTool, prWatchTool, ...codeGraphTools, lspTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool, aiConfigTool]
     // Extensions tell an override from a clash, and `api.builtinTool` wraps, by these.
     builtinTools.push(createCustomizeUiTool(dir, extensions.reload, emitGlobal))
     builtinTools.push(createExtendTool({ dir, extensions: { reload: extensions.reload, report: extensions.report, routeInput: extensions.routeInput, checkTool: extensionToolCheck(extensions) } }))
-    builtinTools.push(createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), models: (patch) => unusableRoles(patch, store.settings.get().models, modelCatalog), write: settingsWrite }))
+    builtinTools.push(createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), models: (patch) => unusableRoles(patch, store.settings.get().models, modelCatalog), imageProblem: (cfg) => imageProblem(cfg), write: settingsWrite }))
     builtinTools.push(createMemoryTool(memory))
     // `review_config` (pr_review): the PR reviewer's config, `global` or `personal`, never guessed; its modules load on its first call.
     // Listed only while the reviewer is on (the tier permits it and `experimental.pr_review` is set), like the daemon's `pr.review`.
@@ -936,6 +946,7 @@ export const daemon = await startDaemon({
           toolOutput: () => toolOutputSettings(store.settings.get(), safeMode),
           saveToolOutput: toolOutputs.save,
           cacheConfig: (sessionId) => cacheConfigFor(store.settings.get(), store.sessionDirectory(sessionId) ?? process.cwd()),
+          toolSearchHint: imageSearchHint,
           projectTools: async (root, sessionId, scope) => {
             const image = imageGenTool(scope?.host === true)
             const mcpOn = mcpAllowed()

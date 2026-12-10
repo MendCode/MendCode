@@ -9,7 +9,7 @@ import { openStore } from "@mendcode/store"
 import type { QuestionPrompt, ToolContext } from "@mendcode/tools"
 import { callTool, scriptedProvider, stop, turn } from "../../engine-native/test/harness"
 import { startDaemon } from "../src/daemon"
-import { createSettingsTool, SETTINGS_APPLY, SETTINGS_KEEP, SETTINGS_PROPOSAL, SETTINGS_PROPOSAL_LOCAL } from "../src/settings-tool"
+import { createSettingsTool, TOOLS_NEXT_TURN_NOTE, SETTINGS_APPLY, SETTINGS_KEEP, SETTINGS_PROPOSAL, SETTINGS_PROPOSAL_LOCAL } from "../src/settings-tool"
 
 const cleanups: Array<() => unknown> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
@@ -168,4 +168,25 @@ test("Apply through a running daemon saves with settings.set's write and every c
   const read = await client.send({ type: "settings.get" })
   expect(read.ok && (read.result?.settings as Settings).outputStyle).toBe("terse")
   expect(globals.some((event) => event.type === "settings.changed" && event.settings.outputStyle === "terse")).toBe(true)
+})
+
+test("an applied image_generation change says it takes effect on the next turn", async () => {
+  const { tool } = storeTool()
+  const result = await tool.execute(propose({ image_generation: { enabled: true } }), context({ answered: true, text: SETTINGS_APPLY }).ctx)
+  expect(result.output).toContain("Applied")
+  expect(result.output).toContain(TOOLS_NEXT_TURN_NOTE)
+})
+
+test("enabling image_generation that could not make an image is refused and names what is missing", async () => {
+  const store = openStore({ dir: scratchDir() })
+  const writes: Array<Record<string, unknown>> = []
+  const tool = createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), imageProblem: () => "image_generation needs a ChatGPT login for the codex-oauth adapter: sign in with /connect chatgpt", write: async (patch) => (writes.push(patch), store.settings.set(patch)) })
+  const { ctx, asked } = context({ answered: true, text: SETTINGS_APPLY })
+  const result = await tool.execute(propose({ image_generation: { enabled: true, model: "chatgpt/gpt-image-2" } }), ctx)
+  expect(result.isError).toBe(true)
+  expect(result.output).toContain("/connect chatgpt")
+  expect(asked).toEqual([])
+  expect(writes).toEqual([])
+  const off = await tool.execute(propose({ image_generation: { enabled: false } }), context({ answered: true, text: SETTINGS_APPLY }).ctx)
+  expect(off.isError).toBe(false)
 })

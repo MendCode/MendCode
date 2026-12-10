@@ -17,6 +17,11 @@ import { until } from "./native-harness"
 const cleanups: Array<() => unknown> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
+/** The ChatGPT login answers a Responses stream with the final image; an API key answers an images JSON. */
+const imageReply = (url: string | URL | Request) => String(url).endsWith("/responses")
+  ? new Response(`data: ${JSON.stringify({ type: "response.output_item.done", item: { type: "image_generation_call", status: "completed", result: PNG.toString("base64") } })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+  : new Response(JSON.stringify({ data: [{ b64_json: PNG.toString("base64") }] }))
+
 function temp() {
   const dir = mkdtempSync(path.join(tmpdir(), "mendcode-image-parity-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
@@ -42,7 +47,7 @@ async function boot() {
     readBlob: async (ref) => new Uint8Array(await Bun.file(store.blobPath(ref.sha256)).arrayBuffer()),
     storeBlob: async (bytes, mime, id) => { const ref = store.putBlob(bytes, mime); store.refBlob(ref, id); return ref },
     projectTools: async () => {
-      const tool = createDaemonImageGenTool({ dir, settings: () => store.settings.get(), env: {}, provider, subscriptionHeaders: async () => ({ authorization: "Bearer fake-subscription" }), fetch: async (_, init) => { imageCalls.push(JSON.parse(String(init.body))); return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString("base64") }] })) } })
+      const tool = createDaemonImageGenTool({ dir, settings: () => store.settings.get(), env: {}, provider, subscriptionHeaders: async () => ({ authorization: "Bearer fake-subscription" }), fetch: async (url, init) => { imageCalls.push(JSON.parse(String(init.body))); return imageReply(url) } })
       return tool ? [tool] : []
     },
   }) })
@@ -74,7 +79,7 @@ test("typed client config persists, applies next turn and independent caption re
   expect(h.imageCalls).toEqual([])
   expect(await h.client.imageGeneration({ enabled: true, adapter: "codex-oauth", model: "openai:gpt-image-2", caption: { enabled: true, model: "chatgpt:vision", max_chars: 18 } })).toMatchObject({ ok: true })
   const sessionId = await h.say()
-  expect(h.imageCalls[0]?.model).toBe("gpt-image-2")
+  expect((h.imageCalls[0]?.tools as Array<{ model: string }>)[0]?.model).toBe("gpt-image-2")
   const caption = h.requests.find((request) => request.model === "vision")!
   expect(caption.tools).toEqual([])
   expect(caption.messages[0]).toMatchObject({ role: "user", images: [{ mime: "image/png" }] })
@@ -98,7 +103,7 @@ test("native edits resolve the current user attachment through session blob stor
   await h.client.imageGeneration({ enabled: true, adapter: "codex-oauth" })
   h.edit()
   await h.say()
-  expect(h.imageCalls[0]?.images).toEqual([{ image_url: `data:image/png;base64,${PNG.toString("base64")}` }])
+  expect(((h.imageCalls[0]?.input as Array<{ content: unknown[] }>)[0]?.content ?? []).slice(1)).toEqual([{ type: "input_image", image_url: `data:image/png;base64,${PNG.toString("base64")}` }])
 }, 10000)
 
 test("external reference reads obey explicit deny rules even in full mode, then use the permitted file", async () => {
@@ -111,14 +116,14 @@ test("external reference reads obey explicit deny rules even in full mode, then 
   expect(h.imageCalls).toHaveLength(0)
   await h.client.send({ type: "settings.set", patch: { permission: { read: { [external]: "allow" }, external_directory: "allow" } } })
   await h.say()
-  expect(h.imageCalls[0]?.images).toEqual([{ image_url: `data:image/png;base64,${PNG.toString("base64")}` }])
+  expect(((h.imageCalls[0]?.input as Array<{ content: unknown[] }>)[0]?.content ?? []).slice(1)).toEqual([{ type: "input_image", image_url: `data:image/png;base64,${PNG.toString("base64")}` }])
 }, 10000)
 
 test("caption capability and model policy failures preserve artifacts and do not call the caption provider", async () => {
   const dir = temp(), cwd = temp()
   let calls = 0
   const provider: ModelProvider = { id: "fake", model: "main", async *stream() { calls++; yield { type: "text", delta: "unexpected" } } }
-  const tool = createDaemonImageGenTool({ dir, env: {}, provider, settings: () => ({ image_generation: { enabled: true, adapter: "codex-oauth", caption: { enabled: true, model: "chatgpt:text-only", required: true } } }), models: () => [{ id: "text-only", name: "Text", efforts: [], modalities: { input: ["text"], output: ["text"] } }], subscriptionHeaders: async () => ({ authorization: "Bearer fake" }), fetch: async () => new Response(JSON.stringify({ data: [{ b64_json: PNG.toString("base64") }] })) })!
+  const tool = createDaemonImageGenTool({ dir, env: {}, provider, settings: () => ({ image_generation: { enabled: true, adapter: "codex-oauth", caption: { enabled: true, model: "chatgpt:text-only", required: true } } }), models: () => [{ id: "text-only", name: "Text", efforts: [], modalities: { input: ["text"], output: ["text"] } }], subscriptionHeaders: async () => ({ authorization: "Bearer fake" }), fetch: async (url) => imageReply(url) })!
   const result = await runTool(tool, { prompt: "Icon" }, { cwd, signal: new AbortController().signal })
   expect(result.isError).toBe(true)
   expect(existsSync(String(result.meta?.path))).toBe(true)
@@ -137,14 +142,14 @@ test("image transport respects saved provider credentials, disabled providers an
 test("unconfigured image generation is implicit only where asked: enabled false and an environment key keep their own behaviour", async () => {
   const provider: ModelProvider = { id: "fake", model: "main", async *stream() {} }
   const urls: string[] = []
-  const fetch = async (url: string | URL | Request) => { urls.push(String(url)); return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString("base64") }] })) }
+  const fetch = async (url: string | URL | Request) => { urls.push(String(url)); return imageReply(url) }
   const make = (input: { image_generation?: Settings["image_generation"]; env?: Record<string, string>; implicit?: boolean }) => createDaemonImageGenTool({ dir: temp(), env: input.env ?? {}, provider, settings: () => ({ ...(input.image_generation ? { image_generation: input.image_generation } : {}) }), subscriptionHeaders: async () => ({ authorization: "Bearer fake-subscription" }), fetch, ...(input.implicit !== undefined ? { implicit: () => input.implicit! } : {}) })
   expect(make({})).toBeUndefined()
   expect(make({ implicit: false })).toBeUndefined()
   expect(make({ image_generation: { enabled: false }, implicit: true })).toBeUndefined()
   const implicit = make({ implicit: true })!
   expect((await runTool(implicit, { prompt: "Icon" }, { cwd: temp(), signal: new AbortController().signal })).isError).toBe(false)
-  expect(urls.at(-1)).toBe("https://chatgpt.com/backend-api/codex/images/generations")
+  expect(urls.at(-1)).toBe("https://chatgpt.com/backend-api/codex/responses")
   const keyed = make({ env: { OPENAI_API_KEY: "fake-key" }, implicit: true })!
   const cwd = temp()
   const result = await runTool(keyed, { prompt: "Icon" }, { cwd, signal: new AbortController().signal })
@@ -167,7 +172,7 @@ test("a Claude Code session gets image_gen through the host tools on a ChatGPT l
     projectTools: async (_root, _sessionId, scope) => {
       const tool = createDaemonImageGenTool({ dir, settings: () => ({}), env: {}, provider, implicit: () => scope?.host === true, subscriptionHeaders: async () => ({ authorization: "Bearer fake-subscription" }), fetch: async (url, init) => {
         imageCalls.push({ url: String(url), auth: String((init?.headers as Record<string, string>).authorization), body: JSON.parse(String(init?.body)) })
-        return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString("base64") }] }))
+        return imageReply(url)
       } })
       return tool ? [tool] : []
     },
@@ -186,17 +191,17 @@ test("a Claude Code session gets image_gen through the host tools on a ChatGPT l
   expect(result.isError).toBe(false)
   expect(result.images?.[0]?.mime).toBe("image/png")
   expect(result.output).toContain(path.join(dir, "generated_images"))
-  expect(imageCalls[0]).toMatchObject({ url: "https://chatgpt.com/backend-api/codex/images/generations", auth: "Bearer fake-subscription", body: { model: "gpt-image-2.6-sunburst", size: "1536x1024", n: 1 } })
+  expect(imageCalls[0]).toMatchObject({ url: "https://chatgpt.com/backend-api/codex/responses", auth: "Bearer fake-subscription", body: { stream: true, tools: [{ type: "image_generation", model: "gpt-image-2.5-flare", size: "1536x1024" }] } })
   const started = events.find((event) => event.type === "item.started") as Extract<EngineEvent, { type: "item.started" }>
   expect(started).toMatchObject({ kind: "tool_call", meta: { tool: "image_gen: A blue square icon" } })
-  expect(events.some((event) => event.type === "item.delta" && event.text.includes("model openai/gpt-image-2.6-sunburst\nsize 1536x1024"))).toBe(true)
+  expect(events.some((event) => event.type === "item.delta" && event.text.includes("model openai/gpt-image-2.5-flare\nsize 1536x1024"))).toBe(true)
   // The card carries the picture, as the hosted tool's does: the terminal draws it in the card instead of only its path.
   const completed = events.find((event) => event.type === "item.completed") as Extract<EngineEvent, { type: "item.completed" }>
-  expect(completed).toMatchObject({ status: "ok", meta: { model: "gpt-image-2.6-sunburst", operation: "generations" }, attachments: [{ mime: "image/png", sha256: createHash("sha256").update(PNG).digest("hex") }] })
+  expect(completed).toMatchObject({ status: "ok", meta: { model: "gpt-image-2.5-flare", operation: "generations" }, attachments: [{ mime: "image/png", sha256: createHash("sha256").update(PNG).digest("hex") }] })
   // The turn's own attachment is the recent image an edit takes.
   const edited = await engine.hostCall!({ turn, name: "image_gen", args: { prompt: "Make it blue", num_last_images_to_include: 1 } })
   expect(edited.isError).toBe(false)
-  expect(imageCalls[1]).toMatchObject({ url: "https://chatgpt.com/backend-api/codex/images/edits", body: { images: [{ image_url: `data:image/png;base64,${PNG.toString("base64")}` }] } })
+  expect(imageCalls[1]).toMatchObject({ url: "https://chatgpt.com/backend-api/codex/responses", body: { input: [{ content: [{ type: "input_text" }, { type: "input_image", image_url: `data:image/png;base64,${PNG.toString("base64")}` }] }] } })
 })
 
 test("subscription auth is reread without rewriting or rotating Codex tokens", async () => {
