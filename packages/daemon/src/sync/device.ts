@@ -97,7 +97,46 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   let stopped = false
   let delay = ports.tickMs
   let budget = 0
-  const status = { connected: false, lastOkAt: 0, lastError: "" }
+  /**
+   * The link to the hub. It counts as away only once it stayed down `awayMs` (a dropped round that the next one repairs is no news): a hub chat
+   * is then marked stale on every screen (`hubAway`), a command is kept or refused at once instead of waiting on a dead connection, and
+   * what changed is announced once going down and once coming back, never while it stays as it is.
+   */
+  const awayMs = ports.awayMs ?? 15_000
+  let linkUp = false
+  let downSince = 0
+  let announcedAway = false
+  let awayTimer: ReturnType<typeof setTimeout> | undefined
+  const away = () => downSince > 0 && ports.now() - downSince >= awayMs
+  function announceLink() {
+    awayTimer = undefined
+    if (stopped) return
+    const now = away()
+    if (now === announcedAway) return
+    announcedAway = now
+    for (const row of rows.values()) if (row.role === "mirror") ports.changed(row.sessionId)
+  }
+  const status = {
+    get connected() { return linkUp },
+    set connected(value: boolean) {
+      linkUp = value
+      if (value) {
+        downSince = 0
+        clearTimeout(awayTimer)
+        if (announcedAway) announceLink()
+      } else if (!downSince) {
+        downSince = ports.now()
+        awayTimer ??= setTimeout(announceLink, awayMs)
+        awayTimer.unref?.()
+      }
+    },
+    lastOkAt: 0,
+    lastError: "",
+    /** The hub's own report of a full disk, from its last answer: absent while it says nothing. */
+    hubHealth: undefined as string | undefined,
+  }
+  /** When the link went down, as the screens show it: the last time the hub answered, else when this machine first noticed. */
+  const awaySince = () => status.lastOkAt || downSince
   let lookAt = 0
   let lookNote = ""
   const following = { at: 0, ok: true, summary: "", running: undefined as Promise<void> | undefined }
@@ -247,7 +286,11 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return false
   }
   const folderRefusal = (name: string, what: string, error: { code: string; message: string }) => hubLacksFolders(error) ? `[SYNC]: ${name} refused ${what}: either this device's token was not made with \`remote token create --sync --run\`, or ${name} runs an older MendCode that does not know it yet (update ${name})` : error.message
-  const unreachable = (what: string) => `[SYNC]: ${hub} is not connected, so ${what} cannot run there now; try again when it is back, or clone the project here`
+  const sinceText = () => {
+    const at = awaySince()
+    return at ? ` (offline since ${new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})` : ""
+  }
+  const unreachable = (what: string) => `[SYNC]: ${hub} is not connected, so ${what} cannot run there now; try again when it is back, or clone the project here${sinceText()}`
 
   /** One connection to the hub, shared by the rounds, the commands and the copies of open chats; callers that meet while it opens wait for the same one. */
   let connecting: Promise<void> | undefined
@@ -849,6 +892,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   function feedFrame(body: Record<string, unknown>) {
     if (body.type !== "sync.feed" || typeof body.session !== "number" || typeof body.memory !== "number" || stopped) return
     feedSeen = true
+    // A hub whose disk is nearly full says so in its feed; one that says nothing (or an older hub) has room.
+    status.hubHealth = typeof body.health === "string" && body.health ? body.health.slice(0, 300) : undefined
     if (body.session > Number(state.meta.get("session-cursor") ?? 0) || (config.memories && body.memory > Number(state.meta.get("memory-cursor") ?? 0))) {
       feedDirty = true
       kick(50)
@@ -1224,6 +1269,15 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       let outgoing = bare.type === "session.create" ? { ...bare, hub: undefined, directory: hubFolder ? bare.directory : projects.toRemote(bare.directory), reuseEmpty: undefined } : bare.type === "session.cd" || bare.type === "session.dirs" ? { ...bare, path: bare.type === "session.dirs" && !bare.sessionId ? bare.path : projects.toRemote(bare.path) } : bare.type === "user.submit" && bare.selection?.model ? { ...bare, selection: bare.selection.agent ? { agent: bare.selection.agent } : undefined } : bare
       // A connection the hub's restart ended is found out by this send: it reconnects once before the hub counts as away.
       for (let attempt = 0; ; attempt++) {
+        // A link known to be down for a while is not tried again for a person's command (a dead connection would keep it 30 s): it is kept, or refused, at once.
+        if (away() && bare.type !== "session.create") {
+          if (HUB_COMMANDS.has(bare.type) && held.length < MAX_HELD) {
+            held.push({ command: (bare.type === "user.submit" ? outgoing : bare) as Command, at: ports.now() })
+            void now().catch(() => {})
+            return { ok: true as const, result: { held: true } }
+          }
+          return { ok: false as const, code: "forbidden", message: unreachable(what) }
+        }
         // What is not held (an undo, a fork, a merge, a role change) is not sent past what waits: the hub is still away for it.
         if (held.length && (HUB_NOW_COMMANDS.has(bare.type) || bare.type === "settings.set")) return { ok: false as const, code: "forbidden", message: unreachable(what) }
         // Commands held while the hub was away go first, so this one never overtakes them.
@@ -1322,6 +1376,11 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const outgoing = hubFolder && "directory" in bare ? { ...bare, directory: hubFolder } : bare.type === "turn.cancel" ? { type: "task.status" as const, sessionId: parent as SessionId, taskId: bare.sessionId, action: "cancel" as const } : bare
     let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
     const modelsOf = bare.type === "models.list" ? bare.sessionId : undefined
+    // A stop, a pause or a read while the link is known to be down says so at once, instead of waiting on a connection that cannot answer.
+    if (away()) {
+      const known = modelsOf ? hubModels.get(modelsOf) : undefined
+      return known ? { ok: true as const, result: known } : { ok: false as const, code: "forbidden", message: unreachable(what) }
+    }
     try {
       await connectSoon()
       reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(outgoing)
@@ -1572,9 +1631,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     guard,
     focus,
     /** A chat the hub owns (this machine holds only its copy): the hub's name and the hub's own folder, for the lists and the footer. */
-    hubOf(sessionId: string): { hub: string; hubDirectory?: string } | undefined {
+    hubOf(sessionId: string): { hub: string; hubDirectory?: string; hubAway?: number } | undefined {
       const row = rows.get(sessionId)
-      return row?.role === "mirror" ? { hub, ...(row.hubDir ? { hubDirectory: row.hubDir } : {}) } : undefined
+      return row?.role === "mirror" ? { hub, ...(row.hubDir ? { hubDirectory: row.hubDir } : {}), ...(away() ? { hubAway: awaySince() } : {}) } : undefined
     },
     routes,
     forward,
@@ -1619,6 +1678,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     async stop() {
       stopped = true
       clearTimeout(timer)
+      clearTimeout(awayTimer)
+      awayTimer = undefined
       abortTail?.()
       await round?.catch(() => {})
       await following.running
@@ -1630,7 +1691,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     },
     status() {
       return {
-        remote: hub, connected: status.connected, ...(held.length ? { held: held.length } : {}), ...(tailHealthy ? { live: "pushed" } : {}), ...(feedOk() ? { feed: true } : {}), lastOkAt: status.lastOkAt, ...(status.lastError ? { lastError: status.lastError } : {}),
+        remote: hub, connected: status.connected, ...(away() ? { away: true, since: awaySince() } : {}), ...(status.hubHealth ? { health: status.hubHealth } : {}), ...(held.length ? { held: held.length } : {}), ...(tailHealthy ? { live: "pushed" } : {}), ...(feedOk() ? { feed: true } : {}), lastOkAt: status.lastOkAt, ...(status.lastError ? { lastError: status.lastError } : {}),
         ...(config.follow ? { follow: { at: following.at, ok: following.ok, summary: following.summary } } : {}),
         ...(config.look.length ? { look: { groups: config.look, at: lookAt, ...(lookNote ? { note: lookNote } : {}) } } : {}),
         sessions: [...rows.values()].map((row) => ({ sessionId: row.sessionId, title: state.sessionHead(row.sessionId)?.title ?? "", owner: row.state !== "ok" ? "this machine only" : row.role === "owned" ? "this machine" : hub, role: row.role, state: row.state, ...(row.note ? { note: row.note } : {}), ...(row.role === "owned" ? { leaseUntil: row.leaseUntil } : {}) })),

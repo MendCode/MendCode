@@ -51,6 +51,10 @@ export type SyncPorts = {
   followMs: number
   log(message: string): void
   tickMs: number
+  /** How long the hub must stay out of reach before its chats are marked away (15 s when absent). */
+  awayMs?: number
+  /** Hub: the free and total bytes of a folder (the real disk when absent); a test says a disk is full with it. */
+  diskFree?(folder: string): { freeBytes: number; totalBytes: number } | undefined
   /** How many hub requests one background round may make (64 when absent). */
   roundRequests?: number
   leaseMs: number
@@ -145,7 +149,7 @@ export function createSync(ports: SyncPorts) {
         case "ports":
           if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
           return device.portControl(input, owner)
-        case "status": return device ? { mode: "device", ...device.status() } : hub ? { mode: "hub", leases: hub.leases().map((lease) => ({ sessionId: lease.sessionId, holder: lease.holder, until: lease.until })) } : { mode: "off" }
+        case "status": return device ? { mode: "device", ...device.status() } : hub ? { mode: "hub", leases: hub.leases().map((lease) => ({ sessionId: lease.sessionId, holder: lease.holder, until: lease.until })), ...(hub.health() ? { health: hub.health() } : {}) } : { mode: "off" }
         case "reload": {
           await device?.stop()
           device = undefined

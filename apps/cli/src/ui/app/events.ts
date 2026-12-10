@@ -335,6 +335,8 @@ export function createEvents(ctx: AppContext, actions: {
       state.homeBots?.onActivity(event)
       // Sessions pushed by other terminals join at the top; past the cap the oldest go (the open one stays), and /sessions reads the rest again.
       state.sessions = mergeActivity(state.sessions, event, { cap: PUSHED_SESSIONS_MAX, keep: state.sessionId })
+      // The open chat's hub went away while `/restart` or `/reload` waited for its turn: that turn is stale, so the wait ends.
+      if (id === state.sessionId && event.hubAway !== undefined && state.waitingFor) actions.noteTurnEnded()
       state.paletteSessions = state.paletteSessions.map((session) => (session.sessionId === id ? withPushedDraft({ ...session, title }, event.draft) : session))
       if (state.page === "sessions" || state.page === "chat" && shows && (state.sidebarBots?.live() === true || sidebarVisible({ mode: state.tuiProfile.sidebar, width: input.screen.size.width, minimal: state.mode === "minimal" }))) requestFrame()
       return

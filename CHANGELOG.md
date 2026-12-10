@@ -9,6 +9,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A chat on a sync hub that cannot be reached now says so: a line over the prompt ("vps offline since 1:33 AM · retrying"), a note in the queue box, "hub offline" in the footer, and the working line reads "last seen working" instead of looking live.
+- Send now, steer, cancel and approval answers on a hub chat that cannot be reached are kept and sent once when the hub is back, and say so on screen; a stop is refused at once with the reason.
+- `/restart` and `/reload` no longer wait for the turn of a hub chat whose hub cannot be reached.
+- `mendcode session cancel` and `session send` on such a chat say the command was kept, not done.
+- `mendcode sync status` shows since when the hub is offline and how many commands wait, and both it and the hub warn when the hub's data or temp disk is nearly full.
 - With Nerd Font glyphs, a chat that runs on another machine is marked with a cloud instead of `@` in the session list and on the workflows page.
 
 ## v0.0.22 - 2026-12-10

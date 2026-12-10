@@ -105,3 +105,21 @@ test("sync look turns groups of the terminal look on or off and changes only the
     expect(JSON.parse(readFileSync(file, "utf8")).look).toBeUndefined()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+test("sync status says when the hub is offline and since when, how many commands wait, and when the hub's disk is full", async () => {
+  const since = new Date(2026, 11, 10, 1, 33).getTime()
+  const { ctx, out } = harness({ mode: "device", remote: "vps", connected: false, away: true, since, held: 2, lastOkAt: since, lastError: "[CLIENT]: connection timeout", health: "/tmp full (2 MB free of 256 MB)", sessions: [] })
+  await runSyncAutomation({ kind: "sync", action: "status" } as SyncAutomation, ctx as never)
+  const text = out.join("")
+  expect(text).toContain("not connected · offline since")
+  expect(text).toContain(", retrying")
+  expect(text).toContain("2 commands held, sent when it is back")
+  expect(text).toContain("vps: /tmp full (2 MB free of 256 MB)")
+  expect(text).toContain("connection timeout")
+})
+
+test("sync status on a hub warns when its own disk is nearly full", async () => {
+  const { ctx, out } = harness({ mode: "hub", leases: [], health: "/tmp full (2 MB free of 256 MB)" })
+  await runSyncAutomation({ kind: "sync", action: "status" } as SyncAutomation, ctx as never)
+  expect(out.join("")).toContain("WARNING: /tmp full (2 MB free of 256 MB)")
+})

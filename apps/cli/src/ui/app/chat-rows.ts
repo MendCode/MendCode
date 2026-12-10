@@ -18,6 +18,7 @@ import { botsShown } from "./bots-gate"
 import { frameBottom as frameBottomEdge, frameSides, frameTop } from "../../view/agent-frame"
 import { DOCK_HEIGHT } from "../../view/dock"
 import { textWidth, truncateEnd } from "../../view/wrap"
+import { hubAwayLine, hubAwayOf } from "../../view/hub-away"
 import { graphemes } from "../../view/editor"
 import { leaderHint, LEADER_TIMEOUT_MS } from "../keymap"
 import type { SlotContext } from "@mendcode/extension-api"
@@ -108,6 +109,8 @@ export function createChatRows(ctx: AppContext, actions: {
   /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
   let loopback: LoopbackProbe | undefined
   const loopbackProbe = () => loopback ??= createLoopbackProbe({ now, changed: () => ctx.requestFrame() })
+  /** The open chat's hub while the link to it is down: its running state is the last the hub reported. */
+  const hubAway = () => hubAwayOf(state.sessions, state.sessionId)
   const chatRunsElsewhere = () => [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)
 
   /** The sticky row of the last prompt drawn, by the prompt's text and the width: a long pasted prompt is not collapsed and cut again on every frame of the answer under it. */
@@ -220,7 +223,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const shellQueued = new Set(state.transcript.queue.flatMap((entry, index) => (state.turnState.isShellQueued(entry.queueId) ? [index] : [])))
     // Messages whose reply has not come back yet follow the daemon's queue, so no row jumps when the real ones arrive.
     const waiting = (state.optimisticQueue ?? []).filter((entry) => entry.sessionId === state.sessionId)
-    const queueDrawn = ctx.views.draw("notice", { kind: "queue", previews: [...state.transcript.queue.map((entry) => entry.preview), ...waiting.map((entry) => entry.preview)], delivery: [...state.transcript.queue.map((entry) => entry.delivery), ...waiting.map((entry) => entry.delivery)], held: state.transcript.foreground === "queued", ...(state.transcript.lastStop ? { heldBy: state.transcript.lastStop } : {}), ...(state.transcript.lastStopBy !== undefined ? { heldBySession: state.transcript.lastStopBy } : {}), paused: (state.agentSessions.get(state.sessionId)?.paused ?? state.sessions.find((session) => session.sessionId === state.sessionId)?.paused) === true, shell: [...shellQueued], notices: state.transcript.queue.flatMap((entry, index) => (entry.notice && BACKGROUND_NOTICE.test(entry.preview) ? [index] : [])), internal: state.transcript.queue.flatMap((entry, index) => (internalQueued(entry) ? [index] : [])), handed: state.transcript.queue.flatMap((entry, index) => (entry.handed ? [index] : [])), mode: queuePolicy(state) }, { width, height: 12 })
+    const queueDrawn = ctx.views.draw("notice", { kind: "queue", previews: [...state.transcript.queue.map((entry) => entry.preview), ...waiting.map((entry) => entry.preview)], delivery: [...state.transcript.queue.map((entry) => entry.delivery), ...waiting.map((entry) => entry.delivery)], ...(hubAway() ? { away: true } : {}), held: state.transcript.foreground === "queued", ...(state.transcript.lastStop ? { heldBy: state.transcript.lastStop } : {}), ...(state.transcript.lastStopBy !== undefined ? { heldBySession: state.transcript.lastStopBy } : {}), paused: (state.agentSessions.get(state.sessionId)?.paused ?? state.sessions.find((session) => session.sessionId === state.sessionId)?.paused) === true, shell: [...shellQueued], notices: state.transcript.queue.flatMap((entry, index) => (entry.notice && BACKGROUND_NOTICE.test(entry.preview) ? [index] : [])), internal: state.transcript.queue.flatMap((entry, index) => (internalQueued(entry) ? [index] : [])), handed: state.transcript.queue.flatMap((entry, index) => (entry.handed ? [index] : [])), mode: queuePolicy(state) }, { width, height: 12 })
     const sendHit = queueDrawn.hits.find((hit) => hit.action === "send")
     const queue = { rows: queueDrawn.lines, sendChip: sendHit ? { row: sendHit.row, from: sendHit.from, to: sendHit.to } : undefined }
     // A turn paused by the provider's usage limit: the bar offers Resume at reset and Snooze until reset (docs/usage-limit.md).
@@ -278,6 +281,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // A daemon older than this terminal that is still in use: one standing line until it is restarted (`/daemon restart`).
     const daemonBuilt: Line[] = [
       ...(state.daemonNotice ? [fit([...inset, { text: state.daemonNotice, fg: "warning" }], width)] : []),
+      ...(hubAway() ? [fit([...inset, { text: hubAwayLine(hubAway()!), fg: "warning" }], width)] : []),
       ...(state.waitingFor ? [fit([...inset, { text: waitingNotice(state.waitingFor), fg: "warning" }], width)] : []),
       ...(updateText && !asking && !updateOnRule ? [fit([{ text: " ".repeat(Math.max(0, width - PROMPT_MARGIN - lineWidth([{ text: updateText }]))) }, { text: updateText, fg: "success" }], width)] : []),
     ]
@@ -858,6 +862,8 @@ export function createChatRows(ctx: AppContext, actions: {
     // While the leader key is armed its chords take the working row's place.
     if (leader.armedAt !== undefined && now() - leader.armedAt <= LEADER_TIMEOUT_MS)
       return [{ text: " ".repeat(margin) }, { text: truncateEnd(leaderHint(state.bindings), width - margin - (overlay ? 0 : PROMPT_MARGIN)), fg: "warning" }]
+    // The hub that runs this chat is out of reach: the turn it showed is the last the hub said, so no spinner moves for it (the standing line says why).
+    if (hubAway() && !state.agentView) return [{ text: " ".repeat(margin) }, { text: truncateEnd(`${g.dot} last seen working · ${hubAway()!.hub} offline`, Math.max(1, width - margin - (overlay ? 0 : PROMPT_MARGIN))), fg: "muted" }]
     // A sub-agent's thread open in the chat's place shows that agent at work, not the parent turn (often over while a background agent runs).
     const thread = state.agentView ? (state.agentRoot ?? state.transcript).agentThreads().find((each) => each.itemId === state.agentView) : undefined
     if (thread) {

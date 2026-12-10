@@ -1,4 +1,5 @@
 import { agentColor } from "../../view/agent-color"
+import { hubAwayOf } from "../../view/hub-away"
 import { chatFolder } from "../../view/session-label"
 import { botAccent } from "./bot-accent"
 import { compactFallback } from "./compact-fallback"
@@ -80,6 +81,9 @@ export function createChrome(ctx: AppContext, actions: {
     const summary = state.sessions.find((listed) => listed.sessionId === state.sessionId) ?? state.paletteSessions.find((listed) => listed.sessionId === state.sessionId)
     return summary?.title.trim() ?? ""
   }
+
+  /** The state word of the footer: a hub chat whose hub is out of reach says so instead of a state it can no longer vouch for. */
+  const stateWord = () => hubAwayOf(state.sessions, state.sessionId) ? "hub offline" : STATE_LABEL[state.transcript.foreground]
 
   /** The open chat's listed summary, when this terminal has it. */
   const openSummary = () => state.sessions.find((listed) => listed.sessionId === state.sessionId) ?? state.paletteSessions.find((listed) => listed.sessionId === state.sessionId)
@@ -368,7 +372,7 @@ export function createChrome(ctx: AppContext, actions: {
     const rowInput: FooterInput = {
         ...feed,
         ...(builtIn && state.accessible ? { plainQuota: true } : {}),
-        stateLabel: STATE_LABEL[state.transcript.foreground], dotOn: true,
+        stateLabel: stateWord(), dotOn: true,
         connection: state.connection,
         permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode], showPermission: state.tuiProfile.showPermission,
         ...(id ? { model: modelLabel(id, state.modelReport) } : {}),
@@ -521,7 +525,7 @@ export function createChrome(ctx: AppContext, actions: {
     const effort = state.effectiveModel?.effort
     const repo = input.directory ? input.directory.split(/[\\/]/).filter(Boolean).at(-1) : undefined
     return statusLineSpans({
-      stateLabel: STATE_LABEL[state.transcript.foreground], state: state.transcript.foreground, glyphs: g,
+      stateLabel: stateWord(), state: state.transcript.foreground, glyphs: g,
       ...(activity?.length ? { activity } : {}),
       ...(model ? { model: modelLabel(model, state.modelReport) } : {}), ...(effort ? { effort } : {}), ...(repo ? { repo } : {}),
       ...(state.gitBranch ? { branch: state.gitBranch } : {}),

@@ -155,11 +155,11 @@ const turnsDone = (node: Node, sessionId: SessionId) => events(node, sessionId).
 const bare = (list: SessionEvent[]) => list.map((event) => canonical(event.type === "session.created" ? { ...event, directory: "" } : event))
 
 /** A hub with a project only it has, a device with a run token that reaches it through the relay, and a chat both know. */
-async function pair() {
+async function pair(deviceSync: { awayMs?: number } = {}, hubSync: { diskFree?: (folder: string) => { freeBytes: number; totalBytes: number } | undefined } = {}) {
   const hubFolder = path.join(tempDir("hubroot"), "app")
   mkdirSync(hubFolder, { recursive: true })
   const hubDir = tempDir("hub")
-  const hub = await boot(hubDir, { listen: "127.0.0.1:0", sync: { leaseMs: 60_000 } })
+  const hub = await boot(hubDir, { listen: "127.0.0.1:0", sync: { leaseMs: 60_000, ...hubSync } })
   const link = relay(hub.daemon.remotePort!)
   const seed = (await hub.client.send({ type: "session.create", directory: hubFolder }) as unknown as { result: { sessionId: SessionId } }).result.sessionId
   await hub.client.send({ type: "user.submit", sessionId: seed, text: "first", attachments: [] })
@@ -171,7 +171,7 @@ async function pair() {
   writeFileSync(path.join(deviceDir, "remote", "hub.sync-token"), `${token}\n`, { mode: 0o600 })
   writeFileSync(path.join(deviceDir, "remotes.json"), JSON.stringify({ remotes: { hub: { connect: `127.0.0.1:${link.port}` } } }), { mode: 0o600 })
   writeFileSync(path.join(deviceDir, "sync.json"), JSON.stringify({ remote: "hub", tokenFile: path.join(deviceDir, "remote", "hub.sync-token"), pathMap: [{ from: here, to: hubFolder }] }), { mode: 0o600 })
-  const device = await boot(deviceDir, { sync: { tickMs: 600_000, leaseMs: 60_000, idleReleaseMs: 600_000 } })
+  const device = await boot(deviceDir, { sync: { tickMs: 600_000, leaseMs: 60_000, idleReleaseMs: 600_000, ...deviceSync } })
   expect(await device.client.send({ type: "sync.control", input: { action: "now" } } as never)).toMatchObject({ ok: true })
   expect(await device.client.subscribe(seed, events(device, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
   return { hub, device, link, seed }
@@ -180,7 +180,7 @@ const submit = (node: Node, sessionId: SessionId, text: string) => node.client.s
 const deviceStatus = async (device: Node) => {
   const reply = await device.client.send({ type: "sync.control", input: { action: "status" } } as never)
   if (!reply.ok) throw new Error(JSON.stringify(reply))
-  return reply.result as { held?: number; live?: string; connected: boolean }
+  return reply.result as { held?: number; live?: string; connected: boolean; away?: boolean; since?: number; health?: string }
 }
 const percentile = (values: number[], p: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))]!
 
@@ -341,6 +341,63 @@ test("an action taken while the hub is away waits and goes out, in order, when t
   // Sent in the order given: the prompt first, then the cancel of the turn that was running.
   const types = events(hub, seed).map((event) => event.type)
   expect(types.lastIndexOf("queue.added")).toBeLessThan(types.lastIndexOf("turn.cancelled"))
+}, 30_000)
+
+const listed = async (device: Node, seed: SessionId) => {
+  const reply = await device.client.send({ type: "session.list", limit: 20 } as never) as unknown as { result: { sessions: Array<{ sessionId: string; hub?: string; hubAway?: number }> } }
+  return reply.result.sessions.find((session) => session.sessionId === seed)
+}
+
+test("a hub that stays out of reach marks its chats away, keeps a cancel and refuses a stop at once, and clears it all when the link is back", async () => {
+  const { hub, device, link, seed } = await pair({ awayMs: 150 })
+  const startedBefore = events(device, seed).filter((event) => event.type === "turn.started").length
+  expect(await submit(device, seed, "wait for it")).toMatchObject({ ok: true })
+  await until(() => hub.daemon.store.lastTurnStatus(seed) === "running" && events(device, seed).filter((event) => event.type === "turn.started").length > startedBefore, "the turn runs on the hub and its start reached the device")
+  const started = events(device, seed).filter((event) => event.type === "turn.started").at(-1) as Extract<SessionEvent, { type: "turn.started" }>
+  expect(await listed(device, seed)).toMatchObject({ hub: "hub" })
+  expect((await listed(device, seed))?.hubAway).toBeUndefined()
+
+  link.pause()
+  // The first command finds the link down; it is kept and shown as held.
+  expect(await device.client.send({ type: "turn.cancel", sessionId: seed, turnId: started.turnId })).toMatchObject({ ok: true, result: { held: true } })
+  await until(async () => (await deviceStatus(device)).away === true, "the hub counts as away")
+  expect(await deviceStatus(device)).toMatchObject({ connected: false, away: true, held: 1 })
+  expect((await listed(device, seed))?.hubAway).toBeGreaterThan(0)
+  // Away is known: a second command does not wait on a connection that cannot answer.
+  const asked = Date.now()
+  expect(await device.client.send({ type: "session.control", sessionId: seed, action: "stop" })).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("hub is not connected") } })
+  expect(await submit(device, seed, "while away")).toMatchObject({ ok: true, result: { held: true } })
+  expect(Date.now() - asked).toBeLessThan(1_500)
+
+  link.resume()
+  await until(() => events(hub, seed).some((event) => event.type === "turn.cancelled"), "the held cancel reached the hub")
+  await until(async () => (await deviceStatus(device)).held === undefined, "nothing is held any more")
+  await until(async () => (await listed(device, seed))?.hubAway === undefined, "the chat is no longer marked away")
+  expect((await deviceStatus(device)).away).toBeUndefined()
+  // Delivered once: a later round does not send it again.
+  await device.client.send({ type: "sync.control", input: { action: "now" } } as never)
+  await Bun.sleep(400)
+  expect(events(hub, seed).filter((event) => event.type === "turn.cancelled")).toHaveLength(1)
+}, 40_000)
+
+test("a hub whose disk is nearly full says so, to its own status and to the device's, and stops saying it once there is room", async () => {
+  let free = 2 * 1024 * 1024
+  const { hub, device } = await pair({}, { diskFree: () => ({ freeBytes: free, totalBytes: 256 * 1024 * 1024 }) })
+  const hubStatus = async () => (await hub.client.send({ type: "sync.control", input: { action: "status" } } as never) as unknown as { result: { health?: string } }).result.health
+  expect(await hubStatus()).toContain("full (2 MB free of 256 MB)")
+  await until(async () => (await deviceStatus(device)).health?.includes("full (2 MB free of 256 MB)") === true, "the device learned the hub's disk is full")
+  free = 100 * 1024 * 1024
+  const flipped = Date.now() + 31_000
+  setSystemTime(new Date(flipped))
+  try { expect(await hubStatus()).toBeUndefined() } finally { setSystemTime() }
+}, 30_000)
+
+test("a hub that is only briefly out of reach is not marked away", async () => {
+  const { device, link, seed } = await pair({ awayMs: 60_000 })
+  link.pause()
+  expect(await submit(device, seed, "short gap")).toMatchObject({ ok: true, result: { held: true } })
+  expect((await deviceStatus(device)).away).toBeUndefined()
+  expect((await listed(device, seed))?.hubAway).toBeUndefined()
 }, 30_000)
 
 test("a prompt whose answer was lost with the link is not queued twice when it is sent again", async () => {

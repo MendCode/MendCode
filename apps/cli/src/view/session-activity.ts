@@ -9,7 +9,7 @@ export type ActivityEvent = Extract<GlobalEvent, { type: "session.activity" }>
  * pushes need no frame of their own (the spinner tick redraws the list) and no new list of background work.
  */
 export function activityShown(event: ActivityEvent): string {
-  return JSON.stringify([event.state, event.tool, event.title, event.queued ?? 0, event.paused === true, event.agents, event.compacting, event.pendingKind, event.pending, event.draft, event.archivedAt, event.lifecycle, event.hub, event.hubDirectory])
+  return JSON.stringify([event.state, event.tool, event.title, event.queued ?? 0, event.paused === true, event.agents, event.compacting, event.pendingKind, event.pending, event.draft, event.archivedAt, event.lifecycle, event.hub, event.hubDirectory, event.hubAway])
 }
 
 /** Remembers what each session's last push showed (bounded): `changed` is true for a push that shows something new. */
@@ -35,7 +35,7 @@ export function mergeActivity(list: SessionSummary[], event: ActivityEvent, { ca
   const { sessionId: id, title, directory, state, updatedAt } = event
   const archived = event.archivedAt === null ? { archivedAt: undefined } : event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}
   // The live detail of a running turn is replaced by every push: gone from the push means the turn or the request ended.
-  const live = { since: event.since, tool: event.tool, pending: event.pending, pendingKind: event.pendingKind, agents: event.agents, compacting: event.compacting }
+  const live = { since: event.since, tool: event.tool, pending: event.pending, pendingKind: event.pendingKind, agents: event.agents, compacting: event.compacting, hubAway: event.hubAway }
   // A copy of a chat the sync hub runs carries the hub's name and folder in every push; a push without them leaves what the list already knows.
   const owner = event.hub ? { hub: event.hub, ...(event.hubDirectory ? { hubDirectory: event.hubDirectory } : {}) } : {}
   const known = list.some((session) => session.sessionId === id)
