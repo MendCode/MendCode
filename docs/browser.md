@@ -149,7 +149,22 @@ A site works only when **both** sides agree:
 - MendCode's list: `allow_site`, approved by you.
 - The browser's own optional host permission: click the extension's toolbar button on that site. This needs your click.
 
-The extension acts only on tabs it opened itself, inside its group; your own tabs are never read or driven.
+By default the extension acts only on tabs it opened itself, inside its group; your own tabs are never read or driven. Organizing your own tabs is a separate switch, described next.
+
+### Organize your own tabs
+
+Click the extension's toolbar button and turn on **Let MendCode organize my tabs**. It is **off by default**. While it is off, the four actions below refuse and tell the model to ask you to turn it on. It sees only titles and URLs: no page content, no cookies, no scripting on your tabs.
+
+| Action | Approval | Result |
+|---|---|---|
+| `all_tabs` | none | every window: tabs with their pinned state, tab groups, and tabs that share a URL |
+| `organize_tabs {plan}` | always asks, in every permission mode | applies the plan: `groups` (create, rename, color, add tabs; `groupId` for an existing group), `move` (reorder), `pin`, `unpin`, `close`. The order is unpin, close, group, move, pin |
+| `undo_tabs` | always asks | restores the snapshot saved before the last `organize_tabs` or closing `bookmark_tabs`: reopens closed tabs (recently closed first, else by URL), regroups, reorders, re-pins. Bookmarks it created stay |
+| `bookmark_tabs {tabIds, folder, close?}` | always asks | adds the tabs to a bookmarks folder (`Reading/Docs`, created when missing, under Other bookmarks; start with `Bookmarks bar` to use the bar), then optionally closes them |
+
+The model lists the tabs, shows you the plan in plain words, and only then calls `organize_tabs`; the approval card shows the plan again. A plan that names a tab that no longer exists, groups a pinned tab or closes a tab it also groups is refused whole, before anything changes. Only one snapshot is kept (the latest). A tab you reopen after closing may be restored from Recently closed, or opened again from its URL, so its page state can be lost.
+
+This needs the `bookmarks` and `sessions` permissions (extension 0.2.0). When the extension updates, the browser asks you to accept them; until you do, it stays disabled. After upgrading MendCode, run `install` again and reload the extension on the extensions page. An older extension answers these actions with a message saying so.
 
 It holds no `cookies` permission and fills no password, card or one-time-code field. Page text is returned labelled as untrusted web content.
 

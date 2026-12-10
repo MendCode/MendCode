@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The browser extension can now organize all your open tabs (groups, order, pins, duplicates, bookmarks) after you approve a plan, with undo; it is off until you turn on "Let MendCode organize my tabs" in the extension popup, and the updated extension asks for the bookmarks and sessions permissions.
 - An open terminal no longer restarts by itself when a new build is installed: it says so above the prompt and switches only when you type `/restart`.
 
 ## v0.0.22 - 2026-12-06
