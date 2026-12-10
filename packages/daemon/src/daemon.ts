@@ -1920,7 +1920,7 @@ export async function startDaemon(options: DaemonOptions) {
   }
 
   /** The global events a sync token hears: the live tail of a session, a workflow run and a sub-agent changing (each filtered below), and the daemon's own lifecycle notice. */
-  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.inbox", "workflow.changed", "task.changed", "server.lifecycle"])
+  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.feed", "sync.inbox", "workflow.changed", "task.changed", "server.lifecycle"])
   const LOCAL_TERMINAL_GLOBALS = new Set<string>(["voice.live", "extension.feedback", "children.waiting", "tui.control.request", "mflow.waiting"])
   /** `encoded`: the frame already encoded by the caller (a reply, measured before it is sent); only an unfiltered ack or error passes it. */
   function send(connection: Connection, frame: Frame, encoded?: string) {
@@ -2360,7 +2360,10 @@ export async function startDaemon(options: DaemonOptions) {
   /** Sub-agent sessions that asked the user something: their activity is published until they end. */
   const askingChildren = new Set<SessionId>()
   /** `draft` is given only when the session's unsent draft changed (null: it was cleared); other pushes leave a terminal's idea of it alone. */
+  /** Whoever wants to hear that a session's listing changed (session sync: a renamed copy, a chat's busy state). */
+  const activityListeners: Array<(sessionId: SessionId) => void> = []
   function publishActivity(sessionId: SessionId, state: ForegroundState, force = false, draft?: import("@mendcode/protocol").SessionDraft | null) {
+    for (const listen of activityListeners) listen(sessionId)
     const info = store.sessionInfo(sessionId)
     if (!info) return
     // A sub-agent is heard of once it waits on the user (its parent's Agents strip says "needs you"), until it ends.
@@ -4174,6 +4177,7 @@ export async function startDaemon(options: DaemonOptions) {
       }
     },
     observe: (listener) => { sessionObservers.push(listener) },
+    onActivity: (listener) => { activityListeners.push(listener) },
     changed: (id) => publishActivity(id, mirrorForeground(id), true),
     relay: ({ sessionId, parentId }) => {
       const event: GlobalEvent = { type: "task.changed", gseq: 0, at: clock.now(), sessionId, parentId }

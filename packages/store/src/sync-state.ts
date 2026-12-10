@@ -92,6 +92,10 @@ export function createSyncState(db: Database, now: () => number) {
     changes(kind: "session" | "memory", after: number, limit: number): SyncChange[] {
       return db.query<{ id: string; cseq: number; deleted: number; at: number }, [string, number, number]>("SELECT id, cseq, deleted, at FROM sync_changes WHERE kind = ? AND cseq > ? ORDER BY cseq LIMIT ?").all(kind, after, limit).map((row) => ({ id: row.id, cseq: row.cseq, deleted: row.deleted === 1, at: row.at }))
     },
+    /** The newest change number of a kind (two index lookups, no rows read): what a pushed `feed` compares with a device's cursor. */
+    latestChange(kind: "session" | "memory"): number {
+      return db.query<{ n: number }, [string, string]>("SELECT max(coalesce((SELECT max(cseq) FROM sync_changes WHERE kind = ?), 0), coalesce((SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = ?), 0)) AS n").get(kind, `cseq-${kind}`)!.n
+    },
     /** This machine's own record of a memory's last change (a deletion stays here as a tombstone until the other machine has it). */
     changeOf(kind: "memory", id: string): SyncChange | undefined {
       const row = db.query<{ id: string; cseq: number; deleted: number; at: number }, [string, string]>("SELECT id, cseq, deleted, at FROM sync_changes WHERE kind = ? AND id = ?").get(kind, id)

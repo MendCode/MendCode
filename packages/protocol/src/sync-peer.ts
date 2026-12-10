@@ -70,8 +70,11 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
    * instead sends each batch of new events as it is stored, as a `sync.tail` frame on the same connection (`sessionId`, `from`,
    * `events`, `hasMore`, `lastSeq`), until `waitMs` ends or a newer wait replaces this one, then answers `{ sessions: [], pushed: true }`.
    * A hub built before `push` refuses the field; the device asks again without it.
+   * `feed` (with `push`): the change cursors this device has reached (`changes`, `memories`); the hub sends a `sync.feed` frame (`session`,
+   * `memory`: its newest cursors) at once and again whenever either moves, so the device asks `changes` or `memories` only after a frame
+   * says there is news, and its own rounds become a slow check. A hub built before `feed` refuses the field; the device asks again without it.
    */
-  z.strictObject({ op: z.literal("tail"), sessions: z.array(z.strictObject({ sessionId: SessionId, after: seq })).max(SYNC_TAIL_SESSIONS), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS), push: z.literal(true).optional() }),
+  z.strictObject({ op: z.literal("tail"), sessions: z.array(z.strictObject({ sessionId: SessionId, after: seq })).max(SYNC_TAIL_SESSIONS), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS), push: z.literal(true).optional(), feed: z.strictObject({ session: seq, memory: seq }).optional() }),
   /**
    * New settled events of a session this device holds the lease of (`epoch`), or of a new session it hands to the hub
    * (`create`). `base` is the hub's last seq as the device last saw it; anything else is a conflict. `part`: the events open a turn
