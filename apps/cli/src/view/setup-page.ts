@@ -254,7 +254,7 @@ function valueText(row: SetupRow, values: SetupValues, state: SetupPageState): {
     case "view":
       return { text: values.view, fg: "text", hint: "how much of a turn shows" }
     case "permission":
-      return { text: values.defaultPermission, fg: values.defaultPermission === "full" ? "error" : "text", hint: "for new sessions" }
+      return { text: values.defaultPermission, fg: values.defaultPermission === "full" ? "error" : "text", hint: "new chats here · /permissions for one chat" }
     case "motion":
       return { text: values.reducedMotion ? "reduced" : "normal", fg: "text", hint: "space toggles" }
     case "dream":

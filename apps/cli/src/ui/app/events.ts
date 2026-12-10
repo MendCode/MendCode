@@ -118,7 +118,11 @@ export function createEvents(ctx: AppContext, actions: {
     const permissionBefore = state.transcript.permissionMode
     state.transcript.apply(event)
     state.transcript.replan()
-    if (event.type === "session.permission") announcePlanMode(permissionBefore, event.mode)
+    if (event.type === "session.permission") {
+      announcePlanMode(permissionBefore, event.mode)
+      // The mode shown is the one the chat's host reports back, so a change made here, on another terminal or by the host is said once it took effect.
+      if (event.mode !== permissionBefore && (event.mode === "plan") === (permissionBefore === "plan")) say(`permission: ${event.mode}`, "info")
+    }
     if (event.type === "item.completed" && event.meta?.memorySaved === true && event.meta.memoryId === shownMemoryToast?.memoryId && ctx.toasts.current === shownMemoryToast?.toast) ctx.toasts.dismiss()
     if (event.type === "session.workspace.changed") {
       input.directory = event.directory

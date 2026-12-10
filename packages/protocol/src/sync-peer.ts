@@ -107,6 +107,11 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
    */
   z.strictObject({ op: z.literal("roster"), sessions: z.array(z.strictObject({ sessionId: SessionId, title: text(160), folder: text(120), state: text(40), permission: text(20), updatedAt: seq })).max(SYNC_ROSTER_SESSIONS) }),
   /**
+   * The hub's chats a person has open on this device right now (replaces the earlier list; run tokens only). While the device stays connected they
+   * count as attended, so the hub does not reject an approval of such a chat for want of anyone to answer it. A hub that does not know it refuses it.
+   */
+  z.strictObject({ op: z.literal("attend"), sessions: z.array(SessionId).max(SYNC_TAIL_SESSIONS) }),
+  /**
    * Gets a project's snapshot ready on the hub for a chat handed over with it: the hub finds its clone (or clones it into a code
    * folder of its home), fetches the branch and checks it out in a worktree of its own beside the clone. Answers at once
    * `{ state: "working" }` while git runs, then `{ state: "ready", directory }` when asked again; a refusal names what failed.
