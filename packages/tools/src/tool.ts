@@ -376,6 +376,8 @@ export interface Tool<Args extends z.ZodType = z.ZodType> {
   refusalFor?(args: z.infer<Args>, context?: ToolPermissionContext): string | undefined
   /** The tool's own claim that it changes nothing (an MCP server's `readOnlyHint`): a read-only workflow task keeps it, and its approval still applies. */
   readOnlyHint?: boolean
+  /** The calls of one model step that are only reads (no writes, no prompts, no shared state) may run side by side; any other call keeps the order and is a barrier. */
+  concurrent?: true
   /** The lowest tier that offers this tool to the model (docs/tiers.md); absent means every tier. Ignored while no `tier` is set. */
   tier?: import("@mendcode/protocol/wire").Tier
   args: Args

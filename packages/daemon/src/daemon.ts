@@ -4066,7 +4066,7 @@ export async function startDaemon(options: DaemonOptions) {
       interactive.running(id) > 0 ||
       ["active", "paused", "blocked"].includes(store.goals.current(id)?.goal.status ?? "") ||
       loops.list(store.sessionDirectory(id)).some((loop) => ["active", "running", "needs_input", "verifying"].includes(loop.state)) ||
-      store.workflows.all().some((run) => run.directory === store.sessionDirectory(id) && ["running", "needs_input", "verifying"].includes(run.state))
+      store.workflows.activeIn(store.sessionDirectory(id) ?? "")
     )
   }
   /** The `worktree` tool's view of one session: creating, entering and leaving a git worktree workspace. */

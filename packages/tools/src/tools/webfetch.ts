@@ -136,6 +136,7 @@ export default defineTool({
   description:
     "Fetch a public http(s) page as markdown, text or raw (at most 5 MB). HTML gives its main content without menus and footers; JSON is pretty-printed. PDF extraction and GitHub scratch clones need execution approval.",
   permission: "read",
+  concurrent: true,
   permissionFor: (args) => args.mode === "pdf" || args.mode === "github" ? "execute" : "read",
   args: z.object({
     url: z.string().min(1).describe("http or https URL"),

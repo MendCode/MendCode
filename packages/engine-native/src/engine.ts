@@ -48,6 +48,7 @@ import { SESSION_RECALL_TOOLS, SESSION_RECALL_TOOL_NAMES, sessionRecallPermissio
 import { runSnip, SNIP_TOOL } from "./snip"
 import type { CompoundCall } from "./compound-budget"
 import { hostable } from "./host-tools"
+import { batchEnd, orderedAsk, runsConcurrently } from "./parallel-calls"
 import { activeToolNames, createToolSearch, impliedTools, isPrimaryIn, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
 import { compactToolSchema } from "./tool-schema"
 import { CODE_TOOL } from "./code-mode"
@@ -2243,8 +2244,28 @@ export function createNativeEngine(options: {
       }
       let structuredCall: "ok" | "failed" | undefined
       const editedPaths = new Set<string>()
-      // The calls of one response run one at a time, in the order the model emitted them.
+      // The calls of one response run in the order the model emitted them, except that a run of read-only calls (their tools declare `concurrent`) runs side by side; everything else is a barrier.
       let failedWrite: string | undefined
+      const started = new Map<string, Promise<{ result: ToolResult; stop: boolean }>>()
+      const startBatch = (from: number) => {
+        const concurrent = (candidate: ToolCall) => !PLAN_TOOL_NAMES.has(candidate.name) && runsConcurrently(available.tools.get(candidate.name)) && withPolicy(available).specs.some((spec) => spec.name === candidate.name)
+        const end = batchEnd(reply.toolCalls, from, concurrent)
+        if (end - from < 2) return
+        const promises: Promise<unknown>[] = []
+        let last = previous
+        let run = repeats
+        for (let index = from; index < end; index++) {
+          const batched = reply.toolCalls[index]!
+          const sig = JSON.stringify([batched.name, batched.args])
+          run = sig === last ? run + 1 : 1
+          last = sig
+          const batchInput = { ...input, ask: orderedAsk(input.ask, promises.slice()) }
+          const promise = runCall(batchInput, batched, available, false, loadedInstructions, run >= 3, false, undefined, messages)
+          promise.catch(() => undefined)
+          promises.push(promise)
+          started.set(batched.callId, promise)
+        }
+      }
       for (const call of reply.toolCalls) {
         if (failedWrite && !input.signal.aborted) {
           // The model wrote the rest of this response for files as that edit would have left them: running it would only mislead.
@@ -2260,9 +2281,10 @@ export function createNativeEngine(options: {
         repeats = signature === previous ? repeats + 1 : 1
         previous = signature
         // Every call gets a result so the history stays valid for the next model request.
+        if (!final && !input.signal.aborted && !failedWrite && !started.has(call.callId)) startBatch(reply.toolCalls.indexOf(call))
         const { result, stop } = input.signal.aborted
           ? { result: { output: "cancelled", truncated: false, title: call.name, isError: true }, stop: true }
-          : final ? { result: { output: "agent step limit reached; tools are disabled", truncated: false, title: call.name, isError: true }, stop: false } : await runCall(input, call, PLAN_TOOL_NAMES.has(call.name) ? toolset : available, false, loadedInstructions, repeats >= 3, false, undefined, messages)
+          : final ? { result: { output: "agent step limit reached; tools are disabled", truncated: false, title: call.name, isError: true }, stop: false } : await (started.get(call.callId) ?? runCall(input, call, PLAN_TOOL_NAMES.has(call.name) ? toolset : available, false, loadedInstructions, repeats >= 3, false, undefined, messages))
         closeEarly(call, input.signal.aborted ? "cancelled" : "error", result.output)
         if (PLAN_TOOL_NAMES.has(call.name)) planSettled = !result.isError
         if (!final && result.isError && FILE_WRITE_TOOLS.has(call.name)) failedWrite = call.name

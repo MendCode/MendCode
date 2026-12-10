@@ -9,6 +9,7 @@ export const graphToolDefinitions = {
     name: "graph_find",
     description: "Where code is: symbols ranked by name, with file:line, from the project index. Ask this before grep or reading files to find a function, class or type. TS/JS/Python/Go/Rust/Swift.",
     permission: "read",
+    concurrent: true,
     args: z.object({
       query: z.string().trim().min(1).describe("Name or Class.method"),
       kind: z.string().optional().describe("Declaration kind, e.g. function, class, method"),
@@ -21,6 +22,7 @@ export const graphToolDefinitions = {
     name: "graph_callers",
     description: "Who calls a symbol, or what it calls, across files; ask before changing it. Follows aliases/re-exports; dynamic dispatch may be missing.",
     permission: "read",
+    concurrent: true,
     args: z.object({
       symbol: z.string().trim().min(1).describe("Symbol, Class.method or path#name"),
       direction: z.enum(["in", "out"]).default("in").describe("in = callers, out = callees"),
@@ -32,12 +34,14 @@ export const graphToolDefinitions = {
     name: "graph_file_api",
     description: "One file's symbols with line spans and imports, without its contents; ask before reading a large file whole.",
     permission: "read",
+    concurrent: true,
     args: z.object({ path: z.string().min(1).describe("Project-relative file") }),
   },
   map: {
     name: "graph_map",
     description: "Project directories, languages and most-called symbols.",
     permission: "read",
+    concurrent: true,
     args: z.object({
       path: z.string().optional().describe("Only under this directory"),
       depth: z.number().int().min(1).max(3).optional().describe("Directory levels to group by (default 2)"),
@@ -47,6 +51,7 @@ export const graphToolDefinitions = {
     name: "code_search",
     description: "Concept search via jg; falls back to symbols and literal text.",
     permission: "read",
+    concurrent: true,
     args: z.object({
       query: z.string().trim().min(1).describe("Concept or identifier"),
       path: z.string().optional().describe("File/directory scope (default: the whole project)"),
@@ -57,6 +62,7 @@ export const graphToolDefinitions = {
     description: "Cached transitive callers/importers. No scan; not safety proof.",
     tier: "balanced",
     permission: "read",
+    concurrent: true,
     args: z.object({ path: z.string().min(1).max(4096), depth: callDepth.describe("Default 2, or all") }),
   },
 } as const
