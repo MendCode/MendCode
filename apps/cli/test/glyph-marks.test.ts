@@ -34,6 +34,8 @@ describe("the marks views route through the set", () => {
     setGlyphMode("nerd")
     expect(draw(false)).toContain(" ")
     expect(draw(false)).not.toContain("@ ")
+    // The cloud draws wider than its one counted cell, so two spaces follow it.
+    expect(draw(false)).toContain("  ")
     expect(draw(true)).toContain("@ ")
     setGlyphMode("unicode")
     expect(draw(false)).toContain("@ ")

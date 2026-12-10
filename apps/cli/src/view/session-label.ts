@@ -95,10 +95,15 @@ export function withPushedDraft(session: SessionSummary, pushed: SessionDraft | 
 
 /** A chat the sync hub owns and runs (its copy here shows the mapped folder): ` @name` after the age, so no list reads it as a local chat. */
 // The hub mark is `@`, or a cloud with Nerd Font glyphs; a cloud reads as a word apart, so a space follows it.
-const hubMark = (): string => (glyph("hub") === "@" ? "@" : `${glyph("hub")} `)
+// A Nerd Font cloud is drawn about two cells wide although terminals count one, so it gets one extra space to keep a visible gap.
+const cloudGap = (mark: string): string => (mark === "@" ? "" : " ")
+const hubMark = (): string => (glyph("hub") === "@" ? "@" : `${glyph("hub")}  `)
 export const hubBadge = (session: { hub?: string | undefined }): Span[] => session.hub ? [{ text: ` ${hubMark()}${truncateEnd(session.hub, 10)}`, fg: "info" }] : []
 /** The bare hub mark of a quiet row, with its trailing space; ASCII chrome keeps `@`. */
-export const hubSign = (ascii?: boolean): Span => ({ text: `${ascii ? "@" : glyph("hub")} `, fg: "info" })
+export const hubSign = (ascii?: boolean): Span => {
+  const mark = ascii ? "@" : glyph("hub")
+  return { text: `${mark} ${cloudGap(mark)}`, fg: "info" }
+}
 
 /**
  * Where a chat's folder reads in the footer and the top bar: a hub's chat shows the hub's own folder as `<hub>:~/projects/app` (the
