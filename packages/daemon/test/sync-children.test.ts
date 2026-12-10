@@ -160,7 +160,7 @@ test("with a plain token, stop, pause and a background stop of a hub chat say th
   expect(await device.client.send({ type: "background.stop", sessionId: seed } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("--sync --run") } })
 }, 30_000)
 
-test("writes for a hub chat (git, file edit, terminal, agent switch) are refused with where they would act, and a local chat is not affected", async () => {
+test("writes for a hub chat (git, file edit, terminal) are refused with where they would act, and a local chat is not affected", async () => {
   const { device, seed } = await pair(false)
   const dir = tempDir("elsewhere")
   const refused = (command: Record<string, unknown>, text: RegExp) => device.client.send({ ...command, sessionId: seed } as never).then((reply) => expect(reply).toMatchObject({ ok: false, error: { message: expect.stringMatching(text) } }))
@@ -170,7 +170,8 @@ test("writes for a hub chat (git, file edit, terminal, agent switch) are refused
   await refused({ type: "git.pr.create", directory: dir }, /git pr.create here/)
   await refused({ type: "file.edit", directory: dir, input: { operation: "write", path: "a.txt", content: "x", expected: null } }, /file edit here/)
   await refused({ type: "pty.create", directory: dir, input: {} }, /pty create here/)
-  await refused({ type: "session.agent.set", agent: "build" }, /chosen on hub/)
+  // The agent of a hub chat is the hub's: it goes there, and this device's plain token says what to make.
+  await refused({ type: "session.agent.set", agent: "build" }, /--run/)
   // The same command without a hub chat behind it is the machine's own business.
   const own = ((await device.client.send({ type: "session.create", directory: dir } as never)) as unknown as { result: { sessionId: SessionId } }).result.sessionId
   expect(await device.client.send({ type: "git.commit", directory: dir, message: "m", paths: [], sessionId: own } as never)).not.toMatchObject({ error: { message: expect.stringContaining("runs on hub") } })
