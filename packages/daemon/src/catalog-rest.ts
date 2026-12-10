@@ -68,7 +68,8 @@ export function createCatalogRest(options: {
     const configured = options.providers?.list() ?? []
     const available = options.providers?.catalog?.() ?? configured
     const catalog = options.catalog.list()
-    const subscription = options.auth.chatgpt.status()
+    // The merged status: a ChatGPT login another tool (Codex) left here runs requests too, not only MendCode's own.
+    const subscription = options.auth.status("chatgpt")[0] ?? options.auth.chatgpt.status()
     const all = inventory.map((entry) => {
       const config = available.find((value) => value.id === entry.id)
       const models = config?.models ?? catalog.filter((model) => model.provider === entry.id).map((model) => ({ ...model, id: model.id.startsWith(`${entry.id}:`) ? model.id.slice(entry.id.length + 1) : model.id }))
@@ -86,6 +87,13 @@ export function createCatalogRest(options: {
     const bots = catalog.filter((entry) => !entry.provider && !entry.engine && entry.id.startsWith("acp:"))
     const models = catalog.filter((entry) => !entry.provider && !entry.engine && !entry.id.startsWith("acp:"))
     if (models.length) all.push({ id: "chatgpt", name: "ChatGPT", source: "config", env: [], options: {}, models: Object.fromEntries(models.map((model) => [model.id, { ...model, providerID: "chatgpt" }])), configured: subscription.state === "authorized", enabled: subscription.state === "authorized" })
+    // `openai/<model>` resolves to the subscription when no API key serves it (catalogChoice), so openai is connected whenever the subscription runs.
+    if (models.length && subscription.state === "authorized") {
+      const viaSubscription = Object.fromEntries(models.map((model) => [model.id, { ...model, providerID: "openai" }]))
+      const openai = all.find((entry) => entry.id === "openai")
+      if (openai) { openai.models = { ...viaSubscription, ...openai.models }; openai.enabled = true }
+      else all.push({ id: "openai", name: "OpenAI", source: "config", env: [], options: {}, models: viaSubscription, configured: true, enabled: true })
+    }
     // ACP agents (Hermes profiles and the like) are bots, not models of the ChatGPT subscription: one provider, the bot's own name, and the model it really runs.
     if (bots.length) all.push({ id: "acp", name: "Bots", source: "config", env: [], options: {}, models: Object.fromEntries(bots.map((model) => [model.id, botModel(model)])), configured: true, enabled: true })
     const connected = all.filter((entry) => entry.enabled).map((entry) => entry.id)

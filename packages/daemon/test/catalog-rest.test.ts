@@ -22,7 +22,7 @@ const tools: RestTool[] = [{ id: "read", description: "Read a file", parameters:
 function temp() { const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "b83-"))); cleanup.push(() => rmSync(dir, { recursive: true, force: true })); return dir }
 function put(root: string, name: string, value: string) { const file = path.join(root, name); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, value); return file }
 
-async function boot(plugin = false) {
+async function boot(plugin = false, codexLogin = false) {
   const dir = temp(), project = temp()
   const tokens = remoteTokens(dir)
   const full = tokens.create({ name: "full" }).token, observer = tokens.create({ name: "observer", readOnly: true }).token
@@ -35,7 +35,7 @@ async function boot(plugin = false) {
     expect(String(init?.body)).toContain("code_verifier=")
     return Response.json({ access_token: "private-access", refresh_token: "private-refresh", expires_in: 3600, id_token: `x.${Buffer.from(JSON.stringify({ chatgpt_account_id: "fixture-account" })).toString("base64url")}.x` })
   } })
-  const auth = createProviderAuth({ dir, providers, chatgpt, env: {} })
+  const auth = createProviderAuth({ dir, providers, chatgpt, env: {}, ...(codexLogin ? { importedLogin: () => ({ state: "valid" as const }) } : {}) })
   if (plugin) {
     const file = put(dir, "fixture-plugin.ts", `export default async () => ({
       auth: {
@@ -81,7 +81,7 @@ async function boot(plugin = false) {
   } })
   cleanup.push(() => mcp.stop())
   const daemon = await startDaemon({ dir, defaultDirectory: project, socketPath: path.join(dir, "mendd.sock"), http: { enabled: true }, httpListen: false, extensionsEnabled: plugin,
-    providers, providerAuth: auth, mcp, models: { selectable: true, defaults: { model: "openai:test-model" }, list: () => providers.models() },
+    providers, providerAuth: auth, mcp, models: { selectable: true, defaults: { model: "openai:test-model" }, list: () => [...providers.models(), ...(codexLogin ? [{ id: "subscription-model", name: "Subscription model", efforts: [] }] : [])] },
     lsp: { query: async () => ({ result: [] }), status: (directory) => [{ id: "local-lsp", name: "Local LSP", root: directory, status: "connected" }] },
     formatter: { file: async ({ path }) => ({ file: path, formatted: false, results: [], issues: [] }), status: async () => ({ formatters: [{ name: "local-fmt", extensions: [".ts"], enabled: true }], issues: [] }) },
     engine: ({ clock }) => ({ ...createFauxEngine({ clock }), catalogTools: async ({ directory }) => { calls.push(`tools:${directory}`); return tools } }),
@@ -98,6 +98,20 @@ async function boot(plugin = false) {
   const addRemote = () => request("/mcp", "POST", { name: "docs", config: { type: "remote", url: "https://mcp.example.invalid/mcp", oauth: { clientId: "fixture" }, timeout: 1000 } })
   return { dir, project, tokens, full, observer, calls, providers, auth, mcp, callback: (request: Request) => callback(request), daemon, client, request, addRemote }
 }
+
+test("a ChatGPT login left by Codex makes openai and chatgpt connected in /provider, with the subscription's models under openai", async () => {
+  const h = await boot(false, true)
+  const providers = await (await h.request("/provider")).json()
+  expect(providers.connected).toEqual(expect.arrayContaining(["openai", "chatgpt"]))
+  const openai = providers.all.find((entry: { id: string }) => entry.id === "openai")
+  expect(openai.models["subscription-model"]).toMatchObject({ id: "subscription-model", providerID: "openai" })
+  expect(openai.models["test-model"]).toMatchObject({ providerID: "openai" })
+})
+
+test("without any ChatGPT login or API key, openai stays out of /provider's connected list", async () => {
+  const h = await boot()
+  expect((await (await h.request("/provider")).json()).connected).not.toContain("openai")
+})
 
 test("B83 catalogs return donor envelopes, real schemas/default models, templates and native status", async () => {
   const h = await boot()
