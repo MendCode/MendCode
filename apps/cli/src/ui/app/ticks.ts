@@ -43,6 +43,18 @@ export function createTicks(ctx: AppContext, actions: {
     // (it stays until closed); none while it waits for a first move, is paused or over, or once it is closed or left.
     const live = state.compactionLive
     const arcade = state.page === "chat" && live?.focused === true && live.session?.definition.ticks === true && live.session.instance.moving
+    // A ball game steps faster than the pulse: it gets frames of its own at its step, so each small step is drawn.
+    const arcadeMs = arcade && !state.reducedMotion ? live!.session!.definition.stepMs : undefined
+    const wantedArcadeMs = arcadeMs !== undefined && arcadeMs < PULSE_MS ? arcadeMs : 0
+    if (arcadeFrames && arcadeFramesMs !== wantedArcadeMs) {
+      clearInterval(arcadeFrames)
+      arcadeFrames = undefined
+      arcadeFramesMs = 0
+    }
+    if (wantedArcadeMs && !arcadeFrames) {
+      arcadeFramesMs = wantedArcadeMs
+      arcadeFrames = setInterval(requestFrame, wantedArcadeMs)
+    }
     const near = busy || preview || agents || thread || reviewing || arcade
     const wanted = (near || home || listed) && !state.reducedMotion
     // Only other sessions working (the list's rows, the home's Agent View): their symbols turn at a quarter of the speed. Each tick
@@ -66,6 +78,9 @@ export function createTicks(ctx: AppContext, actions: {
     }
   }
   let pulseMs = 0
+  /** The frames of a ball game that steps faster than the pulse; alive only while it moves with the keys. */
+  let arcadeFrames: ReturnType<typeof setInterval> | undefined
+  let arcadeFramesMs = 0
 
   /** The top bar title scrolls one cell per 350 ms; the timer lives only while a title overflows its box. */
   function syncTopbarTick() {

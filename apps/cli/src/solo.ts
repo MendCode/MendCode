@@ -74,7 +74,16 @@ export type HostOptions = {
   localTransport: string
   /** A daemon already listening on `dir`, or undefined. */
   live(): Promise<unknown>
+  /** Starts the daemon in this process; tests give their own. */
+  start?: (options: HostOptions) => Promise<SoloHost>
 }
+
+/**
+ * Set when the daemon's module failed to load or start in this process. A module that failed to evaluate cannot be loaded
+ * again (a second `import()` answers a namespace without `daemon`), so every later start goes to a detached daemon.
+ */
+let hostingBroken = false
+export function resetHostingForTests() { hostingBroken = false }
 
 /** Where the hosted daemon's log lines go: `<dir>/logs/daemon.stderr.log`, never the terminal. */
 function daemonLog(dir: string) {
@@ -91,21 +100,26 @@ function daemonLog(dir: string) {
 
 /**
  * Starts the daemon in this process. `{ host }` when it did, `{ attach: true }` when another process owns (or just
- * won) the directory and the caller should connect to its socket.
+ * won) the directory and the caller should connect to its socket. `{ detached: true }` when this process cannot host
+ * (its daemon module failed, now or earlier) and no daemon is listening: the caller starts a separate one, as the launcher does.
  */
-export async function hostDaemon(options: HostOptions): Promise<{ host: SoloHost } | { attach: true }> {
+export async function hostDaemon(options: HostOptions): Promise<{ host: SoloHost } | { attach: true } | { detached: true }> {
   const deadline = Date.now() + (options.timeoutMs ?? 5_000)
   for (;;) {
     if (await options.live()) return { attach: true }
+    if (hostingBroken) return { detached: true }
     const claim = claimHost(options.dir)
     if (claim.claimed) {
       try {
         if (await options.live()) return { attach: true }
-        return { host: await startInProcess(options) }
+        return { host: await (options.start ?? startInProcess)(options) }
       } catch (error) {
+        hostingBroken = true
         // The writer lock is the final arbiter: a start that lost it attaches to the winner instead of failing.
         if (String((error as Error)?.message).includes("owned by running process")) return { attach: true }
-        throw error
+        // Anything else must not take the terminal down: a separate daemon is started instead, and why is logged.
+        daemonLog(options.dir)("error", `[CLI]: hosting the daemon in the terminal failed, starting a separate one: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+        return { detached: true }
       } finally { claim.release() }
     }
     if (Date.now() > deadline) throw new Error(`[CLI]: daemon did not start within ${options.timeoutMs ?? 5_000} ms (dir ${options.dir})`)
@@ -122,6 +136,8 @@ async function startInProcess(options: HostOptions): Promise<SoloHost> {
   hosting.log = log
   hosting.onStopped = () => { stopped = true }
   const main = await import("../../../packages/daemon/src/main")
+  // A module that failed earlier in this process answers a namespace without `daemon` instead of throwing again.
+  if (!main?.daemon) throw new Error("[CLI]: the daemon module did not start in this process")
   // The daemon's start-up garbage (its modules, store, catalogs) is collected before the terminal builds its screen, so the
   // screen reuses those pages instead of asking the system for more: about 5 ms that lower the start peak by about 6 MB
   // and the resident size of an idle prompt by about 5 (docs/performance.md).

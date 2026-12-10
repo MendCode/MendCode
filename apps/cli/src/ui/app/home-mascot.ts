@@ -6,6 +6,7 @@ import { MEND_SPRITE_SIZE, mendSpriteLines } from "../../view/mend-sprite"
 import type { ImagePlacement } from "../image-layer"
 import { activeTheme } from "../theme"
 import type { AppContext } from "./context"
+import { picturesOn } from "./images"
 
 /** `homeMascot` values that are a pet of the pet system (`pets/manifest.ts`); `mend` is the ASCII mascot. */
 export const isPetMascot = (value: string) => /^(user|codex|package|builtin):/.test(value)
@@ -48,7 +49,7 @@ export function createHomeMascot(ctx: AppContext, options: { working(): boolean;
   const mascotRef = () => usablePetRef(state.tuiProfile.homeMascot, graphics())
   const wanted = () => isPetMascot(mascotRef()) && input.pets !== undefined && (state.tuiProfile.logoKind === "both" || state.tuiProfile.logoKind === "mascot") && state.mode !== "minimal" && !state.accessible && featureOn(state.settingsNow, "pets")
   const protocol = () => input.screen.imageProtocol
-  const graphics = () => (protocol() === undefined ? input.pets?.images === true : protocol() !== "off")
+  const graphics = () => picturesOn(ctx)
   const moving = () => visible && state.tuiProfile.mascotMotion && !state.reducedMotion && focus?.state !== "unfocused" && protocol() !== "iterm2" && protocol() !== "sixel"
 
   focus?.subscribe(() => {
@@ -165,7 +166,8 @@ export function createHomeMascot(ctx: AppContext, options: { working(): boolean;
     },
     /** The picture for the image layer, where the last `art()` was drawn (rows relative to the home's first row); nothing for half blocks. */
     placement(top: number): ImagePlacement[] {
-      if (!drawing || !graphics()) return []
+      // While the image layer loads the place stays blank: the picture is made once, at the cell size the layer is made for.
+      if (!drawing || !graphics() || state.imagesPending) return []
       const cell = state.imageCellPixels ?? { width: 8, height: 16 }
       // The built-in Mend's own picture; a pet loaded earlier in this run must not lay its picture over it.
       if (mascotRef() === "mend") {

@@ -354,7 +354,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   }
   /** The `+` that ends a row a chat can be started from; its cells (and the blank before the rule) are the row's own hit zone. */
   const plus: Line = [{ text: " +", fg: "muted" }]
-  /** Quiet: a row's `+` shows (and takes clicks) only while the keyboard is on it; classic: on every row that can start a chat. */
+  /** Quiet: a bot's or external bot's `+` shows (and takes clicks) only while the keyboard is on it, a project's always; classic: on every row that can start a chat. */
   const plusFor = (id: string): { line: Line; on: boolean } => !quiet || id === picked ? { line: plus, on: true } : { line: [], on: false }
   const blankBetween = () => { if (entries.length) entries.push({ line: [] }) }
   const heading = (title: string, count: number, stale = false) => { push(spread([{ text: title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
@@ -631,9 +631,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
           const label = labels.get(directory) ?? baseName(directory)
           if (quiet) {
             // The name is the anchor (bold while its sessions show), cut at both ends; a remote project is one `@` before the count, which lines up with the ages under it.
-            const headerPlus = plusFor(id)
-            const right: Line = [...(hubChat ? [{ text: "@ ", fg: "info" as const }] : []), ...count, ...headerPlus.line]
-            push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(label, inner - lineWidth(right) - 4), fg: "text", bold: open || holdsCurrent || id === picked }], right, inner), id, undefined, { col: 0, open }, { holds: !open && holdsCurrent, plus: headerPlus.on })
+            // A project's `+` stays on every header, so a chat can be started in any folder with the pointer, not only from the keyboard's row.
+            const right: Line = [...(hubChat ? [{ text: "@ ", fg: "info" as const }] : []), ...count, ...plus]
+            push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(label, inner - lineWidth(right) - 4), fg: "text", bold: open || holdsCurrent || id === picked }], right, inner), id, undefined, { col: 0, open }, { holds: !open && holdsCurrent, plus: true })
           } else {
             const right: Line = [...(hubChat ? hubBadge(hubChat) : []), ...count, ...plus]
             push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateEnd(label, inner - lineWidth(right) - 4), fg: "text", bold: holdsCurrent || id === picked }], right, inner), id, undefined, { col: 0, open }, { holds: !open && holdsCurrent, plus: true })
