@@ -30,7 +30,7 @@ These rows remove a part outright:
 | `showTopbar` | the row above the session |
 | `panelHeader` | the right panel's first row |
 | `sidebarHeader` | the session list's title row |
-| `sidebarWorking` | the live count and spinner on the Active button |
+| `sidebarWorking` | the live count and colored mark on the Active button |
 | `showStatus` | the footer under the prompt |
 | `showTasks` | running sub-agents and background commands over the prompt |
 | `homeHeader` | the home screen's first row: folder, product, version |

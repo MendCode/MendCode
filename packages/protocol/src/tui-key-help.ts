@@ -172,7 +172,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   showPlaceholder: "the example text/placeholder in the empty prompt",
   placeholderText: "own placeholder text for the empty prompt",
   sidebarHeader: "the sessions sidebar's title row ('Sessions')",
-  sidebarWorking: "the Active button's live count and spinner (sessions working now); off keeps it a still dot without a number",
+  sidebarWorking: "the Active button's live count and its colored mark (sessions working or waiting now); off keeps it a muted dot without a number",
   sidebarButtons: "the list's top row of buttons in order: newChat, active, ext:<id> or any key action; each may end in |icon|label; none hides the row",
   sidebarActiveOnly: "the Active button's state: true lists only the sessions working or waiting, until switched back",
   sidebarNewChat: "the sidebar's New chat: button (filled in the theme's colors, lit while it has focus) or row (plain text)",

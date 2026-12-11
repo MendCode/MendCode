@@ -81,7 +81,7 @@ export type MultiInput = {
   header?: boolean
   /** How New chat draws: a filled `button` (the default) or the plain `row`. */
   newChat?: "button" | "row"
-  /** The Active button's live count and spinner (`sidebarWorking`); false keeps it a still dot with no number. */
+  /** The Active button's live count and its colored mark (`sidebarWorking`); false keeps it a muted dot with no number. */
   working?: boolean
   /** The buttons on the top row, as the profile's `sidebarButtons` text; absent, `newChat,active`. */
   buttons?: string
@@ -256,6 +256,18 @@ function directoriesOf(input: MultiInput, busy: (session: MultiSession) => boole
   if (input.scope === "folder") return { shown: [input.directory], rest: [], all: [input.directory], always: new Set([input.directory]) }
   const listed = input.sessions.filter((session) => session.archivedAt === undefined && (session.sessionId === input.current || !hiddenEmpty(session, input)))
   return rankProjects({ sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
+}
+
+/**
+ * The sessions the drawn sections can show, folded or not: the projects' (only the folders the list ranks, each without the children
+ * listed under a parent), the one folder's, and the bots' chats. The Active button counts these, so its number is the rows Active lists.
+ */
+function listedSessions({ input, projectInput, sections, ranked, ofBot }: { input: MultiInput; projectInput: MultiInput; sections: readonly SidebarSection[]; ranked: () => ReturnType<typeof directoriesOf>; ofBot: (session: MultiSession) => boolean }): MultiSession[] {
+  const listed: MultiSession[] = []
+  if (sections.includes("projects")) for (const directory of ranked().all) listed.push(...live(projectInput.sessions, directory, input))
+  else if (sections.includes("sessions")) listed.push(...live(projectInput.sessions, input.directory, input))
+  if (sections.includes("bots") && projectInput !== input) for (const session of input.sessions) if (session.archivedAt === undefined && ofBot(session)) listed.push(session)
+  return listed
 }
 
 /** Every shown group starts open; a fold or an open by hand wins. */
@@ -453,15 +465,18 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   }
 
   const sections = shown(input)
+  // The projects in rank order, worked out once per build: the button row counts their sessions and the projects section draws them.
+  let rankedOnce: ReturnType<typeof directoriesOf> | undefined
+  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : directoriesOf(projectInput, (session) => busyMark(mark(session))))
   // The button row: New chat (it opens the folder picker, the open folder first), the Active switch, and whatever else the profile lists.
   if (!input.icons && sections.length) {
     const words = newChatWords(input.newChatLabel)
     names.set(NEW_CHAT_ID, words)
-    // What works and what waits for you now: the Active button's icon and number, or the numbers an extension's `sidebar.top` view is given.
+    // What works and what waits for you now, among the sessions the list can show (a folder it never lists, a child under its parent
+    // or a resting workflow has no row to find): the Active button's number, or the numbers an extension's `sidebar.top` view is given.
     let working = 0
     let asking = 0
-    for (const session of input.sessions) {
-      if (session.archivedAt !== undefined) continue
+    for (const session of listedSessions({ input, projectInput, sections, ranked: rankedNow, ofBot })) {
       const mark = sessionMark(session as never, false)
       if (mark === "running") working++
       else if (waitsOnYou(mark)) asking++
@@ -480,9 +495,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         const icon = (name: string | undefined, fallback: string) => resolveButtonIcon(name ?? fallback, mk, input.ascii)
         if (spec.token === "newChat") views.push({ id: NEW_CHAT_ID, icon: icon(spec.icon, "+"), label: `${spec.label ?? words}${input.newChat === "row" ? "…" : ""}`, lit: false })
         else if (spec.token === "active") {
-          // The icon turns while something works, asks for you while something waits, and rests as a dot otherwise; the lit button also says its name.
+          // A still icon: a primary dot while something works, a `?` while something only waits for you, a muted dot otherwise (the rows'
+          // own marks show what moves); the lit button also says its name.
           const count = working + asking
-          views.push({ id: ACTIVE_TOGGLE_ID, icon: spec.icon ? icon(spec.icon, "dot") : !live ? mk.dot : working ? spinner : asking ? g.ask : mk.dot, iconFg: spec.icon || !live ? undefined : working ? "primary" : asking ? "warning" : "muted", ...(spec.label ? { label: spec.label } : { litLabel: "Active" }), ...(live && count ? { count } : {}), lit: input.activeOnly === true })
+          views.push({ id: ACTIVE_TOGGLE_ID, icon: spec.icon ? icon(spec.icon, "dot") : live && !working && asking ? g.ask : mk.dot, iconFg: spec.icon || !live ? undefined : working ? "primary" : asking ? "warning" : "muted", ...(spec.label ? { label: spec.label } : { litLabel: "Active" }), ...(live && count ? { count } : {}), lit: input.activeOnly === true })
           names.set(ACTIVE_TOGGLE_ID, input.activeOnly ? "Active sessions" : "All sessions")
         } else {
           const id = buttonId(spec.token)
@@ -575,7 +591,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         }
       }
     } else if (section === "projects") {
-      const ranked = input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : directoriesOf(projectInput, (session) => busyMark(mark(session)))
+      const ranked = rankedNow()
       const extra = input.projectsExpanded ? Number.POSITIVE_INFINITY : input.projectsRevealed ?? 0
       // The list is the ranking, newest first: the shown ones and the revealed page of the rest in ranking order, so an old opened folder never goes ahead of newer ones.
       const visible = new Set([...ranked.shown, ...ranked.rest.slice(0, extra)])
@@ -673,7 +689,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       sessionRows(loose, "")
     }
   }
-  if (input.activeOnly && !input.icons && !input.sessions.some((session) => isActiveSession(session, input.now))) {
+  if (input.activeOnly && !input.icons && !listedSessions({ input, projectInput, sections, ranked: rankedNow, ofBot }).some((session) => isActiveSession(session, input.now))) {
     // Recent idle sessions count as active too, so this shows only when none worked lately either.
     blankBetween()
     push([{ text: "Nothing is working or waiting", fg: "muted" }])

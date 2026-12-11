@@ -429,7 +429,7 @@ export type TuiProfile = {
   placeholderText: string
   /** The left session list's first row ("Sessions" and the focus key); off gives the row to the sessions. */
   sidebarHeader: boolean
-  /** The Active button's live count and spinner (the sessions working now); off keeps it a still dot with no number, the switch itself still works. */
+  /** The Active button's live count and its colored mark (the sessions working or waiting now); off keeps it a muted dot with no number, the switch itself still works. */
   sidebarWorking: boolean
   /** The buttons on the left list's top row, in order (`newChat,active`; each `token|icon|label`; `none` hides the row): see docs/sidebar.md "The button row". */
   sidebarButtons: string

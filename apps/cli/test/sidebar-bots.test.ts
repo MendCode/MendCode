@@ -366,7 +366,7 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
 
   test("the top row is the New chat button and, on its right, the Active button with the number of sessions that work or wait; no title row over it, and the key hint takes the last row while focused", () => {
     const rows = text()
-    expect(rows[0]).toMatch(/^ {4}\+ New chat +• 2 {2}│$/)
+    expect(rows[0]).toMatch(/^ {4}\+ New chat +● 2 {2}│$/)
     expect(rows.filter((row) => row.includes("Sessions"))).toEqual([])
     expect(rows.at(-1)).not.toContain("focus")
     const focused = text({ focused: true, selected: "s1" })
@@ -379,7 +379,7 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
   test("the first row starts a chat anywhere, and the rows a chat can be started from end in a `+` with its own hit zone", () => {
     const out = draw()
     // Two buttons on one row, each with its own cells; the plain row is one setting away.
-    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +• 2 {2}│$/)
+    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +● 2 {2}│$/)
     expect(out.hits.slice(0, 2).map((hit) => [hit.id, hit.row, hit.span !== undefined])).toEqual([["new:", out.hits[0]!.row, true], ["active:", out.hits[0]!.row, true]])
     const quiet = draw({ newChat: "row", working: false })
     expect(plain(quiet.rows[quiet.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +● +│$/)

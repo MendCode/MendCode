@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The sidebar's Active button no longer spins while sessions work: its mark stays still and the rows show what is running. Its number now counts only the sessions the list can show, so a session in a folder the list never draws (a hidden project, a dot or temp folder) no longer inflates it or keeps the screen redrawing.
 - A Claude Code turn with MendCode's thread tools that runs longer than an hour no longer fails with "MCP config file not found" when Claude Code has to start again; its tools keep working for the whole turn, and the config is written again if the system cleaned it away. Cancelling a turn still revokes its access.
 - A chat that runs on your hub shows its background sub-agents and commands in the Agents strip and the jobs as soon as you open it, and keeps them current while they start and end; going back to a chat of this machine shows this machine's again.
 - A terminal opened through MendCode (the desktop app's terminals and interactive processes) now owns its window: the shell and full-screen programs follow resizes instead of staying at the first width, and Ctrl+C interrupts the running program instead of printing `^C`.
