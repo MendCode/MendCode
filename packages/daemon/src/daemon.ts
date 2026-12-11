@@ -4969,11 +4969,18 @@ export async function startDaemon(options: DaemonOptions) {
         const settings = store.settings.get()
         const modelOf = (id: SessionId) => resolveModel({ role: "main", session: store.sessionModel(id), roles: rolesFor(settings, store.sessionDirectory(id)), catalog }).model
         const childrenOf = store.sessionChildIndex()
-        const tasksByParent = new Map<string, import("@mendcode/protocol").TaskRecord[]>()
-        for (const task of store.tasks.list()) {
-          const siblings = tasksByParent.get(task.parentId)
-          if (siblings) siblings.push(task)
-          else tasksByParent.set(task.parentId, [task])
+        // Read once the tree reaches a session with children: a chat with none (an engine's own sub-agents live in its items) parses no task records.
+        let tasksByParent: Map<string, import("@mendcode/protocol").TaskRecord[]> | undefined
+        const tasksOf = (parent: SessionId) => {
+          if (!tasksByParent) {
+            tasksByParent = new Map()
+            for (const task of store.tasks.list()) {
+              const siblings = tasksByParent.get(task.parentId)
+              if (siblings) siblings.push(task)
+              else tasksByParent.set(task.parentId, [task])
+            }
+          }
+          return tasksByParent.get(parent) ?? []
         }
         const stateOf = (id: SessionId) => ((actors.get(id)?.snapshot().foreground ?? "idle") === "idle" ? "idle" : "running")
         const family = store.sessionTree.family(anchor)
@@ -4991,9 +4998,11 @@ export async function startDaemon(options: DaemonOptions) {
         const local = !connection.remoteAddress && !connection.peer
         const addTasks = (parent: SessionId, depth: number) => {
           if (depth > TREE_TASK_DEPTH) return
+          const children = childrenOf(parent)
+          if (!children.length) return
           // The same 40 newest tasks of the parent `tasks.list(parent)` gives.
-          const childTasks = new Map((tasksByParent.get(parent) ?? []).slice(-40).map((task) => [task.taskId, task]))
-          for (const id of childrenOf(parent).slice(0, TREE_NODES)) {
+          const childTasks = new Map(tasksOf(parent).slice(-40).map((task) => [task.taskId, task]))
+          for (const id of children.slice(0, TREE_NODES)) {
             if (nodes.length >= TREE_NODES) break
             if (!known.has(id)) {
               known.add(id)

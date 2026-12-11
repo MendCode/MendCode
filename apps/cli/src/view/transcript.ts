@@ -1104,12 +1104,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
 
   /**
    * A running block's rows for the rest of this synchronous pass. A frame asks for them three times (the line counts, the total and
-   * the viewport) and nothing it shows can change in between; the next pass (a delta, a tick) lays them out again.
+   * the viewport) and nothing it shows can change in between; the next pass (a delta, a tick) lays them out again. Kept per block:
+   * several calls run at once (sub-agents, parallel tools), and one slot made each of them lay out three times a frame.
    */
-  let liveLines: { itemId: ItemId; revision: number; width: number; key: string; text: string; at: number; tick: number; lines: ViewLine[] } | undefined
-  function keepLive(entry: NonNullable<typeof liveLines>) {
-    if (!liveLines) queueMicrotask(() => { liveLines = undefined })
-    liveLines = entry
+  const liveLines = new Map<ItemId, { revision: number; width: number; key: string; text: string; at: number; tick: number; lines: ViewLine[] }>()
+  function keepLive(itemId: ItemId, entry: NonNullable<ReturnType<typeof liveLines.get>>) {
+    if (!liveLines.size) queueMicrotask(() => liveLines.clear())
+    liveLines.set(itemId, entry)
   }
 
   function linesOf(block: Block, width: number): ViewLine[] {
@@ -1121,18 +1122,18 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       retain(block.itemId)
       return cached.lines
     }
-    const live = finished ? undefined : liveLines
+    const live = finished ? undefined : liveLines.get(block.itemId)
     // A running block can be drawn from the clock and the animation frame alone (an image canvas, a spinner, elapsed time).
     const at = now()
     const tick = frame()
-    if (live && live.itemId === block.itemId && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
+    if (live && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
     const lines = layOut(block, width, hidden)
     if (finished) {
       const before = block.kind === "reasoning" ? cached : undefined
       const other = before && before.key !== key ? { key: before.key, count: before.count, lines: before.lines } : before?.other
       cache.set(block.itemId, { key, count: lines.length, lines, ...(other ? { other } : {}) })
       retain(block.itemId)
-    } else keepLive({ itemId: block.itemId, revision, width, key, text: block.text, at, tick, lines })
+    } else keepLive(block.itemId, { revision, width, key, text: block.text, at, tick, lines })
     return lines
   }
 
@@ -1282,9 +1283,15 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       else replayed.set(thread, [own])
     }
     else thread.transcript.apply(own)
+    const ended = thread.ended
     countThread(thread, event)
     cache.delete(parent)
-    invalidateCounts()
+    // A step changes only its call's rows; whether the sub-agent still runs also changes the turn's closing line, so only that recounts every block.
+    if (thread.ended !== ended) invalidateCounts()
+    else {
+      revision++
+      grown.add(parent)
+    }
     return true
   }
 

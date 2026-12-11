@@ -12,12 +12,18 @@ export function activityShown(event: ActivityEvent): string {
   return JSON.stringify([event.state, event.tool, event.title, event.queued ?? 0, event.paused === true, event.agents, event.compacting, event.pendingKind, event.pending, event.draft, event.archivedAt, event.lifecycle, event.hub, event.hubDirectory, event.hubAway])
 }
 
+/**
+ * Whether a session works, rests, waits or is paused: background work starts and ends with a change of this, not with each tool it
+ * runs, so the list of it is asked again only then.
+ */
+export const activityState = (event: ActivityEvent): string => `${event.state}:${event.paused === true}`
+
 /** Remembers what each session's last push showed (bounded): `changed` is true for a push that shows something new. */
-export function createActivityMemory(max = 500) {
+export function createActivityMemory(max = 500, shownOf: (event: ActivityEvent) => string = activityShown) {
   const shown = new Map<string, string>()
   return {
     changed(event: ActivityEvent): boolean {
-      const next = activityShown(event)
+      const next = shownOf(event)
       if (shown.get(event.sessionId) === next) return false
       shown.delete(event.sessionId)
       shown.set(event.sessionId, next)

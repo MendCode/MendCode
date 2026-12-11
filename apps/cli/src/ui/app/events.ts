@@ -9,7 +9,7 @@ import type { createAgents } from "./agents"
 import { loadReviewActivity, preload } from "../lazy-pages"
 import { sidebarVisible } from "../../view/sidebar"
 import { withPushedDraft } from "../../view/session-label"
-import { createActivityMemory, mergeActivity } from "../../view/session-activity"
+import { activityState, createActivityMemory, mergeActivity } from "../../view/session-activity"
 import { normalizeTuiProfile, panelStarted } from "../../view/tui-profile"
 import { resolvePanel } from "../../view/sidebar-spec"
 import { profilePanel } from "./session-look"
@@ -106,12 +106,11 @@ export function createEvents(ctx: AppContext, actions: {
     // Until the opening window lands, live events wait: applied first they would raise the transcript's cursor past the window and drop it.
     if (state.paging && !state.paging.ready && state.paging.loading) { state.paging.held.push(event); return }
     state.lastEventAt = ctx.now()
-    const width = chatWidth()
     const following = view.get(state.sessionId).follow
-    // The growth only matters to a reader who left the bottom (`onGrowth` ignores it otherwise). A streamed delta cannot make the reader follow or
-    // leave, so for a follower it costs no layout here: the next frame lays the growing block out once for all the deltas it covers.
-    const measured = !following || event.type !== "item.delta"
-    const before = measured ? state.transcript.totalLines(width) : 0
+    // The growth only matters to a reader who left the bottom (`onGrowth` ignores it otherwise), and no event leaves the bottom for the reader,
+    // so for a follower it costs no layout here: the next frame lays out once whatever all the events before it changed.
+    const measured = !following
+    const before = measured ? state.transcript.totalLines(chatWidth()) : 0
     const windowTop = state.transcript.olderBlocks
     state.turnState.apply(event)
     state.compactionFacts.apply(event)
@@ -177,8 +176,32 @@ export function createEvents(ctx: AppContext, actions: {
     requestFrame()
   }
 
+  /** The open session's ancestors as `task.changed` named them (and its own parent), the session itself first. */
+  function openLineage(): Set<string> {
+    const lineage = new Set<string>([state.sessionId])
+    let at = state.sessionParentId ?? state.agentParents.get(state.sessionId)
+    while (at && !lineage.has(at)) {
+      lineage.add(at)
+      at = state.agentParents.get(at)
+    }
+    return lineage
+  }
+
+  /** Whether a sub-agent of `parentId` belongs to the open session's tree: its parent is the open session, one of its ancestors, or below one. */
+  function inOpenTree(parentId: string): boolean {
+    const lineage = openLineage()
+    const seen = new Set<string>()
+    for (let at: string | undefined = parentId; at && !seen.has(at); at = state.agentParents.get(at)) {
+      if (lineage.has(at)) return true
+      seen.add(at)
+    }
+    return false
+  }
+
   /** What each session's last activity push showed, so a push that moved only its clock draws nothing. */
   const activityMemory = createActivityMemory()
+  /** Each session's last pushed state, so the list of background work is asked again only when one starts, rests or pauses. */
+  const stateMemory = createActivityMemory(500, activityState)
 
   function onGlobal(event: GlobalEvent) {
     if (event.type === "mflow.waiting") {
@@ -291,9 +314,10 @@ export function createEvents(ctx: AppContext, actions: {
       if (state.page === "tasks" && event.parentId === state.sessionId) void actions.loadTasks()
       if (event.parentId === state.sessionId || event.parentId === state.sessionParentId) askLiveTasks()
       if (state.page === "agents") void actions.loadBackgroundSessions()
-      // The agents card and /tree draw the sub-agents' state and model: ask again.
-      state.sidebarTreeRev++
       if (state.page === "tree") void actions.reloadTree()
+      // The agents card draws the open session's tree: a sub-agent of another session's work asks for nothing and draws nothing.
+      if (inOpenTree(event.parentId)) state.sidebarTreeRev++
+      else if (state.page !== "tree" && state.page !== "agents" && state.page !== "tasks") return
       requestFrame()
       return
     }
@@ -319,14 +343,16 @@ export function createEvents(ctx: AppContext, actions: {
     if (event.type === "session.activity") {
       // Most pushes of a working session move only its clock and current tool: no frame and no request of their own.
       const shows = activityMemory.changed(event)
+      const moved = stateMemory.changed(event)
       noteActivity(event)
       // A background sub-agent's card in the chat counts its tool calls as it works: the list is asked again, at the bounded pace, while it does.
       if (event.sessionId !== state.sessionId && state.liveTasks?.some((task) => task.taskId === event.sessionId && task.background && task.parentId === state.sessionId && task.state === "running")) askLiveTasks()
       // A sub-agent of the open session started or stopped working: the pet's `agents` state follows it.
       if (event.sessionId !== state.sessionId) followPet(state)
-      // Background work starts and ends with a change of state: the list of it is asked again then, not on every push of every session.
+      // Background work starts and ends with a change of state: the list of it is asked again then, not on every tool of every session
+      // (its own changes arrive as `session.background.changed`).
       if ((shows || state.page === "agents") && (state.statusLoaded || state.page === "agents" || (state.page === "chat" && (state.dockOpen || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.some((widget) => widget.type === "jobs"))))) {
-        void loadAgentShells()
+        if (moved || state.page === "agents") void loadAgentShells()
         requestFrame()
       }
       const { sessionId: id, title } = event

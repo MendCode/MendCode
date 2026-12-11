@@ -878,6 +878,32 @@ the first shell or edit call while `overlap_notes` is on; `git status` runs only
 
 Every difference is inside the spread of the runs; the binary grows by the new code (16 KB).
 
+### Fixed, client: many sub-agents at work (2026-12-11)
+
+Measured with a probe (not committed) that drives the real app and screen (160 by 48, orbit panel on) with 16 sub-agents, each
+starting, printing and ending a tool four times a second, as an engine's own sub-agents (items in the chat) or as child sessions
+(`task.changed`); 5 s per scenario, 5 alternating rounds, medians. CPU is the process's, in ms per 5 s.
+
+| scenario | CPU | frames | daemon requests |
+|---|---:|---:|---:|
+| idle chat, another session busy | 17 → 15 | 0 → 0 | 0 → 0 |
+| viewing another session: engine sub-agents | 253 → 256 | 19 → 19 | 19 → 1 |
+| viewing another session: child sessions | 346 → 220 | 38 → 19 | 38 → 1 |
+| the busy chat, following the bottom | 1,137 → 518 | 28 → 28 | 19 → 1 |
+| the busy chat, scrolled up | 1,172 → 654 | 29 → 28 | 19 → 1 |
+| the busy chat, child sessions | 546 → 528 | 77 → 76 | 55 → 37 |
+| inside a sub-agent's thread | 759 → 637 | 49 → 43 | 19 → 1 |
+| switching threads (key to frame, median / max) | 2.2 / 11.2 → 2.4 / 12.7 ms | | |
+
+What changed: a sub-agent's step re-laid out every block of the chat (`routeAgent` invalidated all counts); now only its call's
+count is redone, and every block only when the sub-agent ends. Every non-delta event measured the chat twice even for a reader at
+the bottom, where `onGrowth` ignores it; now only a scrolled-up reader is measured. The running block's rows kept for a frame had one
+slot, so concurrent running calls each laid out up to three times a frame; they are kept per block. A `task.changed` of another
+session's sub-agent bumped the panel's tree (a `session.tree` and a frame each); now only the open session's tree does. A session
+moving from tool to tool asked for `background.list`; now a change of state does (the list's own changes arrive as
+`session.background.changed`). In the daemon, `session.tree` parsed every task record of the data directory (9.6 of its 13 ms on a
+data directory of 471 records) even for a chat with no sub-agent sessions; it now reads them only once the tree reaches one.
+
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 
 22 MB). `--bytecode` needs CommonJS output in Bun 1.3.13 and the entries use top-level await.
