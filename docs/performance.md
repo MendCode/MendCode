@@ -842,6 +842,24 @@ alternating rounds). What is left is spread thin:
 laying out the running block, the working row and the panels on each spinner tick (about 1 ms a frame), the engine's stream
 parsing and the store, and the collector's own threads. pi's turn stays well below.
 
+### Measured, overlap notes (2026-12-11)
+
+[Overlap notes](overlap.md) add no start-up work: the tracker (`repo-overlap.ts`) is outside the start-up graph and loads with
+the first shell or edit call while `overlap_notes` is on; `git status` runs only while calls overlap. `real.ts mendcode-balanced`,
+3 alternating rounds of the base build against the change, medians:
+
+| | Base | Change |
+|---|---|---|
+| Footprint at the prompt | 66 MB | 65 MB |
+| Footprint after the reply | 76 MB | 75 MB |
+| Peak footprint | 80 MB | 79 MB |
+| Footprint at rest | 71 MB | 70 MB |
+| Turn CPU | 1.07 s | 0.87 s |
+| Disk per session | 2,702 B | 2,692 B |
+| Binary | 73,554,560 B | 73,570,976 B |
+
+Every difference is inside the spread of the runs; the binary grows by the new code (16 KB).
+
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 
 22 MB). `--bytecode` needs CommonJS output in Bun 1.3.13 and the entries use top-level await.

@@ -6,7 +6,7 @@
     "backlog": "feature:backlog command:backlog",
     "whats-new": "command:today doc:today tool:today file:today.json file:today-past.json feature:whats_new command:whatsnew file:whats-new-cache.json",
     "plans": "feature:plan_files setting:plan_files_location",
-    "one-tree": "feature:one_tree",
+    "one-tree": "feature:one_tree feature:overlap_notes",
     "background": "setting:processLimits flag:async_tools flag:async_questions command:bg command:ps tool:question_start tool:question_status tool:shell_monitor tool:shell_session tool:sleep tool:tool_cancel tool:tool_start tool:tool_status tool:tool_wait",
     "budgets": "feature:usage_resume setting:claudeContext command:usage command:limit command:stats-project file:spend.json",
     "cache-ttl": "feature:wait_cache feature:cache_countdown feature:message_threads setting:promptCacheTtl setting:claudeCacheTtl setting:zeroDataRetention",

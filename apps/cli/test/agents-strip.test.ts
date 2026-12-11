@@ -267,3 +267,9 @@ test("a row's line says its model by name with the engine and effort, not the pr
   expect(rows.some((row) => row.includes("Sonnet 5.5 · claude · medium"))).toBe(true)
   expect(rows.join("\n")).not.toContain("Code ·")
 })
+
+test("a sub-agent whose call shares its checkout with another running call is marked before what it does", () => {
+  const rows = draw([task({ taskId: "ses_a" }), task({ taskId: "ses_b", description: "Write the docs" })], { ses_a: { state: "tool", tool: "bun test", sharing: true }, ses_b: { state: "tool", tool: "read a.ts" } })
+  expect(rows[0]).toMatch(/await\s+⇄ bun test\s/)
+  expect(rows[1]).not.toContain("⇄")
+})

@@ -131,6 +131,7 @@ import { generateAgentContent } from "./agent-generate"
 import { readEventsWindow } from "./events-window"
 import { createSecretsService } from "./secrets"
 import { createEngineHooks, createExtensions, createPromptFiles, forgetSessionEntries, type DaemonExtensions, type PromptFiles } from "./extensions"
+import { foreignCall, OVERLAP_TOOLS } from "./overlap-tools"
 import { createExtensionSessions } from "./extension-sessions"
 import { createExtensionDialogs, DIALOGS_CAPABILITY } from "./extension-dialogs"
 import type { createChildElevation as CreateChildElevation } from "./child-elevation"
@@ -512,7 +513,7 @@ export type DaemonOptions = RemoteListenerOptions & {
   /** `tcp` listens on 127.0.0.1 behind a per-start secret published in `<dir>/mendd.endpoint` (Windows default); `unix` uses `socketPath`. Defaults from the platform and `MENDCODE_V2_LOCAL_TRANSPORT`. */
   localTransport?: LocalTransport
   defaultDirectory?: string
-  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings> }): EnginePort & { stop?(): void }
+  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings>; /** Overlap notes (docs/overlap.md): shell and edit calls of every engine that runs its tools here, per repository. */ overlap: import("./repo-overlap").OverlapPort }): EnginePort & { stop?(): void }
   reasoningEvaluator?: import("@mendcode/engine-native").ReasoningEvaluator
   /** Extension diagnostics (load failures, the first error of each extension); defaults to stderr. */
   log?(level: "debug" | "info" | "warn" | "error", message: string): void
@@ -1578,8 +1579,34 @@ export async function startDaemon(options: DaemonOptions) {
       return typeof result === "string" ? result : (await import("../../mcp/src/prompts")).promptText(result)
     },
   })
+  // Overlap notes (docs/overlap.md): the tracker module loads with the first shell or edit call while `overlap_notes` is on.
+  let overlapTracker: import("./repo-overlap").RepoOverlap | undefined
+  let overlapLoading: Promise<import("./repo-overlap").RepoOverlap> | undefined
+  const overlapOn = () => featureOn(store.settings.get(), "overlap_notes", { safeMode: options.safeMode === true })
+  const overlap: import("./repo-overlap").OverlapPort = {
+    async begin(call) {
+      if (!OVERLAP_TOOLS.test(call.tool) || !overlapOn()) return undefined
+      overlapTracker ??= await (overlapLoading ??= import("./repo-overlap").then(({ createRepoOverlap }) => {
+        const tracker = createRepoOverlap({ enabled: overlapOn, now: () => clock.now(), session: (id) => (store.hasSession(id as SessionId) ? store.sessionInfo(id as SessionId) : undefined) })
+        tracker.onSharing((id) => publishActivity(id as SessionId, actors.get(id as SessionId)?.snapshot().foreground ?? "idle", true))
+        return tracker
+      }))
+      return overlapTracker.begin(call)
+    },
+    read: (call) => overlapTracker?.read(call),
+    sharing: (sessionId) => overlapTracker?.sharing(sessionId) ?? false,
+  }
+  /** Whether a session's engine runs its tools itself (Codex, pi, an ACP agent): its calls are heard from its events, once per turn. */
+  const ownToolsEngine = (sessionId: SessionId) => {
+    const engine = options.info?.engine && options.info.engine !== "native" ? options.info.engine : (() => {
+      const model = resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+      return model.model.startsWith("acp:") ? "acp" : modelEngine(model, catalog) ?? "native"
+    })()
+    return engine !== "native" && engine !== "claude"
+  }
   const continuity = createContinuity({ store, now: () => clock.now(), requestId: () => ids("request"), emit: (event) => void sessionSink.append(event), mask: (sessionId, text) => secrets.mask(sessionId, text), notify: async (record, text) => actorFor(record.sessionId)?.notify(text) })
   const rawEngine = options.engine({
+    overlap,
     notify: (sessionId, text) => void actorFor(sessionId)?.notify(secrets.mask(sessionId, text)),
     engineAgentEvent: (sessionId, turnId, event) => actorFor(sessionId)?.agentEvent(turnId, event),
     engineBackground: (sessionId, tasks, stop) => {
@@ -2176,7 +2203,7 @@ export async function startDaemon(options: DaemonOptions) {
   })
 
   /** What a running turn is doing right now, for the agent view: when it started, tools in flight, requests waiting. */
-  const live = new Map<SessionId, { since: number; tools: Map<string, string>; pending: Map<string, string>; kinds: Map<string, "approval" | "question" | "plan">; compactions: Set<string> }>()
+  const live = new Map<SessionId, { since: number; tools: Map<string, string>; pending: Map<string, string>; kinds: Map<string, "approval" | "question" | "plan">; compactions: Set<string>; /** Shell and edit calls of an engine that runs its own tools (Codex, pi, ACP), told to overlap notes. */ foreign?: Map<string, Promise<import("./repo-overlap").OverlapHandle | undefined>> }>()
   /**
    * The sub-agents working for each session right now, for the left list: its child sessions with a turn running (`child:<id>`) and
    * the engine's own sub-agent calls (`item:<id>`, a Claude Code `Agent` call), which outlive the turn while they run in the background.
@@ -2193,7 +2220,7 @@ export async function startDaemon(options: DaemonOptions) {
     if (!set.size) liveAgents.delete(sessionId)
     return true
   }
-  function liveInfo(sessionId: SessionId): { since?: number; tool?: string; pending?: string; pendingKind?: "approval" | "question" | "plan"; paused?: boolean; agents?: number; compacting?: boolean } {
+  function liveInfo(sessionId: SessionId): { since?: number; tool?: string; pending?: string; pendingKind?: "approval" | "question" | "plan"; paused?: boolean; agents?: number; compacting?: boolean; sharing?: boolean } {
     const paused = actors.get(sessionId)?.snapshot().paused ? { paused: true } : {}
     const agents = liveAgents.get(sessionId)?.size ? { agents: liveAgents.get(sessionId)!.size } : {}
     const entry = live.get(sessionId)
@@ -2201,7 +2228,9 @@ export async function startDaemon(options: DaemonOptions) {
     const tool = [...entry.tools.values()].at(-1)
     const pending = [...entry.pending.values()].at(-1)
     const pendingKind = [...entry.kinds.values()].at(-1)
-    return { since: entry.since, ...(tool ? { tool } : {}), ...(pending ? { pending, ...(pendingKind ? { pendingKind } : {}) } : {}), ...paused, ...agents, ...(entry.compactions.size ? { compacting: true } : {}) }
+    // A call of this session runs at the same time as another one in its checkout (overlap notes).
+    const sharing = overlapTracker?.sharing(sessionId) ? { sharing: true } : {}
+    return { since: entry.since, ...(tool ? { tool } : {}), ...(pending ? { pending, ...(pendingKind ? { pendingKind } : {}) } : {}), ...paused, ...agents, ...(entry.compactions.size ? { compacting: true } : {}), ...sharing }
   }
   /** A sub-agent's turn starting or ending moves its parent's count; a Claude Code agent call is counted until its end is reported. */
   function trackAgents(event: SessionEvent) {
@@ -2221,8 +2250,11 @@ export async function startDaemon(options: DaemonOptions) {
   function trackLive(event: SessionEvent) {
     const id = event.sessionId
     const agentsMoved = trackAgents(event)
-    if (event.type === "turn.started") return void live.set(id, { since: event.at, tools: new Map(), pending: new Map(), kinds: new Map(), compactions: new Set() })
-    if (event.type === "turn.completed" || event.type === "turn.cancelled" || event.type === "turn.interrupted" || event.type === "turn.failed") return void live.delete(id)
+    if (event.type === "turn.started") return void live.set(id, { since: event.at, tools: new Map(), pending: new Map(), kinds: new Map(), compactions: new Set(), ...(overlapOn() && ownToolsEngine(id) ? { foreign: new Map() } : {}) })
+    if (event.type === "turn.completed" || event.type === "turn.cancelled" || event.type === "turn.interrupted" || event.type === "turn.failed") {
+      for (const handle of live.get(id)?.foreign?.values() ?? []) void handle.then((open) => open?.end("", false))
+      return void live.delete(id)
+    }
     // The queue length lands right after the event; publish once the actor has settled.
     if (event.type === "queue.added" || event.type === "queue.changed") return void queueMicrotask(() => publishActivity(id, actors.get(id)?.snapshot().foreground ?? "idle"))
     const entry = live.get(id)
@@ -2231,6 +2263,16 @@ export async function startDaemon(options: DaemonOptions) {
       return
     }
     let changed = agentsMoved
+    // An engine that runs its own tools: its shells and edits are known to overlap notes, so other sessions' results name them.
+    if (entry.foreign && event.type === "item.started" && event.kind === "tool_call") {
+      const call = foreignCall(String(event.meta?.tool ?? ""))
+      const cwd = store.sessionDirectory(id)
+      if (call && cwd && entry.foreign.size < MAX_LIVE_AGENTS) entry.foreign.set(event.itemId, overlap.begin({ sessionId: id, cwd, ...call }).catch(() => undefined))
+    } else if (entry.foreign && event.type === "item.completed") {
+      const handle = entry.foreign.get(event.itemId)
+      entry.foreign.delete(event.itemId)
+      void handle?.then((open) => open?.end(event.text ?? "", event.status === "ok"))
+    }
     if (event.type === "item.started" && event.kind === "tool_call") (entry.tools.set(event.itemId, String(event.meta?.tool ?? "tool").slice(0, 200)), (changed = true))
     else if (event.type === "item.started" && event.kind === "compaction") (entry.compactions.add(event.itemId), (changed = true))
     else if (event.type === "item.completed") changed = entry.tools.delete(event.itemId) || entry.compactions.delete(event.itemId) || changed
@@ -2376,6 +2418,8 @@ export async function startDaemon(options: DaemonOptions) {
   const quietEmpties = new Set<SessionId>()
   /** Sub-agent sessions that asked the user something: their activity is published until they end. */
   const askingChildren = new Set<SessionId>()
+  /** Sub-agents whose activity was pushed because they share their checkout with another running call (overlap notes). */
+  const sharingChildren = new Set<SessionId>()
   /** `draft` is given only when the session's unsent draft changed (null: it was cleared); other pushes leave a terminal's idea of it alone. */
   /** Whoever wants to hear that a session's listing changed (session sync: a renamed copy, a chat's busy state). */
   const activityListeners: Array<(sessionId: SessionId) => void> = []
@@ -2385,8 +2429,11 @@ export async function startDaemon(options: DaemonOptions) {
     if (!info) return
     // A sub-agent is heard of once it waits on the user (its parent's Agents strip says "needs you"), until it ends.
     if (info.parentId) {
+      // Also heard of while it shares its checkout with another running call, and once more when that ends (the strip's marker goes).
+      const sharing = overlapTracker?.sharing(sessionId) === true
+      const shared = sharing ? !sharingChildren.has(sessionId) && Boolean(sharingChildren.add(sessionId)) : sharingChildren.delete(sessionId)
       if (state === "waiting_approval") askingChildren.add(sessionId)
-      else if (!askingChildren.has(sessionId)) return
+      else if (!askingChildren.has(sessionId) && !shared) return
       if (state === "idle" || state === "error") askingChildren.delete(sessionId)
     }
     if (quietEmpties.has(sessionId)) {
@@ -4020,6 +4067,7 @@ export async function startDaemon(options: DaemonOptions) {
     goals.forget(sessionId)
     usageLimit.forget(sessionId)
     engine.forget?.(sessionId)
+    overlapTracker?.forget(sessionId)
     options.onSessionRemoved?.(sessionId)
     store.deleteSession(sessionId)
     // What this chat's prompts copied to this machine (a hub) goes with it.

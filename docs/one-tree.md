@@ -81,3 +81,9 @@ A native sub-agent (`task`) is a session of its own. It and the session it works
 Claude Code's own sub-agents (its `Agent` tool) share their session. When Claude Code says which sub-agent made a call (`agent_id`), each one counts as a writer of its own, named `a sub-agent of «Title»`.
 
 This keeps parallel sub-agents and the main thread from taking each other's half-done files for their own.
+
+## Calls at the same time
+
+One tree is about files other sessions changed in the last half hour. When two calls run at the same time in one repository (a
+test run while another agent edits, a commit during someone's diff, two edits of one file), [overlap notes](overlap.md) say so
+on that result and refuse the edit race.

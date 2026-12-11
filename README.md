@@ -369,7 +369,9 @@ Everything else is personal ([areas](docs/areas.md)). Your own setup moves to an
 `/goal --budget 200k <objective>` keeps the session taking turns until the objective is met or its token budget runs out. Loops run
 an objective on a schedule, with gates and caps. Sub-agents and background tasks are sessions you can open, follow and stop;
 fan-out sends one prompt to two to eight models, each in its own worktree, and nothing reaches your checkout until you apply it
-([goals](docs/goals.md), [loops](docs/loops.md), [agents](docs/agents.md)).
+([goals](docs/goals.md), [loops](docs/loops.md), [agents](docs/agents.md)). When several agents work in one checkout, a shell or
+edit result that another call overlapped says who ran what and which files changed meanwhile, and two edits of the same file at
+once are refused instead of one overwriting the other ([overlap notes](docs/overlap.md)).
 
 <p align="center">
   <img src="docs/assets/readme/goal.svg" alt="A session working toward a goal: the footer shows the goal's tokens used against its budget and the time spent." width="100%">
@@ -556,6 +558,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Claude Code compacts at MendCode's point](docs/claude-code.md) (`claude_compact`) | — | Included | Included | /tier claude_compact off · compactAtTokens |
 | [Cache countdown (footer)](docs/layout.md) (`cache_countdown`) | — | — | Opt-in | /footer +warm |
 | [One tree: sessions sharing a checkout](docs/one-tree.md) (`one_tree`) | — | Included | Included | /tier one_tree off |
+| [Overlap notes: calls at the same time in one repository](docs/overlap.md) (`overlap_notes`) | — | Included | Included | /tier overlap_notes off |
 | [Advisor model](docs/advisor.md) (`advisor`) | — | Opt-in | Opt-in | /advisor &lt;model&gt; |
 | [Visible plan (todo and its guidance)](docs/layout.md) (`visible_plan`) | — | Included | Included | /tier visible_plan off |
 | [Code graph autopilot](docs/code-graph.md) (`graph_autopilot`) | — | — | Included | /tier graph_autopilot on\|off (on by default in nightly, dev and local builds only) |

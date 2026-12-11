@@ -351,6 +351,12 @@ function writtenPaths(tool: string, args: unknown): string[] {
   return [...new Set(found)]
 }
 
+/** The files an edit call writes, for overlap notes: the write tools' own, and a notebook's. */
+function overlapFiles(tool: string, args: unknown): string[] {
+  const record = (args ?? {}) as Record<string, unknown>
+  return tool === "notebook_edit" && typeof record.path === "string" ? [record.path] : writtenPaths(tool, args)
+}
+
 function approvalTitle(tool: Tool, args?: unknown) {
   if (["memory", "memory_graph", "remember"].includes(tool.name)) return "Save to memory?"
   const mcp = mcpParts(tool.name)
@@ -630,6 +636,15 @@ export function createNativeEngine(options: {
    * names files another session is changing in the same checkout. Synchronous and in memory.
    */
   oneTree?(input: { sessionId: SessionId; cwd: string; written: string[]; output: string }): string | undefined
+  /**
+   * Overlap notes (docs/overlap.md): told when a shell or edit call starts and ends. A call another one overlapped in the same
+   * repository gets a line on its result; an edit racing another edit of the same file, or of a file changed since this session
+   * read it, is refused. Synchronous at the start, in memory; it runs `git status` only when calls overlap.
+   */
+  overlap?: {
+    begin(input: { sessionId: SessionId; cwd: string; tool: string; command?: string; files?: readonly string[]; user?: boolean }): Promise<{ refuse?: string; end(output?: string, ok?: boolean): Promise<{ line: string; detail: string[] } | undefined> } | undefined>
+    read(input: { sessionId: SessionId; cwd: string; files: readonly string[] }): void
+  }
   /**
    * The code graph's answer for a text search (docs/code-graph.md, "Graph answers in a text search"): asked after each `shell` and
    * `grep` call of the model with the command or the pattern, it returns a short block put above the call's output, or nothing.
@@ -1915,13 +1930,19 @@ export function createNativeEngine(options: {
         return finish(continuityResult({ job_id: record.id, status: record.status }))
       } catch (error) { return finish({ output: error instanceof Error ? error.message : "Async job failed", truncated: false, title: call.name, isError: true }) }
     }
+    // Overlap notes (docs/overlap.md): every other shell or edit call in this repository knows of this one while it runs.
+    const overlap = await options.overlap?.begin({ sessionId: input.sessionId, cwd, tool: call.name, ...(typeof (shownArgs as { command?: unknown } | undefined)?.command === "string" ? { command: (shownArgs as { command: string }).command } : {}), files: overlapFiles(call.name, shownArgs), ...(userInitiated ? { user: true } : {}) }).catch(() => undefined)
+    if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
     let result: ToolResult
     try {
       result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
     } catch (error) {
+      void overlap?.end("", false)
       if (!parentItemId) throw error
       return finish({ output: input.signal.aborted ? "cancelled" : error instanceof Error ? error.message : String(error), title: call.name, isError: true, truncated: false }, input.signal.aborted)
     }
+    const overlapped = overlap ? await overlap.end(result.output, !result.isError).catch(() => undefined) : undefined
+    if (call.name === "read" && !result.isError) options.overlap?.read({ sessionId: input.sessionId, cwd, files: readPaths((shownArgs ?? {}) as { path?: unknown; paths?: unknown }) })
     const paths = !result.isError && options.afterWrite && !input.signal.aborted ? writtenPaths(call.name, shownArgs) : []
     const extra = paths.length ? await options.afterWrite!({ cwd, paths, signal: input.signal, sessionId: input.sessionId }).catch(() => undefined) : undefined
     // Errors a language server reported after an earlier write's result reach the model with the next result, whatever the tool.
@@ -1943,7 +1964,10 @@ export function createNativeEngine(options: {
       const changed = await hooks.toolAfter({ ...hookRef, args: structuredClone((shownArgs ?? {}) as Record<string, unknown>), output: result.output, isError: result.isError, title: result.title, ...(result.meta ? { meta: result.meta } : {}) })
       if (changed) result = { ...result, ...(changed.output !== undefined ? { output: changed.output } : {}), ...(changed.isError !== undefined ? { isError: changed.isError } : {}), ...(changed.title !== undefined ? { title: changed.title } : {}), ...(changed.meta ? { meta: changed.meta } : {}) }
     }
-    return finish(result, questionDeclined && policy().experimental?.continue_loop_on_deny !== true)
+    // The terminal draws the line dim under the card (`meta.overlap`); the model reads it at the end of the result.
+    if (overlapped) result = { ...result, meta: { ...result.meta, overlap: overlapped.line.slice(0, 200), overlapDetail: overlapped.detail.join("\n").slice(0, 200) } }
+    const done = await finish(result, questionDeclined && policy().experimental?.continue_loop_on_deny !== true)
+    return overlapped ? { ...done, result: { ...done.result, output: `${done.result.output}\n${overlapped.line}` } } : done
   }
 
   /**

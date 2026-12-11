@@ -147,6 +147,23 @@ const SUBAGENT_HOOK = "mendcode-subagent-start"
 const ONE_TREE_HOOK = "mendcode-one-tree"
 /** The Claude Code tools One tree hears about: the shell, whose output names files, and the ones that write a file. */
 const ONE_TREE_TOOLS = "Bash|Edit|Write|MultiEdit|NotebookEdit"
+/** The id of the `PreToolUse` hook that tells overlap notes a shell or edit call starts (`overlap`); its end is the One tree hook's call. */
+const OVERLAP_HOOK = "mendcode-overlap"
+/** Tool calls overlap notes hold at once per process; past it the oldest is ended. */
+const MAX_OVERLAP_CALLS = 200
+
+type OverlapHandle = { refuse?: string; end(output?: string, ok?: boolean): Promise<{ line: string; detail: string[] } | undefined> }
+
+/** A shell or edit call starting, from Claude Code's `PreToolUse` input, as overlap notes know it. */
+export function overlapCall(input: unknown): { toolUseId?: string; tool: string; command?: string; files?: string[]; cwd?: string; agent?: string } | undefined {
+  const hook = (input ?? {}) as { tool_name?: unknown; tool_input?: Record<string, unknown>; cwd?: unknown; agent_id?: unknown; tool_use_id?: unknown }
+  const args = hook.tool_input ?? {}
+  const base = { ...(typeof hook.tool_use_id === "string" ? { toolUseId: hook.tool_use_id } : {}), ...(typeof hook.cwd === "string" && hook.cwd ? { cwd: hook.cwd } : {}), ...(typeof hook.agent_id === "string" && hook.agent_id ? { agent: hook.agent_id.slice(0, 80) } : {}) }
+  if (hook.tool_name === "Bash") return typeof args.command === "string" && args.run_in_background !== true ? { ...base, tool: "shell", command: args.command } : undefined
+  const file = typeof args.file_path === "string" ? args.file_path : typeof args.notebook_path === "string" ? args.notebook_path : undefined
+  return file && typeof hook.tool_name === "string" && ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(hook.tool_name) ? { ...base, tool: "edit", files: [file] } : undefined
+}
+
 /** The id of the `PostToolUse` hook MendCode registers at `initialize` for text searches (`searchHint`). */
 const GRAPH_SEARCH_HOOK = "mendcode-graph-search"
 /** The Claude Code tools that search text: its Grep, and the shell, where `grep` and `rg` run. Hooks fire for its sub-agents' calls too. */
@@ -248,6 +265,8 @@ type Connection = {
   launches?: Map<string, string>
   /** Searches whose `PostToolUse` hook added the code graph's answer, by tool use id, with the identifiers answered: their result's `meta.graphHint`. */
   hinted?: Map<string, number>
+  /** Shell and edit calls running now, by tool use id, as overlap notes know them: their `PostToolUse` ends them. */
+  overlaps?: Map<string, OverlapHandle>
   /** The tasks TaskCreate and TaskUpdate keep in this process, so every turn's card shows the whole list. */
   plan: ClaudePlan
   /** The process's token total at its last `result`: a compaction's calls are the gap `result.usage` leaves. */
@@ -319,6 +338,11 @@ export function createClaudeEngine(options: {
   /** Where each session's language line is kept for Claude Code's automatic compaction (`PreCompact` reads it); tests name their own. */
   languageDir?: string
   oneTree?(input: { sessionId: SessionId; cwd: string; written: string[]; output: string }): string | undefined
+  /**
+   * Overlap notes (docs/overlap.md): Claude Code's shell and edit calls, its sub-agents' too, start (`PreToolUse`) and end
+   * (`PostToolUse`) here; a call another one overlapped gets the line as context, a same-file edit race is denied.
+   */
+  overlap?: { begin(input: { sessionId: SessionId; agent?: string; cwd: string; tool: string; command?: string; files?: readonly string[] }): Promise<OverlapHandle | undefined> }
   /**
    * The code graph's answer for a text search (docs/code-graph.md, "Graph answers in a text search"): asked by a `PostToolUse` hook
    * after each Grep and Bash call, the main agent's and its sub-agents', with the pattern or the command. What it returns reaches the
@@ -447,9 +471,16 @@ export function createClaudeEngine(options: {
    * Ends a session's process. Its background tasks end with it, so their list is emptied: a row for an agent that no longer runs is
    * never left behind. Why it ended is said (`onClose`), so a lost background agent can be traced to what stopped it.
    */
+  /** Overlap notes stop counting this process's calls as running. */
+  function endOverlaps(connection: Connection) {
+    for (const handle of connection.overlaps?.values() ?? []) void handle.end("", false)
+    connection.overlaps?.clear()
+  }
+
   function close(connection: Connection, reason: string) {
     if (connection.closed) return
     connection.closed = true
+    endOverlaps(connection)
     connection.idle?.cancel()
     if (connections.get(connection.sessionId) === connection) connections.delete(connection.sessionId)
     connection.transport.close()
@@ -551,11 +582,37 @@ export function createClaudeEngine(options: {
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), subagentToolAnswer(message.request?.input)))
       return
     }
+    if (message.request?.callback_id === OVERLAP_HOOK) {
+      let refuse: string | undefined
+      try {
+        const call = overlapCall(message.request?.input)
+        const handle = call?.toolUseId ? await options.overlap?.begin({ sessionId: connection.sessionId, ...(call.agent ? { agent: call.agent } : {}), cwd: call.cwd ?? options.cwdFor(connection.sessionId), tool: call.tool, ...(call.command !== undefined ? { command: call.command } : {}), ...(call.files ? { files: call.files } : {}) }) : undefined
+        if (handle?.refuse) refuse = handle.refuse
+        else if (handle && call?.toolUseId) {
+          const open = connection.overlaps ??= new Map()
+          if (open.size >= MAX_OVERLAP_CALLS) {
+            const [oldest, stale] = open.entries().next().value!
+            open.delete(oldest)
+            void stale.end("", false)
+          }
+          open.set(call.toolUseId, handle)
+        }
+      } catch { refuse = undefined }
+      if (!connection.closed) write(connection, controlResponse(String(message.request_id), refuse ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refuse } } : {}))
+      return
+    }
     if (message.request?.callback_id === ONE_TREE_HOOK) {
       let line: string | undefined
       try {
         const call = oneTreeCall(message.request?.input)
         line = options.oneTree?.({ sessionId: call.agent ? `${connection.sessionId}#${call.agent}` as SessionId : connection.sessionId, cwd: call.cwd ?? options.cwdFor(connection.sessionId), written: call.written, output: call.output })
+        const id = (message.request?.input as { tool_use_id?: unknown } | undefined)?.tool_use_id
+        const handle = typeof id === "string" ? connection.overlaps?.get(id) : undefined
+        if (handle) {
+          connection.overlaps!.delete(id as string)
+          const note = await handle.end(call.output).catch(() => undefined)
+          if (note) line = line ? `${line}\n${note.line}` : note.line
+        }
       } catch { line = undefined }
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), line ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: line } } : {}))
       return
@@ -992,7 +1049,7 @@ export function createClaudeEngine(options: {
       connection.turn?.finish({ status: "error", code: "claude_exited", message: `[CLAUDE]: claude exited during the turn${tail ? `: ${tail.slice(-1_000)}` : ""}` })
       close(connection, `process exited${tail ? `: ${tail.slice(-200)}` : ""}`)
     })()
-    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }], ...(options.oneTree || options.searchHint ? { PostToolUse: [...(options.oneTree ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
+    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
     connection.ready = control(connection, { subtype: "initialize", hooks }).then(() => undefined)
     return connection
   }
@@ -1199,6 +1256,8 @@ export function createClaudeEngine(options: {
             turn.watchdog?.cancel()
             turn.stallCheck?.cancel()
             if (connection.turn === turn) delete connection.turn
+            // A call whose `PostToolUse` never came (it failed, the turn stopped) no longer runs once nothing of the turn does.
+            if (!turn.mapper.hasBackgroundAgents()) endOverlaps(connection)
             if (turn.mapper.hasBackgroundAgents() && options.onAgentEvent) {
               sink = (event) => options.onAgentEvent?.(connection.sessionId, input.turnId, event)
               connection.agentTurns = retainAgentTurns([...connection.agentTurns, turn.mapper])
