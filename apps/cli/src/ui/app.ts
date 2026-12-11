@@ -708,7 +708,7 @@ export function createApp(input: AppInput) {
   const { ideCommand, ideKey, syncIde, prepareIdeContext } = createIde(ctx)
   const peerCommands = createPeerCommands(ctx)
   const { openMarketplace, openAssets, catalogKey, catalogRows } = createPackageCatalogPages(ctx, { loadPackages: () => loadPackages() })
-  const { agentMetadata, controlSession, loadAgentSessions, loadAgentMetadata, loadBackgroundSessions, agentSubtasks, noteActivity, loadAgentShells, loadAgents, loadMcps, loadTools, loadPackages, loadHomeMcp, restartMcp, decideMcp, authMcp, copyAuthMcp, loadMcpCatalog, readMcpResource } = createAgents(ctx)
+  const { agentMetadata, controlSession, loadAgentSessions, loadAgentMetadata, loadBackgroundSessions, agentSubtasks, noteActivity, loadAgentShells, agentShellsForChat, loadAgents, loadMcps, loadTools, loadPackages, loadHomeMcp, restartMcp, decideMcp, authMcp, copyAuthMcp, loadMcpCatalog, readMcpResource } = createAgents(ctx)
   const { terminalExtensions, otherExtensionProblems, statusInput, loadExtensionsReport, loadStatus } = createStatus(ctx, { loadMcps, loadStorage })
   const { loadHooks, setTrust, openHooks, trustCommand, checkStartupTrust } = createHooks(ctx)
   const { diagnosticsCommand, diagnosticsKey } = createDiagnostics(ctx)
@@ -756,7 +756,8 @@ export function createApp(input: AppInput) {
   const subagents = createSubagents(ctx, { switchSession: (id) => switchSession(id), loadPage: (name) => loadPage(name), loadWorkflows: () => loadWorkflows(), loadEarlier })
   const { releaseBackgroundWriter, forkSession, rewind, navigateMessage, renameSession, jumpTo, forkAt, forkCommand, mergeFork, switchSession, changeSession, searchSessions, reloadSessions, openSessions, loadTitle, loadBranch, recoverMissingSession, verifySession } = createSession(ctx, {
     resetAudio: audio.reset,
-    openWithTasks: () => openWithTasks(),
+    openWithTasks: (also) => openWithTasks(also),
+    agentShellsForChat,
     newTranscript,
     loadDiffTotals,
     chatWidth: () => transcriptWidth(),
@@ -1417,9 +1418,9 @@ export function createApp(input: AppInput) {
    * chat's frame waits for both (at most FIRST_FRAME_HOLD_MS), so the Agents strip is in the chat's first frame instead of pushing the
    * prompt down a round trip later. A chat on a hub answers its list from there while its history is read here.
    */
-  function openWithTasks() {
+  function openWithTasks(also?: Promise<void>) {
     firstFrameHeldUntil = performance.now() + FIRST_FRAME_HOLD_MS
-    const asked = refreshLiveTasks(ctx)
+    const asked = also ? Promise.all([refreshLiveTasks(ctx), also.catch(() => undefined)]).then(() => undefined) : refreshLiveTasks(ctx)
     openingTasks = asked
     void asked.finally(() => {
       if (openingTasks !== asked) return

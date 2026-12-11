@@ -1935,8 +1935,8 @@ export async function startDaemon(options: DaemonOptions) {
     },
   }
 
-  /** The global events a sync token hears: the live tail of a session, a workflow run and a sub-agent changing (each filtered below), and the daemon's own lifecycle notice. */
-  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.feed", "sync.inbox", "workflow.changed", "task.changed", "server.lifecycle"])
+  /** The global events a sync token hears: the live tail of a session, a workflow run, a sub-agent and a chat's background work changing (each filtered below), and the daemon's own lifecycle notice. */
+  const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.feed", "sync.inbox", "workflow.changed", "task.changed", "session.background.changed", "server.lifecycle"])
   const LOCAL_TERMINAL_GLOBALS = new Set<string>(["voice.live", "extension.feedback", "children.waiting", "tui.control.request", "mflow.waiting"])
   /** `encoded`: the frame already encoded by the caller (a reply, measured before it is sent); only an unfiltered ack or error passes it. */
   function send(connection: Connection, frame: Frame, encoded?: string) {
@@ -1948,7 +1948,8 @@ export async function startDaemon(options: DaemonOptions) {
     if (connection.remoteAddress && frame.kind === "global" && (LOCAL_TERMINAL_GLOBALS.has(frame.body.type) || (connection.peer?.readOnly && frame.body.type === "memory.changed"))) return
     // A workflow's progress reaches a sync peer only when it is a run token's and a chat of this machine that no device holds started the run (docs/sync.md).
     // The same holds for a sub-agent's progress (`task.changed`), which a device follows through its parent chat.
-    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && frame.kind === "global" && (frame.body.type === "workflow.changed" || frame.body.type === "task.changed") && (connection.peer.scope === "sync" || !deviceFollows(frame.body.type === "workflow.changed" ? frame.body.workflow.originSessionId : frame.body.parentId))) return
+    // So does a chat's background work changing (an engine's agents and commands, the model's shells): the device asks the hub for the list again.
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && frame.kind === "global" && (frame.body.type === "workflow.changed" || frame.body.type === "task.changed" || frame.body.type === "session.background.changed") && (connection.peer.scope === "sync" || !deviceFollows(frame.body.type === "workflow.changed" ? frame.body.workflow.originSessionId : frame.body.type === "task.changed" ? frame.body.parentId : frame.body.sessionId))) return
     // The whole settings object (proxy URL credentials, provider parameters) is not for a read-only peer; `settings.get` is denied to it as well.
     if (connection.peer?.readOnly && frame.kind === "global" && frame.body.type === "settings.changed") return
     // A read-only token cannot read drafts (`draft.get`, `draft.list`), so it does not hear of one in an activity push either.
@@ -4202,8 +4203,8 @@ export async function startDaemon(options: DaemonOptions) {
     observe: (listener) => { sessionObservers.push(listener) },
     onActivity: (listener) => { activityListeners.push(listener) },
     changed: (id) => publishActivity(id, mirrorForeground(id), true),
-    relay: ({ sessionId, parentId }) => {
-      const event: GlobalEvent = { type: "task.changed", gseq: 0, at: clock.now(), sessionId, parentId }
+    relay: (relayed) => {
+      const event: GlobalEvent = relayed.type === "task.changed" ? { type: "task.changed", gseq: 0, at: clock.now(), sessionId: relayed.sessionId, parentId: relayed.parentId } : { type: "session.background.changed", gseq: 0, at: clock.now(), sessionId: relayed.sessionId }
       for (const connection of connections) if (connection.clientId && !connection.peer && !connection.remoteAddress) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
     },
     workflowChanged: ({ workflow, deleted }) => {

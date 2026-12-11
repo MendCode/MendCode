@@ -25,8 +25,8 @@ export type SyncPorts = {
   changed(sessionId: SessionId): void
   /** Tells this machine's own terminals that a hub workflow run changed (`workflow.changed`, not stored). */
   workflowChanged(event: { workflow: import("@mendcode/protocol").WorkflowSummary; deleted?: boolean }): void
-  /** Tells this machine's own terminals a sub-agent of a hub chat changed (`task.changed`, not stored). */
-  relay(event: { type: "task.changed"; sessionId: SessionId; parentId: SessionId }): void
+  /** Tells this machine's own terminals a sub-agent or the background work of a hub chat changed (`task.changed`, `session.background.changed`; not stored). */
+  relay(event: { type: "task.changed"; sessionId: SessionId; parentId: SessionId } | { type: "session.background.changed"; sessionId: SessionId }): void
   /** Drops the session's in-memory state after its history changed underneath it. */
   release(sessionId: SessionId): void
   /** False when a turn runs here or the session is shared, and it was kept. */

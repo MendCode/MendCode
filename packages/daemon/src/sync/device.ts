@@ -1435,8 +1435,12 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     opening.set(sessionId, work)
     return work
   }
-  /** Sub-agent progress the hub sent on the connection this device keeps: this machine's terminals refresh their task list as for a local chat. */
+  /**
+   * Sub-agent progress and background work changes the hub sent on the connection this device keeps: this machine's terminals refresh
+   * their task list and their background list (asked of the hub for a hub chat) as for a local chat.
+   */
   function taskChanged(body: { type?: string; sessionId?: SessionId; parentId?: SessionId }) {
+    if (body.type === "session.background.changed" && body.sessionId && rows.get(body.sessionId)?.role === "mirror") return ports.relay({ type: "session.background.changed", sessionId: body.sessionId })
     if (body.type !== "task.changed" || !body.parentId || !body.sessionId || rows.get(body.parentId)?.role !== "mirror") return
     ports.relay({ type: "task.changed", sessionId: body.sessionId, parentId: body.parentId })
   }

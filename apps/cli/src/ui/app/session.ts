@@ -38,8 +38,10 @@ export function createSession(ctx: AppContext, actions: {
   loadProjectLists(): Promise<void>
   keepDiscarded(options: { track?: boolean }): Promise<void>
   openTranscript(): Promise<void>
-  /** Asks for the open chat's sub-agents and holds its frame (capped) until they and its history are in (app.ts). */
-  openWithTasks(): void
+  /** Asks for the open chat's sub-agents and holds its frame (capped) until they, `also` and its history are in (app.ts). */
+  openWithTasks(also?: Promise<void>): void
+  /** Asks for the background work again when the list on hand is not the chat on screen's (a hub chat's is the hub's; agents.ts). */
+  agentShellsForChat(): Promise<void> | undefined
   /** A kept chat back on screen catches up from its last event (paging.ts); "fallback" asks for a fresh open. */
   resumeTranscript(kept: KeptSession): Promise<"resumed" | "fallback" | "left">
   /** Lays the transcript on screen out with the terminal profile's look (settings.ts). */
@@ -376,8 +378,10 @@ export function createSession(ctx: AppContext, actions: {
     void loadTitle({ detail, listed: !moved && state.sessions.some((listed) => listed.sessionId === next) })
     // Asked once the session is known as itself (a listed sub-agent's parent is set by now), never for the chat that was left.
     // With no list kept, the chat's frame waits for it beside the history, so the Agents strip comes with the chat.
+    // A hub chat's background agents and commands are the hub's: going to or from one asks for them too.
+    const shells = actions.agentShellsForChat()
     if (state.liveTasks || input.remote) void refreshLiveTasks(ctx)
-    else actions.openWithTasks()
+    else actions.openWithTasks(shells)
     requestFrame()
     const resumed = back ? await actions.resumeTranscript(back) : "fallback"
     if (resumed === "left") return
@@ -581,6 +585,8 @@ export function createSession(ctx: AppContext, actions: {
         state.sessionParentId = state.sessions.find((listed) => listed.sessionId === sessionId)?.parentId
       }
     } else state.sessionParentId = state.sessions.find((listed) => listed.sessionId === sessionId)?.parentId
+    // A chat of another folder is known as a hub's only once its folder's list is in: its background work is asked then.
+    void actions.agentShellsForChat()
     const detail = await (options.detail ?? input.send({ type: "session.get", sessionId }))
     if (sessionId !== state.sessionId) return
     if (detail.ok && detail.result?.session) state.sessionParentId = (detail.result.session as import("@mendcode/protocol").SessionDetail).parentId

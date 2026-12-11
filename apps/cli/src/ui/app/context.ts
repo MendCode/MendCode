@@ -322,6 +322,8 @@ export type AppState = {
   relaunched: Set<string>
   agentShellsBusy: boolean
   agentShellsStale: boolean
+  /** The hub chat whose background work `agentShells` lists (a hub answers for one chat); undefined: this machine's own list. */
+  agentShellsOf?: string | undefined
   toolsReport: CustomToolsReport | undefined
   toolsError: string
   packagesReport: PackagesReport | undefined

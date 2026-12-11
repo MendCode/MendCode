@@ -64,10 +64,10 @@ const bare = (list: SessionEvent[]) => list.map((event) => canonical(event.type 
 const turnsDone = (node: Node, sessionId: SessionId) => events(node, sessionId).filter((event) => event.type === "turn.completed").length
 
 /** A hub with a chat and a sub-agent below it that ran one turn, and a device that syncs (with a run token or only a sync token). */
-async function pair(run: boolean) {
+async function pair(run: boolean, hubEngine?: Parameters<typeof startDaemon>[0]["engine"]) {
   const hubFolder = path.join(tempDir("hubroot"), "app")
   mkdirSync(hubFolder, { recursive: true })
-  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: 60_000 } })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: 60_000 }, ...(hubEngine ? { engine: hubEngine } : {}) })
   const create = async (extra: Record<string, unknown> = {}) => ((await hub.client.send({ type: "session.create", directory: hubFolder, ...extra } as never)) as unknown as { result: { sessionId: SessionId } }).result.sessionId
   const seed = await create()
   await hub.client.send({ type: "user.submit", sessionId: seed, text: "first", attachments: [] })
@@ -202,3 +202,39 @@ test("a plain token cannot answer a sub-agent's approval, and stop and pause of 
   expect(await device.client.send({ type: "session.control", sessionId: seed, action: "stop" } as never)).toMatchObject({ ok: true, result: { cancelledTurn: true } })
   await until(() => events(hub, seed).some((event) => event.type === "turn.cancelled"), "the hub's turn was cancelled")
 }, 40_000)
+
+/** A hub whose engine reports background work of its own (Claude Code's agents and commands) through the port it is handed. */
+function backgroundEngine() {
+  type Report = (sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string }>) => void
+  let report: Report | undefined
+  const factory = ((input: { engineBackground: Report }) => { report = input.engineBackground; return engine() }) as unknown as Parameters<typeof startDaemon>[0]["engine"]
+  return { factory, report: (...args: Parameters<Report>) => report!(...args) }
+}
+
+test("a hub chat's background agents and commands reach the device: the change is relayed to its terminals and the list is the hub's", async () => {
+  const hubEngine = backgroundEngine()
+  const { device, seed } = await pair(true, hubEngine.factory)
+  device.globals.length = 0
+  hubEngine.report(seed, [{ id: "a1", description: "Speed up start", kind: "local_agent" }, { id: "b1", description: "bun test", kind: "local_bash" }])
+  await until(() => device.globals.some((body) => body.type === "session.background.changed" && body.sessionId === seed), "the hub's background change reached this machine's terminals")
+  const listed = await device.client.send({ type: "background.list", sessionId: seed } as never) as unknown as { result: { tasks: Array<{ id: string; kind: string; status: string }> } }
+  expect(listed.result.tasks).toEqual(expect.arrayContaining([expect.objectContaining({ id: "engine:a1", kind: "agent", status: "running" }), expect.objectContaining({ id: "engine:b1", kind: "command", status: "running" })]))
+  // This machine's own list does not hold the hub's work.
+  const own = await device.client.send({ type: "background.list" } as never) as unknown as { result: { tasks: unknown[] } }
+  expect(own.result.tasks).toEqual([])
+  // Its end is heard the same way.
+  device.globals.length = 0
+  hubEngine.report(seed, [])
+  await until(() => device.globals.some((body) => body.type === "session.background.changed" && body.sessionId === seed), "the end of the hub's background work reached this machine")
+}, 30_000)
+
+test("a plain sync token hears no background change of the hub's chats", async () => {
+  const hubEngine = backgroundEngine()
+  const { hub, device, seed } = await pair(false, hubEngine.factory)
+  device.globals.length = 0
+  hub.globals.length = 0
+  hubEngine.report(seed, [{ id: "a1", description: "Speed up start", kind: "local_agent" }])
+  await until(() => hub.globals.some((body) => body.type === "session.background.changed"), "the hub's own terminal heard it")
+  await Bun.sleep(200)
+  expect(device.globals.some((body) => body.type === "session.background.changed")).toBe(false)
+}, 30_000)
