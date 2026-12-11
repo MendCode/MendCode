@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { walkProject } from "./walk"
+import { MAX_INDEXED_FILES } from "./types"
 import { underAbsentMount } from "../../program/src/absent-mounts"
 
 /** The home folder or a directory above it: indexing it would read every project and private file of the user for one lookup. */
@@ -25,25 +25,26 @@ function realOrSame(dir: string): string {
 /**
  * Where the code graph indexes (docs/code-graph.md, "Where it indexes"). No question is asked and nothing is shown when a folder is
  * skipped but one short footer phrase. `auto` (the default) indexes a folder inside a git repository, or a project folder without
- * one (`PROJECT_MARKERS`), whose sources, after ignores, stay under `AUTO_INDEX_MAX_FILES`; `on` indexes any folder; `off` none. Never the home folder, the root or a directory above them.
+ * one (`PROJECT_MARKERS`), up to `AUTO_INDEX_MAX_FILES` source files; `on` indexes any folder, up to the indexer's own cap; `off` none.
+ * Never the home folder, the root or a directory above them. A folder over its cap is indexed in part (walk.ts keeps the most recently
+ * changed files), never refused for its size.
  */
 export const GRAPH_INDEX_MODES = ["auto", "on", "off"] as const
 export type GraphIndexMode = (typeof GRAPH_INDEX_MODES)[number]
 
-/** Source files (after ignores) above which `auto` leaves a repository alone; `/graph on` indexes it anyway, up to the indexer's own cap. */
+/** Source files (after ignores) `auto` indexes at most; past it the graph is partial. `/graph on` raises it to `MAX_INDEXED_FILES`. */
 export const AUTO_INDEX_MAX_FILES = 10_000
 
+/** The file cap of a folder in this mode. */
+export const indexCap = (mode: GraphIndexMode): number => (mode === "on" ? MAX_INDEXED_FILES : AUTO_INDEX_MAX_FILES)
+
 /** Why a folder is not indexed, as the footer says it after `graph off · `. */
-export const SKIP_REASONS = ["off", "home folder", "no git repo", "several repos", "large folder"] as const
+export const SKIP_REASONS = ["off", "home folder", "no git repo", "several repos"] as const
 export type GraphSkipReason = (typeof SKIP_REASONS)[number]
 export type GraphGate = { index: true } | { index: false; reason: GraphSkipReason }
 
 const INDEX: GraphGate = { index: true }
 const skip = (reason: GraphSkipReason): GraphGate => ({ index: false, reason })
-
-/** Size verdicts kept at once, and how long one holds before the folder is walked again. */
-const KEPT = 64
-const FRESH_MS = 10 * 60_000
 
 /** The nearest directory at or above `dir` with a `.git` entry (a folder or a worktree's file), never the home folder or above it. */
 export function gitRoot(dir: string, home = homedir()): string | undefined {
@@ -85,77 +86,36 @@ function personalFolder(dir: string, home: string): boolean {
 }
 
 export type IndexGate = {
-  /** What is known now without walking the folder: everything but the size of a repository not measured yet (`undefined` then). */
+  /** The verdict, from a few `stat` calls and no walk (undefined is kept in the type for callers that wait on a measurement). */
   peek(input: { cwd: string; mode: GraphIndexMode }): GraphGate | undefined
-  /** The verdict, measuring the repository's size once per `FRESH_MS` when `auto` needs it. */
+  /** The same verdict, for callers that await. */
   check(input: { cwd: string; mode: GraphIndexMode; signal?: AbortSignal | undefined }): Promise<GraphGate>
 }
 
 /**
  * The gate every start of indexing asks (a graph tool, the Galaxy panel's code mode) and the daemon asks before it lists the graph tools.
- * Bounded: one walk per folder (stopped at the limit, the files dropped right after), at most `KEPT` verdicts remembered.
+ * It never walks the folder: size is the indexer's cap, not a reason to refuse.
  */
-export function createIndexGate(options: { home?: string | undefined; maxFiles?: number | undefined; now?: (() => number) | undefined } = {}): IndexGate {
+export function createIndexGate(options: { home?: string | undefined } = {}): IndexGate {
   const home = options.home ?? homedir()
-  const limit = options.maxFiles ?? AUTO_INDEX_MAX_FILES
-  const now = options.now ?? Date.now
-  const sizes = new Map<string, { at: number; large: boolean }>()
-  const walking = new Map<string, Promise<boolean>>()
 
-  function quick(cwd: string, mode: GraphIndexMode): GraphGate | "measure" {
+  function verdict(cwd: string, mode: GraphIndexMode): GraphGate {
     if (mode === "off") return skip("off")
     // A hub session's folder that is not on this machine: nothing to index, and every check below would cost 10 ms (absent-mounts.ts).
     if (underAbsentMount(cwd)) return skip("no git repo")
     if (holdsHome(cwd, home)) return skip("home folder")
     if (mode === "on") return INDEX
-    if (gitRoot(cwd, home)) return "measure"
+    if (gitRoot(cwd, home)) return INDEX
     if (holdsRepos(cwd)) return skip("several repos")
-    // Unpacked or not yet committed source still says it is a project: it is measured like a repository.
-    return isProject(cwd) && !personalFolder(cwd, home) ? "measure" : skip("no git repo")
-  }
-
-  function measured(cwd: string): boolean | undefined {
-    const known = sizes.get(cwd)
-    return known && now() - known.at < FRESH_MS ? known.large : undefined
-  }
-
-  async function measure(cwd: string, signal: AbortSignal | undefined): Promise<boolean> {
-    const known = measured(cwd)
-    if (known !== undefined) return known
-    let running = walking.get(cwd)
-    if (!running) {
-      running = walkProject({ cwd, signal: new AbortController().signal, maxFiles: limit })
-        .then((walk) => walk.files.size >= limit)
-        .catch(() => false)
-        .then((large) => {
-          sizes.delete(cwd)
-          sizes.set(cwd, { at: now(), large })
-          while (sizes.size > KEPT) sizes.delete(sizes.keys().next().value as string)
-          return large
-        })
-        .finally(() => walking.delete(cwd))
-      walking.set(cwd, running)
-    }
-    if (!signal) return running
-    signal.throwIfAborted()
-    return await Promise.race([running, new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))])
+    // Unpacked or not yet committed source still says it is a project.
+    return isProject(cwd) && !personalFolder(cwd, home) ? INDEX : skip("no git repo")
   }
 
   return {
-    peek({ cwd, mode }) {
-      const verdict = quick(resolve(cwd), mode)
-      if (verdict !== "measure") return verdict
-      const large = measured(resolve(cwd))
-      if (large === undefined) {
-        void measure(resolve(cwd), undefined)
-        return undefined
-      }
-      return large ? skip("large folder") : INDEX
-    },
-    async check({ cwd, mode, signal }) {
-      const verdict = quick(resolve(cwd), mode)
-      if (verdict !== "measure") return verdict
-      return (await measure(resolve(cwd), signal)) ? skip("large folder") : INDEX
+    peek: ({ cwd, mode }) => verdict(resolve(cwd), mode),
+    check: async ({ cwd, mode, signal }) => {
+      signal?.throwIfAborted()
+      return verdict(resolve(cwd), mode)
     },
   }
 }

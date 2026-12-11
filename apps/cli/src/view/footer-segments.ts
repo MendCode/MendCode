@@ -21,14 +21,21 @@ export const EXTRA_SEGMENTS: Readonly<Record<string, Segment>> = {
     const graph = input.codegraph
     if (!graph) return []
     if (!graph.on) return [{ text: "graph ", fg: "muted" }, { text: "off", fg: "muted" }]
-    // A folder the gate does not index says so in one quiet phrase: `graph off · large folder`, or `graph off` when the project chose it.
-    if (graph.skipped !== undefined) return [{ text: graph.skipped === "off" ? "graph off" : `graph off · ${graph.skipped}`, fg: "muted" }]
+    // A folder the gate does not index says so in one quiet phrase and the command that indexes it: `graph off · no git repo · /graph on`,
+    // or `graph off` when the project chose it. The home folder has no such command.
+    if (graph.skipped !== undefined) return [{ text: graph.skipped === "off" ? "graph off" : `graph off · ${graph.skipped}${graph.skipped === "home folder" ? "" : " · /graph on"}`, fg: "muted" }]
     const saved = graph.savedTokens ? [{ text: ` · ~${compact(graph.savedTokens)} saved`, fg: "muted" as const }] : []
     const index = graph.index
     // The counts the daemon pushed when the index last changed; before any graph tool indexed this project there are none, and it reads `graph on`.
     if (index?.state === "indexing") return [{ text: "GRAPH ", fg: "text", bold: true }, { text: index.percent !== undefined ? `indexing… ${index.percent}%` : "indexing…", fg: "warning" }, ...saved]
     if (index) {
       const number = (value: number) => value.toLocaleString("en-US")
+      // A graph the file cap cut says how much it holds and how to choose the rest: `GRAPH 10,000/23,529 files · partial · /graph scope app`.
+      if (index.found !== undefined && index.found > index.files) {
+        const counts = `${number(index.files)}/${number(index.found)}${index.foundMore ? "+" : ""} files · `
+        const hint = isCompact(input.width) ? [] : [{ text: ` · /graph scope ${index.suggest ?? "<dir>"}`, fg: "muted" as const }]
+        return [{ text: "GRAPH ", fg: "text", bold: true }, { text: counts, fg: "muted" }, { text: "partial", fg: "warning" }, ...hint, ...saved]
+      }
       // Compact (under the normal breakpoint, as the quota windows): the files alone, `GRAPH 2,594 files · indexed`.
       const counts = isCompact(input.width) ? `${number(index.files)} ${index.files === 1 ? "file" : "files"} · ` : `${number(index.files)} ${index.files === 1 ? "file" : "files"} · ${number(index.symbols)} ${index.symbols === 1 ? "symbol" : "symbols"} · ${number(index.edges)} ${index.edges === 1 ? "edge" : "edges"} · `
       return [{ text: "GRAPH ", fg: "text", bold: true }, { text: counts, fg: "muted" }, { text: "indexed", fg: "success" }, ...saved]

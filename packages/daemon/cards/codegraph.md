@@ -15,11 +15,11 @@ All results are bounded (50 rows).
 
 When: ask the graph before reading many files, and the language server when correctness matters. A caller list is a map, never proof that nothing else calls it: dynamic dispatch, callbacks, tsconfig paths, object-literal methods and a second declaration on one line are not resolved. Say so when the answer depends on it; confirm with lsp, grep or tests.
 
-Indexed on a graph call or m in /panel galaxy, never home or up. auto: git repo folders under 10,000 files; elsewhere graph tools are unlisted (footer: graph off · reason). /graph on|off|auto: this project; /graph default: all ([[setting:codegraph_index]]). Orientation is off by default: /tier graph_context on (balanced, full) adds a code map once per session, as a card or one row; [[setting:codeMapCard]] auto|open|folded sets it (ctrl+o or a click opens one).
+Indexed on a graph call or m in /panel galaxy, never home or up. auto: git repos, newest 10,000 files (on: 20k), no worktrees; else unlisted (footer: graph off · reason). /graph on|off|auto|scope: here; /graph default: all ([[setting:codegraph_index]]). Orientation is off by default: /tier graph_context on (balanced, full) adds a code map once per session, as a card or one row; [[setting:codeMapCard]] auto|open|folded sets it (ctrl+o or a click opens one).
 
 Autopilot (graph_autopilot, full; nightly/dev/local by default, else /tier graph_autopilot on): MendCode builds and refreshes the graph itself; a tool with none yet says "building, N%": grep meanwhile, retry.
 
-Data honesty: the index is a per-project cache of files on disk; a symbol added a moment ago may be missing until the next scan, and a file changed since returns no source excerpt. Cap: 20,000 files. If a tool says it is unavailable, use grep and read, and say you did.
+Data honesty: the index is a per-project cache of files on disk; a symbol added a moment ago may be missing until the next scan, and a file changed since returns no source excerpt. Partial: grep misses. If a tool says it is unavailable, use grep and read, and say you did.
 
 Formatting: successful write, edit and apply_patch calls format the written file when .mendcode/formatter.json enables it (true for the builtins, or custom argv commands with $FILE), then report errors of running language servers (one installed starts after a write; MENDCODE_LSP_WARMUP=0: off). A failure appends a Formatting: section; the edit still succeeded.
 

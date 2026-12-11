@@ -26,8 +26,8 @@ function rig({ maxFiles = 50, enabled = () => true, wait = 3_000, checkGap = 0 }
   const logs: string[] = []
   const statuses: Array<{ state: string; percent?: number | undefined }> = []
   const cacheDir = mkdtempSync(join(root, "cache-"))
-  const indexer = createIndexer({ cacheDir, now: Date.now, onScan: (path) => scans.push(path), onIndex: (status) => statuses.push({ state: status.state, percent: status.percent }), onProgress: (status) => statuses.push({ state: status.state, percent: status.percent }) })
-  const gate = createIndexGate({ home, maxFiles })
+  const indexer = createIndexer({ cacheDir, now: Date.now, maxFiles, onScan: (path) => scans.push(path), onIndex: (status) => statuses.push({ state: status.state, percent: status.percent }), onProgress: (status) => statuses.push({ state: status.state, percent: status.percent }) })
+  const gate = createIndexGate({ home })
   const autopilot = createGraphAutopilot({ indexer, gate: (cwd, signal) => gate.check({ cwd, mode: "auto", signal }), enabled, log: (line) => logs.push(line), wait, checkGap })
   return { indexer, autopilot, scans, logs, statuses, cacheDir, gate }
 }
@@ -47,13 +47,12 @@ describe("where the autopilot never builds", () => {
     expect(systemFolder("/private/tmp/scratch/app")).toBeUndefined()
   })
 
-  test("the home folder, a folder above it, a folder with no repository and an oversize project get no build", async () => {
+  test("the home folder, a folder above it and a folder with no repository get no build", async () => {
     const { autopilot, indexer, logs } = rig({ maxFiles: 10 })
-    const big = project({ files: 12 })
     const plain = join(home, "notes")
     mkdirSync(plain, { recursive: true })
     writeFileSync(join(plain, "a.ts"), "export const a = 1\n")
-    for (const dir of [home, root, "/", "/usr", plain, big]) {
+    for (const dir of [home, root, "/", "/usr", plain]) {
       autopilot.note({ cwd: dir, reason: "turn" })
       await settle(autopilot, dir)
       expect(autopilot.state(dir)).toBe("none")
@@ -61,21 +60,32 @@ describe("where the autopilot never builds", () => {
       expect(existsSync(indexer.cachePath(dir))).toBe(false)
     }
     // Each decision is logged once, with its reason.
-    expect(logs.some((line) => line.includes("[GRAPH]") && line.includes("skips (large folder)") && line.includes(big))).toBe(true)
+    expect(logs.some((line) => line.includes("[GRAPH]") && line.includes("skips (no git repo)") && line.includes(plain))).toBe(true)
     expect(logs.some((line) => line.includes("skips (home folder)"))).toBe(true)
     expect(logs.some((line) => line.includes("skips (system folder)"))).toBe(true)
   })
 
-  test("a lookup in such a folder is answered by the gate and builds nothing", async () => {
+  test("a project over the file cap gets a partial build of its newest files, never a refusal", async () => {
     const { autopilot, indexer } = rig({ maxFiles: 10 })
     const big = project({ files: 12 })
-    const gate = createIndexGate({ home, maxFiles: 10 })
+    autopilot.note({ cwd: big, reason: "turn" })
+    await settle(autopilot, big)
+    const graph = indexer.peek(big)!
+    expect(graph.files.size).toBe(10)
+    expect(graph.found).toBe(12)
+    expect(graph.partial).toBe(true)
+  })
+
+  test("a lookup in a skipped folder is answered by the gate and builds nothing", async () => {
+    const { autopilot, indexer } = rig({ maxFiles: 10 })
+    const plain = project({ files: 2, git: false })
+    const gate = createIndexGate({ home })
     const tools = createCodeGraphTools({ cacheDir: "unused", indexer, autopilot, gate: (cwd, signal) => gate.check({ cwd, mode: "auto", signal }) })
     const find = tools.find((tool) => tool.name === "graph_find")!
-    const result = await find.execute(find.args.parse({ query: "fn1" }), { cwd: big, signal: new AbortController().signal })
+    const result = await find.execute(find.args.parse({ query: "fn1" }), { cwd: plain, signal: new AbortController().signal })
     expect(result.isError).toBe(true)
-    expect(result.output).toContain("too large")
-    expect(indexer.peek(big)).toBeUndefined()
+    expect(result.output).toContain("not inside a git repository")
+    expect(indexer.peek(plain)).toBeUndefined()
   })
 })
 

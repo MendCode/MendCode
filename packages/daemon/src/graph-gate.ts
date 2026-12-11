@@ -10,3 +10,9 @@ export function graphIndexMode(settings: Pick<Settings, "codegraph_index" | "pro
   const projects = settings.projectConfig
   return projects?.[canonicalDir(directory)]?.codegraph_index ?? projects?.[directory]?.codegraph_index ?? settings.codegraph_index ?? "auto"
 }
+
+/** The folders `/graph scope` limits `directory`'s graph to; undefined: the whole folder. */
+export function graphScope(settings: Pick<Settings, "projectConfig">, directory: string): readonly string[] | undefined {
+  const projects = settings.projectConfig
+  return projects?.[canonicalDir(directory)]?.codegraph_scope ?? projects?.[directory]?.codegraph_scope
+}

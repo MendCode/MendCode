@@ -835,7 +835,10 @@ const SharedSettings = lazySchema(() => z.strictObject({
   share: z.enum(["manual", "auto", "disabled"]).optional(),
   enterprise: z.strictObject({ url: ConsoleUrl.optional() }).optional(),
 }))
-export const ProjectRuntimeConfig = lazySchema(() => SharedSettings.pick({ models: true, defaultPermission: true, defaultAgent: true, shell: true, permission: true, codegraph_index: true }))
+export const ProjectRuntimeConfig = lazySchema(() => SharedSettings.pick({ models: true, defaultPermission: true, defaultAgent: true, shell: true, permission: true, codegraph_index: true }).extend({
+  /** The folders of the project the code graph indexes (`/graph scope <dir>…`, docs/code-graph.md): relative paths; unset indexes the whole folder. */
+  codegraph_scope: z.array(z.string().min(1).max(512)).min(1).max(32).optional(),
+}))
 export const Settings = lazySchema(() => SharedSettings.extend({
   projectConfig: z.record(z.string().min(1).max(4096), ProjectRuntimeConfig).optional(),
   budgets: BudgetPolicy.optional(),

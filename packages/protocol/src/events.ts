@@ -595,7 +595,7 @@ export const ChildrenWaiting = lazySchema(() => z.strictObject({
 }))
 /**
  * The code graph of one project directory, for a footer: counts when the index changed, never per request. Sent on the wire only (gseq 0, not stored), and again to a client that connects.
- * `none`: a first build ended without a graph, or a skip no longer holds. `skipped`: the folder is not indexed, and `reason` says why in a few words (`large folder`).
+ * `none`: a first build ended without a graph, or a skip no longer holds. `skipped`: the folder is not indexed, and `reason` says why in a few words (`no git repo`).
  */
 export const CodegraphStatus = lazySchema(() => z.strictObject({
   ...globalBase,
@@ -610,6 +610,11 @@ export const CodegraphStatus = lazySchema(() => z.strictObject({
   reason: z.string().max(40).optional(),
   /** While `indexing`: how much of the first build is done (0 to 99, in steps of ten); absent when it is not known. */
   percent: z.number().int().min(0).max(100).optional(),
+  /** When the file cap cut the index: the source files found (`foundMore`: at least that many); `files` holds the most recently changed. */
+  found: z.number().int().nonnegative().optional(),
+  foundMore: z.literal(true).optional(),
+  /** The top folder that fits the cap, as a `/graph scope` hint. */
+  suggest: z.string().max(200).optional(),
 }))
 /**
  * The PR reviews this daemon runs now, whole each time one changes: each job's watching session, its PR, when it started and its

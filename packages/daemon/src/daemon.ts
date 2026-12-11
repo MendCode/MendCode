@@ -3838,6 +3838,7 @@ export async function startDaemon(options: DaemonOptions) {
     files: "files" in status ? status.files : 0, symbols: "symbols" in status ? status.symbols : 0, edges: "edges" in status ? status.edges : 0, partial: "partial" in status ? status.partial : false,
     ...("reason" in status ? { reason: status.reason.slice(0, 40) } : {}),
     ...("percent" in status && status.percent !== undefined ? { percent: status.percent } : {}),
+    ...("found" in status && status.found !== undefined ? { found: status.found, ...(status.foundMore ? { foundMore: true } : {}), ...(status.suggest ? { suggest: status.suggest.slice(0, 200) } : {}) } : {}),
   })
   /**
    * Whether the code graph indexes `directory` (index-gate.ts), told to the footer once: `skipped` with the reason, or `none` when a skip

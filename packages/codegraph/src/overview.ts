@@ -3,7 +3,7 @@ import { CODEGRAPH_OVERVIEW, type CodegraphOverview, type CodegraphOverviewFile 
 import { errorMessage } from "@mendcode/tools"
 import { wiringStamp } from "./graft"
 import type { Graph } from "./graph"
-import type { Indexer } from "./indexer"
+import type { Indexer, ProjectWalk } from "./indexer"
 import { holdsHome } from "./index-gate"
 import { walkProject } from "./walk"
 
@@ -75,11 +75,11 @@ export function fileOverview({ graph, limit = CODEGRAPH_OVERVIEW.defaultFiles }:
 export type CodeOverview = (args: { directory: string; limit?: number | undefined; signal: AbortSignal }) => Promise<CodegraphOverview>
 
 /** What the overview host is asked: one project, the cache folder its index lives in, the overview's size and the walk's cap, and the stamp of the overview the daemon already holds. */
-export type OverviewRequest = { cwd: string; cacheDir: string; limit?: number | undefined; maxFiles?: number | undefined; stamp?: string | undefined }
+export type OverviewRequest = { cwd: string; cacheDir: string; limit?: number | undefined; maxFiles?: number | undefined; scope?: readonly string[] | undefined; stamp?: string | undefined }
 /** The host's one line: the stamp of the project's files, and the overview unless that stamp is the one it was given (then the held overview stands). */
 export type OverviewReply = { stamp: string; overview?: Ready }
 /** How a daemon starts the overview host (`overviewHostCommand`) and what it tells it. */
-export type OverviewHost = { command: string[]; cacheDir: string; maxFiles: number }
+export type OverviewHost = { command: string[]; cacheDir: string; maxFiles: number; /** One project's own cap and `/graph scope`, as the daemon's indexer walks it. */ walk?: ((cwd: string) => ProjectWalk) | undefined }
 /** Projects whose last overview is kept for a repeat request. */
 const DRAWN_KEPT = 16
 /** An overview younger than this is served as it is; an older one is served too and redrawn in the background, once. */
@@ -94,8 +94,8 @@ export function overviewHostCommand(main = Bun.main, executable = process.execPa
 }
 
 /** The project's files as one walk sees them (paths, sizes, times), its workspace packages and its graft wiring, as one hash. */
-export async function walkStamp(cwd: string, maxFiles: number, signal: AbortSignal): Promise<string> {
-  const [walk, wiring] = await Promise.all([walkProject({ cwd, signal, maxFiles }), wiringStamp(cwd)])
+export async function walkStamp(cwd: string, maxFiles: number, signal: AbortSignal, scope?: readonly string[]): Promise<string> {
+  const [walk, wiring] = await Promise.all([walkProject({ cwd, signal, maxFiles, scope }), wiringStamp(cwd)])
   const hash = new Bun.CryptoHasher("sha1")
   for (const [path, file] of walk.files) hash.update(`${path}\0${file.size}\0${file.mtimeMs}\0${file.ctimeMs}\n`)
   hash.update(`${walk.partial}\0${JSON.stringify(walk.packages)}\0${wiring?.key ?? ""}`)
@@ -153,7 +153,8 @@ export function createCodeOverview({ indexer, home, host, now = Date.now, freshM
     // project's whole graph (tens of MB, and the allocator keeps the pages) to show two dozen files. The same files on disk as at
     // the last drawing, and the same wiring, give the same overview: the host says so after walking, without loading the index.
     try {
-      const reply = await hostedOverview({ command: host.command, request: { cwd: directory, cacheDir: host.cacheDir, limit, maxFiles: host.maxFiles, ...(known?.stamp ? { stamp: known.stamp } : {}) }, signal })
+      const own = host.walk?.(directory)
+      const reply = await hostedOverview({ command: host.command, request: { cwd: directory, cacheDir: host.cacheDir, limit, maxFiles: own?.maxFiles ?? host.maxFiles, ...(own?.scope?.length ? { scope: own.scope } : {}), ...(known?.stamp ? { stamp: known.stamp } : {}) }, signal })
       if (reply.overview) return { stamp: reply.stamp, overview: reply.overview, at: now() }
       if (known && known.stamp === reply.stamp) return { ...known, at: now() }
       throw new Error("the code graph overview host answered for a drawing it was not given")

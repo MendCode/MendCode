@@ -49,7 +49,10 @@ const SYMBOL_TABLE_ROWS = 6
 const RENDER_ROWS = 50
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
-const partialNote = (graph: Graph): string => (graph.partial ? `\n[partial: ${graph.files.size} files indexed; file cap, oversized or unreadable sources may omit results]` : "")
+const partialNote = (graph: Graph): string => {
+  if (graph.found !== undefined && graph.found > graph.files.size) return `\n[partial: ${graph.files.size} of ${graph.found}${graph.foundMore ? "+" : ""} source files indexed, the most recently changed; a symbol elsewhere may be missing, so grep for it]`
+  return graph.partial ? `\n[partial: ${graph.files.size} files indexed; oversized or unreadable sources may omit results]` : ""
+}
 
 type Edge = { from: string; to: string; relation?: string }
 
@@ -72,9 +75,7 @@ const SKIPPED: Record<GraphSkipReason, string> = {
   off: "the code graph is switched off for this project (/graph on enables it)",
   "home folder": "this folder holds the whole home folder, so nothing was indexed",
   "no git repo": "this folder is not inside a git repository, so it is not indexed automatically (/graph on indexes it)",
-  "several repos": "this folder holds several git repositories; open one of them (or /graph on indexes all)",
-  "large folder": "this repository is too large to index automatically (/graph on indexes it)",
-}
+  "several repos": "this folder holds several git repositories; open one of them (or /graph on indexes all)",}
 
 async function withGraph({
   indexer,

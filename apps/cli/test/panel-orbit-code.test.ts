@@ -77,6 +77,7 @@ describe("the code graph as the galaxy draws it", () => {
       [{ state: "building" }, "Building code graph", "Building code graph"],
       [{ state: "idle" }, "Building code graph", "Building code graph"],
       [{ state: "off", reason: "not a project" }, "Code graph is off here · not a project", "Code graph is off here"],
+      [{ state: "off", reason: "no git repo" }, "Code graph is off here · no git repo · /graph on", "Code graph is off here"],
       [{ state: "failed", reason: "EACCES: permission denied, scandir '/work/app/private'" }, "Code graph failed · EACCES: permission denied, scandir '/work/app/private'", "Code graph failed · EACCES: p…"],
       [{ ...overview(0) }, "No connected source files", "No connected source files"],
     ]

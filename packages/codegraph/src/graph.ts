@@ -32,6 +32,12 @@ export type Graph = {
   callees: Map<string, string[]>
   files: Map<string, GraphFile>
   importers: Map<string, string[]>
+  /** Source files the walk found when more than the cap: the graph holds the most recently changed of them. Absent when all are indexed. */
+  found?: number | undefined
+  /** The walk stopped counting: at least `found` files. */
+  foundMore?: boolean | undefined
+  /** The largest top folder that fits the cap, for `/graph scope`, when the cap cut the walk. */
+  suggest?: string | undefined
 }
 
 const SCRIPT_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]

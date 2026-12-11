@@ -73,7 +73,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "language", group: "look", aliases: [], summary: "Choose the language replies are in" },
   { name: "experimental", group: "setup", aliases: [], summary: "Toggle experimental features" },
   { name: "tier", group: "setup", aliases: [], summary: "Choose a feature tier" },
-  { name: "graph", group: "setup", feature: "codegraph", aliases: [], summary: "Set code graph indexing: on, off or auto" },
+  { name: "graph", group: "setup", feature: "codegraph", aliases: [], summary: "Set code graph indexing: on, off, auto, scope" },
   { name: "debug-config", group: "setup", aliases: [], summary: "Inspect config layers and warnings" },
   { name: "cd", group: "setup", aliases: [], summary: "Move this session to another directory" },
   { name: "pwd", group: "setup", aliases: [], summary: "Show this session's directory" },

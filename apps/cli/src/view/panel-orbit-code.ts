@@ -71,8 +71,11 @@ export function codeOrbitView(code: OrbitCode, width: number): OrbitView {
   const withReason = (lead: string, reason: string) => (reason ? `${lead} · ${reason}` : lead)
   const fits = (line: string) => textWidth(line) <= width
   if (code.state === "ready") return code.files.length ? { mode: "code", links: code.edges.length + code.omittedEdges } : { mode: "code", note: COPY.empty }
-  // Off says why when the row holds it; a failure always keeps as much of its reason as fits.
-  if (code.state === "off") return { mode: "code", note: fits(withReason(COPY.off, code.reason)) ? withReason(COPY.off, code.reason) : COPY.off }
+  // Off says why and, when a command indexes it, which, as far as the row holds; a failure always keeps as much of its reason as fits.
+  if (code.state === "off") {
+    const hinted = code.reason === "no git repo" || code.reason === "several repos" ? `${withReason(COPY.off, code.reason)} · /graph on` : undefined
+    return { mode: "code", note: hinted && fits(hinted) ? hinted : fits(withReason(COPY.off, code.reason)) ? withReason(COPY.off, code.reason) : COPY.off }
+  }
   if (code.state === "failed") return { mode: "code", note: fits(withReason(COPY.failed, code.reason)) ? withReason(COPY.failed, code.reason) : textWidth(COPY.failed) + 4 <= width ? truncateEnd(withReason(COPY.failed, code.reason), width) : COPY.failed }
   return { mode: "code", note: COPY.building }
 }

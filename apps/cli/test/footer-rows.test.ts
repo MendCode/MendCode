@@ -319,9 +319,9 @@ describe("the codegraph segment shows the index the daemon pushed", () => {
 
   test("a folder the gate skips says why in one quiet phrase, and the counts come back when it is indexed", async () => {
     const made = await screen({ width: 160, profile: FIVE_ROWS })
-    made.h.app.onGlobal(status({ state: "skipped", reason: "large folder", files: 0, symbols: 0, edges: 0 }) as never)
+    made.h.app.onGlobal(status({ state: "skipped", reason: "no git repo", files: 0, symbols: 0, edges: 0 }) as never)
     made.h.app.render()
-    expect(graphRow(made)).toBe("graph off · large folder")
+    expect(graphRow(made)).toBe("graph off · no git repo · /graph on")
     const row = made.lines().find((line) => /graph off/.test(line.map((span) => span.text).join("")))!
     expect(row.find((span) => span.text.includes("graph off"))).toMatchObject({ fg: "muted" })
     made.h.app.onGlobal(status({ state: "skipped", reason: "off", files: 0, symbols: 0, edges: 0 }) as never)
@@ -330,6 +330,16 @@ describe("the codegraph segment shows the index the daemon pushed", () => {
     made.h.app.onGlobal(status({}) as never)
     made.h.app.render()
     expect(graphRow(made)).toBe("GRAPH 2,594 files · 17,641 symbols · 41,203 edges · indexed")
+  })
+
+  test("a graph the file cap cut says how much it holds, that it is partial, and the scope command that takes the rest", async () => {
+    const made = await screen({ width: 160, profile: FIVE_ROWS })
+    made.h.app.onGlobal(status({ files: 10_000, partial: true, found: 23_529, suggest: "app" }) as never)
+    made.h.app.render()
+    expect(graphRow(made)).toBe("GRAPH 10,000/23,529 files · partial · /graph scope app")
+    made.h.app.onGlobal(status({ files: 10_000, partial: true, found: 20_000, foundMore: true }) as never)
+    made.h.app.render()
+    expect(graphRow(made)).toBe("GRAPH 10,000/20,000+ files · partial · /graph scope <dir>")
   })
 
   test("saved counts only this session's graph lookups: output filters and graft are not the graph's, and nothing shows before a lookup", async () => {
