@@ -203,7 +203,17 @@ OS confinement comes from `/sandbox`, off by default.
 
 Images are sent as `images` blocks; other attachments become a text marker. pi decides whether its model takes images.
 
-pi's own MCP support, if your version has it, is pi's. MendCode passes no tools into pi and offers none of its thread tools there; there is no orchestration bridge yet.
+pi's own MCP support, if your version has it, is pi's. MendCode offers none of its thread tools in pi; there is no orchestration bridge yet.
+
+### MendCode's tools
+
+With `harness_tools` on (balanced and full), pi gets MendCode's own tools as Claude Code and Codex do: the code graph, memory, settings, image generation and the rest of the session's tier, named `mcp__mendcode__<tool>`.
+
+- pi has no MCP client, so MendCode loads a second extension with `-e`. When pi starts, it reads the session's tools from the daemon's loopback server and registers each one.
+- The server's address and the session's bearer are only in pi's environment, never its arguments.
+- `graph_find`, `graph_callers`, `graph_file_api` and `remember` are active from the start. The others stay registered but inactive until the model asks `mcp__mendcode__tools` for them by name or purpose, so their schemas cost nothing until used.
+- A call runs in MendCode as a call of the turn: the same approvals, plan-mode refusal, masking and card as a native call. pi's approval bridge does not ask a second time.
+- The same instructions Claude Code and Codex get about these tools are added to the appended prompt.
 
 ### What the tests verify
 

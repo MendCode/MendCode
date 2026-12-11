@@ -8,8 +8,12 @@ import { environmentKey, realClock, type Clock, type EngineEnvironment, type Eng
 import type { PiCapabilities, ResolvedPiConfig } from "./config"
 import { createPiMapper, MAX_TEXT } from "./events"
 import { gateDetail, GATE_READY, GATE_STATUS_KEY, GATE_TOKEN_ENV, parseGateRequest, piToolPermission, writeGateExtension, type GateRequest } from "./gate"
+import { HOST_LOADER, HOST_TOKEN_ENV, HOST_TOOL_PREFIX, HOST_URL_ENV, writeHostBridge } from "./host-bridge"
 import { createPiPeer, PiRpcError, type PiPeer } from "./rpc"
 import { spawnPi, type PiTransport } from "./transport"
+
+/** The daemon's loopback tool server for one session, as pi's bridge extension reaches it, and the instructions about its tools. */
+export type PiHostTools = { url: string; token: string; instructions?: string | undefined }
 
 /** A pi process is stopped after this long without a turn; the next turn resumes its session file. */
 export const DEFAULT_PROCESS_IDLE_MS = 10 * 60_000
@@ -114,6 +118,8 @@ export type PiEngineOptions = {
   fileExists?(path: string): boolean
   /** The approval bridge extension; written to a temporary directory on first use when absent. */
   gatePath?: string
+  /** MendCode's own tools for the session (`harness_tools`): the daemon's loopback server and what the model is told about them; absent when off. */
+  host?(sessionId: SessionId): Promise<PiHostTools | undefined>
   transportFactory?(input: { command: string; args: string[]; env: Record<string, string>; cwd: string; sandbox?: SandboxPolicy }): PiTransport
   trace?: (direction: "in" | "out", line: string) => void
 }
@@ -162,6 +168,10 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
   const connections = new Map<SessionId, Connection>()
   let created: ReturnType<typeof writeGateExtension> | undefined
   const gatePath = () => options.gatePath ?? (created ??= writeGateExtension()).path
+  let bridge: ReturnType<typeof writeHostBridge> | undefined
+  const bridgePath = () => (bridge ??= writeHostBridge()).path
+  /** MendCode's own tools in pi: MendCode asks before it runs one and draws its card, so pi's gate passes them and pi's events make no card. */
+  const ownTool = (name: string) => name.startsWith(HOST_TOOL_PREFIX) && name !== HOST_LOADER
 
   function cancelDialogs(connection: Connection, answer: boolean) {
     for (const [id, dialog] of connection.dialogs) {
@@ -213,6 +223,8 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
     const permission = piToolPermission(request.tool)
     const mode: PermissionMode = turn.input.permissionMode()
     if (mode !== "full" && !connection.gate) return "deny"
+    // The call itself is a call of this turn in MendCode, which applies the mode, asks and refuses in plan as for a native call.
+    if (request.tool.startsWith(HOST_TOOL_PREFIX)) return "allow"
     if (permission === "read") return "allow"
     if (mode === "plan") return "deny"
     const smart = mode === "smart" && request.tool === "bash" ? options.smartBash?.({ sessionId: connection.sessionId, cwd: options.cwdFor(connection.sessionId), args: request.input }) : undefined
@@ -462,7 +474,7 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
     close(connection)
   }
 
-  function open(sessionId: SessionId, pattern: string, policy: { cwd: string; trusted: boolean; sandbox: SandboxPolicy | undefined; environment: EngineEnvironment | undefined; key: string }): Connection {
+  function open(sessionId: SessionId, pattern: string, policy: { cwd: string; trusted: boolean; sandbox: SandboxPolicy | undefined; environment: EngineEnvironment | undefined; host: PiHostTools | undefined; key: string }): Connection {
     const { cwd, trusted, sandbox } = policy
     const config = options.config.resolved()
     const disableExtensions = options.capabilities?.().disableExtensions === true
@@ -473,10 +485,12 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
     // A session file that is gone (pi's own store was cleaned) starts a new pi session instead of failing.
     const file = bound && fileExists(bound) ? bound : undefined
     // One value: pi took a single `--append-system-prompt` before it allowed several.
-    const appended = [options.appendSystem?.(cwd, sessionId), policy.environment?.note].filter(Boolean).join("\n\n")
-    const args = ["--mode", "rpc", ...config.args, ...(appended ? ["--append-system-prompt", appended] : []), ...(!trusted && disableExtensions ? ["--no-extensions"] : []), "-e", gatePath(), ...(config.sessionDir ? ["--session-dir", config.sessionDir] : []), ...(file ? ["--session", file] : []), ...(pattern ? ["--model", pattern] : [])]
+    const { host } = policy
+    const appended = [options.appendSystem?.(cwd, sessionId), host?.instructions, policy.environment?.note].filter(Boolean).join("\n\n")
+    // MendCode's own tools: a second `-e` extension that registers them from the daemon's loopback server (explicit -e paths survive --no-extensions).
+    const args = ["--mode", "rpc", ...config.args, ...(appended ? ["--append-system-prompt", appended] : []), ...(!trusted && disableExtensions ? ["--no-extensions"] : []), "-e", gatePath(), ...(host ? ["-e", bridgePath()] : []), ...(config.sessionDir ? ["--session-dir", config.sessionDir] : []), ...(file ? ["--session", file] : []), ...(pattern ? ["--model", pattern] : [])]
     const gateToken = randomUUID()
-    const launch = { command: config.command, args, env: { ...config.env, ...policy.environment?.values, [GATE_TOKEN_ENV]: gateToken }, cwd, ...(sandbox ? { sandbox } : {}) }
+    const launch = { command: config.command, args, env: { ...config.env, ...policy.environment?.values, [GATE_TOKEN_ENV]: gateToken, ...(host ? { [HOST_URL_ENV]: host.url, [HOST_TOKEN_ENV]: host.token } : {}) }, cwd, ...(sandbox ? { sandbox } : {}) }
     const transport = options.transportFactory?.(launch) ?? spawnPi(launch)
     const connection: Connection = { sessionId, pattern, policyKey: policy.key, transport, rpc: undefined as unknown as PiPeer, ready: Promise.resolve(), gate: false, gateToken, gateWaiters: [], sawSettled: false, sessionAllowed: new Set(), dialogs: new Map(), turns: 0, closed: false }
     connection.rpc = createPiPeer({
@@ -512,7 +526,9 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
       throw new Error("pi cannot disable project extensions; trust this project in /extensions or update pi")
     }
     const environment = options.environment?.(sessionId)
-    const policy = { cwd, trusted, sandbox, environment, key: JSON.stringify([cwd, trusted, sandbox, environmentKey(environment)]) }
+    const host = await options.host?.(sessionId).catch(() => undefined)
+    // The bridge's address changes when the daemon restarts, and the feature may be turned on or off: either needs a new process.
+    const policy = { cwd, trusted, sandbox, environment, host, key: JSON.stringify([cwd, trusted, sandbox, environmentKey(environment), host?.url ?? ""]) }
     let connection = connections.get(sessionId)
     // Trust revocation and sandbox changes must not reuse a less confined process; new `/env` credentials need a new one too.
     if (connection && (connection.pattern !== pattern || connection.policyKey !== policy.key)) {
@@ -626,7 +642,7 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
         let settled = false
         const turn: ActiveTurn = {
           input,
-          mapper: createPiMapper({ newItemId: input.newItemId, emit: input.emit }),
+          mapper: createPiMapper({ newItemId: input.newItemId, emit: input.emit, ownTool }),
           waiting: 0,
           interrupted: false,
           started: false,
@@ -715,6 +731,8 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
       for (const connection of [...connections.values()]) close(connection)
       created?.remove()
       created = undefined
+      bridge?.remove()
+      bridge = undefined
     },
   }
 }

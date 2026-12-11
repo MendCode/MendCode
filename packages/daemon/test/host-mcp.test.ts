@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync, statSync } from "node:fs"
 import type { TurnInput } from "@mendcode/kernel"
 import type { SessionId } from "@mendcode/protocol"
-import { createHostMcp, hostInstructions, HOST_LINGER_MS, HOST_MCP_SERVER, mcpInputSchema } from "../src/host-mcp"
+import { HOST_LOADER } from "../../engine-pi/src/host-bridge"
+import { ALWAYS_LOAD_META, createHostMcp, hostInstructions, HOST_LINGER_MS, HOST_MCP_SERVER, mcpInputSchema } from "../src/host-mcp"
 
 const SESSION = "ses_host1" as SessionId
 const TOOLS = [
@@ -117,6 +118,33 @@ describe("native tools bridge for another harness", () => {
     expect(codex).toContain("mcp__mendcode__image_gen")
     expect(hostInstructions([...TOOLS, image])).toContain("ToolSearch")
     expect(hostInstructions([...TOOLS, image])).not.toContain("ALL_TOOLS")
+  })
+
+  test("pi is told its other MendCode tools load with the bridge's loader, never with ToolSearch or exec", () => {
+    const image = { name: "image_gen", description: "Generate an image", parameters: { type: "object", properties: {} } }
+    const pi = hostInstructions([...TOOLS, image], "pi")
+    expect(pi).not.toContain("ToolSearch")
+    expect(pi).not.toContain("ALL_TOOLS")
+    // The loader's name is the one pi's bridge extension registers.
+    expect(pi).toContain(`mcp__mendcode__image_gen (load it with ${HOST_LOADER} if not listed)`)
+    expect(pi).toContain("BEFORE rg, grep, find")
+    // The `[code graph]` block comes from Claude Code's search hook, which pi does not have.
+    expect(pi).not.toContain("[code graph]")
+  })
+
+  test("a tool listed with its schema from the start is not sent through ToolSearch, and tools/list marks it for Claude Code", async () => {
+    const loaded = [{ ...TOOLS[0]!, alwaysLoad: true }, { name: "remember", description: "Save a fact", parameters: { type: "object", properties: {} }, alwaysLoad: true }]
+    const told = hostInstructions(loaded)
+    expect(told).toContain("call mcp__mendcode__graph_find")
+    expect(told).not.toContain("ToolSearch")
+    expect(told).toContain("call mcp__mendcode__remember, not a notes or instructions file")
+    expect(hostInstructions(TOOLS)).toContain('ToolSearch "select:mcp__mendcode__graph_find')
+    const host = createHostMcp({ enabled: () => true, directory: () => "/project", tools: async () => [...loaded, TOOLS[1]!], call: async () => ({ output: "", isError: false }), listen: () => ({ url: "http://127.0.0.1:1/mcp", stop() {} }) })
+    const server = JSON.parse(readFileSync(host.args(SESSION)[1]!, "utf8")).mcpServers[HOST_MCP_SERVER]
+    const response = await host.handle(new Request(server.url, { method: "POST", headers: { authorization: server.headers.Authorization, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }))
+    const tools = ((await response.json()) as { result: { tools: Array<{ name: string; _meta?: Record<string, unknown> }> } }).result.tools
+    expect(tools.map((tool) => [tool.name, tool._meta?.[ALWAYS_LOAD_META]])).toEqual([["graph_find", true], ["remember", true], ["computer_observe", undefined]])
+    host.stop()
   })
 
   test("a session with no thread bridge is told its sub-agents on MendCode's other models are off and how they are turned on, not that they do not exist", () => {

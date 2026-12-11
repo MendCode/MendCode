@@ -1066,6 +1066,13 @@ export const daemon = await startDaemon({
           environment: credentialsFor,
           // pi has no todo or plan tool of its own: it is not told of a pinned list.
           appendSystem: withMemoryFor(await harnessSystem(false)),
+          // MendCode's native tools (code graph, memory, settings...) as Claude Code and Codex get them (`harness_tools`): pi has no MCP client,
+          // so a bridge extension registers them from the same loopback server; their instructions join the appended prompt.
+          host: async (sessionId) => {
+            const [server] = harness.servers(sessionId)
+            const token = /^Bearer (.+)$/.exec(server?.headers.find((header) => header.name === "Authorization")?.value ?? "")?.[1]
+            return server && token ? { url: server.url, token, instructions: await harness.instructions(sessionId, "pi") } : undefined
+          },
           replyLanguage,
           projectTrusted: (root) => (store.settings.get().trustedToolDirs ?? []).some((entry) => canonicalDir(entry) === canonicalDir(root)),
           sandbox: sessionSandbox,

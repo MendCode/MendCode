@@ -1,4 +1,4 @@
-import { TOOL_SEARCH_NAME } from "./tool-discovery"
+import { GRAPH_CORE, TOOL_SEARCH_NAME } from "./tool-discovery"
 
 /**
  * What another harness (Claude Code) already does itself: files, shell, search, questions, plans, sub-agents, skills and its own
@@ -15,3 +15,11 @@ const HARNESS_OWN = new Set([
 
 /** MendCode's own MCP servers are not passed on: the other harness has its own MCP configuration, and a server in both would list twice. */
 export const hostable = (name: string) => !HARNESS_OWN.has(name) && !name.startsWith("mcp__") && !name.startsWith("mcp_resource_")
+
+/**
+ * The lent tools another harness lists with their schemas from the start, as a native session always lists the graph's lookups: behind
+ * Claude Code's tool search a model asked "who calls X" searched for the tool first, or grepped. `remember` too: without it in view the
+ * model saved a fact for later into a CLAUDE.md. Every other lent tool stays one tool search away.
+ */
+const ALWAYS_LOADED: ReadonlySet<string> = new Set([...GRAPH_CORE, "remember"])
+export const hostAlwaysLoaded = (name: string) => ALWAYS_LOADED.has(name)

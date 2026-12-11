@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Claude Code, Codex and pi sessions reach for MendCode's code graph and memory the way native sessions do: Claude Code now sees the graph lookups and `remember` from the start instead of behind its tool search, and pi gets MendCode's tools for the first time, with the same guidance every harness shares.
 - Switching to a new build is faster on a machine that syncs with a hub: the old daemon no longer waits for a sync round or a configuration check before the new one can start, and the new daemon does not repeat the configuration check it just ran. A terminal still on the previous build no longer restarts a daemon that is already on the new one.
 - `/restart` switches to a newly installed build at once even while the chat is answering (unless this terminal runs the daemon itself): the answer keeps streaming in the new build. The chat reopens scrolled to where you were reading, and a new build that cannot start is refused before anything closes, so the terminal stays usable.
 - The sidebar's Active button no longer spins while sessions work: its mark stays still and the rows show what is running. Its number now counts only the sessions the list can show, so a session in a folder the list never draws (a hidden project, a dot or temp folder) no longer inflates it or keeps the screen redrawing.

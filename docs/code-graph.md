@@ -179,7 +179,7 @@ All six tools have permission `read` and follow the configured permission rules.
 
 ## Tools
 
-A native model always has `graph_find`, `graph_callers` and `graph_file_api` in its tool list while the feature is on and the folder is indexed (above), in every tier that has it and with the [lean catalogue](tool-discovery.md): a model that cannot see them greps and reads whole files instead. Its system prompt says to find code with `graph_find`/`graph_callers` when they are listed and text with `grep`/`glob`, so a code question goes to the graph without the user asking for it. `graph_map`, `graph_impact` and `code_search` are found with `tool_search`. Claude Code gets them as `mcp__mendcode__graph_*` ([Claude Code](claude-code.md)) and is told to load them with one `ToolSearch` when its own client defers them.
+A native model always has `graph_find`, `graph_callers` and `graph_file_api` in its tool list while the feature is on and the folder is indexed (above), in every tier that has it and with the [lean catalogue](tool-discovery.md): a model that cannot see them greps and reads whole files instead. Its system prompt says to find code with `graph_find`/`graph_callers` when they are listed and text with `grep`/`glob`, so a code question goes to the graph without the user asking for it. `graph_map`, `graph_impact` and `code_search` are found with `tool_search`. Claude Code, Codex and pi get them as `mcp__mendcode__graph_*` ([Claude Code](claude-code.md), [pi](pi-engine.md#mendcodes-tools)); Claude Code and pi list the same three from the start.
 
 | Tool | Arguments | Answers |
 | --- | --- | --- |

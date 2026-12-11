@@ -10,6 +10,8 @@ import { hostMcpPrefix } from "./host-mcp-sweep"
 
 /** The MCP server name Claude Code sees; its tools are `mcp__mendcode__<name>` there. */
 export const HOST_MCP_SERVER = "mendcode"
+/** The tool `_meta` key Claude Code reads to list a server's tool with its schema instead of deferring it behind ToolSearch. */
+export const ALWAYS_LOAD_META = "anthropic/alwaysLoad"
 /** Tool arguments are small; a larger body is not a tool call. */
 const MAX_BODY = 1024 * 1024
 /**
@@ -28,32 +30,41 @@ export const HOST_PENDING_TEXT = "Pending: the user has not answered yet. The ca
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 type HostTool = Awaited<ReturnType<NonNullable<EnginePort["hostTools"]>>>[number]
 
+/** The harnesses MendCode lends its tools to, as far as how a tool is reached differs: ACP agents read Claude Code's text. */
+export type HostHarness = "claude" | "codex" | "pi"
+/** pi's loader of MendCode's other tools (the bridge extension in engine-pi registers it under this name). */
+const HOST_PI_LOADER = "mcp__mendcode__tools"
+
 /**
- * What the other harness's model is told about these tools (MCP `instructions`, which Claude Code puts in its system prompt).
- * Only what the session really has is named: a session with no graph tools is not told to use a graph. Codex has no ToolSearch:
- * there a deferred MCP tool is a nested tool of its `exec`, listed in `ALL_TOOLS` (codex 0.162). `unbridged` is the session's engine
- * key when it has no thread bridge: sub-agents on MendCode's other models are then off, and the model is told how they are turned on.
+ * What the other harness's model is told about these tools (MCP `instructions`, which Claude Code puts in its system prompt; the
+ * appended system prompt in Codex and pi). One text for every harness, with only how a tool is reached told its own way: Claude Code
+ * loads a deferred tool with ToolSearch; Codex has none, a deferred MCP tool is a nested tool of its `exec`, listed in `ALL_TOOLS`
+ * (codex 0.162); pi loads one with MendCode's loader tool. The always-loaded tools (`alwaysLoad`) need no such hint. Only what the
+ * session really has is named: a session with no graph tools is not told to use a graph. `unbridged` is the session's engine key when
+ * it has no thread bridge: sub-agents on MendCode's other models are then off, and the model is told how they are turned on.
  */
-export function hostInstructions(tools: readonly HostTool[], harness: "claude" | "codex" = "claude", unbridged?: string, graphAutopilot = false) {
+export function hostInstructions(tools: readonly HostTool[], harness: HostHarness = "claude", unbridged?: string, graphAutopilot = false) {
   const has = (prefix: string) => tools.some((tool) => tool.name.startsWith(prefix))
-  const codex = harness === "codex"
+  const claude = harness === "claude"
+  const loaded = (name: string) => tools.some((tool) => tool.name === name && tool.alwaysLoad)
+  const load = (...names: string[]) => names.every(loaded) ? "" : claude ? ` (ToolSearch "select:${names.map((name) => `mcp__mendcode__${name}`).join(",")}" if deferred)` : harness === "pi" ? ` (load ${names.length > 1 ? "them" : "it"} with ${HOST_PI_LOADER} if not listed)` : ""
   return [
-    `MendCode's own tools (mcp__mendcode__<tool>) run in MendCode with its approvals; where one fits, call it first.${codex ? " One not listed as a tool of its own is a nested tool of exec (await tools.mcp__mendcode__graph_find({ query })), named in ALL_TOOLS." : ""}`,
-    ...(has("graph_") ? [`Code: for where something is, how it works, who calls it or what a file exports, call mcp__mendcode__graph_find (then graph_callers, graph_file_api, graph_map) BEFORE ${codex ? "rg, grep, find or reading whole files" : "Bash grep/rg/find, Grep, Glob or reading whole files"}; it answers with file:line. Text search is for literal strings, logs, non-code files or when the graph has no answer.${codex ? "" : " If deferred, load them once at the first code task: ToolSearch \"select:mcp__mendcode__graph_find,mcp__mendcode__graph_callers,mcp__mendcode__graph_file_api\"."}`] : []),
+    `MendCode's own tools (mcp__mendcode__<tool>) run in MendCode with its approvals; where one fits, call it first.${harness === "codex" ? " One not listed as a tool of its own is a nested tool of exec (await tools.mcp__mendcode__graph_find({ query })), named in ALL_TOOLS." : harness === "pi" ? ` One not listed yet is loaded by ${HOST_PI_LOADER}.` : ""}`,
+    ...(has("graph_") ? [`Code: for where something is, how it works, who calls it or what a file exports, call mcp__mendcode__graph_find (then graph_callers, graph_file_api, graph_map) BEFORE ${claude ? "Bash grep/rg/find, Grep, Glob or reading whole files" : "rg, grep, find or reading whole files"}; it answers with file:line. Text search is for literal strings, logs, non-code files or when the graph has no answer.${claude && !loaded("graph_find") ? " If deferred, load them once at the first code task: ToolSearch \"select:mcp__mendcode__graph_find,mcp__mendcode__graph_callers,mcp__mendcode__graph_file_api\"." : ""}`] : []),
     // Where a symbol is looked up, and what the `[code graph]` block on a search is (the line a native session carries too).
-    // Its second line is about the block, which only Claude Code's searches get (a `PostToolUse` hook; Codex has none).
-    ...(has("graph_find") ? [codex ? graphLocateText().harness.split("\n")[0]! : graphLocateText().harness.replace("\n", " ")] : []),
+    // Its second line is about the block, which only Claude Code's searches get (a `PostToolUse` hook; Codex and pi have none).
+    ...(has("graph_find") ? [claude ? graphLocateText().harness.replace("\n", " ") : graphLocateText().harness.split("\n")[0]!] : []),
     // The same line a native session carries (feature `graph_autopilot`): MendCode builds and refreshes the graph, so it is never skipped for lack of one.
     ...(graphAutopilot && has("graph_") ? [graphAutopilotText().harness] : []),
     ...(has("computer_") ? ["Screen and apps: you DO have computer use here. To look at, click or type in an app on the user's computer, call mcp__mendcode__computer_session, computer_observe, computer_key and computer_capture. Do not drive apps with AppleScript or say you have no computer use."] : []),
-    ...(has("image_gen") ? [`Images: you DO have image generation: call mcp__mendcode__image_gen${codex ? "" : " (ToolSearch \"select:mcp__mendcode__image_gen\" if deferred)"}; it saves and shows the file. Never say you cannot or suggest another tool or engine.`] : []),
+    ...(has("image_gen") ? [`Images: you DO have image generation: call mcp__mendcode__image_gen${load("image_gen")}; it saves and shows the file. Never say you cannot or suggest another tool or engine.`] : []),
     // Claude Code has a Workflow tool of its own: its runs live inside this process and show only as a background command, so a user told to watch /workflows sees nothing.
-    ...(has("workflow_") ? [`Workflows: for a multi-step or multi-agent plan, call mcp__mendcode__workflow_start or mcp__mendcode__workflow_script${codex ? "" : " (ToolSearch \"select:mcp__mendcode__workflow_start,mcp__mendcode__workflow_script\" if deferred)"}: they run in MendCode's daemon, outlive this session and show live in /workflows.${codex ? "" : " Claude Code's own Workflow tool runs hidden in this process (only as a command in /ps): use it only when the user names it, and never send the user to /workflows for it."}`] : []),
+    ...(has("workflow_") ? [`Workflows: for a multi-step or multi-agent plan, call mcp__mendcode__workflow_start or mcp__mendcode__workflow_script${load("workflow_start", "workflow_script")}: they run in MendCode's daemon, outlive this session and show live in /workflows.${claude ? " Claude Code's own Workflow tool runs hidden in this process (only as a command in /ps): use it only when the user names it, and never send the user to /workflows for it." : ""}`] : []),
     // Claude Code's own ListAgents/SendMessage see its processes by socket names ("<folder>-88"), not the user's MendCode sessions by
     // their titles, so a session told to tell "the other session" something could not tell which one it was.
-    ...(has("threads") ? [`Other sessions: the user's other MendCode sessions (the titles they see in MendCode) are reached with mcp__mendcode__threads${codex ? "" : " (ToolSearch \"select:mcp__mendcode__threads\" if deferred)"}: action=list finds them by title (query=…), message sends one a self-contained message, wait returns its next answer, read shows what it said.${codex ? "" : " Claude Code's ListAgents and SendMessage name only Claude Code processes, not MendCode sessions: use them only when the user names a Claude Code session."} Never tell the user you cannot reach another session before trying threads list.`] : []),
+    ...(has("threads") ? [`Other sessions: the user's other MendCode sessions (the titles they see in MendCode) are reached with mcp__mendcode__threads${load("threads")}: action=list finds them by title (query=…), message sends one a self-contained message, wait returns its next answer, read shows what it said.${claude ? " Claude Code's ListAgents and SendMessage name only Claude Code processes, not MendCode sessions: use them only when the user names a Claude Code session." : ""} Never tell the user you cannot reach another session before trying threads list.`] : []),
     ...(has("webfetch") || has("websearch") ? ["Web: when your own fetch or search is refused, blocked or missing, use mcp__mendcode__webfetch (page, PDF, public repository) or mcp__mendcode__websearch, run from the user's machine; say which you used."] : []),
-    ...(has("remember") || has("memory") ? ["Memory: remember saves a durable fact about the user or project; memory reads what was saved."] : []),
+    ...(has("remember") ? [`Memory: to keep a fact or rule for later sessions, call mcp__mendcode__remember${load("remember")}, not a notes or instructions file the user did not name; memory reads what was saved.`] : has("memory") ? ["Memory: memory reads what was saved about the user or project."] : []),
     ...(has("customize_ui") ? ["MendCode's look (theme, footer, prompt box): customize_ui, not its profile files by hand. A MendCode source checkout is ordinary code: edit it like any project."] : []),
     ...(has("pr_watch") ? [`Pull requests: pr_watch only wakes this session on one PR's checks, comments or conflicts; it reviews nothing. To review PRs and keep reviewing every new PR and push (two passes, inline comments on GitHub, threads resolved when a push fixes them, the @mendcode commands), MendCode has its own reviewer that runs in its daemon and survives this session: the user types /pr review <n> for one PR and /pr watch-repo for the repository (${PROGRAM_NAME} docs --search pr review). Offer that before a cron job, a cloud routine or a GitHub Action, and do not post reviews with gh yourself.`] : []),
     ...(has("review_config") ? ["PR reviewer settings: mcp__mendcode__review_config. Always pass scope: global is the repository's reviewer (.mendcode/review.yaml, shared with everyone), personal is the user's own reviewer profile for this repository. When the user did not say which, ask them; never change global when they meant their own. To set up PR review with the user, call action setup first (no scope, read only) and walk them through its questions."] : []),
@@ -149,7 +160,8 @@ export function createHostMcp(options: {
     const listed = async () => (directory ? await options.tools({ directory, sessionId }).catch(() => []) : [])
     if (message.method === "initialize") return reply({ protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(message.params?.protocolVersion) ? message.params.protocolVersion : "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: HOST_MCP_SERVER, version: "1" }, instructions: hostInstructions(await listed(), "claude", options.unbridged?.(sessionId), options.graphAutopilot?.() ?? false) })
     if (message.method === "ping") return reply({})
-    if (message.method === "tools/list") return reply({ tools: (await listed()).map((tool) => ({ name: tool.name, description: tool.description, inputSchema: mcpInputSchema(tool.parameters) })) })
+    // `anthropic/alwaysLoad` (Claude Code 2.1.345): the tool is in the prompt from the start instead of behind ToolSearch; other clients ignore `_meta`.
+    if (message.method === "tools/list") return reply({ tools: (await listed()).map((tool) => ({ name: tool.name, description: tool.description, inputSchema: mcpInputSchema(tool.parameters), ...(tool.alwaysLoad ? { _meta: { [ALWAYS_LOAD_META]: true } } : {}) })) })
     if (message.method !== "tools/call") return error(-32601, "Unknown method")
     const name = message.params?.name
     if (typeof name !== "string") return error(-32602, "Unknown tool")
@@ -196,7 +208,7 @@ export function createHostMcp(options: {
   return {
     handle,
     /** What the main model is told about these tools, for the harness's own sub-agents and for Codex, which does not forward a server's instructions; nothing when the feature is off or no tool is served. */
-    async instructions(sessionId: SessionId, harness?: "claude" | "codex"): Promise<string | undefined> {
+    async instructions(sessionId: SessionId, harness?: HostHarness): Promise<string | undefined> {
       const directory = options.directory(sessionId)
       if (!options.enabled() || !directory) return undefined
       const tools = await options.tools({ directory, sessionId }).catch(() => [])

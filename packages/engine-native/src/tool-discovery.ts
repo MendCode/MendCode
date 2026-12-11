@@ -12,7 +12,7 @@ export const MAX_SEARCH_BYTES = 24 * 1024
  * They are in the catalogue only with the feature `codegraph`, and are then always listed: a model that cannot see them greps and reads
  * whole files, which costs far more than their three short schemas. The map, the impact note and `code_search` stay behind `tool_search`.
  */
-const GRAPH_CORE = ["graph_find", "graph_callers", "graph_file_api"] as const
+export const GRAPH_CORE = ["graph_find", "graph_callers", "graph_file_api"] as const
 
 /** v1 primary capabilities, using the native engine's names. MCP, custom and extension tools are secondary. */
 const PRIMARY_TOOLS = new Set([

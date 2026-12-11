@@ -30,7 +30,7 @@ const number = (value: unknown) => (typeof value === "number" && Number.isFinite
  * card, compaction is a card, a retry is reported as a `retrying` event, and each assistant message reports its usage
  * (and the cost pi computed). Control events (`agent_start`, `agent_end`, `agent_settled`, `queue_update`) belong to the engine.
  */
-export function createPiMapper(input: { newItemId(): ItemId; emit(event: EngineEvent): void }) {
+export function createPiMapper(input: { newItemId(): ItemId; emit(event: EngineEvent): void; /** A call MendCode draws itself (its own tools, run through the daemon): pi's events for it make no card. */ ownTool?(name: string): boolean }) {
   const open = new Map<string, OpenText>()
   const tools = new Map<string, { itemId: ItemId; name: string; args?: unknown }>()
   let compaction: ItemId | undefined
@@ -159,13 +159,14 @@ export function createPiMapper(input: { newItemId(): ItemId; emit(event: EngineE
         }
         case "tool_execution_start": {
           const id = String(event.toolCallId ?? "")
-          if (tools.has(id)) return
+          if (tools.has(id) || input.ownTool?.(String(event.toolName ?? ""))) return
           startTool(id, String(event.toolName ?? "tool"), event.args)
           return
         }
         case "tool_execution_end": {
           const id = String(event.toolCallId ?? "")
           const known = tools.get(id)
+          if (!known && input.ownTool?.(String(event.toolName ?? ""))) return
           const itemId = known?.itemId ?? startTool(id, String(event.toolName ?? "tool"))
           tools.delete(id)
           const result = isRecord(event.result) ? event.result : {}

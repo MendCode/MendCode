@@ -3,7 +3,7 @@ import type { SessionId, Settings } from "@mendcode/protocol"
 import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
 import { advisorLimits, createNativeEngine, memoryHistory } from "../src"
-import { hostable } from "../src/host-tools"
+import { hostable, hostAlwaysLoaded } from "../src/host-tools"
 import { scriptedProvider, turn } from "./harness"
 
 const ran: string[] = []
@@ -28,6 +28,10 @@ describe("native tools lent to another harness", () => {
     const tools = await engine.hostTools!({ directory: "/repo", sessionId: "ses_a" as SessionId })
     expect(tools.map((tool) => tool.name).sort()).toEqual(["computer_observe", "customize_ui", "graph_find", "memory", "webfetch"])
     expect((tools.find((tool) => tool.name === "graph_find")!.parameters as any).properties.query).toBeDefined()
+    // The graph's lookups are listed with their schemas from the start, as a native session lists them; the rest stays deferred.
+    expect(tools.filter((tool) => tool.alwaysLoad).map((tool) => tool.name)).toEqual(["graph_find"])
+    for (const name of ["graph_find", "graph_callers", "graph_file_api", "remember"]) expect(hostAlwaysLoaded(name)).toBe(true)
+    for (const name of ["graph_map", "memory", "computer_observe", "image_gen"]) expect(hostAlwaysLoaded(name)).toBe(false)
     // Listing calls no model.
     expect(requests).toEqual([])
   })

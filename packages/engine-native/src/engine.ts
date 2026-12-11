@@ -47,7 +47,7 @@ import { maskResult, resolveToolArgs, SECRETS_TOOL, secretsNote, secretsResult, 
 import { SESSION_RECALL_TOOLS, SESSION_RECALL_TOOL_NAMES, sessionRecallPermission } from "./session-recall-tools"
 import { runSnip, SNIP_TOOL } from "./snip"
 import type { CompoundCall } from "./compound-budget"
-import { hostable } from "./host-tools"
+import { hostable, hostAlwaysLoaded } from "./host-tools"
 import { batchEnd, orderedAsk, runsConcurrently } from "./parallel-calls"
 import { activeToolNames, createToolSearch, impliedTools, isPrimaryIn, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
 import { compactToolSchema } from "./tool-schema"
@@ -2474,7 +2474,7 @@ export function createNativeEngine(options: {
     },
     async hostTools({ directory, sessionId }) {
       const toolset = await hostToolset(sessionId, directory)
-      return toolset.specs.filter((spec) => hostable(spec.name)).map((spec) => ({ name: spec.name, description: spec.description, parameters: spec.parameters }))
+      return toolset.specs.filter((spec) => hostable(spec.name)).map((spec) => ({ name: spec.name, description: spec.description, parameters: spec.parameters, ...(hostAlwaysLoaded(spec.name) ? { alwaysLoad: true } : {}) }))
     },
     async hostCall({ turn, name, args }) {
       const toolset = await hostToolset(turn.sessionId, options.cwdFor(turn.sessionId), turn.workflow !== undefined)
