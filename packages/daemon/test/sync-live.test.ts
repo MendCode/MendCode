@@ -680,3 +680,24 @@ test("a hub that dropped and came back before the away time still announces the 
   expect(await submit(device, seed, "long gap")).toMatchObject({ ok: true, result: { held: true } })
   await until(() => changed.includes(seed), "the chat was announced as away")
 }, 40_000)
+
+test("a device stops at once while a round waits on a hub that does not answer, and the next daemon on its data dir catches up", async () => {
+  const { hub, device, link, seed } = await pair()
+  // The hub takes every request and never answers: a round is left waiting on its 30 s request timeout.
+  link.swallowDown(true)
+  void device.client.send({ type: "sync.control", input: { action: "now" } } as never).catch(() => {})
+  await Bun.sleep(300)
+  const stopping = performance.now()
+  device.client.close()
+  await device.daemon.stop()
+  // A restart's next daemon opens the store only when this one lets go of it.
+  expect(performance.now() - stopping).toBeLessThan(2_000)
+  // The hub moves on meanwhile; once it answers again, a daemon started on the same data dir has every event, once.
+  link.swallowDown(false)
+  expect(await submit(hub, seed, "while the device restarted")).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub, seed) === 2, "the hub's turn")
+  const next = await boot(device.dir, { sync: { tickMs: 600_000, leaseMs: 60_000, idleReleaseMs: 600_000 } })
+  expect(await next.client.send({ type: "sync.control", input: { action: "now" } } as never)).toMatchObject({ ok: true })
+  await until(() => turnsDone(next, seed) === 2, "the restarted device caught up")
+  expect(bare(events(next, seed))).toEqual(bare(events(hub, seed)))
+}, 30_000)

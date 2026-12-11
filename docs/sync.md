@@ -206,7 +206,9 @@ Left alone, always: what only the hub has (listed as `only there`), credentials 
 
 It runs on this machine and talks to the hub with the full token of the saved remote (`remote add NAME HOST:PORT --token-file F`; `remote setup` saves one). The hub accepts it only from a full token: a sync, run, bot or read-only token is refused, so a device that can only sync cannot change the hub's configuration. The hub checks the bundle's hashes, plans it as a configuration import that replaces what differs, and applies it with a journal and backups: `mendcode config-bundle rollback ID --dir HUB_DIR` on the hub undoes it. A bundle holds at most 32 MiB.
 
-`--follow` repeats the same comparison and apply, without `--code` or `--allow-flagged`, while sync runs: at most every 10 minutes and on each `sync now`. It reads and hashes the configuration folders at those moments only; with it off nothing runs and nothing loads. `sync status` shows the last check and what still differs.
+`--follow` repeats the same comparison and apply, without `--code` or `--allow-flagged`, while sync runs: at most every 10 minutes and on each `sync now`. It reads and hashes the configuration folders at those moments only; with it off nothing runs and nothing loads. The time and result of the last check are kept with the sync state, so a daemon restarted within those 10 minutes (a new build) does not check again at once. `sync status` shows the last check and what still differs.
+
+A daemon that stops (a restart, a switch to a new build) closes its connections to the hub first: a round or a live wait in flight ends at once instead of after its timeout, and the next daemon starts that round again. A configuration check that is running is not waited for; it reads only here and writes only on the hub.
 
 ## Sessions of connected devices
 

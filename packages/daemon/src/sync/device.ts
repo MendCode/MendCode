@@ -69,6 +69,16 @@ const KICK_MS = 1_200
 const PREFERENCES_MS = 30_000
 /** A hub that does not know `tail` (an older build) is asked again after this long. */
 const TAIL_UNSUPPORTED_MS = 10 * 60_000
+/** The sync state's record of the last comparison of the configuration with the hub (`follow`): when, and what it said. */
+const FOLLOW_KEY = "follow-last"
+/** The kept record; a damaged one, or one dated after `now` (the clock went back), reads as never, so following is never stuck. */
+export function lastFollow(text: string | undefined, now: number): { at: number; ok: boolean; summary: string } {
+  try {
+    const kept = JSON.parse(text ?? "") as { at?: unknown; ok?: unknown; summary?: unknown }
+    if (typeof kept.at === "number" && kept.at > 0 && kept.at <= now) return { at: kept.at, ok: kept.ok !== false, summary: typeof kept.summary === "string" ? kept.summary.slice(0, FOLLOW_SUMMARY_MAX) : "" }
+  } catch {}
+  return { at: 0, ok: true, summary: "" }
+}
 type Meta = { title: string; archived: boolean; pinned: boolean }
 class RoundDone extends Error {}
 /** The hub could not be reached or did not answer: the round stops and backs off; nothing is marked. */
@@ -140,7 +150,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   const awaySince = () => status.lastOkAt || downSince
   let lookAt = 0
   let lookNote = ""
-  const following = { at: 0, ok: true, summary: "", running: undefined as Promise<void> | undefined }
+  /** Kept in the sync state, so a daemon that restarts (a new build) does not walk and compare the whole configuration again at once. */
+  const following = { ...lastFollow(state.meta.get(FOLLOW_KEY), ports.now()), running: undefined as Promise<void> | undefined }
   /** Chats this machine started or prompted on the hub: their running turn is copied as it happens (not only once settled) until it ends. */
   const live = new Map<string, { directory: string; since: number; run?: true; watch?: true }>()
   const LIVE_TICK_MS = 300
@@ -295,13 +306,19 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
 
   /** One connection to the hub, shared by the rounds, the commands and the copies of open chats; callers that meet while it opens wait for the same one. */
   let connecting: Promise<void> | undefined
+  /** The connection being opened, so a stop can close it before it answers. */
+  let openingLink: { close(): void } | undefined
   function connect(): Promise<void> {
     if (client) return Promise.resolve()
+    if (stopped) return Promise.reject(new TransportError("[SYNC]: stopping"))
     return connecting ??= (async () => {
       const target = syncTarget(ports.dir, config)
       const { createClient } = await import("@mendcode/client")
+      if (stopped) throw new TransportError("[SYNC]: stopping")
       const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; rosterKey = ""; dirty.roster = true; hubRuns?.lost() } } })
-      await next.connect()
+      openingLink = next
+      try { await next.connect() } finally { openingLink = undefined }
+      if (stopped) { next.close(); throw new TransportError("[SYNC]: stopping") }
       client = next as unknown as typeof client
       status.connected = true
     })().finally(() => { connecting = undefined })
@@ -1207,7 +1224,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (following.running) return following.running
     if (!force && ports.now() - following.at < ports.followMs) return Promise.resolve()
     following.at = ports.now()
-    following.running = ports.parity({ remote: hub }).then((outcome) => { following.ok = true; following.summary = outcome.summary.slice(0, FOLLOW_SUMMARY_MAX) }, (error) => { following.ok = false; following.summary = (error instanceof Error ? error.message : String(error)).slice(0, FOLLOW_SUMMARY_MAX) }).finally(() => { following.running = undefined })
+    const keep = () => { if (!stopped) state.meta.set(FOLLOW_KEY, JSON.stringify({ at: following.at, ok: following.ok, summary: following.summary })) }
+    keep()
+    following.running = ports.parity({ remote: hub }).then((outcome) => { following.ok = true; following.summary = outcome.summary.slice(0, FOLLOW_SUMMARY_MAX) }, (error) => { following.ok = false; following.summary = (error instanceof Error ? error.message : String(error)).slice(0, FOLLOW_SUMMARY_MAX) }).then(keep).finally(() => { following.running = undefined })
     return following.running
   }
   function schedule() {
@@ -1680,19 +1699,24 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     follow,
     start() { delay = Math.min(ports.tickMs, 1000); schedule() },
     liveCount: () => live.size,
+    /**
+     * Called as the daemon stops, and the next daemon cannot open the store until it returns: the links to the hub close first, so a
+     * request in flight fails now instead of after its timeout (a round left half done starts over in the next daemon, as after a dropped
+     * link). A configuration comparison running now is not waited for: it reads files here and writes only on the hub.
+     */
     async stop() {
       stopped = true
       clearTimeout(timer)
       clearTimeout(awayTimer)
       awayTimer = undefined
       abortTail?.()
+      for (const link of [openingLink, client, tailClient]) try { link?.close() } catch {}
+      client = undefined
+      tailClient = undefined
       await round?.catch(() => {})
-      await following.running
       await tailing
       await pushChain
       if (devicePorts) (await devicePorts).stop()
-      try { client?.close() } catch {}
-      client = undefined
     },
     status() {
       return {

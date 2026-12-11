@@ -271,6 +271,36 @@ test("without follow, a sync round never touches the hub's configuration; with i
   expect(await sync.send({ type: "config.parity", input: { op: "manifest" } } as never)).toMatchObject({ ok: false, error: { code: "forbidden" } })
 })
 
+test("a device restarted within the follow interval keeps the last comparison and does not walk the configuration again; sync now still does", async () => {
+  const node = await pair()
+  writeFileSync(path.join(node.deviceDir, "sync.json"), JSON.stringify({ remote: "hub", tokenFile: path.join(node.deviceDir, "remote", "hub.sync-token"), follow: true }), { mode: 0o600 })
+  expect((await node.device.client.send({ type: "sync.control", input: { action: "reload" } } as never)).ok).toBe(true)
+  const followed = await node.device.client.send({ type: "sync.control", input: { action: "now" } } as never) as { ok: true; result: { follow: { at: number; ok: boolean; summary: string } } }
+  expect(followed.result.follow.ok).toBe(true)
+  // A new build: the daemon stops and the next one starts on the same data dir; meanwhile a skill was added here.
+  node.device.client.close()
+  await node.device.daemon.stop()
+  write(node.deviceDir, "skills/beta/SKILL.md", skill("beta"))
+  const next = await boot(node.deviceDir, { sync: { tickMs: 600_000, followMs: 600_000 } })
+  const status = async () => (await next.client.send({ type: "sync.control", input: { action: "status" } } as never) as { ok: true; result: { connected: boolean; follow: { at: number; ok: boolean; summary: string } } }).result
+  // The first round of the new daemon runs by itself within a second.
+  const start = Date.now()
+  while (!(await status()).connected && Date.now() - start < 5_000) await Bun.sleep(20)
+  await Bun.sleep(300)
+  expect((await status()).follow).toEqual(followed.result.follow)
+  expect(existsSync(path.join(node.hubDir, "skills", "beta"))).toBe(false)
+  // Asked for, the comparison runs at once.
+  const forced = await next.client.send({ type: "sync.control", input: { action: "now" } } as never) as { ok: true; result: { follow: { at: number } } }
+  expect(forced.result.follow.at).toBeGreaterThan(followed.result.follow.at)
+  expect(read(node.hubDir, "skills/beta/SKILL.md")).toBe(skill("beta"))
+})
+
+test("the kept comparison time reads as never when it is damaged or later than now", async () => {
+  const { lastFollow } = await import("../src/sync/device")
+  expect(lastFollow(JSON.stringify({ at: 1_000, ok: false, summary: "hub: 2 differ" }), 5_000)).toEqual({ at: 1_000, ok: false, summary: "hub: 2 differ" })
+  for (const text of [undefined, "", "{", "null", JSON.stringify({ at: "1" }), JSON.stringify({ at: 9_000 })]) expect(lastFollow(text, 5_000)).toEqual({ at: 0, ok: true, summary: "" })
+})
+
 test("across systems, a unit written for the sender's system is held back until it is named", async () => {
   const { holdForPlatform, compareManifests, manifestOf } = await import("../src/parity")
   const { exportBundle } = await import("../src/config-bundle")

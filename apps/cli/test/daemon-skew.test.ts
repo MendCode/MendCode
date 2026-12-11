@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient, type CommandInput } from "@mendcode/client"
 import { computeBuildId } from "@mendcode/build-id"
-import { daemonInUse, ensureDaemon, stopIfStale, terminateDaemon, waitForSocketGone } from "../src/launcher"
+import { daemonInUse, ensureDaemon, selfReplaced, stopIfStale, terminateDaemon, waitForSocketGone } from "../src/launcher"
 import type { DaemonSkew } from "../src/ui/app/context"
 import { appHarness, cleanTemps } from "./session-ui-harness"
 
@@ -37,6 +37,22 @@ describe("a daemon older than this client", () => {
     const daemon = fakeDaemon({ buildId: "dev-old" })
     expect(await stopIfStale(daemon, "dev-new")).toBe("stopped")
     expect(daemon.sent).toEqual(["daemon.status", "daemon.shutdown"])
+  })
+
+  test("a terminal whose own binary was replaced is the older side: it leaves the daemon alone and asks nothing", async () => {
+    const daemon = fakeDaemon({ buildId: "dev-installed" })
+    expect(await stopIfStale(daemon, "dev-running", { replaced: () => true })).toBe("busy")
+    expect(daemon.sent).toEqual([])
+    // The same build is still fresh, and an older terminal never mistakes it for skew.
+    expect(await stopIfStale(fakeDaemon({ buildId: "dev-running" }), "dev-running", { replaced: () => true })).toBe("fresh")
+  })
+
+  test("a binary counts as replaced only when its file now differs from the one the process started from", () => {
+    expect(selfReplaced({ launched: "1:2:3", current: () => "1:2:3" })).toBe(false)
+    expect(selfReplaced({ launched: "1:2:3", current: () => "9:8:7" })).toBe(true)
+    // Missing for a moment (an install between unlink and rename), or not a compiled binary: not replaced.
+    expect(selfReplaced({ launched: "1:2:3", current: () => undefined })).toBe(false)
+    expect(selfReplaced({ launched: undefined, current: () => "9:8:7" })).toBe(false)
   })
 
   test("the pid of a daemon that agreed to stop is handed on, so its replacement can start beside it; a refusal hands nothing", async () => {
