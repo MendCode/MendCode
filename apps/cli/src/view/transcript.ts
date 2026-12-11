@@ -102,6 +102,8 @@ export type Block = {
   note?: UsageNote
   /** On a separator a `transcript` view put above a block (docs/views.md): its rows, drawn as they are. */
   rows?: Line[]
+  /** A message sent to a chat another machine runs, before that machine's copy of it arrives (`sending.add`); `note` says why it waits or failed. */
+  sending?: { state: "sending" | "waiting" | "failed"; key: string; note?: string }
   /** The seq of the event that made the block: older history let go (`release`) is everything before a seq. */
   seq?: number
 }
@@ -297,6 +299,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   const blocks: Block[] = []
   /** Every block of the log in order, undone turns included (their events stay in the log; `turn.restored` brings them back). */
   const all: Block[] = []
+  /** Sent messages not in the log yet (`keepSendingLast`). */
+  const sendingBlocks: Block[] = []
   const byItem = new Map<ItemId, Block>()
   const undoneTurns = new Set<TurnId>()
   const deletedItems = new Set<ItemId>()
@@ -432,6 +436,29 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (undoneTurns.has(block.turnId) || deletedItems.has(block.itemId)) return
     index.set(block.itemId, blocks.length)
     blocks.push(block)
+    if (sendingBlocks.length) keepSendingLast()
+  }
+
+  /**
+   * Messages this terminal sent to a chat another machine runs, shown as sent while that machine's copy of them is on its way. They
+   * are not part of the log: they stay the last blocks, and the message's own item takes the place of the oldest when it arrives.
+   */
+  function keepSendingLast() {
+    let end = blocks.length
+    while (end > 0 && blocks[end - 1]!.sending) end--
+    blocks.length = end
+    for (const block of sendingBlocks) { index.set(block.itemId, blocks.length); blocks.push(block) }
+  }
+  function dropSending(block: Block) {
+    sendingBlocks.splice(sendingBlocks.indexOf(block), 1)
+    const at = index.get(block.itemId)
+    index.delete(block.itemId)
+    cache.delete(block.itemId)
+    if (at !== undefined && blocks[at] === block) {
+      blocks.splice(at, 1)
+      for (let i = at; i < blocks.length; i++) index.set(blocks[i]!.itemId, i)
+    }
+    invalidateCounts()
   }
 
   /** What `usage.recorded` and `compaction.updated` leave behind: one muted line each, shown only while the matching setting is on. */
@@ -481,6 +508,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       index.set(block.itemId, blocks.length)
       blocks.push(block)
     }
+    keepSendingLast()
     planBlocks()
   }
 
@@ -617,6 +645,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (under) lines.push(fit(under, width - inset))
     if (block.kind === "tool_call") foldWholeCard(block, lines)
     const rows = block.kind !== "tool_call" || !block.images ? lines : [...lines, ...imageRows(block, width - inset)]
+    // A sent message that waits for, or was refused by, the machine that runs the chat says so under itself; one on its way says nothing.
+    if (block.sending?.note && block.sending.state !== "sending") rows.push(fit([{ text: INDENT }, { text: block.sending.note, fg: block.sending.state === "failed" ? "error" : "muted" }], width - inset))
     return inset ? rows.map((row) => (row.length ? carryMeta(row, [{ text: " ".repeat(inset) }, ...row], inset) : row)) : rows
   }
 
@@ -1342,6 +1372,11 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     firstSeq ??= event.seq
     lastSeq = event.seq
     revision++
+    // The message's own item arrived: it takes the place of the oldest message still shown as on its way, so nothing shows twice.
+    if (sendingBlocks.length && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) {
+      const arrived = sendingBlocks.find((block) => block.sending!.state !== "failed")
+      if (arrived) dropSending(arrived)
+    }
     project(event)
     remember(event)
     if (event.type === "item.delta" && !event.input && TEXT_KINDS.has(byItem.get(event.itemId)?.kind ?? "")) textDeltas++
@@ -2137,9 +2172,49 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     invalidateCounts()
   }
 
+  /** A sending block's state changed: its rows are laid out again. */
+  function restate(key: string, state: "sending" | "waiting" | "failed", note?: string) {
+    const block = sendingBlocks.find((entry) => entry.sending!.key === key)
+    if (!block) return
+    block.sending = { state, key, ...(note ? { note } : {}) }
+    cache.delete(block.itemId)
+    invalidateCounts()
+  }
+
   return {
     apply,
     replan,
+    /** Messages sent to a chat another machine runs, shown as sent until that machine's copy arrives (`Block.sending`). */
+    sending: {
+      /** Shows `text` as a sent message now; a message that failed before goes, the new one stands in its place. */
+      add({ key, text, at }: { key: string; text: string; at: number }) {
+        for (const failed of sendingBlocks.filter((block) => block.sending!.state === "failed")) dropSending(failed)
+        const block: Block = { itemId: `sending:${key}` as ItemId, turnId: `sending:${key}` as TurnId, kind: "user_message", text, status: "ok", at, sending: { state: "sending", key } }
+        sendingBlocks.push(block)
+        index.set(block.itemId, blocks.length)
+        blocks.push(block)
+        invalidateCounts()
+      },
+      /** Still on its way. */
+      sent: (key: string) => restate(key, "sending"),
+      /** Held until the machine that runs the chat is reachable: `note` says so under the message. */
+      waiting: (key: string, note: string) => restate(key, "waiting", note),
+      /** Not sent: `note` says why under the message. */
+      failed: (key: string, note: string) => restate(key, "failed", note),
+      /** Gone without an item of its own (answered without a turn): the message leaves the transcript. */
+      drop(key: string) {
+        const block = sendingBlocks.find((entry) => entry.sending!.key === key)
+        if (block) dropSending(block)
+      },
+      /** Whether a queue entry's preview is a message shown here as sent: the queue does not draw it a second time. */
+      covers(preview: string) {
+        const shown = preview.replace(/\s+/g, " ").trim()
+        return shown !== "" && sendingBlocks.some((block) => block.sending!.state !== "failed" && block.text.replace(/\s+/g, " ").trim().startsWith(shown))
+      },
+      get count() {
+        return sendingBlocks.length
+      },
+    },
     get revision() {
       return revision
     },
