@@ -24,7 +24,23 @@ export function ptyAvailable({ platform = process.platform, env = process.env, t
   return platform !== "win32" || (env.MENDCODE_CONPTY || env.MENDCODE_V2_CONPTY) === "1"
 }
 
+/** TIOCSCTTY by platform and CPU; architectures not listed run without the wrapper. */
+const setControllingTerminal: Record<string, string | undefined> = { "darwin": "0x20007461", "linux-x64": "0x540E", "linux-arm64": "0x540E" }
+
+/**
+ * `Bun.Terminal` gives the child the PTY as stdin/stdout but, on macOS at least, not as its controlling terminal: the
+ * shell then never gets SIGWINCH (prompts and full-screen programs stay at the first width) and Ctrl+C is echoed as
+ * text instead of interrupting. This argv prefix starts a session and claims the PTY before exec-ing the real command;
+ * when the claim fails (already the controlling terminal) the command still runs. Empty when no wrapper applies.
+ */
+export function controllingTerminalPrefix({ platform = process.platform, arch = process.arch, perl = "/usr/bin/perl" }: { platform?: string; arch?: string; perl?: string | null } = {}): string[] {
+  const request = setControllingTerminal[platform] ?? setControllingTerminal[`${platform}-${arch}`]
+  if (!request || !perl || !executable(perl)) return []
+  return [perl, "-e", `use POSIX (); POSIX::setsid(); ioctl(STDIN, ${request}, 0); exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\\n"`]
+}
+
 export function nativePtyDriver(): PtyDriver {
+  const prefix = controllingTerminalPrefix()
   return {
     preferred() {
       if (process.platform === "win32") return Bun.which("pwsh") ?? Bun.which("powershell") ?? process.env.COMSPEC ?? "cmd.exe"
@@ -59,7 +75,7 @@ export function nativePtyDriver(): PtyDriver {
       }
       const terminal = new Bun.Terminal({ cols: input.cols ?? 80, rows: input.rows ?? 24, name: "xterm-256color", data: (_terminal, data) => input.data(decoder.decode(data, { stream: true })), drain: flush, exit: () => { const tail = decoder.decode(); if (tail) input.data(tail) } })
       let proc: Bun.Subprocess
-      try { proc = Bun.spawn([input.command, ...input.args], { cwd: input.cwd, env: input.env, terminal }) }
+      try { proc = Bun.spawn([...prefix, input.command, ...input.args], { cwd: input.cwd, env: input.env, terminal }) }
       catch { terminal.close(); throw new Error("PTY spawn failed") }
       const close = () => { closed = true; queue.length = 0; pending = 0; terminal.close() }
       void proc.exited.then((code) => { close(); input.exit(code) }, () => { close(); input.exit(1) })

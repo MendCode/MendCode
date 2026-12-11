@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A terminal opened through MendCode (the desktop app's terminals and interactive processes) now owns its window: the shell and full-screen programs follow resizes instead of staying at the first width, and Ctrl+C interrupts the running program instead of printing `^C`.
 - A hub chat is marked away on every screen each time the hub stays out of reach, including after an earlier short drop that recovered; a link whose address continues past a loopback port with `@` is no longer offered for forwarding; the hub's forwarded-port limit per device holds when many open at once; and a failed image retry says what went wrong instead of blaming the plan.
 - MendCode can be installed with npm (`npm install -g mendcode`), Homebrew, Scoop, winget, the AUR (`mendcode-bin`) and Nix, and every stable and beta release carries a `.deb` and an `.rpm`; each channel opens with the first release after it is set up. A copy a package manager installed is updated by it, and `mendcode upgrade` names that manager's command instead of replacing it.
 - You can add your own emoji, still or animated, with `mendcode emoji add NAME FILE|URL`, and share them as packs (`mendcode emoji pack import|export|rm`). `:name:` shows the picture in kitty, Ghostty, WezTerm and iTerm2, and stays as muted text elsewhere; `/emoji` lists them.
