@@ -4,8 +4,8 @@ Use the isolated benchmarks to measure terminal and daemon startup, memory and f
 
 ## Run a benchmark
 
-The [README measurement record](../README.md#measurements) is a dated checkout-specific run,
-not the historical baseline below. On 2026-10-04 the restricted host refused `ps` with `EPERM`,
+The published numbers, with their machine, method and the command for each, are in [benchmarks](benchmarks.md); they are
+dated runs, not the historical baseline below. On 2026-10-04 the restricted host refused `ps` with `EPERM`,
 so `bun scripts/perf.ts --check` could not collect RAM or frame results. A separate call to
 the exported `compiledTarget` and `measureCliStartup` measured compiled help startup (five
 launches, temporary HOME/data); it does not establish the remaining performance budgets.
