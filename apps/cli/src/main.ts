@@ -568,6 +568,9 @@ let pendingStop: Promise<void> = Promise.resolve()
  * A terminal that ran inline left no frame (`RELAUNCHED_INLINE_ENV`), and its stderr line goes where the chat was.
  */
 const RELAUNCHED_INLINE_ENV = "MENDCODE_RELAUNCHED_INLINE"
+/** The chat's view the replaced terminal handed over (relaunch.ts `RELAUNCH_VIEW_ENV`), read once the session is known; never passed on to the daemon this start may launch. */
+const handedView = process.env.MENDCODE_RELAUNCH_VIEW
+delete process.env.MENDCODE_RELAUNCH_VIEW
 const startNote = (await import("./connect-patiently")).startNoteWriter({ handingOver: process.env.MENDCODE_RELAUNCHED !== undefined && process.env[RELAUNCHED_INLINE_ENV] !== "1" && startup?.kind === "tui", out: process.stdout, err: process.stderr })
 async function connect(after?: number) {
   log("DEBUG", "connecting to daemon")
@@ -692,10 +695,20 @@ async function restartTerminal(): Promise<{ ok: false; message: string }> {
     const work = status.ok ? (status.result ?? {}) as { activeTurns?: number; backgroundJobs?: number } : undefined
     if (!work || work.activeTurns || work.backgroundJobs) return { ok: false, message: "this terminal runs the daemon and other work is running · /restart when it finishes" }
   }
-  const exec = await (await import("./relaunch")).selfExec()
+  const { selfExec, binaryStamp } = await import("./relaunch")
+  const exec = await selfExec()
   if (!exec || !app) return { ok: false, message: "this terminal cannot restart in place · reopen it" }
+  // An install not announced yet (the watch looks every RELAUNCH_CHECK_MS) is a new build all the same.
+  const update = newBuildInstalled || (launchedStamp !== undefined && binaryStamp(process.execPath) !== launchedStamp)
+  // The new build has run once (`--version`) before anything here is torn down: one that cannot start leaves this terminal as it is.
+  if (update) {
+    const check = await installedBuildStarts()
+    if (check === "failed") return { ok: false, message: "the new build did not start · this terminal stays on the running build" }
+    if (check === "missing") return { ok: false, message: "the new build is not in place yet · /restart again in a moment" }
+    if (check === "slow") return { ok: false, message: "the new build is still starting for the first time · /restart again in a moment" }
+  }
   // Into a newer build the new process says it was updated (and names /whatsnew); otherwise that it restarted.
-  await reopenTerminal(exec, newBuildInstalled ? "update" : "restart", async () => {
+  await reopenTerminal(exec, update ? "update" : "restart", async () => {
     if (!hosting) return
     client.close()
     await soloHost!.stop()
@@ -708,8 +721,10 @@ async function restartTerminal(): Promise<{ ok: false; message: string }> {
  * session started again (`execve`: same pid, same terminal). Only returns when the system refused, and then exits.
  */
 async function reopenTerminal(exec: (file: string, args: readonly string[], env: Record<string, string | undefined>) => void, reason: "update" | "restart", stopDaemon: () => Promise<void>) {
-  const { relaunchArgs, RELAUNCHED_ENV } = await import("./relaunch")
+  const { relaunchArgs, RELAUNCHED_ENV, RELAUNCH_VIEW_ENV, encodeRelaunchView } = await import("./relaunch")
   const sessionId = app!.sessionId
+  // Where the reader is, taken before the screen is left: the new process opens the chat on the same row.
+  const handedView = encodeRelaunchView(sessionId, app!.relaunchView())
   // A compiled binary is the program; from source, bun runs the entry script again.
   const compiled = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main)
   const args = [...(compiled ? [] : [Bun.main]), ...relaunchArgs(process.argv.slice(2), { project, sessionId })]
@@ -724,7 +739,7 @@ async function reopenTerminal(exec: (file: string, args: readonly string[], env:
   await Promise.all([draftsSaved(), extensionsStopped()])
   await stopDaemon()
   client.close()
-  exec(process.execPath, args, { ...process.env, ...startedLean, [RELAUNCHED_ENV]: reason, ...(altScreen ? {} : { [RELAUNCHED_INLINE_ENV]: "1" }) })
+  exec(process.execPath, args, { ...process.env, ...startedLean, [RELAUNCHED_ENV]: reason, [RELAUNCH_VIEW_ENV]: handedView, ...(altScreen ? {} : { [RELAUNCHED_INLINE_ENV]: "1" }) })
   // Only reached when the system refused to start the binary; the alternate screen was kept for the new process.
   if (altScreen) process.stdout.write(`${process.env.MENDCODE_TERMINAL_TITLE === "0" ? "" : "\x1b[23;0t"}\x1b[?25h\x1b[?1049l`)
   process.stderr.write(`mendcode: could not restart · reopen with: mendcode --session ${sessionId}\n`)
@@ -1145,6 +1160,8 @@ if (process.stdin.isTTY) {
   process.stdin.on("end", hangUp)
   process.stdin.on("error", hangUp)
 }
+// Read only for the chat the replaced terminal had: a restart that fell back to another chat opens that one at its bottom.
+const reopened = handedView && startup?.kind === "tui" ? (await import("./relaunch")).readRelaunchView(handedView, sessionId!) : undefined
 app = createApp({
   platform: process.platform,
   ...(herdr || tuiosMeta ? { paneState: ({ foreground, message, sessionId, facts, children }: { foreground: string; message?: string; sessionId: string; facts: PaneFacts; children: PaneChild[] }) => {
@@ -1196,7 +1213,8 @@ app = createApp({
   notice: [startupNotice, remoteAttach ? REMOTE_DISABLED_NOTE : ""].filter(Boolean).join(" · "),
   ...(relaunched !== undefined && relaunched !== "restart" ? { updated: true } : {}),
   ...(client.daemonBuildId ? { daemonBuildId: client.daemonBuildId } : {}),
-  ...(remoteAttach ? {} : { daemon: { ...(daemonOlder ? { older: true } : {}), check: checkDaemonSkew, restart: restartDaemon, restartTerminal } }),
+  ...(remoteAttach ? {} : { daemon: { ...(daemonOlder ? { older: true } : {}), check: checkDaemonSkew, restart: restartDaemon, restartTerminal, hostsDaemon: () => Boolean(soloHost && !soloHost.stopped) } }),
+  ...(reopened ? { reopened } : {}),
   ...(remoteAttach ? {} : { pets }),
   // The external editor (ctrl+x e) owns the terminal while it runs: we leave the alternate screen and raw mode, then take them back and repaint.
   terminal: {
@@ -1267,6 +1285,15 @@ process.stdout.on("resize", () => {
 })
 /** An install replaced this terminal's binary: `/restart` then switches to that build. */
 let newBuildInstalled = false
+/** The stamp of the binary this terminal started from (compiled local terminals only): another file there is an install not yet announced. */
+let launchedStamp: string | undefined
+let buildCheck: ReturnType<typeof import("./relaunch").createBuildCheck> | undefined
+/** Whether the binary now installed at this terminal's path starts (`--version`, run once per install; relaunch.ts `createBuildCheck`). */
+async function installedBuildStarts(): Promise<import("./relaunch").BuildCheck> {
+  const { binaryStamp, createBuildCheck } = await import("./relaunch")
+  buildCheck ??= createBuildCheck({ stamp: () => binaryStamp(process.execPath), run: () => warmBinary(process.execPath, dataDir) })
+  return buildCheck()
+}
 // One decoder for the whole stream: a character whose bytes arrive in two reads (ñ, CJK, an emoji) is completed, not replaced.
 const stdinText = new TextDecoder()
 process.stdin.on("data", (data: Buffer) => {
@@ -1296,6 +1323,7 @@ if (soloHost && processMode === "auto") {
 if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main) && !remoteAttach && !startup?.isolated && !startup?.ephemeral) {
   const { binaryStamp, RELAUNCH_CHECK_MS } = await import("./relaunch")
   const launched = binaryStamp(process.execPath)
+  launchedStamp = launched
   let seen: string | undefined
   const timer = setInterval(() => {
     if (leaving || !app) return
@@ -1306,8 +1334,8 @@ if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main) && !remoteAttach && 
     app.announceUpdate()
     clearInterval(timer)
     // macOS checks a new executable at a path the first time it runs there (about a second for this binary): done now, in the
-    // background, `/restart` into it starts at once instead of waiting on that check.
-    if (process.platform === "darwin") warmBinary(process.execPath, dataDir)
+    // background, `/restart` into it starts at once instead of waiting on that check. Its exit says whether the build starts.
+    if (process.platform === "darwin") void installedBuildStarts()
   }, RELAUNCH_CHECK_MS)
   timer.unref?.()
 }

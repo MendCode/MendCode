@@ -92,6 +92,8 @@ export function createDaemon(ctx: AppContext, deps: { reloadTerminal: () => Prom
   async function whenIdle(action: SessionAction) {
     // A hub chat whose hub is out of reach has a turn that cannot end from here: it is the hub's last word, not a response to wait for.
     if (!state.transcript.activeTurn || hubAwayOf(state.sessions, state.sessionId)) return RUN[action]()
+    // The response runs in a daemon outside this terminal: the new process opens the chat with it still streaming, so `/restart` goes at once.
+    if (action === "restart" && input.daemon?.hostsDaemon && !input.daemon.hostsDaemon()) return RUN[action]()
     state.waitingFor = action
     requestFrame()
   }

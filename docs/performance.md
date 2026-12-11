@@ -524,6 +524,33 @@ Left: about 165 ms from the lock released to the new daemon listening (opening t
 and about 150 ms from there to the new terminal entering the screen (its handshake and the chat's window), measured on a small
 data directory; a large one adds the store's open time to the first part.
 
+### Fixed, `/restart` while the chat answers (2026-12-11)
+
+Measured in a pseudo-terminal of 120 by 40, faux engine, a session of 400 messages, a separate daemon, the binary replaced at its
+path the way an install does and `/restart` typed once "New build installed" showed; per-phase marks written by a traced build
+(`dist/probe/restart.ts`, not committed). Milliseconds from Enter to the new process's first frame, medians of 3 alternating runs:
+
+| | base | change |
+|---|---:|---:|
+| the chat answering (a 6 s tool running) | 5,871 | 164 |
+| same build, daemon kept | 202 | 188 |
+| new build, idle daemon replaced | 382 | 327 |
+
+Where the time went, and what changed:
+
+- `/restart` waited for the chat's running answer, however long, though the answer runs in the daemon. It now goes at once unless
+  this terminal hosts the daemon (solo), where the answer would end with the process (apps/cli/src/ui/app/daemon.ts `whenIdle`).
+  The new process opens the chat with the answer still streaming.
+- The chat reopened at its bottom. The old process hands the row the reader was on (relaunch.ts `RELAUNCH_VIEW_ENV`), and the new
+  one places it before its first frame, reading the pages back to it when it is older than the opening window.
+- A new build that could not start left no terminal (the process had already been replaced). The build is now run once with
+  `--version` before anything is torn down (the run that warms macOS's check, relaunch.ts `createBuildCheck`); one that fails
+  is refused with a notice and the terminal keeps running.
+
+Where the rest goes (new build, idle daemon): old process 15 ms, `execve` and runtime start 15 ms, the terminal's start-up up to
+the connection 70 ms, the daemon replaced 110-280 ms (daemon side), session and app 30 ms, the first frame 25-50 ms after raw
+mode. Weight: binary bytes equal; perf-attrib shows no rise in JS objects at the prompt (+33 objects, +3 KB heap).
+
 ### Fixed, solo terminal
 
 start-up garbage. A fresh prompt held 41 MB of JS heap of which 24 survived a full collection, and nothing collected it, because the daemon's idle collection only followed a finished turn and the screen's every eighth frame.
