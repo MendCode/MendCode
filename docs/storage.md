@@ -11,6 +11,7 @@ Existing values stay readable. Completed streaming items are folded in the backg
 ```text
 mendcode --dir DATA storage                       report: disk, bytes per turn, snapshots, compression, top sessions
 mendcode --dir DATA worktrees list|size|gc [--yes] [--artifacts] [--idle 14d]   see Worktrees above
+mendcode worktrees add <path> [--branch NAME] [--base REF] [--repo DIR]         a light worktree
 mendcode --dir DATA storage --worktrees           worktrees the daemon created: size, merged or not, why one is kept
 mendcode --dir DATA storage --compact [--dry-run] pack old data, drop finished deltas (--delta-idle 3d)
 mendcode --dir DATA storage --compact --offline [--dry-run] convert pages without starting a daemon
@@ -315,20 +316,41 @@ A database created now uses 16 KB pages. In 4 KB pages every event over about 1 
 
 ### Worktree cleanup
 
-The daemon's worktrees are `git worktree add` checkouts. They already share the project's object store, so a worktree costs its working files and ignored build output; `storage --worktrees` measures allocated bytes.
+The daemon's worktrees are `git worktree add` checkouts. They share the project's object store, so a worktree costs its working files and ignored build output; `storage --worktrees` measures allocated bytes.
+
+#### Light worktrees
+
+Where the disk can share blocks (APFS on macOS, a reflink file system such as Btrfs or XFS on Linux), MendCode makes its worktrees light: the checkout's tracked files and its `node_modules` are cloned copy-on-write, then git puts back every file that differs from the base commit and removes everything else that is untracked or ignored. The worktree holds exactly the base commit plus the shared `node_modules`, and costs only what it later changes. `node_modules` is left out when the base's package manifests or lockfiles differ from the checkout's, so a stale install is never handed to an agent. Python virtual environments are not shared: they hold absolute paths into the checkout they were made in.
+
+Where the disk cannot share blocks, or a step fails, the plain `git worktree add` runs; hard links are never used, because a write in place would change the checkout too. Light worktrees cover isolated tasks, workflow agents with `worktree: true`, workflow merges, loop leases, compound runs and `/worktrees` sandboxes. `MENDCODE_LIGHT_WORKTREES=0` turns them off. `mendcode worktrees add <path> [--branch NAME] [--base REF] [--repo DIR]` makes one the same way, for scripts that make their own worktrees.
+
+A new worktree is refused when less than 2 GB is free on its disk, and made with a warning below 10 GB. `worktrees list` and `worktrees size` show the free disk; their sizes come from `du`, which counts blocks a light worktree shares with its checkout in full, so they are an upper bound.
+
+Measured on a pnpm monorepo (1,680 tracked files, 725 MB `node_modules`); disk as free space lost on a separate APFS volume, time on the internal disk:
+
+| Worktree | Disk | Time |
+|---|---|---|
+| plain `git worktree add` | 76 MB | 0.5-3.7 s |
+| plain, then `pnpm install` (hard links from the store) | 82 MB | + 3.7-8.8 s |
+| plain, then an install that copies (npm) | 906 MB | + 25-31 s |
+| light, `node_modules` included | 6-12 MB | 1.0-1.1 s |
+
+#### What cleaning removes
 
 Cleaning removes only worktrees meeting every condition:
 
 | Condition | Meaning |
 |---|---|
-| Merged | branch is in HEAD or the default branch |
+| Recorded | branch is in HEAD or the default branch, pushed, or MendCode's own branch for the worktree (that branch stays) |
 | Clean | no uncommitted or untracked files |
-| Unused | no session, loop or workflow |
+| Unused | no session, loop or workflow, and no running process works in it |
 | Idle | idle for 14 days |
 
-It uses plain `git worktree remove` and `branch -d`, with no `--force`, so git itself refuses unsafe removals. Old copies in the daemon trash go too.
+It uses plain `git worktree remove` and `branch -d`, with no `--force`, so git itself refuses unsafe removals; an unmerged branch is never deleted. Old copies in the daemon trash go too. Running processes are read once per pass (`lsof` on macOS, `/proc` on Linux); when they cannot be read, nothing is removed.
 
-The sweep covers project sandboxes and worktrees of loops, fan-outs, workflows (routing workspaces and merge worktrees) and compound runs.
+The sweep covers project sandboxes and worktrees of loops, fan-outs, workflows (routing workspaces and merge worktrees), compound runs, isolated tasks, and the item worktrees scripts make under `<repository>/.mend/worktrees` in repositories where workflows ran. A running workflow holds every item worktree of its repository.
+
+A worktree that must stay (changes, unmerged commits, or a past session that may resume in it) loses only its ignored dependency and build folders, once it has been idle as long and nothing runs in it: see [Remove build output](#remove-build-output). The daily pass at 03:30 does both, and so does one pass ten minutes after the daemon starts, so a machine asleep at 03:30 still gets it.
 
 A detached worktree counts as merged when its commit is in the project's history or held by a branch or tag. A compound run that ends with nothing changed removes its worktree at once, like a loop.
 
@@ -357,9 +379,9 @@ Anything with changes, unmerged commits or a session stays, even over the cap.
 
 ### Remove build output
 
-`mendcode worktrees gc --artifacts [--yes]` removes ignored output of idle, unused worktrees without removing the worktree. A directory must be ignored by git and hold no tracked file.
+`mendcode worktrees gc --artifacts [--yes]` removes ignored output of idle worktrees without removing the worktree, when no turn, loop, workflow or process runs in them. A directory must be ignored by git and hold no tracked file; it is found at any depth.
 
-Eligible output: `dist`, `build`, `out`, `target`, `.next`, `.nuxt`, `.turbo`, `.svelte-kit`, `.parcel-cache`, `coverage`, `node_modules`.
+Eligible output: `dist`, `build`, `out`, `target`, `.next`, `.nuxt`, `.turbo`, `.svelte-kit`, `.parcel-cache`, `coverage`, `node_modules`, `.venv`, `venv`.
 
 It also removes `bun build --compile` leftovers (`.<hash>-00000000.bun-build`, as large as the executable) older than ten minutes in those worktrees and the projects' own checkouts.
 
@@ -369,7 +391,7 @@ It also removes `bun build --compile` leftovers (`.<hash>-00000000.bun-build`, a
 
 `retentionDays` (daily 03:30) also compacts and drops streaming deltas of finished messages in sessions idle 3 days. The final text stays in the completed event.
 
-`worktreeGcDays` (14 by default, `0` = off, `/settings`) adds worktree cleanup to the same daily pass. A per-session mark means a daily pass only reads what is new.
+`worktreeGcDays` (14 by default, `0` = off, `/settings`) adds worktree cleanup, then the dependency and build folders of idle worktrees that stay, to the same daily pass and to one pass ten minutes after the daemon starts. A per-session mark means a daily pass only reads what is new.
 
 ### Images pasted and never sent
 

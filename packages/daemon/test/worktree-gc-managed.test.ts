@@ -110,6 +110,108 @@ describe("worktrees the daemon makes for loops, workflows and compound runs", ()
     expect(await git(project, "branch", "--list", "mend/wf-kept")).toContain("mend/wf-kept")
   })
 
+  test("isolated task worktrees and a script's item worktrees under <repo>/.mend/worktrees are swept; a branch keeps their commits", async () => {
+    const { gc, detached, project } = await fixture()
+    const task = await detached("tasks", "worktrees", "abc123")
+    const item = path.join(project, ".mend", "worktrees", "item-1")
+    await git(project, "worktree", "add", "-b", "mend/item-1", item, "HEAD")
+    writeFileSync(path.join(item, "result.txt"), "the item's change\n")
+    await git(item, "add", "result.txt")
+    await git(item, "commit", "-m", "item result")
+    const dirty = path.join(project, ".mend", "worktrees", "item-2")
+    await git(project, "worktree", "add", "-b", "mend/item-2", dirty, "HEAD")
+    writeFileSync(path.join(dirty, "left.txt"), "a worker left this\n")
+
+    const report = await gc.report(14)
+    expect(StorageWorktreesReport.safeParse(report).success).toBe(true)
+    const byDir = new Map(report.worktrees.map((tree) => [tree.directory, tree]))
+    expect(byDir.get(task)).toMatchObject({ kind: "task", removable: true })
+    expect(byDir.get(item)).toMatchObject({ kind: "item", state: "unmerged", recorded: true, clean: true, removable: true })
+    expect(byDir.get(dirty)).toMatchObject({ kind: "item", removable: false, keep: "uncommitted or untracked changes" })
+
+    await gc.clean({ idleDays: 14 })
+    expect(existsSync(task)).toBe(false)
+    expect(existsSync(item)).toBe(false)
+    expect(existsSync(path.join(dirty, "left.txt"))).toBe(true)
+    // The unmerged branch is the record of the item's work: only the checkout went.
+    expect(await git(project, "log", "-1", "--format=%s", "mend/item-1")).toBe("item result")
+  })
+
+  test("ignored files a build cannot make again, like a script's evidence, keep a worktree; build output and caches do not", async () => {
+    const { gc, project } = await fixture()
+    writeFileSync(path.join(project, ".git", "info", "exclude"), ".mend/\n__pycache__/\n")
+    const item = path.join(project, ".mend", "worktrees", "item-4")
+    await git(project, "worktree", "add", "-b", "mend/item-4", item, "HEAD")
+    for (const folder of ["dist", "__pycache__"]) {
+      mkdirSync(path.join(item, folder), { recursive: true })
+      writeFileSync(path.join(item, folder, "file"), "x\n")
+    }
+    expect((await gc.report(14)).worktrees.find((tree) => tree.directory === item)).toMatchObject({ removable: true })
+    mkdirSync(path.join(item, ".mend", "evidence"), { recursive: true })
+    writeFileSync(path.join(item, ".mend", "evidence", "state.json"), "{}\n")
+    expect((await gc.report(14)).worktrees.find((tree) => tree.directory === item)).toMatchObject({ removable: false, keep: "ignored files that are not build output: .mend" })
+    await gc.clean({ idleDays: 14 })
+    expect(existsSync(path.join(item, ".mend", "evidence", "state.json"))).toBe(true)
+  })
+
+  test("a worktree a running process works in is kept, and so is every worktree when processes cannot be read", async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-gcp-")))
+    temporary.push(root)
+    const project = path.join(root, "project")
+    const dir = path.join(root, "data")
+    mkdirSync(project)
+    await git(project, "init", "-b", "main")
+    writeFileSync(path.join(project, "tracked.txt"), "base\n")
+    await git(project, "add", "tracked.txt")
+    await git(project, "commit", "-m", "base")
+    const info = { id: "p", worktree: project, vcs: "git", time: { created: 0, updated: 0 }, sandboxes: [] as string[] } as unknown as ProjectRestInfo
+    const busy = path.join(dir, "loop-worktrees", "busy")
+    const idle = path.join(dir, "loop-worktrees", "idle")
+    mkdirSync(path.dirname(busy), { recursive: true })
+    await git(project, "worktree", "add", "--detach", busy, "HEAD")
+    await git(project, "worktree", "add", "--detach", idle, "HEAD")
+    let cwds: string[] | undefined = [path.join(busy, "src"), "/elsewhere"]
+    const gc = createWorktreeGc({ dir, projects: () => [info], occupied: () => false, lastSession: () => 0, forget: () => undefined, now: () => Date.now() + 30 * DAY, processDirectories: async () => cwds })
+    const byDir = new Map((await gc.report(14)).worktrees.map((tree) => [tree.directory, tree]))
+    expect(byDir.get(busy)).toMatchObject({ removable: false, keep: "a running process works in it" })
+    expect(byDir.get(idle)).toMatchObject({ removable: true })
+    cwds = undefined
+    expect((await gc.report(14)).worktrees.every((tree) => !tree.removable && tree.keep === "running processes could not be read")).toBe(true)
+  })
+
+  test("an idle worktree that must stay loses only its ignored dependency and build folders, at any depth", async () => {
+    const { project, dir, info } = await fixture()
+    writeFileSync(path.join(project, ".gitignore"), "dist/\ntarget/\nnode_modules/\n.venv/\n")
+    mkdirSync(path.join(project, "plugins", "a", "sidecar"), { recursive: true })
+    writeFileSync(path.join(project, "plugins", "a", "sidecar", "package.json"), "{}\n")
+    await git(project, "add", ".gitignore", "plugins")
+    await git(project, "commit", "-m", "ignore deps")
+    const item = path.join(project, ".mend", "worktrees", "item-3")
+    await git(project, "worktree", "add", "-b", "mend/item-3", item, "HEAD")
+    writeFileSync(path.join(item, "left.txt"), "unsaved\n")
+    for (const folder of ["node_modules/pkg", "plugins/a/sidecar/node_modules/pkg", ".venv/lib", "dist"]) {
+      mkdirSync(path.join(item, folder), { recursive: true })
+      writeFileSync(path.join(item, folder, "file"), "x\n")
+    }
+    let sessionRuns = true
+    const gc = createWorktreeGc({ dir, projects: () => [info], occupied: () => true, active: () => sessionRuns, lastSession: () => 0, forget: () => undefined, now: () => Date.now() + 30 * DAY, processDirectories: async () => ["/elsewhere"] })
+    expect((await gc.clean({ idleDays: 14, artifacts: true })).removed).toBe(0)
+    sessionRuns = false
+    const cleared = await gc.clean({ idleDays: 14, artifacts: true })
+    expect(cleared.removed).toBe(4)
+    for (const folder of ["node_modules", "plugins/a/sidecar/node_modules", ".venv", "dist"]) expect(existsSync(path.join(item, folder))).toBe(false)
+    expect(existsSync(path.join(item, "left.txt"))).toBe(true)
+    expect(existsSync(path.join(item, "tracked.txt"))).toBe(true)
+  })
+
+  test("a running script holds the item worktrees of its repository", () => {
+    const run = { workflowId: "wfl_abc123", state: "running", directory: "/code/app" }
+    expect(workflowWorktreeHeld({ dir: "/data", run, directory: "/code/app/.mend/worktrees/item-1" })).toBe(true)
+    expect(workflowWorktreeHeld({ dir: "/data", run: { ...run, directory: "/code/app/web" }, directory: "/code/app/.mend/worktrees/item-1" })).toBe(true)
+    expect(workflowWorktreeHeld({ dir: "/data", run, directory: "/code/other/.mend/worktrees/item-1" })).toBe(false)
+    expect(workflowWorktreeHeld({ dir: "/data", run: { ...run, state: "completed" }, directory: "/code/app/.mend/worktrees/item-1" })).toBe(false)
+  })
+
   test("a worktree of a workflow run that has not finished is held", () => {
     const run = { workflowId: "wfl_abc123", originSessionId: "ses_1", state: "running" }
     const dir = "/data"

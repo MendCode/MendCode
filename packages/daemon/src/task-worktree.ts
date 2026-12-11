@@ -44,8 +44,8 @@ export function createTaskWorktrees(options: { dir: string; merge: ScriptMergePo
       const root = path.join(options.dir, "tasks", "worktrees", slug(taskId))
       if (existsSync(root)) throw new Error("a worktree for this task already exists")
       mkdirSync(path.dirname(root), { recursive: true })
-      const added = await git(top.out, ["worktree", "add", "--detach", root, base.out])
-      if (!added.ok) throw new Error(`could not create the worktree: ${added.err.slice(-300)}`)
+      const added = await (await import("./light-worktree")).addWorktree({ repo: top.out, target: root, base: base.out })
+      if (!added.ok) throw new Error(`could not create the worktree: ${added.message.slice(-300)}`)
       const real = realpathSync(root)
       const inside = path.relative(realpathSync(top.out), realpathSync(directory))
       const work = inside && !inside.startsWith("..") && existsSync(path.join(real, inside)) ? path.join(real, inside) : real

@@ -4,22 +4,28 @@ import type { AutomationDeps } from "./automation"
 import { formatBytes } from "./view/storage-page"
 
 const clean = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
-const KINDS = ["sandbox", "loop", "fanout", "workflow", "merge", "compound", "external"] as const
+const KINDS = ["sandbox", "loop", "fanout", "workflow", "merge", "compound", "task", "item", "external"] as const
 
 /** One line per worktree: size, what it is, and why it is kept (or that cleaning would remove it). */
 export function worktreesListText(report: StorageWorktreesReport) {
-  if (report.worktrees.length === 0) return "no worktrees\n"
+  if (report.worktrees.length === 0) return `no worktrees\n${freeLine(report)}`
   const lines = report.worktrees.map((tree) => {
     const status = tree.occupied ? "in use" : tree.removable ? "removable" : "kept"
-    const facts = [tree.state, tree.clean ? "clean" : "changes", `idle ${tree.idleDays}d`].join(" · ")
+    const facts = [tree.recorded ? `${tree.state}, commits kept` : tree.state, tree.clean ? "clean" : "changes", `idle ${tree.idleDays}d`].join(" · ")
     return `${(tree.bytesKnown === false ? "?" : formatBytes(tree.bytes)).padStart(9)}  ${(tree.kind ?? "sandbox").padEnd(8)} ${status.padEnd(9)} ${facts}  ${clean(tree.branch ?? "(detached)")}  ${clean(tree.directory)}${tree.keep ? `\n${" ".repeat(11)}kept: ${tree.keep}` : ""}`
   })
   const unmeasured = report.unmeasured ? `\n${report.unmeasured} not measured yet (shown as ?): \`worktrees size\` measures them\n` : "\n"
-  return `${lines.join("\n")}${unmeasured}`
+  return `${lines.join("\n")}${unmeasured}${freeLine(report)}`
+}
+
+/** Free disk, and the reminder that sizes count blocks a light worktree shares with its checkout in full. */
+function freeLine(report: StorageWorktreesReport) {
+  return report.freeBytes === undefined ? "" : `disk: ${formatBytes(report.freeBytes)} free · sizes count blocks shared with the checkout in full\n`
 }
 
 export function worktreesSizeText(report: StorageWorktreesReport) {
   const lines = [`worktrees: ${formatBytes(report.totalBytes)} in ${report.worktrees.length} · removable ${formatBytes(report.removableBytes)} · trash ${formatBytes(report.trashBytes)}`]
+  if (report.freeBytes !== undefined) lines.push(freeLine(report).trimEnd())
   for (const kind of KINDS) {
     const trees = report.worktrees.filter((tree) => (tree.kind ?? "sandbox") === kind)
     if (trees.length) lines.push(`  ${kind.padEnd(9)} ${String(trees.length).padStart(3)}  ${formatBytes(trees.reduce((sum, tree) => sum + tree.bytes, 0)).padStart(9)}  removable ${formatBytes(trees.filter((tree) => tree.removable).reduce((sum, tree) => sum + tree.bytes, 0))}`)
@@ -59,8 +65,20 @@ async function withProgress(ctx: Pick<AutomationDeps, "client"> & { err?: { writ
   finally { clearInterval(timer) }
 }
 
+/** `worktrees add`: made here, without the daemon, the same light way MendCode makes its own. */
+async function addLocally(ctx: { err?: { write(text: string): unknown }; result(data: Record<string, unknown>, human: string): number; fail(message: string, exit?: number, code?: string): number }, command: WorktreesAutomation) {
+  const { resolve } = await import("node:path")
+  const { addWorktree } = await import("@mendcode/daemon/light-worktree")
+  const target = resolve(command.path!)
+  const added = await addWorktree({ repo: resolve(command.repo ?? "."), target, base: command.base ?? "HEAD", ...(command.branch ? { branch: command.branch } : {}) })
+  if (!added.ok) return ctx.fail(added.message)
+  if (added.warning) ctx.err?.write(`${added.warning}\n`)
+  return ctx.result({ path: target, light: added.light, ...(command.branch ? { branch: command.branch } : {}) }, `${target}${command.branch ? ` · branch ${command.branch}` : ""} · ${added.light ? "light: files and node_modules shared copy-on-write with the checkout" : "plain checkout"}\n`)
+}
+
 export function createWorktreesAutomation(ctx: Pick<AutomationDeps, "client"> & { err?: { write(text: string): unknown }; result(data: Record<string, unknown>, human: string): number; fail(message: string, exit?: number, code?: string): number }) {
   return async (command: WorktreesAutomation & { json?: boolean }) => {
+    if (command.action === "add") return addLocally(ctx, command)
     const idle = command.idleDays === undefined ? {} : { idleDays: command.idleDays }
     if (command.action !== "gc") {
       // `list` answers at once with the sizes the daemon knows; `size` waits for the measuring and says how far it is.
