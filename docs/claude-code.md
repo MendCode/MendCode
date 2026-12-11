@@ -224,7 +224,7 @@ A message you send before that notice runs goes as usual. Only a task of the run
 A task killed when MendCode ends its process, or left by an earlier process and reported on resume, is not queued: Claude Code does not answer it.
 ### Use MendCode's tools
 
-Feature `harness_tools` is available in balanced and full; use `/tier harness_tools on|off`. Claude Code keeps its tools and also gets MendCode's as `mcp__mendcode__<tool>`:
+Feature `harness_tools` is on in balanced, full and installs with no tier, the same way native sessions get the code graph; minimalist leaves it off. Use `/tier harness_tools on|off`. Claude Code keeps its tools and also gets MendCode's as `mcp__mendcode__<tool>`:
 
 - the [code graph](code-graph.md): `graph_find`, `graph_callers`, `graph_file_api`, `graph_map`;
 - [computer use](computer.md), when on;

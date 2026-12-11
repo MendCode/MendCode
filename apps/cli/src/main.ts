@@ -390,6 +390,21 @@ if (automation.ok === true && automation.command.kind === "storage" && automatio
     process.exit(1)
   }
 }
+// `worktrees add` makes the worktree here and asks the daemon nothing: it neither starts one nor connects to one.
+if (!remoteAttach && automation.ok === true && automation.command.kind === "worktrees" && automation.command.action === "add") {
+  const unused = async (): Promise<never> => { throw new Error("[CLI]: worktrees add needs no daemon") }
+  const code = await (await automationApi()).runAutomation(automation.command, {
+    client: { send: unused, subscribe: unused },
+    listen: () => {},
+    out: process.stdout,
+    err: process.stderr,
+    cwd: process.cwd(),
+    env: process.env,
+    now: Date.now,
+    onInterrupt: () => {},
+  })
+  await (await import("./exit-flushed")).exitFlushed(code)
+}
 if (remoteAttach && automation.ok === true && (automation.command.kind.startsWith("github.") || automation.command.kind === "pr" || automation.command.kind === "pr.setup")) {
   process.stderr.write("error: GitHub and PR commands are local-only\n")
   process.exit(64)
@@ -524,6 +539,10 @@ const processMode = launchProfile
   ? resolveProcessMode({ flag: globalOptions.processMode, env: process.env.MENDCODE_PROCESS, profile: launchProfile.processMode })
   : "daemon"
 let soloPending = startsSolo({ mode: processMode, interactive: startup?.kind === "tui", remote: remoteAttach, explicitSocket: Boolean(transportFlags.socketPath), printLogs: globalOptions.printLogs })
+/** A one-shot client that waits on a turn (`run`, `session send --wait`, `session wait`): it ends with its parent and never starts a daemon after losing its own (headless-guard.ts). */
+const headlessWait = !remoteAttach && (startup?.kind === "run" || (automation.ok === true && automation.command.kind.startsWith("session.")))
+/** The exit of a headless wait whose parent died: a hang-up's code, as a closed terminal gives. */
+const EXIT_ORPHANED = 129
 /** The JIT options this terminal started with, dropped from its environment: `/restart` passes them on so the new process needs no restart of its own. */
 let startedLean: Record<string, string> = {}
 // A compiled interactive terminal restarts itself once, in place (`execve`: same pid, same terminal), with fewer JIT tiers: they are
@@ -572,6 +591,14 @@ const RELAUNCHED_INLINE_ENV = "MENDCODE_RELAUNCHED_INLINE"
 const handedView = process.env.MENDCODE_RELAUNCH_VIEW
 delete process.env.MENDCODE_RELAUNCH_VIEW
 const startNote = (await import("./connect-patiently")).startNoteWriter({ handingOver: process.env.MENDCODE_RELAUNCHED !== undefined && process.env[RELAUNCHED_INLINE_ENV] !== "1" && startup?.kind === "tui", out: process.stdout, err: process.stderr })
+async function daemonBackOrExit() {
+  const { awaitDaemon } = await import("./headless-guard")
+  const { liveDaemon } = await import("./launcher")
+  const up = await awaitDaemon({ live: () => liveDaemon(daemonDataDir ?? envDataDir()) })
+  if (up) return up
+  process.stderr.write("error: the daemon stopped and none came back; a headless run does not start one. The session keeps what was done (mendcode session attach)\n")
+  process.exit(1)
+}
 async function connect(after?: number) {
   log("DEBUG", "connecting to daemon")
   const hostSolo = soloPending
@@ -601,7 +628,8 @@ async function connect(after?: number) {
     onRejected: ({ command, detail }) => log("DEBUG", `daemon rejected ${command}: ${detail}`),
     ...(remoteAttach ? {} : { buildId: computeBuildId() }),
     // A daemon that died (crash, kill) is started again instead of leaving the TUI reconnecting forever.
-    ...(remoteAttach ? {} : { beforeReconnect: async () => { await pendingStop; return ensureDaemon(daemonOptions) } }),
+    // A headless wait never starts one: a daemon stopped on purpose stays stopped, and the run ends when none comes back.
+    ...(remoteAttach ? {} : { beforeReconnect: headlessWait ? daemonBackOrExit : async () => { await pendingStop; return ensureDaemon(daemonOptions) } }),
   })
   const { connectPatiently } = await import("./connect-patiently")
   const next = await connectPatiently({
@@ -639,6 +667,13 @@ const connectOrExit = (after?: number) => connect(after).catch(async (error: unk
   process.exit(69)
 })
 let { client, socketPath } = await connectOrExit()
+// An orphaned headless wait (its shell or agent killed) ends: the turn goes on in the daemon, nobody reads this process any more.
+if (headlessWait) (await import("./headless-guard")).watchParent({
+  onOrphan: () => {
+    try { process.stderr.write("mendcode: the process that started this run is gone; stopping (the session goes on in the daemon)\n") } catch { /* no one reads stderr either */ }
+    void finish(EXIT_ORPHANED)
+  },
+})
 let startupNotice = ""
 // This process is the new build an open terminal restarted into (relaunch.ts): said once, and not passed on to anything it starts.
 const relaunched = process.env.MENDCODE_RELAUNCHED

@@ -114,9 +114,10 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   caveman: { label: "Caveman prose style", tier: "balanced", mode: "permit", cost: [], legacy: false, own: "/output-style caveman", doc: "docs/prompt-modes.md" },
   webfetch_modes: { label: "PDF and repository fetch", tier: "balanced", mode: "permit", cost: [], legacy: false, own: "webfetch mode", doc: "docs/tools-web.md" },
   tool_discovery: { label: "Deferred MCP tools", tier: "full", mode: "tier", cost: [], legacy: false, own: "experimental.tool_discovery", doc: "docs/tool-discovery.md" },
-  // The two request-size features (docs/tool-discovery.md, "Lean catalogue"): on with any tier, off with none, so an unconfigured install is unchanged.
+  // Request size (docs/tool-discovery.md, "Lean catalogue"): on with any tier, off with none, so an unconfigured install is unchanged.
   lean_tools: { label: "Lean tool catalogue", tier: "minimalist", mode: "tier", cost: ["tools"], legacy: false, own: "/tier lean_tools off", doc: "docs/tool-discovery.md" },
-  harness_tools: { label: "MendCode tools inside Claude Code", tier: "balanced", mode: "tier", cost: ["tools"], legacy: false, own: "/tier harness_tools on", doc: "docs/claude-code.md" },
+  // On without a tier, as the code graph is for native sessions: an external harness gets the same tools. Minimalist keeps it off.
+  harness_tools: { label: "MendCode tools inside Claude Code", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier harness_tools on|off", doc: "docs/claude-code.md" },
   // Off in every tier: these join the request when their situation arises, or with tool_search, instead of riding along in every first request (docs/tool-discovery.md).
   aux_tools: { label: "Auxiliary tools in every request", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, optIn: true, own: "/tier aux_tools on", doc: "docs/tool-discovery.md" },
   plan_tools: { label: "Plan and goal tools in every request", tier: "full", mode: "tier", cost: ["tools"], legacy: true, optIn: true, own: "/tier plan_tools on", doc: "docs/tool-discovery.md" },

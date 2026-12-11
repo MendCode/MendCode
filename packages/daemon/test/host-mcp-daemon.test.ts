@@ -88,11 +88,13 @@ test("a Claude Code turn calls a native tool through the bridge: it runs as a ca
   expect(h.hostCalls).toHaveLength(2)
 })
 
-test("minimalist and installs without a tier give Claude Code no bridge; /tier harness_tools on does", async () => {
+test("an install without a tier gives Claude Code the bridge, as native sessions get the graph; minimalist does not; /tier harness_tools on does", async () => {
   const h = await boot()
   const session = await h.create("claude-sonnet")
+  expect(h.harness().args(session)[0]).toBe("--mcp-config")
+  await h.client.send({ type: "settings.set", patch: { features: { harness_tools: false } } })
   expect(h.harness().args(session)).toEqual([])
-  await h.client.send({ type: "settings.set", patch: { tier: "minimalist" } })
+  await h.client.send({ type: "settings.set", patch: { tier: "minimalist", features: null } })
   expect(h.harness().args(session)).toEqual([])
   await h.client.send({ type: "settings.set", patch: { features: { harness_tools: true } } })
   expect(h.harness().args(session)[0]).toBe("--mcp-config")

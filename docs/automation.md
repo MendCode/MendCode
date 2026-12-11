@@ -386,6 +386,10 @@ Any other keyword (`$ref`, `pattern`, `oneOf`, `minimum`, ...) makes the schema 
 
  `0` completed, `1` failed (turn error, daemon error, unwritable `-o` file), `2` stopped (cancelled or interrupted), `3` answer rejected by `--output-schema`, `4` `--max-turns` reached, `5` the turn completed but an approval was denied for lack of `--approve` and nothing ran after it, `64` usage error (bad flag, unreadable or unsupported schema file) before any session exists. `--json` keeps streaming the raw event lines and uses the same exit codes; with `--compat` the `session.completed` line of an exit-5 turn carries `"approvalDenied": true`.
 
+A turn paused at a usage limit with its resume armed keeps the run waiting, and the run exits with the resumed turn's code ([usage limit](usage-limit.md#resuming)).
+
+`run`, `session send --wait` and `session wait` end with `129` when the process that started them dies (an agent's shell killed, a closed script): the turn goes on in the daemon. If the daemon stops while they wait, they never start one; they wait up to 30 seconds for a daemon someone else starts (a `daemon restart`), then exit `1`.
+
 ### Shell environment
 
  Every `shell` call gets `MENDCODE_SESSION_ID`, `MENDCODE_MODEL` and `MENDCODE_PROJECT_DIR`.

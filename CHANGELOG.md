@@ -9,6 +9,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Installs that never chose a tier now give Claude Code, Codex, pi and ACP sessions MendCode's tools, the same way native sessions there already get the code graph. Minimalist still leaves them out; `/tier harness_tools off` turns them off.
+- `mendcode run` no longer waits forever after a usage limit: when the turn resumes by itself at the reset, the run follows it and ends with its answer, and when the pause needs you, the run ends with an error that names the session. Clients now also see a turn that failed on a usage limit, which they used to miss.
+- `mendcode run`, `session send --wait` and `session wait` now end when the shell or agent that started them is killed, and never start the daemon again after it was stopped: they wait briefly for one that a restart brings back, then exit.
+- `mendcode worktrees add` no longer starts the daemon: the worktree is made right there, whether a daemon runs or not.
 - Claude Code, Codex and pi sessions reach for MendCode's code graph and memory the way native sessions do: Claude Code now sees the graph lookups and `remember` from the start instead of behind its tool search, and pi gets MendCode's tools for the first time, with the same guidance every harness shares.
 - The code graph works in large projects: it no longer counts agent worktrees, second clones, vendored folders or `.graphignore` matches as source, it indexes a nested repository's own code, and a project over the file limit gets a graph of its most recently changed files instead of none. The footer then says how many files it holds of how many and suggests `/graph scope <dir>`, the new command that limits a project's graph to chosen folders.
 

@@ -87,7 +87,7 @@ import { packagesTool } from "./packages-tool"
 import { sessionMetaTool } from "./session-meta-tool"
 import { todayTool } from "./today-tool"
 import { createLazyCodegraph } from "./lazy-codegraph"
-import { GRAPH_TOOL_PATTERNS, graphIndexMode, graphScope } from "./graph-gate"
+import { graphIndexMode, graphScope, hiddenGraphTools } from "./graph-gate"
 import { filteredCatalog, modelAllowed, oncePerTurn } from "./models"
 import { createToolOutputs, toolOutputSettings } from "./tool-output"
 import { createOneTree } from "./one-tree"
@@ -211,15 +211,9 @@ const codeGate = graph?.gate
 // Builds the graph of a real project by itself and keeps it fresh (feature `graph_autopilot`, nightly/dev/local by default); the same gate decides where.
 const graphAutopilot = graph?.autopilot
 const codeGraphTools = graph?.tools ?? []
-/** The graph tools leave the model's list in a folder the gate skips; the footer is told once. A large folder is not skipped: it is indexed in part. */
-const hiddenGraphTools = (directory: string): readonly string[] => {
-  if (!codeGate || !featureOn(extractionSettings(), "codegraph", { safeMode })) return []
-  const verdict = codeGate.peek({ cwd: directory, mode: graphIndexMode(extractionSettings(), directory) })
-  if (!verdict || verdict.index) return []
-  const last = codegraphStatus.get(directory)
-  if (last?.state !== "skipped" || last.reason !== verdict.reason) codegraphStatus.publish({ cwd: directory, state: "skipped", reason: verdict.reason })
-  return GRAPH_TOOL_PATTERNS
-}
+/** The graph tools leave the model's list only in a folder the gate skips (graph-gate.ts); a large or still indexing project keeps them. */
+const graphToolsHidden = (directory: string): readonly string[] =>
+  !codeGate || !featureOn(extractionSettings(), "codegraph", { safeMode }) ? [] : hiddenGraphTools({ gate: codeGate, mode: graphIndexMode(extractionSettings(), directory), status: codegraphStatus, directory })
 const socketPath = arg("socket") ?? path.join(dir, "mendd.sock")
 /** native = MendCode's own loop on the user's ChatGPT subscription; codex = Codex app-server; faux = offline test engine. */
 const engineName = arg("engine") ?? mendEnv(process.env, "ENGINE") ?? "native"
@@ -987,7 +981,7 @@ export const daemon = await startDaemon({
           },
           runLimits: (sessionId) => runLimits.get(sessionId),
           replyLanguage,
-          hiddenTools: (directory) => (prReviewOn() ? hiddenGraphTools(directory) : [...hiddenGraphTools(directory), "review_config", "pr_review"]),
+          hiddenTools: (directory) => (prReviewOn() ? graphToolsHidden(directory) : [...graphToolsHidden(directory), "review_config", "pr_review"]),
           system: (root, context) => {
             const limits = context ? runLimits.get(context.sessionId) : undefined
             return systemWithLimits(joinSystemParts(systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools, context?.sessionId)), limits)

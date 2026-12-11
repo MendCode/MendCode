@@ -215,6 +215,24 @@ Help and version answers (2026-12-10). `scripts/build.ts` runs the program from 
 
 Real CLI in a pseudo-terminal against a running daemon on the faux engine (`perf-real.ts --scenario startup --runs 8`, empty session, `--no-pure`): first frame 138 ms [133–149], 145 ms until a typed key shows. One process with no daemon running (balanced tier, temporary HOME, eight cold launches): first frame 251 ms [245–254]. These are new measurements with this method; earlier first-frame figures from the real CLI used a different rig and are not comparable with them.
 
+### MendCode's tools inside Claude Code and pi (2026-12-11)
+
+The same five tasks on a small fixture project (find a function's callers, what breaks on a rename, how a computation works, a file's exports and calls, remember a project fact), each a fresh session on a fresh copy, run headless (`mendcode dev run --format json --dangerously-skip-permissions`) on a temporary data directory. Counts come from the recorded tool-call items and token usage of each run; one run per task and harness. Before: the build before `0f6a12b3`; after: `0f6a12b3`.
+
+| | Before | After |
+|---|---|---|
+| Claude Code (claude-sonnet-5-5, `claudeContext` lean): tokens per run | 165k | 114k |
+| Claude Code: wall time for the five tasks | 141 s | 50 s |
+| Claude Code: ToolSearch calls (to find MendCode's tools) | 5 | 0 |
+| pi (gpt-5-mini through a gateway): MendCode tool calls | 0 | 15 |
+| pi: text searches (grep, rg, find) | 6 | 1 |
+
+Claude Code saw the graph lookups and `remember` from the start instead of behind its tool search, and pi had no MendCode tools before. pi's wall time is not compared: its after runs waited on the gateway's per-minute rate limit.
+
+### Code graph on a large monorepo (2026-12-11)
+
+Measured read-only on a private monorepo (worktrees and vendored copies inside it), revision `92a18292`: the old walk counted 77,669 files and `auto` refused the project as too large; the new walk counts 4,255 real source files (no worktrees, second clones or vendored folders) and `auto` indexes them in 1.3 s. Method: the index gate's verdict and `walkProject` run from a script on that folder, nothing written to it.
+
 ### Chat switches on a large data directory (2026-11-22)
 
 A copy of a long-used data directory (hundreds of sessions, a few hundred sub-agent tasks, a dozen projects with code-graph caches) stalled the daemon on every chat switch. What held the loop, measured with a 20 ms lag probe and CPU profiles of the daemon on the copy (fake engines, private HOME):

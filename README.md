@@ -539,7 +539,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [One process per terminal (solo)](docs/design/memory-single-process.md) (`single_process`) | Kernel | Kernel | Kernel | /customize · processMode · --process (auto in every tier: one process while one terminal is open, less RAM; a second client moves the daemon to its own process; solo keeps it in the terminal; daemon keeps the separate process) |
 | [Lean tool catalogue](docs/tool-discovery.md) (`lean_tools`) | Included | Included | Included | /tier lean_tools off |
 | [Auxiliary tools in every request](docs/tool-discovery.md) (`aux_tools`) | — | Opt-in | Opt-in | /tier aux_tools on |
-| [MendCode tools inside Claude Code](docs/claude-code.md) (`harness_tools`) | — | Included | Included | /tier harness_tools on |
+| [MendCode tools inside Claude Code](docs/claude-code.md) (`harness_tools`) | — | Included | Included | /tier harness_tools on\|off |
 | [Plan and goal tools in every request](docs/tool-discovery.md) (`plan_tools`) | — | — | Opt-in | /tier plan_tools on |
 | [glob and grep in every request](docs/tool-discovery.md) (`find_tools`) | Included | Included | Included | /tier find_tools off |
 | [Screen settings tool in every request](docs/tool-discovery.md) (`ui_tool`) | — | Included | Included | /tier ui_tool on |

@@ -2323,9 +2323,30 @@ export async function startDaemon(options: DaemonOptions) {
         active?.span.end(event.type === "turn.failed" ? "error" : event.type === "turn.cancelled" ? "cancelled" : "ok")
         tracedTurns.delete(event.sessionId)
       }
-      broadcast(event)
+      broadcastInOrder(event)
       return event
     },
+  }
+  /**
+   * An observer may append while the event it observes is being broadcast (a failed turn opens a usage-limit pause). The
+   * nested event waits until the outer one reached the clients: delivered first, its higher seq would make every client
+   * skip the outer event (`turn.failed` never arrived, and a headless run waited for it forever).
+   */
+  let broadcasting = false
+  const nestedEvents: SessionEvent[] = []
+  function broadcastInOrder(event: SessionEvent) {
+    if (broadcasting) return void nestedEvents.push(event)
+    broadcasting = true
+    try {
+      broadcast(event)
+    } finally {
+      try {
+        for (let next = nestedEvents.shift(); next; next = nestedEvents.shift()) broadcast(next)
+      } finally {
+        nestedEvents.length = 0
+        broadcasting = false
+      }
+    }
   }
 
   /** Undo, redo, fork points, timeline and export. Busy means a turn is running or still finishing: its history must not be rewritten under it. */

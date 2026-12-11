@@ -207,3 +207,65 @@ describe("an approval denied for lack of --approve", () => {
     expect(lines.at(-1)).toMatchObject({ event: "session.completed", data: { status: "completed", approvalDenied: true } })
   })
 })
+
+describe("headless run at a usage limit", () => {
+  const limitError = { code: "provider_error", message: "429 usage limit reached, resets in 60s" }
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+  async function failed(h: ReturnType<typeof harness>, state?: string) {
+    const started = h.run.start()
+    await Promise.resolve()
+    h.emit({ type: "turn.started", turnId: h.turnId, queueId: h.queueId })
+    h.emit({ type: "turn.failed", turnId: h.turnId, error: limitError })
+    if (state) h.emit({ type: "usage.limit", turnId: h.turnId, state, message: limitError.message, by: "system" })
+    await flush()
+    return started
+  }
+  /** The daemon's resume: a new turn that opens with its own steering message, then the answer. */
+  function resume(h: ReturnType<typeof harness>, answer: string) {
+    const resumed = ids("turn")
+    h.emit({ type: "usage.limit", turnId: h.turnId, state: "resumed", message: limitError.message, by: "system" })
+    h.emit({ type: "turn.started", turnId: resumed, queueId: ids("queue") })
+    h.emit({ type: "item.started", turnId: resumed, itemId: ids("item"), kind: "user_message", meta: { notice: true, usageLimit: "resume" } })
+    const item = ids("item")
+    h.emit({ type: "item.started", turnId: resumed, itemId: item, kind: "agent_message" })
+    h.emit({ type: "item.delta", itemId: item, text: answer })
+    h.emit({ type: "turn.completed", turnId: resumed })
+  }
+
+  test("an armed pause keeps the run waiting; the resumed turn's answer ends it as completed", async () => {
+    const h = harness()
+    let code: number | undefined
+    const started = failed(h, "scheduled")
+    void started.then((value) => (code = value))
+    await flush()
+    expect(code).toBeUndefined()
+    expect(h.err.join("")).toContain("resumes by itself")
+    expect(h.err.join("")).not.toContain("error:")
+    resume(h, "picked it back up")
+    expect(await started).toBe(EXIT.completed)
+    expect(h.out.join("")).toBe("picked it back up\n")
+  })
+
+  test("a pause that waits for the user ends the run as failed and says where to answer it", async () => {
+    const h = harness()
+    expect(await failed(h, "paused")).toBe(EXIT.failed)
+    expect(h.err.join("")).toContain("the turn waits for you to resume it (pause paused)")
+  })
+
+  test("a failure with no pause after it still ends the run at once as failed", async () => {
+    const h = harness()
+    expect(await failed(h)).toBe(EXIT.failed)
+    expect(h.err.join("")).toContain("error: provider_error: 429 usage limit reached")
+    expect(h.sent.at(-1)).toMatchObject({ type: "session.get" })
+  })
+
+  test("a daemon that never delivered the failure: the armed pause alone is enough to follow the resumed turn", async () => {
+    const h = harness()
+    const started = h.run.start()
+    await Promise.resolve()
+    h.emit({ type: "turn.started", turnId: h.turnId, queueId: h.queueId })
+    h.emit({ type: "usage.limit", turnId: h.turnId, state: "scheduled", message: limitError.message, by: "system" })
+    resume(h, "done")
+    expect(await started).toBe(EXIT.completed)
+  })
+})
