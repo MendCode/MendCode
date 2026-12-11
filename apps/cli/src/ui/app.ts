@@ -189,8 +189,8 @@ export function createApp(input: AppInput) {
   const schedule = input.schedule ?? pacedFrames()
   /** Until when the first frame waits for the chat's history (`firstFrameHeld`); 0 once it is drawn. */
   let firstFrameHeldUntil = 0
-  /** The opening chat's sub-agents are on their way: the held first frame waits for them too, so the Agents strip comes with the chat. */
-  let openingTasks = false
+  /** The opened chat's sub-agents are on their way: the held frame waits for them too, so the Agents strip comes with the chat. */
+  let openingTasks: Promise<void> | undefined
   let heldFrame: ReturnType<typeof setTimeout> | undefined
   // One glyph object for the whole app, changed in place when the `glyphs` setting resolves to another set (glyph-mode.ts).
   const g = { ...(input.glyphs ?? defaultGlyphs()) }
@@ -756,6 +756,7 @@ export function createApp(input: AppInput) {
   const subagents = createSubagents(ctx, { switchSession: (id) => switchSession(id), loadPage: (name) => loadPage(name), loadWorkflows: () => loadWorkflows(), loadEarlier })
   const { releaseBackgroundWriter, forkSession, rewind, navigateMessage, renameSession, jumpTo, forkAt, forkCommand, mergeFork, switchSession, changeSession, searchSessions, reloadSessions, openSessions, loadTitle, loadBranch, recoverMissingSession, verifySession } = createSession(ctx, {
     resetAudio: audio.reset,
+    openWithTasks: () => openWithTasks(),
     newTranscript,
     loadDiffTotals,
     chatWidth: () => transcriptWidth(),
@@ -1383,7 +1384,7 @@ export function createApp(input: AppInput) {
   function requestFrame() {
     // The held first frame goes out as soon as the history is on the transcript, not a frame's wait later.
     // Released here, not by the hold's own check: older pages may be loading by the time the sub-agents' answer lands.
-    if (firstFrameHeldUntil && appState.paging?.ready === true && !openingTasks) {
+    if (firstFrameHeldUntil && appState.paging?.ready === true && openingTasks === undefined) {
       firstFrameHeldUntil = 0
       if (heldFrame) clearTimeout(heldFrame)
       heldFrame = undefined
@@ -1401,7 +1402,7 @@ export function createApp(input: AppInput) {
   function firstFrameHeld() {
     if (!firstFrameHeldUntil) return false
     const left = firstFrameHeldUntil - performance.now()
-    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || openingTasks && appState.paging !== undefined)) {
+    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || openingTasks !== undefined && appState.paging !== undefined)) {
       appState.frameScheduled = false
       heldFrame ??= setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
       return true
@@ -1410,6 +1411,21 @@ export function createApp(input: AppInput) {
     if (heldFrame) clearTimeout(heldFrame)
     heldFrame = undefined
     return false
+  }
+  /**
+   * A chat opens (at start or on a switch) with no list of its sub-agents yet: the list is asked for now, beside the history, and the
+   * chat's frame waits for both (at most FIRST_FRAME_HOLD_MS), so the Agents strip is in the chat's first frame instead of pushing the
+   * prompt down a round trip later. A chat on a hub answers its list from there while its history is read here.
+   */
+  function openWithTasks() {
+    firstFrameHeldUntil = performance.now() + FIRST_FRAME_HOLD_MS
+    const asked = refreshLiveTasks(ctx)
+    openingTasks = asked
+    void asked.finally(() => {
+      if (openingTasks !== asked) return
+      openingTasks = undefined
+      requestFrame()
+    })
   }
   function render() {
     if (firstFrameHeld()) return
@@ -1470,13 +1486,7 @@ export function createApp(input: AppInput) {
       const filling = Promise.allSettled([rightBar.loadSpec(), images.syncImages()])
       // The sub-agents are asked for with the history (main.ts sends both at launch) and the held first frame waits for both: the
       // Agents strip comes with the chat, not a frame later pushing the prompt down.
-      if (!input.remote) {
-        openingTasks = true
-        void refreshLiveTasks(ctx).finally(() => {
-          openingTasks = false
-          requestFrame()
-        })
-      }
+      if (!input.remote) openWithTasks()
       await openTranscript()
       await applyStartup()
       // A project with hooks, tools or extensions waiting for trust asks before anything of it runs; never blocks the start.

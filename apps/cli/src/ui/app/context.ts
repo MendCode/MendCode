@@ -269,8 +269,8 @@ export type AppState = {
   childTasks?: import("@mendcode/protocol").TaskRecord[]
   /** The open session's sub-agents for the strip above the prompt (`view/agents-strip.ts`), asked again on every `task.changed` that names it as parent. */
   liveTasks?: import("@mendcode/protocol").TaskRecord[] | undefined
-  /** A `task.list` for the strip is in flight; `again` when another change arrived meanwhile. */
-  liveTasksAsk?: { again: boolean } | undefined
+  /** A `task.list` for the strip is in flight, for `target`'s sub-agents; `again` when another change arrived meanwhile; `landed` settles with its answer. */
+  liveTasksAsk?: { again: boolean; target: import("@mendcode/protocol").SessionId; landed: Promise<void> } | undefined
   taskSelected?: number
   taskScroll?: number
   taskError?: string
