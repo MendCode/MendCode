@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { z } from "zod"
@@ -78,7 +78,6 @@ export function threadInstructions(input: { engine: BridgeEngine; models: Readon
 type Lease = {
   token: string
   turn: TurnInput
-  born: number
   touched: number
   calls: number
   /** Calls running or waiting their turn; one runs at a time. */
@@ -93,6 +92,7 @@ type Lease = {
   release(): void
 }
 const IDLE_MS = 10 * 60_000
+/** How long an ended turn's token still answers for its session's next turn. A live turn's lease lasts as long as the turn. */
 const MAX_MS = 60 * 60_000
 const MAX_BODY = 64 * 1024
 const json = (body: unknown, status = 200) => Response.json(body, { status })
@@ -133,7 +133,7 @@ export function createThreadMcp(options: {
     for (const [token, entry] of retired) if (entry.sessionId === lease.turn.sessionId) out = out.replaceAll(token, "[redacted]")
     return out
   }
-  const valid =(lease: Lease) => leases.has(lease) && !lease.controller.signal.aborted && !lease.turn.signal.aborted && lease.allowed() && options.clock.now() - lease.born < MAX_MS && options.clock.now() - lease.touched < IDLE_MS
+  const valid =(lease: Lease) => leases.has(lease) && !lease.controller.signal.aborted && !lease.turn.signal.aborted && lease.allowed() && options.clock.now() - lease.touched < IDLE_MS
 
   async function handle(request: Request): Promise<Response> {
     // No browser origins, redirects, remote hosts or alternate routes: protects the localhost bearer boundary.
@@ -237,13 +237,13 @@ export function createThreadMcp(options: {
       const openedAt = options.clock.now()
       for (const entry of retired.values()) if (entry.sessionId === input.turn.sessionId && entry.reusable && entry.until > openedAt) entry.until = openedAt + MAX_MS
       const controller = new AbortController()
-      let configDir: string | undefined
+      let configFile: string | undefined
       const lease: Lease = {
-        token: randomBytes(32).toString("hex"), turn: input.turn, born: options.clock.now(), touched: options.clock.now(), calls: 0, pending: 0, queue: Promise.resolve(), retries: new Map(), controller,
+        token: randomBytes(32).toString("hex"), turn: input.turn, touched: options.clock.now(), calls: 0, pending: 0, queue: Promise.resolve(), retries: new Map(), controller,
         instructions: threadInstructions({ engine: input.engine, models: input.models ?? [] }),
         allowed: input.allowed,
         async run(name, args, signal) {
-          if (name === "orchestrator_capabilities") return { ok: true, output: "Local project only. create, message, wait, read, search, interrupt, delegate_task, task_progress (how far along a running sub-agent is, only when the user asks). Full tier; normal approvals; child permission ceiling; 10-minute idle / 1-hour maximum token lifetime. 200 calls per turn; calls sent together run one after another. delegate_task children: 4 running at once per agent and 16 in the conversation by default (the user changes both in /settings, Subagents); a limit error says the current number. No engine-internal child projection." }
+          if (name === "orchestrator_capabilities") return { ok: true, output: "Local project only. create, message, wait, read, search, interrupt, delegate_task, task_progress (how far along a running sub-agent is, only when the user asks). Full tier; normal approvals; child permission ceiling; the token lasts for the turn and lapses after 10 idle minutes until the process starts again. 200 calls per turn; calls sent together run one after another. delegate_task children: 4 running at once per agent and 16 in the conversation by default (the user changes both in /settings, Subagents); a limit error says the current number. No engine-internal child projection." }
           const read = name === "thread_list" || name === "task_progress" || (["thread_read", "thread_search", "thread_wait"].includes(name) && input.threads.granted(String(args.sessionId)))
           if (!await input.authorize(name, args, read) || !valid(lease)) return { ok: false, message: "Thread operation denied" }
           const execute = async (): Promise<ThreadResult> => {
@@ -277,27 +277,37 @@ export function createThreadMcp(options: {
           retire(lease, !input.turn.signal.aborted)
           controller.abort()
           input.turn.signal.removeEventListener("abort", lease.release)
-          expiry.cancel()
-          if (configDir) rmSync(configDir, { recursive: true, force: true })
+          if (configFile) rmSync(path.dirname(configFile), { recursive: true, force: true })
           if (!leases.size) { listener?.stop(); listener = undefined }
         },
       }
       leases.add(lease)
-      const expiry = options.clock.setTimer(MAX_MS, () => lease.release())
+      // No fixed cap: the lease ends with its turn (the daemon releases it when the turn ends; cancelling it revokes the token here).
       input.turn.signal.addEventListener("abort", lease.release, { once: true })
+      const url = listener.url
+      /**
+       * Claude Code's `--mcp-config` file, read on every start of its process (a relaunch after a stall, a model change). It is written
+       * again when it is gone (macOS cleaning the temporary folder, a write lost to a full disk), so a start never points at a missing
+       * file; a released lease never writes its token again.
+       */
+      const claudeConfig = () => {
+        if (!leases.has(lease) || (configFile && existsSync(configFile))) return configFile!
+        if (configFile) rmSync(path.dirname(configFile), { recursive: true, force: true })
+        configFile = path.join(mkdtempSync(path.join(tmpdir(), "mendcode-thread-mcp-")), "mcp.json")
+        try { writeFileSync(configFile, JSON.stringify({ mcpServers: { mendcode_threads: { type: "http", url, headers: { Authorization: `Bearer ${lease.token}` } } } }), { mode: 0o600 }) }
+        catch (error) { throw new Error(`[THREAD-MCP]: cannot write Claude Code's MCP config: ${error instanceof Error ? error.message : String(error)}`) }
+        return configFile
+      }
+      /** The process flags, read at each start of the process: a start is this turn using its bridge, so it counts as use. */
+      const args = () => {
+        if (leases.has(lease) && !lease.turn.signal.aborted && lease.allowed()) lease.touched = options.clock.now()
+        if (input.engine === "claude") return ["--mcp-config", claudeConfig()]
+        if (input.engine === "codex") return ["-c", `mcp_servers.mendcode_threads.url=${JSON.stringify(url)}`, "-c", `mcp_servers.mendcode_threads.http_headers={Authorization=${JSON.stringify(`Bearer ${lease.token}`)}}`]
+        return []
+      }
       try {
-        let args: string[]
-        const servers = [{ type: "http" as const, name: "mendcode_threads", url: listener.url, headers: [{ name: "Authorization", value: `Bearer ${lease.token}` }] }]
-        if (input.engine === "claude") {
-          configDir = mkdtempSync(path.join(tmpdir(), "mendcode-thread-mcp-"))
-          const file = path.join(configDir, "mcp.json")
-          writeFileSync(file, JSON.stringify({ mcpServers: { mendcode_threads: { type: "http", url: listener.url, headers: { Authorization: `Bearer ${lease.token}` } } } }), { mode: 0o600 })
-          args = ["--mcp-config", file]
-        } else if (input.engine === "codex") {
-          args = ["-c", `mcp_servers.mendcode_threads.url=${JSON.stringify(listener.url)}`, "-c", `mcp_servers.mendcode_threads.http_headers={Authorization=${JSON.stringify(`Bearer ${lease.token}`)}}`]
-        } else {
-          args = []
-        }
+        const servers = [{ type: "http" as const, name: "mendcode_threads", url, headers: [{ name: "Authorization", value: `Bearer ${lease.token}` }] }]
+        if (input.engine === "claude") claudeConfig()
         const scrub = (text: string) => redact(lease, text)
         const stream = () => {
           let held = ""
@@ -311,7 +321,7 @@ export function createThreadMcp(options: {
             flush() { const safe = scrub(held); held = ""; return safe },
           }
         }
-        return { args, servers, instructions: lease.instructions, scrub, stream, waiting: () => leases.has(lease) && lease.pending > 0, release: lease.release }
+        return { get args() { return args() }, servers, instructions: lease.instructions, scrub, stream, waiting: () => leases.has(lease) && lease.pending > 0, release: lease.release }
       } catch (error) { lease.release(); throw error }
     },
     stop() { for (const lease of [...leases]) lease.release() },

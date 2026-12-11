@@ -64,7 +64,8 @@ A process without the bridge that still runs background agents also keeps the se
 
 | Resource | Rule |
 |---|---|
-| In-memory bearer | Expires after 10 minutes idle or 1 hour maximum; revoked on cancellation, process release or daemon shutdown |
+| In-memory bearer | Lasts as long as its turn, however long that runs; lapses after 10 minutes idle until the process starts again; revoked on cancellation, process release or daemon shutdown |
+| Claude Code config file | Private (`0600`) temporary file, written again at a process start if it is gone; deleted when the turn ends |
 | HTTP listener | Binds only `127.0.0.1`; rejects browser origins and alternate hosts/routes |
 | Requests | Bounded to 64 KiB |
 | Concurrency | One tool call at a time per lease; calls sent together (Claude Code sends parallel calls at once) wait their turn instead of failing |

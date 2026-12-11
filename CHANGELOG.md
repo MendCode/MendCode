@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A Claude Code turn with MendCode's thread tools that runs longer than an hour no longer fails with "MCP config file not found" when Claude Code has to start again; its tools keep working for the whole turn, and the config is written again if the system cleaned it away. Cancelling a turn still revokes its access.
 - A terminal opened through MendCode (the desktop app's terminals and interactive processes) now owns its window: the shell and full-screen programs follow resizes instead of staying at the first width, and Ctrl+C interrupts the running program instead of printing `^C`.
 - A hub chat is marked away on every screen each time the hub stays out of reach, including after an earlier short drop that recovered; a link whose address continues past a loopback port with `@` is no longer offered for forwarding; the hub's forwarded-port limit per device holds when many open at once; and a failed image retry says what went wrong instead of blaming the plan.
 - MendCode can be installed with npm (`npm install -g mendcode`), Homebrew, Scoop, winget, the AUR (`mendcode-bin`) and Nix, and every stable and beta release carries a `.deb` and an `.rpm`; each channel opens with the first release after it is set up. A copy a package manager installed is updated by it, and `mendcode upgrade` names that manager's command instead of replacing it.

@@ -1899,7 +1899,8 @@ export async function startDaemon(options: DaemonOptions) {
               return { ok: true, output: `task_id: ${task.taskId}\nstate: ${task.state}\n${secrets.mask(task.taskId, task.result)}` }
             },
           })
-          if (lease) routed.externalMcp = { args: lease.args, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream }
+          // `args` stays a getter: each start of the process reads it, and it writes Claude Code's config again when it is gone.
+          if (lease) { const bridge = lease; routed.externalMcp = { get args() { return bridge.args }, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream } }
         }
         // Calls Claude Code, Codex or an ACP agent makes to MendCode's tools during this turn run as calls of this turn.
         const leave = key === "claude" || key === "codex" || key?.startsWith("acp:") ? hostBridge.enter(routed) : undefined

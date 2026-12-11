@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs"
+import { dirname } from "node:path"
 import { createIdFactory, type PermissionMode, type Settings } from "@mendcode/protocol"
 import { createVirtualClock, processMcpTurn, type EngineEvent, type TurnInput } from "@mendcode/kernel"
 import type { ThreadPort } from "@mendcode/tools"
@@ -142,9 +143,75 @@ test("authentication, origin/host, payload, expiry, live feature switch and revo
   h.lease.release()
   expect(h.stops()).toBe(1)
   expect((await h.request("tools/list")).status).toBe(403)
-  const max = fixture()
-  for (let i = 0; i < 12; i++) { max.clock.advance(5 * 60_000); await max.request("ping") }
-  expect((await max.request("tools/list")).status).not.toBe(200)
+  // A live turn has no fixed cap: in use, its token lasts as long as the turn.
+  const long = fixture()
+  for (let i = 0; i < 24; i++) { long.clock.advance(5 * 60_000); expect((await long.request("ping")).status).toBe(200) }
+})
+
+function bridgedTurn(service: ReturnType<typeof createThreadMcp>, sessionId = ids("session")) {
+  const controller = new AbortController()
+  const threads = { granted: () => false, list: () => ({ ok: true, output: "project threads" }) } as unknown as ThreadPort
+  const lease = service.open({ engine: "claude", turn: { ...turn(), sessionId, signal: controller.signal } as TurnInput, allowed: () => true, threads, authorize: async () => true, create: async () => ({ ok: true, output: "" }), delegate: async () => ({ ok: true, output: "" }) })
+  const list = (authorization = lease.servers[0]!.headers[0]!.value) => service.handle(new Request("http://127.0.0.1:12345/mcp", { method: "POST", headers: { "content-type": "application/json", authorization }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }))
+  return { lease, cancel: () => controller.abort(), list }
+}
+function longTurnService() {
+  const clock = createVirtualClock()
+  const service = createThreadMcp({ clock, listen: () => ({ url: "http://127.0.0.1:12345/mcp", stop: () => {} }) })
+  cleanup.push(service.stop)
+  return { clock, service }
+}
+
+test("a turn longer than an hour that starts Claude Code again still has a config on disk and a token that answers", async () => {
+  const { clock, service } = longTurnService()
+  const h = bridgedTurn(service)
+  const first = h.lease.args[1]!
+  // In use for 90 minutes, then a tool runs 34 minutes with no bridge call and the stalled process is started again.
+  for (let minutes = 0; minutes < 90; minutes += 5) { clock.advance(5 * 60_000); expect((await h.list()).status).toBe(200) }
+  clock.advance(34 * 60_000)
+  const restart = h.lease.args
+  expect(restart[0]).toBe("--mcp-config")
+  expect(existsSync(restart[1]!)).toBe(true)
+  expect(restart[1]).toBe(first)
+  const config = JSON.parse(readFileSync(restart[1]!, "utf8")).mcpServers.mendcode_threads
+  expect(config.headers.Authorization).toBe(h.lease.servers[0]!.headers[0]!.value)
+  expect((await h.list()).status).toBe(200)
+  h.lease.release()
+  expect(existsSync(first)).toBe(false)
+})
+
+test("a config file that disappeared during the turn is written again, private, at the next start", async () => {
+  const { service } = longTurnService()
+  const h = bridgedTurn(service)
+  const file = h.lease.args[1]!
+  const token = h.lease.servers[0]!.headers[0]!.value
+  rmSync(dirname(file), { recursive: true, force: true })
+  const again = h.lease.args[1]!
+  expect(existsSync(again)).toBe(true)
+  expect(statSync(again).mode & 0o777).toBe(0o600)
+  expect(JSON.parse(readFileSync(again, "utf8")).mcpServers.mendcode_threads).toEqual({ type: "http", url: "http://127.0.0.1:12345/mcp", headers: { Authorization: token } })
+  expect((await h.list()).status).toBe(200)
+  h.lease.release()
+  expect(existsSync(again)).toBe(false)
+})
+
+test("a cancelled turn still revokes its token, deletes its config and never writes it again", async () => {
+  const { clock, service } = longTurnService()
+  const session = ids("session")
+  const h = bridgedTurn(service, session)
+  const file = h.lease.args[1]!
+  const token = h.lease.servers[0]!.headers[0]!.value
+  clock.advance(61 * 60_000)
+  h.cancel()
+  expect(existsSync(file)).toBe(false)
+  expect(h.lease.args[1]).toBe(file)
+  expect(existsSync(file)).toBe(false)
+  expect((await h.list()).status).not.toBe(200)
+  // The session's next turn does not take the cancelled turn's token either.
+  const next = bridgedTurn(service, session)
+  expect((await next.list()).status).toBe(200)
+  expect((await next.list(token)).status).toBe(401)
+  next.lease.release()
 })
 
 test("a process kept for its background agents keeps its earlier turn's token: it answers for the same session's next turn only, within the hour", async () => {
