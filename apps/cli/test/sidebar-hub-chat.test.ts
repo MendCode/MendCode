@@ -8,13 +8,20 @@ const chat = (id: string, extra: Partial<MultiSession> = {}): MultiSession => ({
 const input = (sessions: MultiSession[]): MultiInput => ({ sessions, current: "a", directory: "/work/app", focused: false, height: 40, now: NOW, sections: ["projects"], scope: "all", icons: false, open: new Map(), projects: { isProject: () => true, count: 10 } })
 const lines = (sessions: MultiSession[]) => renderMultiSidebar(input(sessions)).rows.map((row) => row.map((span) => span.text).join("").slice(0, SIDEBAR_WIDTH))
 
-describe("a chat the hub runs is marked in the sidebar and its project says it has one", () => {
-  test("the row and the project group carry the hub's name; a local chat and a local project do not", () => {
+describe("a chat the hub runs is marked in the sidebar, its project is not", () => {
+  test("a project with local and remote chats has no mark on its header; only its remote chat's row carries the hub's name", () => {
     const mixed = lines([chat("a"), chat("b", { hub: "work-hub" })])
     expect(mixed.find((line) => line.includes("chat b"))).toContain("@work")
     expect(mixed.find((line) => line.includes("chat a"))).not.toContain("@")
-    expect(mixed.find((line) => /[▾▸] app/.test(line))).toContain("@work")
+    expect(mixed.find((line) => /[▾▸] app/.test(line))).not.toContain("@")
     expect(lines([chat("a")]).join("\n")).not.toContain("@")
+  })
+
+  test("a project whose chats all run on the hub has no mark on its header; each chat row has it", () => {
+    const remote = lines([chat("a", { hub: "work-hub" }), chat("b", { hub: "work-hub" })])
+    expect(remote.find((line) => /[▾▸] app/.test(line))).not.toContain("@")
+    expect(remote.find((line) => line.includes("chat a"))).toContain("@work")
+    expect(remote.find((line) => line.includes("chat b"))).toContain("@work")
   })
 })
 

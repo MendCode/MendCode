@@ -77,11 +77,13 @@ describe("the quiet look of the left list", () => {
     expect(draw().hits.filter((hit) => hit.plus).every((hit) => hit.id.startsWith("group:"))).toBe(true)
   })
 
-  test("a remote project is one `@` before its count; its rows never spell the hub's name; a mixed project marks its remote rows", () => {
+  test("no project header carries the remote mark; every remote chat's row does, and no row spells the hub's name", () => {
     const rows = text()
-    expect(rowOf(rows, "▾ remote")).toMatch(/@ 2 \+ │$/)
+    expect(rowOf(rows, "▾ remote")).toMatch(/ 2 \+ │$/)
+    expect(rowOf(rows, "▾ remote")).not.toContain("@")
+    expect(rowOf(rows, "▾ mixed")).not.toContain("@")
     expect(rows.join("\n")).not.toContain("edge-server")
-    expect(rowOf(rows, "Remote chat today")).not.toContain("@")
+    expect(rowOf(rows, "Remote chat today")).toMatch(/@ +5h/)
     expect(rowOf(rows, "Hub today")).toMatch(/@ +6h/)
     expect(rowOf(rows, "Local today")).not.toContain("@")
   })

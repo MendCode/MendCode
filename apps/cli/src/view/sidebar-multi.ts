@@ -386,9 +386,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
 
   /** `iconed` false is a bot's own chat list: every row there is that bot's, so none repeats the icon and none leaves a blank for it. */
   const sessionRows = (list: readonly MultiSession[], indent: string, iconed = true) => {
-    // Quiet: the icon column is kept only when a row of this list has a bot's icon, and the remote mark goes on each row only when the list mixes local and remote chats (the group's header carries it otherwise).
+    // Quiet: the icon column is kept only when a row of this list has a bot's icon. The remote mark goes on every remote chat's row and never on a project's header.
     const roomed = !quiet || (iconed && list.some((session) => botOf.has(session.sessionId)))
-    const mixed = quiet && list.some((session) => session.hub) && list.some((session) => !session.hub)
     for (const session of list) {
       const value = mark(session)
       const bot = iconed ? botOf.get(session.sessionId) : undefined
@@ -408,7 +407,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // Compacting takes the time's place, and the sub-agents at work follow it (`↳2`), as in the one-folder list.
       const clock: Span = isCompacting(session) ? { text: "compacting", fg: "info" } : { text: age, fg: "muted" }
       // Quiet: a remote chat is one `@` before its age; its hub's name is in the top bar once it is open.
-      const remote: Line = !quiet ? hubBadge(session) : session.hub && mixed ? [hubSign(input.ascii)] : []
+      const remote: Line = !quiet ? hubBadge(session) : session.hub ? [hubSign(input.ascii)] : []
       const metaOf = (withNumber: boolean): Line => quiet ? [...remote, clock, ...agentsSpans(session, input.ascii), ...(pr ? prSpans(pr, withNumber) : [])] : [clock, ...remote, ...agentsSpans(session, input.ascii), ...(pr ? prSpans(pr, withNumber) : [])]
       const used = indent.length + 2 + room
       // The PR state word keeps its place; when the title would be left with under ten cells the number goes first.
@@ -641,17 +640,16 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
           const holdsCurrent = list.some((session) => session.sessionId === input.current)
           const drawn = new Set(rows.map((session) => session.sessionId))
           // The sessions that work or wait without a row of their own (folded, or past the preview) are counted here, never added as rows.
-          // A project that holds chats the hub runs says so after its count, with the hub's name.
-          const hubChat = list.find((session) => session.hub)
+          // A project's header never carries the remote mark: the folder is local even when some of its chats run on a hub, so only those chats' rows are marked.
           const count = headerCount(list.filter((session) => ownBusy(session) && !drawn.has(session.sessionId)).length, list.length)
           const label = labels.get(directory) ?? baseName(directory)
           if (quiet) {
-            // The name is the anchor (bold while its sessions show), cut at both ends; a remote project is one `@` before the count, which lines up with the ages under it.
+            // The name is the anchor (bold while its sessions show), cut at both ends; the count lines up with the ages under it.
             // A project's `+` stays on every header, so a chat can be started in any folder with the pointer, not only from the keyboard's row.
-            const right: Line = [...(hubChat ? [hubSign(input.ascii)] : []), ...count, ...plus]
+            const right: Line = [...count, ...plus]
             push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(label, inner - lineWidth(right) - 4), fg: "text", bold: open || holdsCurrent || id === picked }], right, inner), id, undefined, { col: 0, open }, { holds: !open && holdsCurrent, plus: true })
           } else {
-            const right: Line = [...(hubChat ? hubBadge(hubChat) : []), ...count, ...plus]
+            const right: Line = [...count, ...plus]
             push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateEnd(label, inner - lineWidth(right) - 4), fg: "text", bold: holdsCurrent || id === picked }], right, inner), id, undefined, { col: 0, open }, { holds: !open && holdsCurrent, plus: true })
           }
         }

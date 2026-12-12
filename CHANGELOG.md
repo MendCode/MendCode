@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The left list marks only the chats that run on a hub with the remote mark; a project's header no longer shows it, so a local project with a few remote chats no longer reads as remote.
 - The daemon removes the empty chats left from earlier runs faster when it starts on a large data directory, and the same chats are removed as before.
 - When the daemon cannot start, the terminal and the daemon's log now say why, instead of an unrelated internal error from its shutdown, and the data directory is released so the next start can take it.
 - A session paused on a usage limit no longer keeps waiting after the provider resets the window early: once a fresh reading shows the limit gone, an armed resume continues at once, and a paused one becomes ready to continue. Another provider's reset never resumes it.
