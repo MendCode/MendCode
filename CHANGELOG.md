@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Computer use keeps working when the app's window moves or is resized: an action lands on the element where it is now and says the window changed, instead of failing. An element that is really gone gives one clear error to observe again, and a window screenshot on macOS shows that window itself, also when it is behind other windows.
 - A large paste's `[Pasted Content N chars]` chip keeps its colours at the edge of the prompt: it wraps to the next row whole instead of breaking into plain text, and the cursor and Backspace treat it as one piece, like an image token.
 - A Claude Code background agent whose process was killed or crashed no longer shows as working forever: it ends as `interrupted · engine exited` under its call and in the Agents strip, and the left list stops counting it. One a killed daemon never heard end gets the same end when the daemon starts again.
 - `mendcode daemon restart` no longer reports that the daemon did not start while the new one is still opening a large data directory: it waits for it and says it is starting. A terminal that finds a daemon still starting now waits for it instead of trying to start a second one.

@@ -50,8 +50,11 @@ export const ComputerActionInput = lazySchema(() => z.strictObject({
 export type ComputerActionInput = z.infer<typeof ComputerActionInput>
 /** `scale` is the backing scale factor of the display that holds the window (2 on Retina). */
 export type ComputerWindow = { id: string; name: string; bounds?: ComputerNode["bounds"]; scale?: number | undefined; minimized?: true | undefined; focused?: true | undefined }
-/** The size and display scale the window had when it was observed: a pointer action is refused when either changed since. */
-export type ComputerObservedWindow = { width: number; height: number; scale?: number | undefined }
+/**
+ * Where the window was when it was observed, its size and display scale, and the window server's number for it (macOS). A pointer action
+ * re-reads the window and the node right before its event, and reports a window that moved, was resized or changed scale since.
+ */
+export type ComputerObservedWindow = { x?: number | undefined; y?: number | undefined; width: number; height: number; scale?: number | undefined; number?: number | undefined }
 /** `windows` counts its windows on screen; `menuBar` marks an app without a Dock icon (it lives in the menu bar); `active` the app in front. */
 export type ComputerApp = { bundleID: string; appName: string; pid?: number; windows?: number | undefined; menuBar?: true | undefined; active?: true | undefined }
 
@@ -70,5 +73,5 @@ export type ComputerObservation = { revision: number; target: ComputerTarget; no
  * What computer_observe shows the model: the tree as text, one node per line, or only what changed since the last observation it
  * saw (`unchanged`, or `changes`). Node IDs stay the same while their element does.
  */
-export type ComputerObserveReport = { revision: number; target: ComputerTarget; scope?: "app"; truncated: boolean; observedAt: number; nodeCount: number; tree?: string; changes?: string; unchanged?: true; hint?: string; screenshot?: unknown; screenshotFallback?: string }
+export type ComputerObserveReport = { revision: number; target: ComputerTarget; scope?: "app"; truncated: boolean; observedAt: number; nodeCount: number; tree?: string; changes?: string; unchanged?: true; hint?: string; screenshot?: unknown; screenshotFallback?: string; windowNumber?: number }
 export type ComputerCodeReport = { ok: boolean; value?: unknown; error?: { kind: string; message: string }; toolCalls: { name: string }[]; logs?: string[]; truncated?: boolean }

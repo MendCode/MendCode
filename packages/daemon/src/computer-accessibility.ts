@@ -22,6 +22,12 @@ export const defaultRung = (action: SemanticAction["action"]): Rung => action ==
  * Any other failure of an action may have reached the app, and is never repeated blindly.
  */
 export class NotDelivered extends Error {}
+/** What every helper says, in its own words, when a retained node no longer validates right before its action. */
+const STALE_WORDS = /^Semantic node (?:changed|is stale)/
+/** The one recoverable error for a node that is not the observed element any more: nothing was sent, and observing again gives it back. */
+export const STALE_REF = "STALE_REF: the node is stale, no longer the element that was observed (the app removed, renamed, disabled or rebuilt it); nothing was sent"
+/** A helper's refusal of a node that no longer validates, as the one STALE_REF message; any other message is kept. */
+export const staleReference = (message: string, code?: string) => code === "stale_ref" || STALE_WORDS.test(message) ? STALE_REF : message
 export type SelectReport = { focused: boolean; restored: boolean; minimized: boolean }
 
 export type ComputerAccessibility = {
@@ -29,7 +35,8 @@ export type ComputerAccessibility = {
   /** The live identity of an approved target, wherever it is on screen: undefined when its process ended or its bundle ID differs. Never activates it. */
   identify(target: ComputerTarget, signal: AbortSignal): Promise<ComputerTarget | undefined>
   /** `scope: "app"` when no window of the app has focus: the nodes are the application, its windows, menu bar and status items. */
-  observe(target: ComputerTarget, signal: AbortSignal): Promise<Pick<ComputerObservation, "nodes" | "truncated"> & { scope?: "app" | "window" | undefined; scale?: number | undefined }>
+  /** `windowNumber`: the window server's number for the observed window (macOS), which a capture uses to show it even behind others. */
+  observe(target: ComputerTarget, signal: AbortSignal): Promise<Pick<ComputerObservation, "nodes" | "truncated"> & { scope?: "app" | "window" | undefined; scale?: number | undefined; windowNumber?: number | undefined }>
   action(target: ComputerTarget, input: SemanticAction, signal: AbortSignal): Promise<{ method?: Rung | undefined } | void>
   /** Several actions on one observation in one native request, stopping at the first that fails; without it they run one by one. */
   batch?(target: ComputerTarget, steps: SemanticAction[], signal: AbortSignal): Promise<BatchOutcome[]>

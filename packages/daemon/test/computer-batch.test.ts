@@ -114,8 +114,9 @@ test("a single action the helper refused before any effect is audited as failed 
   expect(stale.output).toContain("not delivered")
 })
 
-test("a click, drag or scroll is refused with WINDOW_CHANGED when the window was resized or moved to another display scale since the observation", async () => {
-  for (const change of [{ width: 700, scale: 2 }, { width: 640, scale: 1 }]) {
+// Where a moved or resized window's click lands is proved against a fake window server in computer-window-change.test.ts.
+test("a click after the window was resized or went to another display scale is sent to the live node and says what changed", async () => {
+  for (const change of [{ width: 700, scale: 2, fact: "resized" }, { width: 640, scale: 1, fact: "rescaled" }]) {
     const { f, session } = await controlled()
     f.ax.state.nodes[0]!.bounds = { x: 0, y: 0, width: 640, height: 480 }
     f.ax.state.windowBounds = { x: 0, y: 0, width: 640, height: 480 }
@@ -123,11 +124,9 @@ test("a click, drag or scroll is refused with WINDOW_CHANGED when the window was
     const observed = await run(f, session.computerSessionID, "return await tools.observe({})")
     f.ax.state.windowBounds = { x: 10, y: 10, width: change.width, height: 480 }
     f.ax.state.scale = change.scale
-    const result = await f.port.code!({ computerSessionID: session.computerSessionID, code: `await tools.click({ revision: ${(observed.value as { revision: number }).revision}, nodeID: "0.1" })` }, signal())
-    expect(result.isError).toBe(true)
-    expect(result.output).toContain("WINDOW_CHANGED")
-    expect(result.output).toContain("not delivered")
-    expect(f.ax.actions).toEqual([])
+    const result = await run(f, session.computerSessionID, `return await tools.click({ revision: ${(observed.value as { revision: number }).revision}, nodeID: "0.1" })`)
+    expect(result.value).toMatchObject({ outcome: "dispatched", windowChanged: change.fact })
+    expect(f.ax.actions.map((step) => step.action)).toEqual(["click"])
   }
 })
 

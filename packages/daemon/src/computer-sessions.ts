@@ -180,7 +180,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       state.revision++
       state.lastActiveAt = now()
       const root = nodes[0]
-      const window = result.scope !== "app" && root?.role === "AXWindow" && root.bounds ? { width: root.bounds.width, height: root.bounds.height, ...(result.scale ? { scale: result.scale } : {}) } : undefined
+      const window = result.scope !== "app" && root?.role === "AXWindow" && root.bounds ? { x: root.bounds.x, y: root.bounds.y, width: root.bounds.width, height: root.bounds.height, ...(result.scale ? { scale: result.scale } : {}), ...(result.windowNumber ? { number: result.windowNumber } : {}) } : undefined
       state.observation = { revision: state.revision, target: state.target, nodes, truncated, observedAt: now(), ...(result.scope === "app" ? { scope: "app" as const } : {}), ...(window ? { window } : {}) }
       return structuredClone(state.observation)
     } catch (error) { state.observation = undefined; throw error }
@@ -204,21 +204,27 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
     const changed = !same(before, after)
     return { foregroundChanged: changed, ...(changed ? { foreground: after.appName || after.bundleID } : {}) }
   }
-  /**
-   * A click, drag or scroll lands where the observation put the node. When the window was resized, or moved to a display with another
-   * scale, since that observation, those positions are stale: nothing is sent and the model is told to observe again. A backend
-   * that cannot list windows, or a window it cannot find, leaves the checks the helper makes itself.
-   */
-  async function sameWindow(state: State, seen: ComputerObservedWindow | undefined, steps: SemanticAction[], signal: AbortSignal) {
-    if (!seen || !os.windows || !steps.some((step) => POINTER.has(step.action))) return
+  /** The session's window as the app lists it now: its own handle, else the focused one, else the only one. */
+  async function liveWindow(state: State, signal: AbortSignal) {
+    if (!os.windows) return undefined
     const live = await os.windows(state.target, signal)
-    const window = live.find((one) => one.id === state.target.windowID) ?? live.find((one) => one.focused) ?? (live.length === 1 ? live[0] : undefined)
-    if (!window?.bounds) return
-    const resized = Math.abs(window.bounds.width - seen.width) > 1 || Math.abs(window.bounds.height - seen.height) > 1
-    const rescaled = seen.scale !== undefined && window.scale !== undefined && seen.scale !== window.scale
-    if (!resized && !rescaled) return
-    const was = `${Math.round(seen.width)}x${Math.round(seen.height)}${seen.scale ? ` at ${seen.scale}x` : ""}`, is = `${Math.round(window.bounds.width)}x${Math.round(window.bounds.height)}${window.scale ? ` at ${window.scale}x` : ""}`
-    throw new NotDelivered(`WINDOW_CHANGED: the window was ${was} when observed and is ${is} now, so the observed positions are stale; nothing was sent. Next: observe again, then act on the new revision.`)
+    return live.find((one) => one.id === state.target.windowID) ?? live.find((one) => one.focused) ?? (live.length === 1 ? live[0] : undefined)
+  }
+  /**
+   * A click, drag or scroll resolves against the live window, not the observation: every helper reads the node's current bounds and
+   * hit-tests its centre right before the event, so a window that moved, was resized or went to a display with another scale since the
+   * observation still gets the action on the node where it is now. What changed is reported (`windowChanged`), so the model knows the
+   * positions it saw are old. Only a window that is minimized now has no node on screen: nothing is sent and the error says to restore it.
+   */
+  async function windowFacts(state: State, seen: ComputerObservedWindow | undefined, steps: SemanticAction[], signal: AbortSignal): Promise<{ windowChanged?: "moved" | "resized" | "rescaled" }> {
+    if (!seen || !steps.some((step) => POINTER.has(step.action))) return {}
+    const window = await liveWindow(state, signal)
+    if (window?.minimized) throw new NotDelivered("WINDOW_CHANGED: the window was minimized after it was observed, so its nodes are not on screen; nothing was sent")
+    if (!window?.bounds) return {}
+    if (seen.scale !== undefined && window.scale !== undefined && seen.scale !== window.scale) return { windowChanged: "rescaled" }
+    if (Math.abs(window.bounds.width - seen.width) > 1 || Math.abs(window.bounds.height - seen.height) > 1) return { windowChanged: "resized" }
+    if (seen.x !== undefined && seen.y !== undefined && (Math.abs(window.bounds.x - seen.x) > 1 || Math.abs(window.bounds.y - seen.y) > 1)) return { windowChanged: "moved" }
+    return {}
   }
   /** The action against the session's current observation: its revision and age, and a node there that offers it. */
   function located(state: State, input: ComputerActionInput, action: SemanticAction["action"]): SemanticAction {
@@ -252,7 +258,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       try {
         return await inputLease(signal, async () => {
           await target(state, signal)
-          await sameWindow(state, seen, [semantic], signal)
+          const moved = await windowFacts(state, seen, [semantic], signal)
           const before = await front(signal)
           let method: Rung | undefined
           await os.indicator(signal, async () => { await target(state, signal); dispatched = true; method = (await os.action(state.target, semantic, signal))?.method })
@@ -260,7 +266,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
           active(id, sessionId, signal)
           state.lastActiveAt = now()
           state.audit.push({ action, revision: input.revision, nodeID: input.nodeID, result: "dispatched", at: now() })
-          return { ok: true, revision: state.revision, action, nodeID: input.nodeID, outcome: "dispatched", sent: true, ...rungFacts(method ?? defaultRung(action)), ...foregroundFacts(before, after), ...DISPOSITION.dispatched, verified: false, next: "Observe again and check the intended postcondition; dispatch is not proof of success." }
+          return { ok: true, revision: state.revision, action, nodeID: input.nodeID, outcome: "dispatched", sent: true, ...rungFacts(method ?? defaultRung(action)), ...foregroundFacts(before, after), ...moved, ...DISPOSITION.dispatched, verified: false, next: "Observe again and check the intended postcondition; dispatch is not proof of success." }
         })
       } catch (error) { state.audit.push({ action, revision: input.revision, nodeID: input.nodeID, result: delivered(error, dispatched) ? "unknown" : "failed", at: now() }); throw error }
       finally { state.busy = false; state.audit = state.audit.slice(-64) }
@@ -303,15 +309,15 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
       state.observation = undefined
       state.revision++
       const outcomes: (BatchOutcome | undefined)[] = steps.map(() => undefined)
-      let before: ComputerTarget | undefined, after: ComputerTarget | undefined
-      const audit = (result: (index: number) => Audit["result"] | undefined) => {
+      let before: ComputerTarget | undefined, after: ComputerTarget | undefined, moved: Awaited<ReturnType<typeof windowFacts>> = {}
+      const audit =(result: (index: number) => Audit["result"] | undefined) => {
         steps.forEach((step, index) => { const value = result(index); if (value) state.audit.push({ action: step.action, revision: request.revision, nodeID: step.nodeID, result: value, at: now() }) })
         state.audit = state.audit.slice(-64)
       }
       try {
         await inputLease(signal, async () => {
           await target(state, signal)
-          await sameWindow(state, seen, steps, signal)
+          moved = await windowFacts(state, seen, steps, signal)
           before = await front(signal)
           await os.indicator(signal, async () => {
             await target(state, signal)
@@ -337,7 +343,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
         return { index, action: step.action, nodeID: step.nodeID, outcome, ...(outcome === "dispatched" ? rungFacts(outcomes[index]?.method ?? defaultRung(step.action)) : {}), ...DISPOSITION[outcome], ...(error ? { error: error.slice(0, 512) } : {}) }
       })
       const stopped = results.findIndex((result) => result.outcome !== "dispatched")
-      return { ok: stopped < 0, revision: state.revision, sent: results.some((result) => result.outcome === "dispatched"), ...foregroundFacts(before, after), steps: results, ...(stopped >= 0 ? { stopped: { index: stopped, reason: "step_failed" } } : {}), verified: false, next: "Observe again and check the intended postconditions; dispatch is not proof of success." }
+      return { ok: stopped < 0, revision: state.revision, sent: results.some((result) => result.outcome === "dispatched"), ...foregroundFacts(before, after), ...moved, steps: results, ...(stopped >= 0 ? { stopped: { index: stopped, reason: "step_failed" } } : {}), verified: false, next: "Observe again and check the intended postconditions; dispatch is not proof of success." }
     } catch (error) { throw disposed(error, delivered(error, dispatched)) }
   }
   /**
@@ -410,7 +416,13 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
     observedWindow(id: string, sessionId: SessionId) {
       const state = sessions.get(id), root = state?.sessionId === sessionId ? state.observation?.nodes[0] : undefined
       if (!state?.observation || !root) return
-      return { bounds: root.role === "AXWindow" ? root.bounds : undefined, poor: state.observation.scope !== "app" && poorObservation(state.observation.nodes) }
+      return { bounds: root.role === "AXWindow" ? root.bounds : undefined, number: state.observation.window?.number, poor: state.observation.scope !== "app" && poorObservation(state.observation.nodes) }
+    },
+    /** The bounds of the session's window now, read again right before a capture of it: a window that moved is captured where it is. */
+    async liveWindowBounds(id: string, sessionId: SessionId, signal: AbortSignal) {
+      const state = sessions.get(id)
+      if (!state || state.sessionId !== sessionId || state.stopped) return undefined
+      return (await liveWindow(state, signal).catch(() => undefined))?.bounds
     },
     port(sessionId: SessionId) {
       return {
@@ -493,7 +505,8 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
               revision: observation.revision, target: observation.target, ...(observation.scope ? { scope: observation.scope } : {}), truncated: observation.truncated, observedAt: observation.observedAt, nodeCount: observation.nodes.length,
               ...(delta ?? { tree: renderTree(observation.nodes) }),
               ...(hint ? { hint } : {}),
-              ...(input.screenshot ? { screenshotFallback: "Call computer_capture for visual evidence: no arguments for the main display, or region set to the window's bounds (the @x,y wxh of the first line); windowID there is the system's window number, not this session's handle; preview pixels are not control coordinates." } : {}),
+              ...(observation.window?.number ? { windowNumber: observation.window.number } : {}),
+              ...(input.screenshot ? { screenshotFallback: observation.window?.number ? `Call computer_capture with windowID ${observation.window.number} for just this window, wherever it is and also behind other windows; preview pixels are not control coordinates.` : "Call computer_capture for visual evidence: no arguments for the main display, or region set to the window's bounds (the @x,y wxh of the first line); windowID there is the system's window number, not this session's handle; preview pixels are not control coordinates." } : {}),
             }
             return result("Computer semantic observation", report, { computerSessionID: input.computerSessionID, revision: observation.revision, nodeCount: observation.nodes.length, truncated: observation.truncated })
           })

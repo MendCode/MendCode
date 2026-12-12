@@ -97,10 +97,14 @@ func descendant(_ element: AXUIElement, of ancestor: AXUIElement) -> Bool {
     }
     return false
 }
-/** What revalidation compares: the node's identity and state, with its value unless `value` is nil. */
+/**
+ * What revalidation compares: the node's identity and state, with its value unless `value` is nil. Its position and size are never
+ * identity (agent-desktop, CONCEPTS.md "Strict Ref Resolution", Apache-2.0): a window that moved or was resized moves every element in
+ * it, and the element is still the one observed. A pointer action reads the live bounds and hit-tests them right before its event.
+ */
 func signature(_ node: NodeRead, value: String?) -> String {
     let values = [node.role, node.subrole, node.identifier, node.title, node.description, value ?? "\u{0}"]
-    return String(data: try! JSONSerialization.data(withJSONObject: values + [String(node.enabled), String(describing: node.bounds)]), encoding: .utf8)!
+    return String(data: try! JSONSerialization.data(withJSONObject: values + [String(node.enabled)]), encoding: .utf8)!
 }
 func fingerprint(_ element: AXUIElement, value: Bool = true) -> String { signature(readNode(element), value: value ? text(element, kAXValueAttribute) : nil) }
 /** `stable` leaves the value out: a node an earlier step of the same batch changed is still that node when only its value moved. */
@@ -632,6 +636,8 @@ func observe(_ target: Object) throws -> Object {
     _ = try selected(target, foreground: false)
     var result: Object = ["nodes": snapshot.nodes, "truncated": snapshot.truncated]
     if let rect = bounds(window) { result["scale"] = displayScale(of: rect) }
+    // The window server's number: a capture by it shows this window wherever it is now, also behind other windows.
+    if let number = serverNumber(window) { result["windowNumber"] = number }
     return result
 }
 /** A walk ends here even when the app answers slowly: the tree so far comes back marked truncated (the next look is usually fast). */
@@ -732,10 +738,14 @@ func walkWindow(_ window: AXUIElement, pid: pid_t, application: NSRunningApplica
 /** Strict re-resolution right before an effect: the retained object, its window and ancestry, and its signature (`stable` leaves the value out). */
 func validateReference(_ ref: Reference, target: Object, foreground: Bool = true, stable: Bool = false) throws {
     let (running, _, window) = try selected(target, foreground: foreground)
-    guard ref.pid == running.processIdentifier, CFEqual(ref.window, window), descendant(ref.element, of: window), !secure(ref.element), enabled(ref.element), stable ? fingerprint(ref.element, value: false) == ref.stable : fingerprint(ref.element) == ref.signature else { try fail("Semantic node changed, is secure, or is stale; observe again") }
+    guard ref.pid == running.processIdentifier, CFEqual(ref.window, window), descendant(ref.element, of: window) else { throw staleReference }
+    if secure(ref.element) { try fail("The node became a secure field; no input was sent") }
+    guard enabled(ref.element), stable ? fingerprint(ref.element, value: false) == ref.stable : fingerprint(ref.element) == ref.signature else { throw staleReference }
 }
+/** The daemon turns `stale_ref` into one recoverable STALE_REF error: nothing was sent, and a new observation gives the node again. */
+let staleReference = Failure(message: "Semantic node changed or is stale; observe again", code: "stale_ref")
 func reference(_ id: String, target: Object, foreground: Bool = true) throws -> Reference {
-    guard let ref = references[id] else { try fail("Semantic node is stale; observe again") }
+    guard let ref = references[id] else { throw staleReference }
     try validateReference(ref, target: target, foreground: foreground)
     return ref
 }
@@ -848,18 +858,49 @@ func focusForKey(_ ref: Reference) throws {
         if route != "app" { throw error }
     }
 }
-/** A pointer event for a window that may be behind others: it names the app's window under the point, so the app takes it as its own. */
-func aim(_ event: CGEvent?, at point: CGPoint, pid: pid_t) {
-    guard let event = event, let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
-    for info in windows {
-        guard (info[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid, (info[kCGWindowLayer as String] as? Int) == 0,
-              let frame = info[kCGWindowBounds as String] as? [String: Any], let rect = CGRect(dictionaryRepresentation: frame as CFDictionary), rect.contains(point),
-              let number = info[kCGWindowNumber as String] as? Int else { continue }
-        if let under = CGEventField(rawValue: 91), let handles = CGEventField(rawValue: 92) {
-            event.setIntegerValueField(under, value: Int64(number)); event.setIntegerValueField(handles, value: Int64(number))
-        }
-        return
+/** A window as the window server lists it, front to back: what a posted pointer event is stamped with. */
+struct ServerWindow { let pid: pid_t; let layer: Int; let number: Int; let frame: CGRect }
+/**
+ * The window a posted pointer event is for, and the point inside it, read from the window server right before the event (so a window
+ * that moved since the observation is found where it is now): the app's frontmost normal window under the point, which is a sheet or
+ * panel in front of the session's window when one is open there. `preferred` is the session's own window: when known and its live
+ * frame does not hold the point, the point is not in the window that was observed, and the event gets no stamp.
+ */
+func windowStamp(pid: pid_t, preferred: Int?, point: CGPoint, windows: [ServerWindow]) -> (number: Int, local: CGPoint)? {
+    let own = windows.filter { $0.pid == pid && $0.layer == 0 && $0.frame.contains(point) }
+    if let number = preferred, !own.contains(where: { $0.number == number }) { return nil }
+    guard let window = own.first else { return nil }
+    return (window.number, CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
+}
+func serverWindows() -> [ServerWindow] {
+    guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    return list.compactMap { info in
+        guard let pid = info[kCGWindowOwnerPID as String] as? Int, let number = info[kCGWindowNumber as String] as? Int, let frame = info[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: frame as CFDictionary) else { return nil }
+        return ServerWindow(pid: pid_t(pid), layer: info[kCGWindowLayer as String] as? Int ?? 0, number: number, frame: rect)
     }
+}
+/** The window server's number for an AX window, when the app reports one. */
+func serverNumber(_ window: AXUIElement?) -> Int? {
+    guard let window = window else { return nil }
+    var id: CGWindowID = 0
+    return axWindowNumber(window, &id) == .success && id != 0 ? Int(id) : nil
+}
+/** SkyLight's setter for an event's window-relative location, resolved at run time; without it the event keeps only its screen point. */
+typealias SetWindowLocation = @convention(c) (CGEvent, CGPoint) -> Void
+let setWindowLocation: SetWindowLocation? = {
+    guard let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL), let symbol = dlsym(library, "CGEventSetWindowLocation") else { return nil }
+    return unsafeBitCast(symbol, to: SetWindowLocation.self)
+}()
+/**
+ * A pointer event for a window that may be behind others or off to the side: it names the window it is for and the point inside it,
+ * as agent-desktop stamps PID-targeted clicks (crates/macos/src/input/mouse/window_click_pid.rs, Apache-2.0), so the app takes it as
+ * its own without being brought forward and the user's pointer does not move.
+ */
+func aim(_ event: CGEvent?, at point: CGPoint, pid: pid_t, window: AXUIElement? = nil) {
+    guard let event = event, let stamp = windowStamp(pid: pid, preferred: serverNumber(window), point: point, windows: serverWindows()) else { return }
+    for raw in [51, 91, 92] as [UInt32] { if let field = CGEventField(rawValue: raw) { event.setIntegerValueField(field, value: Int64(stamp.number)) } }
+    setWindowLocation?(event, stamp.local)
 }
 func post(_ event: CGEvent?, pid: pid_t) throws {
     guard let event = event else { try fail("Cannot create native input event") }
@@ -1035,7 +1076,7 @@ func perform(_ step: Step, target: Object) throws {
         let vertical = direction == "up" ? amount : direction == "down" ? -amount : 0
         let horizontal = direction == "left" ? amount : direction == "right" ? -amount : 0
         let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(vertical), wheel2: Int32(horizontal), wheel3: 0)
-        event?.location = point; aim(event, at: point, pid: ref.pid); try post(event, pid: ref.pid)
+        event?.location = point; aim(event, at: point, pid: ref.pid, window: ref.window); try post(event, pid: ref.pid)
         cursorEffect(click: false, around: rect)
         return
     }
@@ -1045,7 +1086,7 @@ func perform(_ step: Step, target: Object) throws {
         for count in 1...min(2, max(1, input["count"] as? Int ?? 1)) {
             _ = try selected(target, foreground: false); _ = try hit(point, ref: ref)
             let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: point, mouseButton: button), up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: point, mouseButton: button)
-            aim(down, at: point, pid: ref.pid); aim(up, at: point, pid: ref.pid)
+            aim(down, at: point, pid: ref.pid, window: ref.window); aim(up, at: point, pid: ref.pid, window: ref.window)
             down?.setIntegerValueField(.mouseEventClickState, value: Int64(count)); up?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
             try hold(right ? "right button" : "left button", down: down, up: { up }, pid: ref.pid); heldInput.release()
         }
@@ -1368,6 +1409,30 @@ if CommandLine.arguments.contains("--held-plan") {
         }
         registry.releaseAll()
         print(String(data: try! JSONSerialization.data(withJSONObject: ["released": released, "held": registry.count]), encoding: .utf8)!)
+    }
+    exit(0)
+}
+// Decision-only: one recorded node per stdin line, its identity signature per stdout line. No AX object, event or window.
+if CommandLine.arguments.contains("--signature") {
+    while let line = readLine() {
+        guard let data = line.data(using: .utf8), let input = try? JSONSerialization.jsonObject(with: data) as? Object else { print("{\"error\":\"invalid\"}"); continue }
+        let b = input["bounds"] as? [Double] ?? []
+        let node = NodeRead(role: input["role"] as? String ?? "", subrole: input["subrole"] as? String ?? "", title: input["title"] as? String ?? "", description: input["description"] as? String ?? "", identifier: input["identifier"] as? String ?? "", enabled: input["enabled"] as? Bool ?? true, bounds: b.count == 4 ? CGRect(x: b[0], y: b[1], width: b[2], height: b[3]) : nil)
+        print(String(data: try! JSONSerialization.data(withJSONObject: ["signature": signature(node, value: input["value"] as? String)]), encoding: .utf8)!)
+    }
+    exit(0)
+}
+// Decision-only: a recorded window list and a point per stdin line, the stamp per stdout line. No event is made or posted.
+if CommandLine.arguments.contains("--window-stamp") {
+    while let line = readLine() {
+        guard let data = line.data(using: .utf8), let input = try? JSONSerialization.jsonObject(with: data) as? Object, let pid = input["pid"] as? Int, let at = input["point"] as? [Double], at.count == 2, let list = input["windows"] as? [Object] else { print("{\"error\":\"invalid\"}"); continue }
+        let windows = list.compactMap { item -> ServerWindow? in
+            guard let owner = item["pid"] as? Int, let number = item["number"] as? Int, let b = item["bounds"] as? [Double], b.count == 4 else { return nil }
+            return ServerWindow(pid: pid_t(owner), layer: item["layer"] as? Int ?? 0, number: number, frame: CGRect(x: b[0], y: b[1], width: b[2], height: b[3]))
+        }
+        if let stamp = windowStamp(pid: pid_t(pid), preferred: input["preferred"] as? Int, point: CGPoint(x: at[0], y: at[1]), windows: windows) {
+            print(String(data: try! JSONSerialization.data(withJSONObject: ["number": stamp.number, "local": [stamp.local.x, stamp.local.y]]), encoding: .utf8)!)
+        } else { print("{\"none\":true}") }
     }
     exit(0)
 }

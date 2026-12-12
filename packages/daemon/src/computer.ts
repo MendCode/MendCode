@@ -110,8 +110,12 @@ export function createComputerControl(store: Store, dir: string, options: Comput
           const input = ComputerObserveInput.parse(raw)
           const window = semantic.observedWindow(input.computerSessionID, sessionId)
           if (!window?.bounds || !(input.screenshot === true || window.poor && captureWorked)) return observed
-          const { x, y, width, height } = window.bounds
-          const shot = await port.capture({ region: { x: Math.floor(x), y: Math.floor(y), width: Math.min(16384, Math.max(1, Math.ceil(width))), height: Math.min(16384, Math.max(1, Math.ceil(height))) } }, abort)
+          // macOS captures the window itself by its number: what it shows now, wherever it is, also behind other windows. Elsewhere the
+          // region is the window's bounds read again now, so a window that moved since the observation is not captured where it was.
+          const live = platform === "darwin" && window.number ? undefined : await semantic.liveWindowBounds(input.computerSessionID, sessionId, abort) ?? window.bounds
+          const shot = live
+            ? await port.capture({ region: { x: Math.floor(live.x), y: Math.floor(live.y), width: Math.min(16384, Math.max(1, Math.ceil(live.width))), height: Math.min(16384, Math.max(1, Math.ceil(live.height))) } }, abort)
+            : await port.capture({ windowID: window.number }, abort)
           const report = JSON.parse(observed.output) as ComputerObserveReport
           if (shot.isError) return input.screenshot ? { ...observed, output: JSON.stringify({ ...report, screenshotFallback: `The window screenshot failed: ${shot.output}` }) } : observed
           const { captureID, width: shotWidth, height: shotHeight, filePath, coordinates } = JSON.parse(shot.output) as ComputerCaptureMetadata

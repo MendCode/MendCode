@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { ComputerTarget, ComputerNode, type ComputerApp, type ComputerWindow } from "@mendcode/protocol"
-import { identified, NotDelivered, type ComputerAccessibility } from "./computer-accessibility"
+import { identified, NotDelivered, staleReference, type ComputerAccessibility } from "./computer-accessibility"
 import { computerOutput } from "@mendcode/tools"
 import { APP_NAME, type Link } from "./computer-link"
 
@@ -118,7 +118,7 @@ export function createNativeComputer(dir: string, options: NativeOptions = {}): 
         buffer = buffer.slice(end + 1)
         const reply = Reply.parse(JSON.parse(line))
         if (!reply.ok && reply.code === "accessibility" && reply.delivery === "not_delivered") throw new PermissionMissing(reply.error)
-        if (!reply.ok) throw reply.delivery === "not_delivered" ? new NotDelivered(reply.error) : new NativeRejected(reply.error)
+        if (!reply.ok) throw reply.delivery === "not_delivered" ? new NotDelivered(staleReference(reply.error, reply.code)) : new NativeRejected(reply.error)
         return reply.value
       } catch (error) {
         if (!(error instanceof NativeRejected) && !(error instanceof NotDelivered)) disconnect()
@@ -144,10 +144,13 @@ export function createNativeComputer(dir: string, options: NativeOptions = {}): 
     },
     async reopen(target, signal) { return z.strictObject({ target: ComputerTarget, opened: z.boolean() }).parse(await request("reopen", { target }, signal)) },
     async observe(target, signal) {
-      return z.strictObject({ nodes: z.array(ComputerNode).max(500), truncated: z.boolean(), scope: z.enum(["app", "window"]).optional(), scale: z.number().positive().max(16).optional() }).parse(await request("observe", { target }, signal))
+      return z.strictObject({ nodes: z.array(ComputerNode).max(500), truncated: z.boolean(), scope: z.enum(["app", "window"]).optional(), scale: z.number().positive().max(16).optional(), windowNumber: z.number().int().positive().max(2 ** 32 - 1).optional() }).parse(await request("observe", { target }, signal))
     },
     async action(target, input, signal) { const reported = Dispatched.safeParse(await request("action", { target, input }, signal)); return { method: reported.success ? reported.data.method : undefined } },
-    async batch(target, steps, signal) { return z.array(Outcome).max(16).parse(await request("batch", { target, steps }, signal)) },
+    async batch(target, steps, signal) {
+      // A step refused before its effect names a stale node the same way a single action does.
+      return z.array(Outcome).max(16).parse(await request("batch", { target, steps }, signal)).map((outcome) => outcome.outcome === "failed" && outcome.error ? { ...outcome, error: staleReference(outcome.error) } : outcome)
+    },
     async navigation(pid, key, signal) { const reported = Dispatched.safeParse(await request("navigation", { pid, key }, signal)); return { method: reported.success ? reported.data.method : undefined } },
     async capture(input, signal) { return z.object({ width: z.number().int().positive().max(1600), height: z.number().int().positive().max(1600), resized: z.boolean().optional() }).parse(await request("capture", input, signal)) },
     async program(target, signal, execute) {
