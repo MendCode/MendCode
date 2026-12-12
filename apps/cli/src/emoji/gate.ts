@@ -15,7 +15,7 @@ const FILE = /^([a-z0-9_]{2,32})\.(?:png|anim)$/
  * pictures to lay over them. It costs a `stat` every few seconds and nothing else until a custom emoji exists; the drawing code
  * (`render.ts`) loads only then. An animation timer runs only while an animated emoji was in the last frame drawn.
  */
-export function createEmojiGate(options: { dataDir?: string | undefined; protocol: () => ImageProtocol | "off" | undefined; requestFrame: () => void; now?: () => number }) {
+export function createEmojiGate(options: { dataDir?: string | undefined; /** The tier has custom emoji (`custom_emoji`); while false the folder is never looked at. Default: on. */ enabled?: () => boolean; protocol: () => ImageProtocol | "off" | undefined; requestFrame: () => void; now?: () => number }) {
   const now = options.now ?? Date.now
   const root = options.dataDir ? path.join(options.dataDir, "emojis") : undefined
   let names: ReadonlySet<string> = new Set()
@@ -56,6 +56,7 @@ export function createEmojiGate(options: { dataDir?: string | undefined; protoco
     /** `lines` with the `:name:` of custom emoji replaced; the same array when there is none to draw. */
     lines(lines: Line[]): Line[] {
       placed = () => []
+      if (options.enabled && !options.enabled()) { stopTimer(); return lines }
       refresh()
       if (!names.size) { stopTimer(); return lines }
       if (!ready) {

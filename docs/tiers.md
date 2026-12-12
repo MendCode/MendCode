@@ -107,7 +107,7 @@ The unverified OpenCode serve and Cursor SDK adapters and their tier switches ha
 | `usage_resume` (auto-resume at a usage limit, [usage-limit](usage-limit.md)) | minimalist | tier | `/tier usage_resume off`; armed by default in every tier |
 | `codegraph` (graph_*, code_search) | balanced | tier | `MENDCODE_CODEGRAPH=0` |
 | `subagents` (`task`) | balanced | tier | `tools.task` |
-| `script_workflows` (`workflow_script` tool, `/workflows run`; [script workflows](workflows.md#script-workflows)) | balanced | tier | `tools.workflow_script`; the tool is deferred (found through `tool_search`), so it costs no context until used |
+| `script_workflows` (`workflow_script` tool, `/workflows run`, the `fanout` word and `/autoflow`; [script workflows](workflows.md#script-workflows)) | balanced | tier | `tools.workflow_script`; the tool is deferred (found through `tool_search`), so it costs no context until used; without it the `fanout` word adds nothing to the message |
 | `threads` (`threads` tool; [sessions](sessions.md)) | balanced | tier | `experimental.thread_tools` (off without a tier) |
 | `pr_watch` (`pr_watch` tool, `/pr`; [pr-watch](pr-watch.md)) | balanced | permit | `experimental.pr_watch` (network through `gh`; never on by itself) |
 | `pr_review` (`/pr review`, `/pr watch-repo`; [pr-review](pr-review.md)) | balanced | permit | `experimental.pr_review` (network through `gh`, model calls; off with no tier; `/pr setup` can allow it in a lower tier with `features.pr_review: true`; posting also needs the repo's `enabled: true`) |
@@ -143,6 +143,8 @@ The unverified OpenCode serve and Cursor SDK adapters and their tier switches ha
 | `task_fork` (experimental; `task` takes `fork: true`: a new child starts from the parent's latest request on the same model, so its first call reads the parent's cached prefix; every call then reads the parent's context; [agents](agents.md#forked-sub-agents)) | full | opt-in | `/tier task_fork on\|off` (no tier turns it on; the argument is in the `task` schema only while it is on) |
 | `browser_extension` (`user_browser`: your own Chrome, Brave, Edge, Arc or Chromium through the MendCode extension; Computer Use sends browsers here; [browser](browser.md#your-own-browser-extension)) | full | tier | `/tier browser_extension on\|off` (macOS, Linux; behind tool discovery: with it off, only `/tier browser_extension on` lists it) |
 | `task_bare` (`task` takes `bare: true`: a new child gets no instruction files, memories or skills, only its prompt; [agents](agents.md#bare-sub-agents)) | balanced | opt-in | `/tier task_bare on\|off` (no tier turns it on; the argument is in the `task` schema only while it is on) |
+| `emoji_shortcodes` (`:fire:` typed in the prompt becomes the emoji, `:` plus two letters lists names; [emoji](emoji.md)) | balanced | tier | `/tier emoji_shortcodes on\|off`; `emojiShortcodes` turns it off where the tier has it (on without a tier; no tool, no prompt text) |
+| `custom_emoji` (your own `:name:` pictures and packs drawn in the transcript and listed in the prompt, `/emoji`; the agent runs `mendcode emoji` for you only while it is on; [emoji](emoji.md#custom-emoji)) | full | tier | `/tier custom_emoji on\|off` (on without a tier; off, the terminal never reads the emoji folder; no tool, no prompt text) |
 | `pets` | full | tier | `pet` |
 | `pet_generator` (experimental; [customize](customize.md#experimental-custom-pet-generator)) | full | permit | explicit `/pet new` and confirmation; requires enabled `image_generation`, `features.pet_generator: false` blocks it |
 | `voice`, `browser`, `code_mode`, `snip`, `worktree_tool` | full | permit | `voice.enabled`, `MENDCODE_BROWSER=1`, `experimental.*` |
@@ -162,6 +164,33 @@ Precedence, highest first: safe mode, `features.<id>`, the feature's own flag (f
 Decisions taken: MCP belongs to `full` (the stated tier definition lists it there; `/tier mcp on` brings it to another tier). `jev` is on in `full` by default but still needs its provider configuration to do anything. Sub-agents and the code graph are in `balanced` as the savings tools. Tools are denied through the existing `tools` permission rules (see [permissions](permissions.md)), so a denied tool is out of the model's tool list and refused if called.
 
 A tool declares a tier too: `Tool.tier` for built-in and project tools, and `tier` on an extension's `registerTool` (see [extensions](extensions.md)). A tool without a tier is in every tier; with a tier set, one that names a higher tier is not offered.
+
+### Tier audit, 2026-12-11
+
+What the releases from v0.0.18 to v0.0.22 and the nightlies after them added, judged against the presets: minimalist is the essentials with no setup and lighter than pi, balanced is the default with useful extras, full is everything. Only defaults moved; a switch you set (`features.<id>`, `emojiShortcodes`, `tools.workflow_script`) keeps its value. Prompt tokens are characters over four of the first request (`packages/daemon/test/tier.test.ts`'s pool); RAM is footprint at the prompt, faux engine, minimalist, median of 5 alternating runs.
+
+| Feature | Was | Now | Why | Measured cost |
+|---|---|---|---|---|
+| Emoji shortcodes (`:fire:` in the prompt, `:` name list) | every tier | balanced, full (`emoji_shortcodes`) | a convenience, not an essential | 0 prompt tokens; the name table loads on the first `:` typed, never in minimalist |
+| Custom emoji, packs, `/emoji`, custom names in the `:` list | every tier | full (`custom_emoji`) | an extra that needs files and a picture terminal | 0 prompt tokens; below full no `stat` of the emoji folder every 3 s while the chat draws |
+| What the model is told about adding custom emoji (`mendcode docs keys`) | every tier, unconditionally | runs `mendcode emoji` only while `custom_emoji` is on (live line) | balanced must not be offered custom emoji | 0 prompt tokens (read only when asked) |
+| `fanout`/`ultracode` word in a prompt | every tier (minimalist was told to use `workflow_script`, which it does not have) | balanced, full (follows `script_workflows`) | no prompt text for a tool the tier lacks | minimalist: 129 tokens less on each such message |
+| Pets, MendGirl, start-screen mascot | full | full | already right | none in minimalist |
+| Galaxy / orbit panel (`panel_orbit`) | full | full | already right; minimalist has no right bar | none below full |
+| Weather (Usage page) | opt-in in every tier, no built-in network service | unchanged | off until the user sets a region | none until enabled |
+| Earthquake widget | not on main | - | - | - |
+| Overlap notes (`overlap_notes`) | balanced, full | unchanged | meant for balanced and full | the tracker loads with the first shell or edit call only while on |
+| Harness tools for Claude Code, Codex, pi, ACP (`harness_tools`) | balanced, full, no tier | unchanged | minimalist stays off | no listener until such a session starts |
+| Code graph, its prompt line, autopilot | balanced; line with `graph_find`; autopilot full | unchanged | savings tool in balanced, autopilot full | none in minimalist |
+| Dream and memory review (`memory_auto`) | balanced (review), full (nightly Dream) | unchanged | minimalist runs nothing until a switch is set | none in minimalist |
+| PR review, watch-repo, PR watch | balanced, permit plus own switch | unchanged | never on by itself | none until switched on |
+| `image_gen` without configuration (`image_default`) | balanced, full | unchanged | minimalist needs `image_generation` | none in minimalist |
+| Bots, `/today`, `/autoflow`, workflow pages | balanced (slash menu), bots only once one exists | unchanged | not listed in minimalist | none at rest |
+| Compaction arcade, scrollbar, jump pill, activity placement | opt-in settings or small chrome | unchanged | the compaction panel and scrollbar are off until chosen | no timer at rest |
+| New-model notice | not on main yet (its lane is open) | - | judge when it lands | - |
+| ChatGPT model list refreshed daily | with a ChatGPT login, on use | unchanged | needed for the model list | one request a day while signed in |
+
+Minimalist before and after (base `36d90377e`, the installed nightly, against this change): footprint at the prompt 58.5 MB and 58.8 MB (base range 58.5 to 58.9), after a reply 62.2 and 61.9 MB, peak 72.9 and 72.9 MB, disk 2,053 and 2,053 bytes per session, binary 73,587,392 bytes both. A second run of 3: 244 modules loaded at the prompt on both, terminal CPU to the prompt 377 and 372 ms, and 5 KB more compiled code after a turn (the two manifest entries and the tier check in the prompt). First request: minimalist 3,422, balanced 4,791, full 6,308 estimated tokens before and after; none of them contains the word emoji.
 
 ## Safe mode
 

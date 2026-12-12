@@ -5,7 +5,7 @@ import { readKeybindings } from "./extensions/keybindings"
 import { DEFAULT_BINDINGS, KEY_ACTIONS, LEADER_CHORDS, inlineKeyNames } from "./ui/keymap"
 import { readTuiProfile } from "./view/tui-profile"
 import { commandsLines } from "./docs-commands"
-import { FEATURE_PROVIDERS } from "./docs-live-features"
+import { FEATURE_PROVIDERS, featureLine, withSettings } from "./docs-live-features"
 import { QUOTA_MAX_AGE_MS, QUOTA_REFRESH_DEFAULT_MINUTES, QUOTA_REFRESH_PROVIDERS, quotaReadings, shortSpan, type QuotaSnapshotLike } from "@mendcode/protocol/wire"
 
 /**
@@ -185,6 +185,8 @@ const PROVIDERS: Record<string, Provider> = {
       `file: ${file}${exists(file) ? "" : " (none: every default applies)"}`,
       ...(mine.length ? [`your bindings: ${mine.map((entry) => `${entry.spec} -> ${entry.action ?? "unbound"}`).join(", ")}`] : []),
       ...problems.map((problem) => `problem: ${problem}`),
+      // Emoji are tier-gated (shortcodes balanced, custom emoji full): the card's instructions follow these lines.
+      ...withSettings(context, (settings) => [featureLine(settings, "emoji_shortcodes"), featureLine(settings, "custom_emoji")]),
     ]
   },
   "key-actions": () => keyActionLines(),
@@ -236,7 +238,7 @@ export function liveLines(topic: string, context: LiveContext): string[] {
 }
 
 /** The topics whose live lines need the daemon (the command asks for it only then). */
-export const NEEDS_SETTINGS = new Set(["settings", "theme", "permissions", "tiers", "budgets", "compaction", "models", "commands", ...Object.keys(FEATURE_PROVIDERS)])
+export const NEEDS_SETTINGS = new Set(["settings", "theme", "permissions", "tiers", "budgets", "compaction", "models", "commands", "keys", ...Object.keys(FEATURE_PROVIDERS)])
 export const NEEDS_PROMPT = new Set(["prompt-modes"])
 /** The topics that read the provider quota readings a running daemon holds. */
 export const NEEDS_QUOTA = new Set(["usage", "footer"])

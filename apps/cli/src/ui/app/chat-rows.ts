@@ -107,8 +107,8 @@ export function createChatRows(ctx: AppContext, actions: {
   const { compactionLive } = actions
   const { statusRow, suggestionPool, requestPanel, extOn, slotContext, topbarRow, dockRows, promptSlotRows, chatWidth } = actions
 
-  /** Custom emoji (`mendcode emoji add`): nothing but a `stat` every few seconds until one exists. */
-  const emojiGate = createEmojiGate({ dataDir: input.dataDir, protocol: () => input.screen.imageProtocol, requestFrame: () => ctx.requestFrame() })
+  /** Custom emoji (`mendcode emoji add`), where the tier has them (`custom_emoji`, full): nothing but a `stat` every few seconds until one exists, and not even that elsewhere. */
+  const emojiGate = createEmojiGate({ dataDir: input.dataDir, enabled: () => featureOn(state.settingsNow, "custom_emoji"), protocol: () => input.screen.imageProtocol, requestFrame: () => ctx.requestFrame() })
 
   /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
   let loopback: LoopbackProbe | undefined

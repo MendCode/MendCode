@@ -1,4 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { completedShortcode, emojiMentions, endsInShortcode, findEmojiToken, loadEmojiTable, parseEmojiTable } from "../src/view/emoji-shortcodes"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, tempDir } from "./session-ui-harness"
@@ -63,11 +65,56 @@ describe("the suggestion popup", () => {
   })
 })
 
-function chat(emojiShortcodes?: boolean) {
-  const dataDir = tempDir()
+function chat(emojiShortcodes?: boolean, settings?: Record<string, unknown>, dataDir = tempDir()) {
   if (emojiShortcodes !== undefined) writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, emojiShortcodes })
-  return appHarness({ width: 100, height: 30, mode: "balanced", dataDir })
+  const h = appHarness({ width: 100, height: 30, mode: "balanced", dataDir })
+  if (settings) h.app.applySettings(settings)
+  return h
 }
+
+describe("tier defaults", () => {
+  test("minimalist has no shortcodes: :fire: stays as typed and nothing is listed", async () => {
+    const h = chat(undefined, { tier: "minimalist" })
+    await flush()
+    await type(h, "hot :fire: :thumbs")
+    await flush()
+    h.app.render()
+    expect(h.app.editor.text).toBe("hot :fire: :thumbs")
+    expect(h.text().some((row) => row.includes(":thumbsup:"))).toBe(false)
+  })
+
+  test("balanced and full convert :fire:, and /tier emoji_shortcodes on brings it to minimalist", async () => {
+    for (const settings of [{ tier: "balanced" }, { tier: "full" }, { tier: "minimalist", features: { emoji_shortcodes: true } }]) {
+      const h = chat(undefined, settings)
+      await flush()
+      await type(h, "hot :fire:")
+      expect(h.app.editor.text).toBe("hot 🔥")
+    }
+  })
+
+  test("the emojiShortcodes setting still turns them off in a tier that has them", async () => {
+    const h = chat(false, { tier: "full" })
+    await flush()
+    await type(h, "hot :fire:")
+    expect(h.app.editor.text).toBe("hot :fire:")
+  })
+
+  test("your own emoji are listed only in the full tier", async () => {
+    const listed = async (tier: string) => {
+      const dataDir = tempDir()
+      mkdirSync(join(dataDir, "emojis"), { recursive: true })
+      writeFileSync(join(dataDir, "emojis", "partyblob.png"), "")
+      const h = chat(undefined, { tier }, dataDir)
+      await flush()
+      await type(h, "hi :partyb")
+      await flush()
+      h.app.render()
+      return h.text().some((row) => row.includes(":partyblob:"))
+    }
+    expect(await listed("balanced")).toBe(false)
+    expect(await listed("full")).toBe(true)
+  })
+})
 const type = async (h: ReturnType<typeof chat>, text: string) => { for (const ch of text) await h.app.onKey(ch) }
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20))
 

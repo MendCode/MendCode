@@ -5,7 +5,7 @@ import path from "node:path"
 import type { ExtensionLayer } from "@mendcode/packages"
 import { estimateLine, estimateRun, largeRunNotice, scriptShape } from "../src/workflow-estimate"
 import { workflowCommandEntries } from "../src/workflow-files"
-import { fanoutNote, fanoutTrigger } from "../src/workflow-trigger"
+import { fanoutNote, fanoutOffered, fanoutTrigger } from "../src/workflow-trigger"
 import { fanoutAsked, noteFanout } from "../src/workflow-tools"
 
 const cleanups: Array<() => void> = []
@@ -14,6 +14,16 @@ afterEach(() => {
 })
 
 describe("the fanout keyword", () => {
+  test("is offered where the tier has workflow_script: never in minimalist unless the user's own switch says so", () => {
+    expect(fanoutOffered({ tier: "minimalist" })).toBe(false)
+    expect(fanoutOffered({ tier: "balanced" })).toBe(true)
+    expect(fanoutOffered({ tier: "full" })).toBe(true)
+    expect(fanoutOffered({})).toBe(true)
+    expect(fanoutOffered({ tier: "minimalist", tools: { workflow_script: true } })).toBe(true)
+    expect(fanoutOffered({ tier: "minimalist", features: { script_workflows: true } })).toBe(true)
+    expect(fanoutOffered({ tier: "full", features: { script_workflows: false } })).toBe(false)
+  })
+
   test("the word and its alias trigger, in any case", () => {
     expect(fanoutTrigger("fanout: review every package", undefined)).toBe("keyword")
     expect(fanoutTrigger("please ULTRACODE this migration", undefined)).toBe("keyword")

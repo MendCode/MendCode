@@ -15,7 +15,7 @@ A profile can ship keys too (activate.keybindings, same format): {{program}} doc
 Terminal quirks (Shift+Enter, tmux): the user runs /terminal-setup.
 Prompt editing, all the user's: /editor opens the prompt in $EDITOR (ctrl+x e); /vim toggles Vim mode ([[setting:vimMode]]); /multiline ([[setting:multiline]]) makes Enter add a line and alt+enter, shift+enter or ctrl+enter send (Enter itself cannot be rebound); /shortcuts or ? shows the keys; /backtrack (esc esc on an empty prompt) edits an earlier prompt. {{program}} docs sessions for stash and drafts.
 
-Emoji: typing :fire: in the prompt becomes the emoji and ":" plus two letters lists names; the setting emojiShortcodes (default on) turns it off. Own emoji show as pictures in kitty, Ghostty, WezTerm and iTerm2 (muted :name: elsewhere). They write only MendCode's data folder, so run these for the user ("add this emoji", "import this pack"):
-  {{program}} emoji add NAME FILE|URL   NAME is 2-32 of a-z0-9_; PNG, JPEG, GIF or WebP up to 1 MB; https only; a taken or built-in name is refused: report it
-  {{program}} emoji rm NAME | list | pack import FOLDER|ZIP|URL | pack export PACK F.zip | pack rm PACK (a pack may hold pack.json {"name","emojis":[{"name","file"}]})
-Example: {{program}} emoji add party ./party.gif, then write :party:. /emoji lists them.
+Emoji (live lines below): :fire: typed in the prompt becomes the emoji (emoji_shortcodes: balanced, full; [[setting:emojiShortcodes]] turns it off). Custom :name: pictures are custom_emoji (full). Only while it is on, run these for the user; while off, tell the user /tier custom_emoji on and run nothing:
+  {{program}} emoji add NAME FILE|URL   NAME 2-32 of a-z0-9_; PNG, JPEG, GIF, WebP up to 1 MB; https only; a taken or built-in name is refused: report it
+  {{program}} emoji rm NAME | list | pack import FOLDER|ZIP|URL | pack export PACK F.zip | pack rm PACK (a pack may hold pack.json)
+Then write :party:. /emoji lists them.

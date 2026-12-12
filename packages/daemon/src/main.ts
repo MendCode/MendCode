@@ -591,12 +591,14 @@ export const daemon = await startDaemon({
       const line = await (replyLanguageLine ??= import("./reply-language").then(({ createReplyLanguage }) => createReplyLanguage()))
       const language = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
       // `fanout` in the message, or automatic workflows: the model is told to write a workflow script, and it starts without a prompt.
-      const workflows = store.settings.get().workflows
+      // Only where the tier offers `workflow_script` (`fanoutOffered`): minimalist is never told to use a tool it lacks.
+      const settings = store.settings.get()
+      const workflows = settings.workflows
       if (!workflows?.auto && !/fanout|ultracode/i.test(text)) {
         noteFanout(sessionId, false)
         return language
       }
-      const trigger = await import("./workflow-trigger").then((module) => ({ module, why: module.fanoutTrigger(text, workflows) }))
+      const trigger = await import("./workflow-trigger").then((module) => ({ module, why: module.fanoutOffered(settings, { safeMode }) ? module.fanoutTrigger(text, workflows) : undefined }))
       noteFanout(sessionId, trigger.why !== undefined)
       return trigger.why ? `${language} ${trigger.module.fanoutNote({ trigger: trigger.why, size: workflows?.size })}` : language
     }

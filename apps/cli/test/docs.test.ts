@@ -238,6 +238,13 @@ describe("docs: live lines of the feature cards", () => {
     expect(liveLines("git", context(undefined)).join("\n")).toContain("no daemon running")
     expect(liveLines("memory", context({ tier: "balanced", memoryUse: true })).join("\n")).toMatch(/memoryUse true · memoryGenerate false \(default\)/)
   })
+  test("the emoji lines tell the model custom emoji are off below full, and the card says to run nothing then", () => {
+    expect(liveLines("keys", context({ tier: "balanced" })).join("\n")).toMatch(/Emoji shortcodes in the prompt: on \(tier balanced\)[\s\S]*Custom emoji and packs: off \(tier balanced\) · \/tier full includes it/)
+    expect(liveLines("keys", context({ tier: "minimalist" })).join("\n")).toMatch(/Emoji shortcodes in the prompt: off \(tier minimalist\)/)
+    expect(liveLines("keys", context({ tier: "full" })).join("\n")).toContain("Custom emoji and packs: on (tier full)")
+    expect(NEEDS_SETTINGS.has("keys")).toBe(true)
+    expect(findCard("emoji")?.text).toContain("while off, tell the user /tier custom_emoji on and run nothing")
+  })
   test("a feature that its tier only allows says what else turns it on", () => {
     expect(liveLines("computer", context({ tier: "full" })).join("\n")).toMatch(/allowed \(tier full\)/)
     expect(liveLines("reasoning", context({ tier: "full" })).join("\n")).toMatch(/Adaptive reasoning \(JEV\): on|Adaptive reasoning \(JEV\): allowed/)

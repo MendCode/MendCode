@@ -12,6 +12,7 @@ import { actionHint } from "../keymap"
 import { parseCommentDraft, readableMessage } from "../../view/reply-comments"
 import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
 import { graphemes } from "../../view/editor"
+import { featureOn } from "@mendcode/protocol/wire"
 import { agentMentions, commandMentions, findMentionToken, findSlashToken, threadMentions, wantsThreads, type MentionEntry } from "../../view/mentions"
 import { worthKeeping, type RecallEntry, type RecallKind } from "../../view/prompt-search"
 import type { AppContext } from "./context"
@@ -545,6 +546,9 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     }
   }
 
+  /** `:name:` shortcodes: the tier includes them (`emoji_shortcodes`, balanced and full) and the `emojiShortcodes` setting is on. */
+  const shortcodesOn = () => state.tuiProfile.emojiShortcodes && featureOn(state.settingsNow, "emoji_shortcodes")
+
   /** Recomputes the `@` token at the cursor after an edit; fetches its matches when the query changed. */
   function syncMentions() {
     if (state.page !== "chat") return
@@ -553,14 +557,15 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const row = lines[editor.cursor.row] ?? ""
     const token = slashActive || state.shellMode ? undefined : findMentionToken(row, editor.cursor.col)
     const slash = token || slashActive || state.shellMode ? undefined : findSlashToken(row, editor.cursor.col, editor.cursor.row === 0)
-    const emoji = token || slash || slashActive || state.shellMode || !state.tuiProfile.emojiShortcodes ? undefined : findEmojiToken(lines, editor.cursor.row, editor.cursor.col)
+    const emoji = token || slash || slashActive || state.shellMode || !shortcodesOn() ? undefined : findEmojiToken(lines, editor.cursor.row, editor.cursor.col)
     state.mentionSuggestion = 0
     // `:fi` offers emoji names from the table, which loads here on first use and redraws the list once it is in.
     if (emoji) {
       state.mentionToken = emoji
       state.mentionLastQuery = undefined
       const loaded = loadedEmojiTable()
-      const mine = customEmojiNames(input.dataDir)
+      // Your own emoji are listed only where the tier has them (`custom_emoji`, full): elsewhere the folder is not read.
+      const mine = featureOn(state.settingsNow, "custom_emoji") ? customEmojiNames(input.dataDir) : []
       state.mentionResults = loaded ? emojiMentions(loaded, emoji.query, 50, mine) : []
       if (!loaded) void loadEmojiTable().then(() => { if (state.mentionToken === emoji) { state.mentionResults = emojiMentions(loadedEmojiTable()!, emoji.query, 50, mine); requestFrame() } }).catch(() => undefined)
       return
@@ -589,7 +594,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
    * as written); the table is loaded here, and only when the text before the cursor already looks like a shortcode.
    */
   async function convertShortcode() {
-    if (!state.tuiProfile.emojiShortcodes || state.shellMode) return
+    if (!shortcodesOn() || state.shellMode) return
     const lines = editor.lines()
     const { row, col } = editor.cursor
     const before = graphemes(lines[row] ?? "").slice(0, col).join("")

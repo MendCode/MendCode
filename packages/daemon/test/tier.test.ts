@@ -51,7 +51,7 @@ async function baseline(tier: Tier | undefined, extra: { projectTools?: ReturnTy
   // The project path appears in the prompt and its length depends on where the temp dir lives (macOS /private/tmp, a Linux runner's
   // /tmp, a long CI workspace); the budget is about the prompt's own text, so the path is measured at a fixed stand-in length.
   const systemTokens = Math.ceil(request.system.split(project).join(MEASURED_PROJECT_PATH).length / 4)
-  return { names, systemTokens, toolTokens, total: systemTokens + toolTokens }
+  return { names, systemTokens, toolTokens, total: systemTokens + toolTokens, text: `${request.system}\n${JSON.stringify(request.tools)}` }
 }
 
 /**
@@ -88,6 +88,15 @@ describe("per-tier baseline budget", () => {
     for (const name of ["graph_find", "task", "mcp__docs__search", "browser"]) expect(full).toContain(name)
     // Computer control is opt-in: no tier offers its tools.
     expect(full).not.toContain("computer_capture")
+  })
+
+  test("emoji are the terminal's: no tier's first request carries emoji text or a tool to create custom emoji", async () => {
+    // Custom emoji (full) reach the model only through `mendcode docs emoji`, read when the user asks; shortcodes (balanced) never do.
+    for (const tier of ["minimalist", "balanced", "full"] as const) {
+      const { text, names } = await baseline(tier)
+      expect(text.toLowerCase()).not.toContain("emoji")
+      expect(names.some((name) => name.includes("emoji"))).toBe(false)
+    }
   })
 
   test("no tier set offers everything, as before tiers existed", async () => {
