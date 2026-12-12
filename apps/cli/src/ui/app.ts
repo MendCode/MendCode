@@ -539,8 +539,9 @@ export function createApp(input: AppInput) {
   /** Screen rows of the mention popup in the last chat frame; same shape as `popupArea`. */
   appState.mentionPopupArea = undefined!
   const view = createViewState()
-  // The tokens of the attachments pasted into the prompt are single characters for the editor.
-  const editor = createEditor({ tokens: () => attachmentLabels(appState.attachments) })
+  // The tokens of the attachments and the labels of large pastes are single characters for the editor: each wraps to the next row
+  // whole, so its chip is never cut in two (a cut label no longer matches and drew as plain text).
+  const editor = createEditor({ tokens: () => [...attachmentLabels(appState.attachments), ...appState.pastes.map((paste) => paste.label)] })
   const scratchEditor = createEditor({ wordWrap: true })
   const stash = createPromptStash({ dataDir: input.dataDir, now })
   const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId) })

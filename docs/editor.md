@@ -224,7 +224,7 @@ Dragging with the mouse in the transcript or the prompt highlights the text and,
 
 A paste of 1,000 characters or more goes in as `[Pasted Content 4210 chars]`, as in Codex. The text around it stays editable; a second paste of the same size is `[Pasted Content 4210 chars #2]`.
 
-Enter sends the whole pasted text in its place, and the saved draft keeps it whole too. Deleting or editing the label drops that paste.
+Enter sends the whole pasted text in its place, and the saved draft keeps it whole too. The label is a chip that moves as one character, like an image token: the cursor steps over it, it wraps to the next row whole, and Backspace or Delete removes it with its paste.
 
 Set the threshold with `pasteSummaryMinChars` in `/customize`, Paste threshold. With `pasteSummary` off, everything pastes as text.
 
