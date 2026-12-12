@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- ChatGPT chats signed in with Sign in with ChatGPT now read earlier parts of the conversation from the prompt cache, as chats on the ChatGPT subscription backend always did, so long chats cost far fewer uncached tokens.
+- ChatGPT chats now send the stable part of MendCode's instructions as the first message of the conversation, where newer models cache it, instead of re-reading it uncached on every call; the memories picked for your latest prompt stay apart so a new one does not reset the cache.
 - With many skills installed, the model is now told the name of every skill, not only the ones whose descriptions fit, so a skill you ask for by name is no longer missed.
 - Sub-agents a chat starts no longer appear and disappear as chats of their own in the left list: they stay counted on their parent's row, so the rows no longer jump and a click opens the chat you aimed at.
 - Claude Code chats now count everything a turn used: its sub-agents (foreground and background) and its compactions, each under the model that ran it, with reasoning taken from Claude Code's own totals. Usage for Claude Code chats that use agents reads higher than before because those calls were missing; turns recorded earlier keep their old figures.

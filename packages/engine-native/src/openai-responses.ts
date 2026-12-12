@@ -7,6 +7,7 @@ import { orderedParts, withoutUnsupportedImages } from "./history"
 import { isNetworkError, isQuotaBody, isTlsError, probeUrl } from "./network-wait"
 import { RetryableProviderError, type RequestDocument, type RequestImage, type HostedTool, type HostedToolEvent, type ModelEvent, type ModelMessage, type ModelProvider, type ModelRequest, type ToolSpec } from "./provider"
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_WIRE_NAME } from "./tool-discovery"
+import { splitSystem } from "./system-split"
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -305,7 +306,7 @@ export function createResponsesProvider(options: {
   firstEventTimeoutMs?: number
   /** Abandon a stream that sends this many bytes without a single event for the caller (retryable). */
   maxSilentStreamBytes?: number
-  /** Send the conversation id as a `session_id` header (the ChatGPT backend routes its cache by it; API-key hosts do not need it). Default true. */
+  /** Send the conversation id as a `session_id` header (the ChatGPT backend and Sign in with ChatGPT route their cache by it; API-key hosts do not need it). Default true. */
   routingHeader?: boolean
   /** Read per request: `priority` adds `service_tier: "priority"` (the `/fast` toggle); an explicit `service_tier` parameter still wins. */
   serviceTier?(): "priority" | undefined
@@ -329,6 +330,13 @@ export function createResponsesProvider(options: {
   nativeCompaction?: boolean
   /** Body fields the host refuses, removed from every request after the model's parameters and any plugin transform. */
   unsupportedFields?: readonly string[]
+  /**
+   * Send the stable part of the system prompt as a `developer` message at the head of `input`, and only the memory block chosen per prompt
+   * as top-level `instructions`. GPT-6.2 and later append top-level instructions after `input`, outside the cached prefix, so the whole
+   * system prompt was read uncached on every call; as the first message it is cached with the conversation, as the official Codex client
+   * sends it. The memory block stays in `instructions` so a new memory does not end the cached conversation (docs/prompt-cache.md).
+   */
+  systemAsDeveloper?: boolean
 }): ModelProvider {
   const doFetch: Fetch = options.fetch ?? ((url, init) => fetch(url, init))
   const responsesUrl = `${options.baseUrl.replace(/\/$/, "")}/responses`
@@ -360,10 +368,11 @@ export function createResponsesProvider(options: {
       const prepare = async (client: boolean) => {
         const search = client ? searchLoads(request.tools, messages) : undefined
         const tools = toResponsesTools(search?.listed ?? request.tools, hostedTools, client)
+        const system = options.systemAsDeveloper && request.system ? splitSystem(request.system) : undefined
         const built: Record<string, unknown> = {
           model,
-          instructions: request.system,
-          input: [...(request.nativeContext ?? []), ...toResponsesInput(messages, search?.loads)],
+          ...(system ? system.chosen ? { instructions: system.chosen } : {} : { instructions: request.system }),
+          input: [...(system?.stable ? [{ role: "developer", content: [{ type: "input_text", text: system.stable }] }] : []), ...(request.nativeContext ?? []), ...toResponsesInput(messages, search?.loads)],
           tools,
           // A request without tools (a connection test, a side question) must not name a tool policy on an API-key host, which rejects it.
           // Parallel calls on: the engine runs every call of a step in order, and a model that may batch independent reads and

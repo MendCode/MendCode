@@ -13,6 +13,26 @@ export const CHATGPT_HOST_FILE = "chatgpt-host.json"
  * against the user's ChatGPT plan. No client id is shipped or configured.
  */
 export const CHATGPT_PLAN_BASE_URL = "https://api.openai.com/v1"
+/**
+ * Fields Sign in with ChatGPT refuses on `api.openai.com/v1` (developers.openai.com/siwc/token-sharing-open-source/preview-limitations);
+ * `service_tier` too, an override the route names as unsupported.
+ */
+export const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id", "service_tier"] as const
+/**
+ * How the Responses adapter talks to a Sign in with ChatGPT login: no hosted image generation, no native compaction, no client tool search.
+ * The `session_id` routing header stays on, as on the subscription backend: without it this route reads nothing from the prompt cache,
+ * not even for a request identical to the one before (measured 2026-12-12, gpt-6.3-astra: 0 of 6,099 tokens without the header,
+ * 5,888 with it), so every call of a long chat was billed almost entirely uncached.
+ */
+export const CHATGPT_PLAN_ROUTE = {
+  baseUrl: CHATGPT_PLAN_BASE_URL,
+  hostedTools: ["web_search"] as const,
+  nativeCompaction: false,
+  clientToolSearch: false,
+  routingHeader: true,
+  unsupportedFields: CHATGPT_PLAN_UNSUPPORTED,
+  systemAsDeveloper: true,
+} as const
 const REGISTRATION_CLIENT = "dynamic_agent_client"
 const AGENT_NAME = "MendCode"
 const PLAN_SCOPE = "chatgpt.tokens.use.direct"

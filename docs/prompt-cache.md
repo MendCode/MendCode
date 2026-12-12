@@ -42,7 +42,7 @@ task, tools and agent), so sharing the main conversation's key would only mix un
 
 | Provider (adapter) | `legacy` | `off` | `smart` |
 |---|---|---|---|
-| ChatGPT subscription and OpenAI-style hosts (Responses adapter) | `prompt_cache_key` in the body and the `session_id` routing header | neither | the same, with the lineage key. A managed key (see "Scoped policy") names the tool list up to `tool_search`, which a Responses body lists as `mendcode_tool_search` |
+| ChatGPT subscription and OpenAI-style hosts (Responses adapter) | `prompt_cache_key` in the body and the `session_id` routing header (also on Sign in with ChatGPT; see "ChatGPT routes") | neither | the same, with the lineage key. A managed key (see "Scoped policy") names the tool list up to `tool_search`, which a Responses body lists as `mendcode_tool_search` |
 | Anthropic API (Messages adapter) | `cache_control` on the system prompt and on the last content block of the last user message | none at all | also on the last tool, so the tool list stays cached when the system prompt after it changes (Anthropic's cache order is tools, system, messages; memory injected per prompt changes the system text), and on the last block of the user message before the last one. A lookup only checks about 20 blocks back from a breakpoint, and a step with parallel tool calls adds two blocks per call, so the new breakpoint can sit too far from what is cached; the second one is where the previous request put its own. All four breakpoints Anthropic allows |
 | OpenAI-compatible hosts (Chat Completions adapter: OpenRouter, Ollama, gateways, DeepSeek, GLM/z.ai) | nothing | nothing | nothing: there is no common cache field, hosts that cache do it by prefix on their own and report it in usage. Read as cache reads: `prompt_tokens_details.cached_tokens` (OpenAI, GLM/z.ai, OpenRouter), `prompt_cache_hit_tokens` (DeepSeek, whose `prompt_cache_miss_tokens` is the uncached input) and TogetherAI's top-level `cached_tokens`; the first one that reports a read wins |
 | Claude Code and Codex engines | ignored: they run their own processes and manage their own caching (Claude Code can be handed the 1-hour lifetime: `claudeCacheTtl`, [Claude Code](claude-code.md)) | ignored | ignored |
@@ -61,6 +61,15 @@ A provider caches the longest prefix two requests share. A request should theref
 `packages/engine-native/test/prefix-stability.test.ts` records the exact request of every call of a multi-step turn and of the next turn through the real adapters. It uses a local fake host, no network, and fails when the append-only rule stops being true.
 
 `packages/daemon/test/prefix-modes.test.ts` does the same with the real prompt of each mode (`minimal`, `focus`, `full`), tools, project instructions, skills and memory.
+
+### ChatGPT routes
+
+A ChatGPT login goes to one of two hosts: the subscription backend (a Codex-style login) or `api.openai.com/v1` (Sign in with ChatGPT). Both get the same cache hints:
+
+- **Routing header.** Every request carries `session_id` with the same value as `prompt_cache_key`. Sign in with ChatGPT reads nothing from the cache without it, not even for a request identical to the one before; with it, both hosts read the same prefix. `packages/engine-native/test/chatgpt-plan-cache-route.test.ts` holds every call of a turn and of the next turn to one route.
+- **System prompt as the first message.** GPT-6.2 and later place top-level `instructions` after `input`, outside the cached prefix, so they are read uncached on every call. The stable part of the system prompt (everything before the memory block) is sent as a `developer` message at the head of `input` instead, as the official Codex client does, and is cached with the conversation. The memory block, and anything after it (plan-mode or agent notes), stays in `instructions`: it may change between turns, and there it does not end the cached conversation. The cut is `splitSystem` (`system-split.ts`).
+
+Measured on 2026-12-12 with gpt-6.3-astra and 11-call chats whose steps each read a new file (so about 5k new tokens per call can never be cached): without the routing header Sign in with ChatGPT read 3,840 tokens from the cache on every call; with it, 86.9 % of the input after the first call, the same as the subscription backend (87.1 %). Moving the system prompt into the conversation took the uncached part of each call down by the size of the stable prompt (about 1k tokens in an empty data directory, more with project instructions and skills).
 
 ### Stable memory and tool order
 
