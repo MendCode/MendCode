@@ -95,14 +95,14 @@ describe("today's brief", () => {
 })
 
 /** `createToday` over in-memory stand-ins for the daemon's sessions and memories, so a selector, a rule or an open is checked without a chat. */
-function service(over: { pending?: TodayMemory[]; prefs?: TodayPrefs } = {}) {
+function service(over: { pending?: TodayMemory[]; prefs?: TodayPrefs; now?: () => number } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "mend-today-unit-"))
   dirs.push(dir)
   let prefs = over.prefs ?? emptyTodayPrefs()
   let pending = over.pending ?? []
   const decided: Array<[string, boolean]> = []
   const today = createToday({
-    dir, now: () => NOW,
+    dir, now: over.now ?? (() => NOW),
     prefs: { get: () => prefs, set: (next) => { prefs = next } },
     sessions: () => [], waiting: () => [],
     pending: () => ({ memories: pending, drafts: 0 }),
@@ -129,6 +129,47 @@ describe("today's selectors and rules", () => {
     expect(second).toEqual({ sessionId: "ses_1", fresh: false })
     // An open right after, before the first message lands, does not hand the kickoff out again.
     expect(await today.open(input)).toEqual({ sessionId: "ses_1", fresh: false })
+  })
+
+  test("the day of a Today chat is the user's local day, also where the UTC date is another one", async () => {
+    const zone = process.env.TZ
+    try {
+      // Behind UTC, ahead of it by most, and UTC itself: 23:30 and 00:30 local are on different days, 00:30 and 23:30 on the same one.
+      for (const tz of ["America/New_York", "Pacific/Kiritimati", "Etc/GMT+12", "UTC"]) {
+        process.env.TZ = tz
+        let at = new Date(2026, 11, 11, 0, 30).getTime()
+        const { today, prefs } = service({ now: () => at })
+        let created = 0
+        const input = { alive: () => true, turns: () => 1, create: () => `ses_${++created}` }
+        const morning = await today.open(input)
+        at = new Date(2026, 11, 11, 23, 30).getTime()
+        expect({ tz, evening: (await today.open(input)).sessionId }).toEqual({ tz, evening: morning.sessionId })
+        at = new Date(2026, 11, 12, 0, 30).getTime()
+        const next = await today.open(input)
+        expect({ tz, next: next.sessionId === morning.sessionId }).toEqual({ tz, next: false })
+        expect(prefs().sessions.map((entry) => entry.day)).toEqual(["2026-12-11", "2026-12-12"])
+      }
+    } finally {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
+  })
+
+  test("the brief's yesterday and today follow the local day, also where the UTC date is another one", () => {
+    const zone = process.env.TZ
+    try {
+      for (const tz of ["America/New_York", "Pacific/Kiritimati", "Etc/GMT+12"]) {
+        process.env.TZ = tz
+        const now = new Date(2026, 11, 11, 22, 44).getTime()
+        const text = buildBrief({ now, prefs: emptyTodayPrefs(), sessions: [session({ updatedAt: new Date(2026, 11, 11, 0, 10).getTime() }), session({ sessionId: "ses_y", title: "Late fix", updatedAt: new Date(2026, 11, 10, 23, 50).getTime() })], waiting: [], pending: [], drafts: 0, loops: 0 })
+        expect({ tz, since: text.includes("## Done since yesterday (Thu 10 Dec 00:00)") }).toEqual({ tz, since: true })
+        expect({ tz, today: text.includes('- "Coupon route" · completed · today 00:10') }).toEqual({ tz, today: true })
+        expect({ tz, yesterday: text.includes('- "Late fix" · completed · Thu 10 Dec 23:50') }).toEqual({ tz, yesterday: true })
+      }
+    } finally {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
   })
 
   test("a broad rule added after a more specific one leaves the memories the specific rule decides", () => {
@@ -187,7 +228,7 @@ async function openToday(h: NativeHarness) {
 
 describe("the Today chat", () => {
   test("is one chat per day on the default model of a new session, never the small role, with Today's tool and instructions", async () => {
-    const h = await boot({ extraTools: [todayTool], steps: [stop("Coupon route merged; the tests are green."), callTool("today", { action: "brief" }), stop("Yesterday: the coupon route."), stop("plain")] })
+    const h = await boot({ clock: jumpClock(NOW), extraTools: [todayTool], steps: [stop("Coupon route merged; the tests are green."), callTool("today", { action: "brief" }), stop("Yesterday: the coupon route."), stop("plain")] })
     all.push(h)
     await h.client.send({ type: "settings.set", patch: { models: { main: { model: "gpt-6-sol" }, small: { model: "gpt-6-luna" } } } })
     // Work done before Today is opened: the brief reports it under its project, with how its last answer began.
@@ -224,7 +265,7 @@ describe("the Today chat", () => {
   })
 
   test("accepts and declines memories by group and by topic, leaving the rest pending", async () => {
-    const h = await boot({ extraTools: [todayTool], steps: [
+    const h = await boot({ clock: jumpClock(NOW), extraTools: [todayTool], steps: [
       callTool("today", { action: "brief" }),
       callTool("today", { action: "accept", category: "conventions" }),
       // `#1`: a bare `1` can also be in the random name of the test's project folder.
@@ -254,6 +295,7 @@ describe("the Today chat", () => {
     // The project's name is only known once the harness made its folder: the rule steps read it when they run.
     let project = ""
     const h = await boot({
+      clock: jumpClock(NOW),
       extraTools: [todayTool],
       dreamEligible: () => true,
       extractMemory: async () => { extracted++; return [{ scope: "project", text: `The deploy script number ${extracted} needs the staging flag`, category: "commands" }, { scope: "project", text: `Preference number ${extracted} about commit style`, category: "preferences" }] },
@@ -291,7 +333,7 @@ describe("the Today chat", () => {
     const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-dir-")))
     const project = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-proj-")))
     dirs.push(dir, project)
-    const clock = jumpClock()
+    const clock = jumpClock(NOW)
     const first = await boot({ dir, project, clock, extraTools: [todayTool], steps: [callTool("today", { action: "instruct", text: "Always tell me how the shop project ended up" }), callTool("today", { action: "instruct", text: `Check the dashboard with the key ${"s" + "k-ant-" + "api03-" + alnum(60)}` }), stop("saved")] })
     all.push(first)
     const opened = await openToday(first)
@@ -321,9 +363,9 @@ describe("the Today chat", () => {
     const home = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-home-")))
     const elsewhere = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-other-")))
     dirs.push(home, elsewhere)
-    const h = await boot({ extraTools: [todayTool], todayDirectory: home })
+    const h = await boot({ clock: jumpClock(NOW), extraTools: [todayTool], todayDirectory: home })
     all.push(h)
-    const first = await h.client.send({ type: "today.open", directory: h.project })
+    const first =await h.client.send({ type: "today.open", directory: h.project })
     const opened = (first.ok ? first.result : undefined) as { sessionId: SessionId; fresh: boolean }
     expect(opened.fresh).toBe(true)
     expect(h.store.sessionDirectory(opened.sessionId)).toBe(home)
@@ -344,7 +386,7 @@ describe("the Today chat", () => {
   test("every day's Today chat stays listed under Today, also after more days than today.json remembers", async () => {
     const home = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-home-")))
     dirs.push(home)
-    const clock = jumpClock()
+    const clock = jumpClock(NOW)
     const h = await boot({ clock, extraTools: [todayTool], todayDirectory: home })
     all.push(h)
     const opened: SessionId[] = []
@@ -364,13 +406,15 @@ describe("the Today chat", () => {
     const project = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-proj-")))
     const home = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-home-")))
     dirs.push(dir, project, home)
-    // The older build made Today in the project folder.
-    const before = await boot({ dir, project, todayDirectory: project, extraTools: [todayTool] })
+    // The older build made Today in the project folder, earlier the same day.
+    const clock = jumpClock(NOW)
+    const before = await boot({ dir, project, clock, todayDirectory: project, extraTools: [todayTool] })
     all.push(before)
     const old = await before.client.send({ type: "today.open", directory: project })
     const oldId = (old.ok ? old.result?.sessionId : undefined) as SessionId
     await before.daemon.stop()
-    const after = await boot({ dir, project, todayDirectory: home, extraTools: [todayTool] })
+    clock.jump(HOUR)
+    const after = await boot({ dir, project, clock, todayDirectory: home, extraTools: [todayTool] })
     all.push(after)
     const opened = await after.client.send({ type: "today.open", directory: project })
     const sessionId = (opened.ok ? opened.result?.sessionId : undefined) as SessionId
@@ -383,7 +427,7 @@ describe("the Today chat", () => {
   })
 
   test("today.open refuses a malformed command", async () => {
-    const h = await boot({ extraTools: [todayTool] })
+    const h = await boot({ clock: jumpClock(NOW), extraTools: [todayTool] })
     all.push(h)
     const reply = await h.client.send({ type: "today.open", directory: 7 as never })
     expect(reply.ok).toBe(false)

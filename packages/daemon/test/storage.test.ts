@@ -170,3 +170,27 @@ test("storage report and clean expose objective counts over the wire, including 
   expect(existsSync(orphan)).toBe(false)
   expect(existsSync(live)).toBe(true)
 })
+
+test("a stop right after the daily pass fires waits for it, so the pass never reads the closed database", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mendd-storage-stop-"))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  const logged: string[] = []
+  const lost: unknown[] = []
+  const onLost = (reason: unknown) => void lost.push(reason)
+  process.on("unhandledRejection", onLost)
+  cleanups.push(() => void process.off("unhandledRejection", onLost))
+  const clock = createVirtualClock(NOW)
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), clock, logLevel: "DEBUG", log: (level, message) => void logged.push(`${level} ${message}`), engine: ({ clock: engineClock }) => createFauxEngine({ clock: engineClock, deltaMs: 1 }) })
+  const client = createClient({ socketPath: daemon.socketPath, name: "A", onEvent: () => {} })
+  await client.connect()
+  await client.send({ type: "settings.set", patch: { retentionDays: 30 } })
+  // Past 03:30 and past the pass ten minutes after start: both fire now, and the daemon stops while they run.
+  clock.advance(DAY)
+  client.close()
+  await daemon.stop()
+  const afterStop = logged.length
+  for (let tick = 0; tick < 20; tick++) await new Promise((resolve) => setTimeout(resolve, 10))
+  expect(logged.slice(afterStop)).toEqual([])
+  expect(logged.filter((line) => line.includes("pass") && line.includes("failed"))).toEqual([])
+  expect(lost).toEqual([])
+})

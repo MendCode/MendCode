@@ -2744,9 +2744,10 @@ export async function startDaemon(options: DaemonOptions) {
       const worktreeGcDays = effectiveWorktreeGcDays(store.settings.get().worktreeGcDays)
       // Retention also compacts: what the daily pass keeps is moved into the compact forms.
       if (retentionDays || worktreeGcDays) {
-        void cleanStorage({ olderThanDays: retentionDays ?? 0, ...(retentionDays ? { compact: true } : {}), ...(worktreeGcDays ? { worktrees: true, worktreeIdleDays: worktreeGcDays } : {}) })
-          .then(() => worktreeGcDays ? cleanWorktrees({ artifacts: true, worktreeIdleDays: worktreeGcDays }) : undefined)
-          .catch((error: unknown) => logLine("warn", `[DAEMON]: daily storage pass failed: ${error instanceof Error ? error.message : String(error)}`))
+        runStoragePass("daily storage pass", async (signal) => {
+          await cleanStorage({ olderThanDays: retentionDays ?? 0, signal, ...(retentionDays ? { compact: true } : {}), ...(worktreeGcDays ? { worktrees: true, worktreeIdleDays: worktreeGcDays } : {}) })
+          if (worktreeGcDays && !signal.aborted) await cleanWorktrees({ artifacts: true, worktreeIdleDays: worktreeGcDays, signal })
+        })
       }
       armRetentionSchedule()
     })
@@ -2764,10 +2765,25 @@ export async function startDaemon(options: DaemonOptions) {
       worktreeStartTimer = undefined
       const idleDays = effectiveWorktreeGcDays(store.settings.get().worktreeGcDays)
       if (!idleDays) return
-      void cleanWorktrees({ worktreeIdleDays: idleDays })
-        .then(() => cleanWorktrees({ artifacts: true, worktreeIdleDays: idleDays }))
-        .catch((error: unknown) => logLine("warn", `[DAEMON]: worktree pass after start failed: ${error instanceof Error ? error.message : String(error)}`))
+      runStoragePass("worktree pass after start", async (signal) => {
+        await cleanWorktrees({ worktreeIdleDays: idleDays, signal })
+        if (!signal.aborted) await cleanWorktrees({ artifacts: true, worktreeIdleDays: idleDays, signal })
+      })
     })
+  }
+
+  /**
+   * The timed storage passes still running. A stop aborts them and waits for them before the store closes: a pass that fired just
+   * before a stop never reads a closed database.
+   */
+  const storagePasses = { abort: new AbortController(), running: new Set<Promise<void>>() }
+  function runStoragePass(name: string, pass: (signal: AbortSignal) => Promise<void>) {
+    const { signal } = storagePasses.abort
+    if (signal.aborted) return
+    const running: Promise<void> = pass(signal)
+      .catch((error: unknown) => { if (!signal.aborted) logLine("warn", `[DAEMON]: ${name} failed: ${error instanceof Error ? error.message : String(error)}`) })
+      .finally(() => storagePasses.running.delete(running))
+    storagePasses.running.add(running)
   }
 
   /** Users save directly; agent proposals land as pending for review (approval-first, like v1). */
@@ -8385,6 +8401,8 @@ export async function startDaemon(options: DaemonOptions) {
     dreamTimer?.cancel()
     retentionTimer?.cancel()
     worktreeStartTimer?.cancel()
+    storagePasses.abort.abort()
+    await Promise.all(storagePasses.running)
     idleDeltaFold.dispose()
     idleSettledPrune.dispose()
     idleCompaction.dispose()
