@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { ComputerSessionInput, type ComputerSessionReport, type ComputerCodeReport, type ComputerTarget } from "@mendcode/protocol"
 import { b80Fixture, activation, data } from "./b80-fixtures"
 import { signal } from "./b29-fixtures"
+import { OBSERVATION_MAX_AGE_MS } from "../src/computer-sessions"
 
 // Demo AX only: these tests never launch or modify any real application.
 const fixtures: ReturnType<typeof b80Fixture>[] = []
@@ -164,11 +165,36 @@ test("steps can name their node, need no observation first, and the result says 
   expect(missing.output).toContain('press: no node named \\"Nowhere\\" offers press; nodes that do:')
 })
 
+test("an observation 60 seconds old still acts: the node is re-checked against the live app right before the action", async () => {
+  const f = fixture(), session = await f.start("control")
+  f.ax.state.nodes[1]!.actions = ["press"]
+  const observed = await f.observe(session.computerSessionID)
+  f.advance(60_000)
+  const report = data<ComputerCodeReport>(await f.port.code!({ computerSessionID: session.computerSessionID, code: `return await tools.press({revision:${observed.revision},nodeID:'0.1'})` }, signal()))
+  expect(report.ok).toBe(true)
+  expect(report.value).toMatchObject({ ok: true, action: "press", nodeID: "0.1", outcome: "dispatched" })
+  expect(f.ax.actions.map((action) => [action.action, action.nodeID])).toEqual([["press", "0.1"]])
+})
+
+test("an observation 130 seconds old is refused before anything is sent, with advice to observe again", async () => {
+  const f = fixture(), session = await f.start("control")
+  f.ax.state.nodes[1]!.actions = ["press"]
+  const observed = await f.observe(session.computerSessionID)
+  f.advance(130_000)
+  const refused = await f.port.code!({ computerSessionID: session.computerSessionID, code: `return await tools.press({revision:${observed.revision},nodeID:'0.1'})` }, signal())
+  expect(refused.isError).toBe(true)
+  expect(refused.output).toContain("Semantic observation is stale")
+  expect(refused.output).toContain("Next: Observe again, then act on the new revision.")
+  expect(refused.output).toContain("not delivered")
+  expect(refused.output).not.toContain("expired")
+  expect(f.ax.actions).toHaveLength(0)
+})
+
 test("expired evidence and unknown action outcomes cannot be replayed or redirected to secure nodes", async () => {
   const f = fixture(), session = await f.start("control")
   f.ax.state.nodes[1]!.actions = ["click", "drag"]
   const observed = await f.observe(session.computerSessionID)
-  f.advance(15001)
+  f.advance(OBSERVATION_MAX_AGE_MS + 1)
   expect((await f.port.code!({ computerSessionID: session.computerSessionID, code: `await tools.click({revision:${observed.revision},nodeID:'0.1'})` }, signal())).output).toContain("stale")
   expect(f.ax.actions).toHaveLength(0)
   f.ax.state.onAction = async () => { throw new Error("Demo lost its result") }

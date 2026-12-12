@@ -193,7 +193,7 @@ Stop with `computer_session { action: "stop", computerSessionID }`. Stopping nev
 |---|---|
 | Ownership and storage | Owner-bound, memory-only |
 | Session cap | 64 |
-| Expiry | Ten minutes or 60 seconds idle |
+| Expiry | Ten minutes or 3 minutes idle |
 | Target binding | Approved process ID, bundle ID and window, not being the foreground app |
 
 If that process exits or its bundle ID differs, the session stops ("Computer target changed") rather than redirecting its authority. Another app coming to the front does not stop it.
@@ -373,7 +373,7 @@ Modifiers: `command`, `shift`, `option`, `control`.
 Only use actions advertised by the node. Mutations require:
 
 - Control mode.
-- A revision observed within 15 seconds.
+- A revision observed within 2 minutes. Because every node is checked against the live app right before the action (below), the age only bounds how long the model may take; an older revision is refused and the model observes again.
 - The approved process, bundle ID and window.
 - A non-secure live handle.
 
@@ -494,7 +494,7 @@ if (!result.ok) return result.steps // Each step: outcome, delivery, retry and t
 return await tools.waitFor({ role: "AXTextField", value: "example" })
 ```
 
-- **Checked first.** Every step is checked against the observation (revision under 15 seconds old, the node exists, is not
+- **Checked first.** Every step is checked against the observation (revision under 2 minutes old, the node exists, is not
   secure and advertises the action, the fields fit the action) before the first is sent; one bad step refuses the whole
   batch with nothing delivered. Steps carry no revision of their own. The whole batch is at most 120 KB of input.
 - **Re-resolved per step.** Right before each step the helper revalidates that step's retained node as for a single

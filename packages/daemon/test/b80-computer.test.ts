@@ -3,6 +3,7 @@ import { Command, createIdFactory, type ComputerCaptureMetadata, type ComputerCo
 import { isReadOnlyCommand } from "@mendcode/protocol/wire"
 import { createComputerTools, BUILTIN_TOOLS, runTool } from "@mendcode/tools"
 import { createMacAccessibility } from "../src/computer-accessibility"
+import { SESSION_IDLE_MS } from "../src/computer-sessions"
 import { b80Fixture, activation, data } from "./b80-fixtures"
 import { signal } from "./b29-fixtures"
 
@@ -70,8 +71,21 @@ test("successful observation refreshes idle time but cannot extend the absolute 
   f.advance(50000)
   expect((await f.port.observe!({ computerSessionID: session.computerSessionID }, signal())).output).toContain("expired")
   const idle = await f.start()
-  f.advance(60000)
+  f.advance(SESSION_IDLE_MS)
   expect((await f.port.observe!({ computerSessionID: idle.computerSessionID }, signal())).output).toContain("expired")
+})
+
+test("a session stays open for three minutes without a call and ends after 181 seconds idle", async () => {
+  const f = fixture()
+  const kept = await f.start()
+  f.advance(179_000)
+  expect((await f.port.observe!({ computerSessionID: kept.computerSessionID }, signal())).isError).toBe(false)
+  const idle = await f.start()
+  expect(idle.idleExpirySeconds).toBe(180)
+  f.advance(181_000)
+  const expired = await f.port.observe!({ computerSessionID: idle.computerSessionID }, signal())
+  expect(expired.isError).toBe(true)
+  expect(expired.output).toContain("expired")
 })
 
 test("semantic code uses data selection, host revisions and a visible indicator; stale or secure actions fail", async () => {
@@ -200,7 +214,7 @@ test("a session left idle is ended by the next quiet sweep, which releases its a
   const f = fixture()
   const first = await f.start()
   expect(f.ax.calls).not.toContain("release:42")
-  f.advance(61_000)
+  f.advance(SESSION_IDLE_MS + 1_000)
   expect((await sweepNow(f)).isError).toBe(true)
   expect(f.ax.calls.filter((call) => call === "release:42")).toHaveLength(1)
   expect((await f.port.observe!({ computerSessionID: first.computerSessionID }, signal())).isError).toBe(true)
@@ -209,11 +223,11 @@ test("a session left idle is ended by the next quiet sweep, which releases its a
 test("an idle session is not released while another session lives, so the live one keeps its window and observation", async () => {
   const f = fixture()
   await f.start()
-  f.advance(61_000)
+  f.advance(SESSION_IDLE_MS + 1_000)
   const second = await f.start()
   expect(f.ax.calls).not.toContain("release:42")
   expect((await f.port.observe!({ computerSessionID: second.computerSessionID }, signal())).isError).toBe(false)
-  f.advance(61_000)
+  f.advance(SESSION_IDLE_MS + 1_000)
   await sweepNow(f)
   expect(f.ax.calls).toContain("release:42")
 })

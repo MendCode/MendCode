@@ -13,6 +13,10 @@ type State = { id: string; sessionId: SessionId; sourceId: string; target: Compu
 /** No window of the app has focus: what the model can do from the application scope. */
 export const APP_SCOPE_HINT = "No window of this app has focus (a menu-bar app, or its windows are closed or minimized): this is the app with its windows, menu bar and status items. In computer_code: tools.selectWindow({nodeID}) restores and selects a listed window; tools.reopen({}) asks the app to show its window, as a click on its Dock icon does; press a menu item (File > New Window) or a status item (it opens its menu; observe again); key goes to the app itself."
 const NO_EFFECT = "No change was seen in the app after the action: it may not have happened, or it changed something outside this window (a menu, another window). Observe (or tools.windows) and check before repeating it."
+/** How old an observation an action may use: every node is re-checked against the live app right before the action, so this only bounds how long a model may think. */
+export const OBSERVATION_MAX_AGE_MS = 120_000
+/** A session with no call for this long ends and releases its app; longer than an observation lives, so an old observation is refused as stale, not as an ended session. */
+export const SESSION_IDLE_MS = 180_000
 const same = (a: ComputerTarget, b: ComputerTarget) => a.pid === b.pid && a.bundleID === b.bundleID
 const MUTATIONS = ["press", "setValue", "click", "typeText", "key", "scroll", "drag"] as const
 const mutations = new Set<string>(MUTATIONS)
@@ -93,7 +97,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
   const clear = (state: State) => {
     state.stopped = true; state.observation = undefined; state.abort.abort()
     // The broker keeps window handles per application: releasing them under another live session of the same app ends that session too.
-    if (![...sessions.values()].some((other) => other !== state && !other.stopped && now() < other.expiresAt && now() - other.lastActiveAt < 60000 && other.target.pid === state.target.pid)) os.release?.(state.target)
+    if (![...sessions.values()].some((other) => other !== state && !other.stopped && now() < other.expiresAt && now() - other.lastActiveAt < SESSION_IDLE_MS && other.target.pid === state.target.pid)) os.release?.(state.target)
   }
   let sweepTimer: ReturnType<typeof setTimeout> | undefined
   /**
@@ -104,7 +108,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
     if (sweepTimer) clearTimeout(sweepTimer)
     sweepTimer = undefined
     if (stopping.aborted) return
-    const ends = (state: State) => Math.min(state.expiresAt, state.lastActiveAt + 60000)
+    const ends = (state: State) => Math.min(state.expiresAt, state.lastActiveAt + SESSION_IDLE_MS)
     const live = [...sessions.values()].filter((state) => !state.stopped)
     if (!live.length) return
     // The helper's release drops every semantic reference and the app's window handles, so it waits until nothing else could hold
@@ -125,7 +129,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
     available(sessionId, signal)
     const state = sessions.get(id)
     if (!state || state.sessionId !== sessionId) throw new Error("ComputerSession was not found in this session")
-    if (state.stopped || now() < state.createdAt || now() >= state.expiresAt || now() - state.lastActiveAt >= 60000) { clear(state); throw new Error("ComputerSession expired or stopped; start a new session") }
+    if (state.stopped || now() < state.createdAt || now() >= state.expiresAt || now() - state.lastActiveAt >= SESSION_IDLE_MS) { clear(state); throw new Error("ComputerSession expired or stopped; start a new session") }
     return state
   }
   /** The session stays bound to its approved process and bundle ID wherever the user is working. `needsFront` names an action that also needs the app in front: it is refused, without ending the session, while another app is. */
@@ -229,7 +233,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
   /** The action against the session's current observation: its revision and age, and a node there that offers it. */
   function located(state: State, input: ComputerActionInput, action: SemanticAction["action"]): SemanticAction {
     const observation = state.observation
-    if (!observation || observation.revision !== input.revision || state.revision !== input.revision || now() - observation.observedAt > 15000) throw new Error("Semantic observation is stale; observe again before acting")
+    if (!observation || observation.revision !== input.revision || state.revision !== input.revision || now() - observation.observedAt > OBSERVATION_MAX_AGE_MS) throw new Error("Semantic observation is stale; observe again before acting")
     const node = observation.nodes.find((node) => node.id === input.nodeID)
     if (!node) throw new Error("Semantic node does not belong to the current observation")
     if (node.secure) throw new Error("Secure fields cannot be controlled")
@@ -486,7 +490,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
             const state: State = { id, sessionId, sourceId: activation.sourceId, target: selected, mode: input.mode, createdAt: at, expiresAt: at + 600000, lastActiveAt: at, revision: 0, stopped: false, busy: false, program: false, abort: new AbortController(), audit: [] }
             while (sessions.size >= 64) { const oldest = sessions.keys().next().value!; clear(sessions.get(oldest)!); sessions.delete(oldest) }
             sessions.set(id, state)
-            return result("MendCode Computer", { computerSessionID: id, stopped: false, target: state.target, mode: state.mode, expiresAt: state.expiresAt, idleExpirySeconds: 60 } satisfies ComputerSessionReport, { computerSessionID: id })
+            return result("MendCode Computer", { computerSessionID: id, stopped: false, target: state.target, mode: state.mode, expiresAt: state.expiresAt, idleExpirySeconds: SESSION_IDLE_MS / 1000 } satisfies ComputerSessionReport, { computerSessionID: id })
             } finally { starting--; sweep() }
           })
         },
@@ -526,7 +530,7 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
              */
             const named = async (state: State, steps: Record<string, unknown>[], revision?: unknown) => {
               const needs = steps.some((step) => step.nodeID === undefined || step.toNodeID === undefined && step.toName !== undefined)
-              const fresh = state.observation && now() - state.observation.observedAt < 15000 && (revision === undefined || revision === state.observation.revision) ? state.observation : undefined
+              const fresh = state.observation && now() - state.observation.observedAt <= OBSERVATION_MAX_AGE_MS && (revision === undefined || revision === state.observation.revision) ? state.observation : undefined
               const observation = needs || revision === undefined ? fresh ?? await observeReady(state.id, sessionId, bounded) : fresh
               const find = (name: unknown, role: unknown, action: string) => {
                 if (typeof name !== "string") throw new Error(`${action}: give nodeID, or name (and role) of the node`)
