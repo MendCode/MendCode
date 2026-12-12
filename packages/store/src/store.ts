@@ -416,6 +416,8 @@ function migrate(db: Database) {
   // A start reads the turns and dream runs the previous daemon left open: a handful each, found without reading every row.
   db.run("CREATE INDEX IF NOT EXISTS sessions_active_turn ON sessions(id) WHERE active_turn IS NOT NULL")
   db.run("CREATE INDEX IF NOT EXISTS dream_runs_running ON dream_runs(id) WHERE status = 'running'")
+  // The empty-chat check (empty-sessions.ts) starts from the untitled root chats: a few ids, so the start's cleanup and a listing that hides them never read every session.
+  db.run("CREATE INDEX IF NOT EXISTS sessions_blank ON sessions(id) WHERE parent_id IS NULL AND title = ''")
   if (!columns("queue_items").has("authority_text")) db.run("ALTER TABLE queue_items ADD COLUMN authority_text TEXT")
   if (!columns("turn_files").has("after_mode")) db.run("ALTER TABLE turn_files ADD COLUMN after_mode INTEGER")
   if (!columns("turn_files").has("after_skip_reason")) db.run("ALTER TABLE turn_files ADD COLUMN after_skip_reason TEXT")
@@ -1767,7 +1769,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const where: string[] = []
       const values: Array<string | number> = []
       if (options.hideEmpty) {
-        const empty = emptySessions.condition("sessions")
+        const empty = emptySessions.condition("sessions", { many: true })
         where.push(`NOT (${empty.sql})`)
         values.push(...empty.params)
       }

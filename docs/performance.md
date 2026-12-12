@@ -257,6 +257,21 @@ Compiled binaries, same copy (each side its own copy of the database after one s
 
 Ten seconds after start the candidate's footprint is 8–12 MB above the base's: the deferred work (the PR reviewer's ledger, the header check) runs at 2 s instead of during start; by 30 s it is below. The partial indexes cost one database page each (five pages per data directory) and add nothing per session. With the database file's pages not cached (a fresh copy, 2 rounds), spawn to `hello` was 1,159–1,173 ms on the base and 546–558 ms on the candidate.
 
+### Empty-chat cleanup at daemon start (2026-12-12)
+
+At start the daemon removes the empty chats earlier runs left (`packages/store/src/empty-sessions.ts`). The query asked every untitled root chat about each of the 54 tables with a `session_id` column, in creation order. Its plan showed why it read so much: the root step scanned all of `sessions`, the child check scanned `sessions` again per chat (no index on `parent_id`), and 10 tables (the usage tables, keyed by day first) were scanned whole per chat. On a long-used data directory most untitled chats are kept by a Dream digest, the 9th table asked, and one by a sync record, the 52nd, so every start probed them again.
+
+Now the check runs in two steps. The first starts from a partial index of untitled root chats (`sessions_blank`) and asks the tables a session's key reaches, the ones keyed by the session alone (drafts, digests, sync records) first. Only the chats still empty after that are compared with the child sessions and the day-keyed usage tables, each read once into a set. The result is the same set of chats: on the copy, `list`, `has` and `hideEmpty` agreed with the old query for every option, every one of 836 directories and every session (9,374 checks), with and without the chat the start removes. `has` for one chat keeps the per-chat form.
+
+A read-only `.backup` of the 1 GB database (3,013 sessions, 27 untitled root chats), the query alone, each round on an APFS clone so the first run reads from disk (cold) and a second process on the same clone finds the file cached (warm); 7 alternating rounds, medians:
+
+| | Base cold | Candidate cold | Base warm | Candidate warm | Pages read (base / candidate) |
+|---|---|---|---|---|---|
+| One empty chat to remove | 126.8 ms | 101.4 ms | 9.8 ms | 5.8 ms | 859 / 757 |
+| Nothing to remove (the next start) | 116.1 ms | 22.4 ms | 8.8 ms | 1.9 ms | 830 / 144 |
+
+With a chat to remove, most of the remaining reads are the usage tables and `sessions` read whole to prove that chat has nothing there; an index on those would remove them but costs bytes on every usage row and child session, so it is not added. The new index holds untitled root chats only: one page per data directory, nothing for a titled chat (the real-session disk test: 2,480 / 2,525 B per session before, 2,479–2,483 / 2,523–2,533 B after, within its run-to-run spread).
+
 ### Chat switches on a large data directory (2026-11-22)
 
 A copy of a long-used data directory (hundreds of sessions, a few hundred sub-agent tasks, a dozen projects with code-graph caches) stalled the daemon on every chat switch. What held the loop, measured with a 20 ms lag probe and CPU profiles of the daemon on the copy (fake engines, private HOME):
