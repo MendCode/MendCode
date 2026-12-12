@@ -270,7 +270,7 @@ import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, type AgentOrigin } from "./agent-origin"
 import { createSessionStarter } from "./session-start"
 import { markDeviceChat } from "./chat-place"
-import { continuationTurnOptions, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
+import { continuationTurnOptions, crossEngineRemoteRefusal, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
 import { createToolInheritance, mergeToolLimits, noToolLimits, type ToolLimits } from "./tool-inheritance"
 import { createAgentCommands } from "./agent-commands"
@@ -1546,7 +1546,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const restricted = !!engine && engine !== "native" && !!agent && !!(agent.tools || agent.deny?.some((tool) => tool !== "todo") || agent.permissionRules?.length)
       const restrictedNote = restricted ? `agent "${agent!.name}" limits tools or paths, which ${engine} cannot enforce: omit agent (a general sub-agent) to use ${raw ?? "this model"}, or keep "${agent!.name}" on a native model` : undefined
       if (engine) {
-        if (store.meta.get(`session.local-tools.restricted:${parent}`) === "true") throw new Error("cross-engine delegation is local only")
+        if (store.meta.get(`session.local-tools.restricted:${parent}`) === "true") throw new Error(crossEngineRemoteRefusal(engine))
         if (options.safeMode || store.settings.get().tier !== "full" || !featureOn(store.settings.get(), "subagents")) throw new Error(`cross-engine delegation needs the full tier${raw ? ` (${raw} runs on the ${engine} engine)` : ""}`)
         const engineOf = (model: ModelChoice) => modelEngine(model, catalog) ?? (model.model.startsWith("acp:") ? acpAgentKey(model.model) : "native")
         raw ??= previous?.model
@@ -5463,7 +5463,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const engineRefusal = remoteEngineRefusal({ engine: key, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: directLocalPeer(connection) })
           // Claude and Codex with the thread bridge on may run for a peer: the bridge is never opened for a session restricted to remote tools (`allowed()` at the turn), so the peer gets no sub-agent or other-session tools.
           if (engineRefusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: engineRefusal })
-          safe = { ...safe, turnOptions: remoteTurnOptions(safe.turnOptions) }
+          // The machine's own user at the loopback port (full token, this daemon's local key, no tunnel: the desktop or web app) types
+          // like the terminal does: no remote limits, so the session is not marked restricted. Every other peer's prompt holds them.
+          if (!directLocalPeer(connection)) safe = { ...safe, turnOptions: remoteTurnOptions(safe.turnOptions) }
           // A device's prompt: the chat's system text says it runs here for a user elsewhere (chat-place.ts).
           if (connection.peer?.scope === "sync-run") markDeviceChat(safe.sessionId)
         }

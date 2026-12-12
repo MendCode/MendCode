@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A prompt from your own desktop or web app on this machine (loopback, full token and the daemon's local key) no longer marks the chat as remote, so its Claude Code and other-engine sub-agents start as from the terminal; when a prompt really came from a remote client, the refusal now tells the model why and to use one of MendCode's own models instead of calling the chat remote.
 - The left list marks only the chats that run on a hub with the remote mark; a project's header no longer shows it, so a local project with a few remote chats no longer reads as remote.
 - The daemon removes the empty chats left from earlier runs faster when it starts on a large data directory, and the same chats are removed as before.
 - When the daemon cannot start, the terminal and the daemon's log now say why, instead of an unrelated internal error from its shutdown, and the data directory is released so the next start can take it.

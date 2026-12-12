@@ -25,6 +25,14 @@ export function remoteTurnOptions(options?: TurnOptions): TurnOptions {
   return { ...options, excludeTools: [...new Set([...(options?.excludeTools ?? []), "threads", "profiles", "packages", "pr_watch", "review_config", "pr_review", "session_meta", "graph_*", "webfetch", "memory", "memory_graph", "remember", "workflow_script", "today", "tell"])] }
 }
 
+/**
+ * Why a restricted turn may not start a sub-agent on another engine, worded for the model that asked: the session stays on this
+ * machine, only the latest prompt came from a remote client, and a model on MendCode's own engine works right away.
+ */
+export function crossEngineRemoteRefusal(engine: string): string {
+  return `cross-engine sub-agents are local only: the latest prompt in this chat came from a remote client (another device, a tunnel, a bot, or an app without this machine's local key), and a ${engine} sub-agent would run ${engine}'s own tools on this machine outside the limits a remote prompt has. The chat itself is still local and nothing is broken. Use a model on MendCode's own engine for this sub-agent (\`mendcode models\` lists them), or the user sends the prompt from this machine's terminal or app.`
+}
+
 export function continuationTurnOptions(options: TurnOptions | undefined, restricted: boolean): TurnOptions | undefined {
   return restricted ? remoteTurnOptions(options) : options
 }
