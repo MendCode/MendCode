@@ -90,6 +90,8 @@ These are Responses measurements; the other adapters were within 1.3 points.
 
 The tool list keeps one order. A tool found with `tool_search` is appended after `tool_search`, and the key stays the same: the `smart` key hashes the list only up to `tool_search`.
 
+The list only grows until the next compaction. A deferred tool listed once in a chat stays listed, in the order it first appeared, even when what implied it is gone: `shell_output` and `shell_kill` are implied while a background command runs, and before this they left the list when it ended and came back with the next one, so each of those calls read the whole conversation uncached. Plan-mode tools still leave with plan mode. `packages/engine-native/test/tool-list-stable.test.ts` holds it.
+
 Finding a tool does not move the request to another cache route, but it does end the shared prefix. The tool list comes before the system prompt and conversation, so the one call after a find reads all of those uncached; later calls hit again (`packages/engine-native/test/cache-discovery.test.ts`).
 
 Seen on the ChatGPT backend: the call after a find read nothing from the cache, and the call after that read the whole prefix again.
