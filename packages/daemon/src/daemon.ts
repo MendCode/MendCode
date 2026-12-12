@@ -651,7 +651,24 @@ function rawCommandId(line: string): string | undefined {
   }
 }
 
+/**
+ * Starts the daemon. A start that throws at any point first releases what it had opened (once its store, and with it the data
+ * directory, is its own), then rethrows its own error: a failure while tearing down is logged, never reported in its place.
+ */
 export async function startDaemon(options: DaemonOptions) {
+  const started: StartedDaemon = {}
+  try {
+    return await openDaemon(options, started)
+  } catch (error) {
+    try { await started.stop?.() }
+    catch (teardown) { (options.log ?? ((level, message) => void process.stderr.write(`${level.toUpperCase()} ${message}\n`)))("warn", `[DAEMON]: releasing a failed start: ${teardown instanceof Error ? teardown.message : String(teardown)}`) }
+    throw error
+  }
+}
+/** Filled by `openDaemon` once its store is open: how a failed start releases what it had opened. */
+type StartedDaemon = { stop?: () => Promise<void> }
+
+async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   if (options.otlp) validateOtlp(options.otlp)
   // Asked for at start (the environment switch): refuse to start. Switched on later (`/tier computer on`): it stays off on such a listener, see `computerOn`.
   const computerLoopback = !options.listen || isLoopbackHost(parseRemoteAddress(options.listen).hostname)
@@ -675,9 +692,19 @@ export async function startDaemon(options: DaemonOptions) {
   const projectControl = createProjectControl({ dir: options.dir, settings: () => store.settings.get(), now: () => clock.now(), model: promptModel })
   const promptInstructions = projectControl.instructions
   let promptPackaged: ReturnType<typeof loadSystemPrompt> | undefined
+  /** Set by `stop()`; declared before the store opens, since a start that fails runs `stop()` from wherever it got to. */
+  let stopped = false
+  /** Since when nothing has needed this daemon: no client, no work, nothing standing. */
+  let unneededSince: number | undefined
+  /** A restart asked while work ran (`daemon.shutdown` with `whenIdle`): it stops the daemon once that work ends. */
+  let restartWhenIdle: ReturnType<typeof setInterval> | undefined
+  /** With `idleExitMs`: stops a daemon nothing has needed for that long. Armed once start has finished. */
+  let idleWatch: ReturnType<typeof setInterval> | undefined
   const storeWarnings: string[] = []
   let warnStore = (message: string) => { storeWarnings.push(message) }
   const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true, deferFileCheck: true })
+  // From here the data directory is this daemon's (the store holds its writer lock): a start that fails from now on releases it.
+  started.stop = stop
   /**
    * Start-up work no client waits for, run once the socket listens and the first requests (a terminal's hello, its chat) had their
    * turn: a start answers in the same time on a data directory of years as on a new one.
@@ -8239,10 +8266,10 @@ export async function startDaemon(options: DaemonOptions) {
     const handlers = socketHandlers(false)
     return { receive: (data: Uint8Array) => void handlers.data?.(socket, Buffer.from(data)), close: () => void handlers.close?.(socket, undefined) }
   }
-  let stopped = false
   let remoteWatch: ReturnType<typeof setInterval> | undefined
   let tlsWatch: { close(): void } | undefined
-  try {
+  // The listeners (a port in use throws here): a throw releases the start in `startDaemon`.
+  {
     if (remoteConfig) {
       remoteListener = Bun.listen<Connection>({ ...remoteConfig, socket: socketHandlers(true) })
       // A renewed certificate takes effect without a restart: the listener is reopened on its port with the new files, and open connections stay.
@@ -8320,9 +8347,6 @@ export async function startDaemon(options: DaemonOptions) {
       const handle = createMflowHttp({ service: mflow, directory: options.defaultDirectory ?? process.cwd(), authenticate: (token) => { const peer = tokens.authenticate(token); return peer?.scope === "bot" ? undefined : peer }, allowed: () => !backoff.blocked("loopback"), failed: () => backoff.fail("loopback") })
       mflowListener = Bun.serve({ ...address, maxRequestBodySize: 32_768, fetch: handle })
     }
-  } catch (error) {
-    await stop()
-    throw error
   }
   remoteWatch = remoteListener || httpAdapter ? setInterval(() => {
     tuiRequests.sweep()
@@ -8378,11 +8402,7 @@ export async function startDaemon(options: DaemonOptions) {
       return { sessionId, title: label(sessionId), ...(launcher && store.hasSession(launcher as SessionId) ? { launcher, launcherTitle: label(launcher as SessionId) } : {}) }
     })
   }
-  /** Since when nothing has needed this daemon: no client, no work, nothing standing. */
-  let unneededSince: number | undefined
-  /** A restart asked while work ran (`daemon.shutdown` with `whenIdle`): it stops the daemon once that work ends. */
-  let restartWhenIdle: ReturnType<typeof setInterval> | undefined
-  const idleWatch = options.idleExitMs ? setInterval(() => {
+  idleWatch = options.idleExitMs ? setInterval(() => {
     const keep = keepAliveReport()
     if (stopped || connections.size > 0 || keep.running.length > 0 || keep.standing.length > 0) { unneededSince = undefined; return }
     unneededSince ??= Date.now()
@@ -8392,25 +8412,35 @@ export async function startDaemon(options: DaemonOptions) {
   }, Math.min(options.idleExitMs, 30_000)) : undefined
   idleWatch?.unref()
 
-  /** Graceful stop: running turns end as interrupted(restart), resources are released, the lock is freed. */
+  /**
+   * Graceful stop: running turns end as interrupted(restart), resources are released, the lock is freed. Each step is guarded, so
+   * one that throws never keeps the rest from being released; a start that failed part-way runs this too, and a part it never made
+   * has nothing to release.
+   */
   async function stop() {
-    restartResume.stop()
-    clearTimeout(resumeTimer)
-    threadBridge?.stop()
-    hostBridge.stop()
-    idleGc.stop()
+    release(() => restartResume.stop())
+    release(() => clearTimeout(resumeTimer))
+    release(() => threadBridge?.stop())
+    release(() => hostBridge.stop())
+    release(() => idleGc.stop())
     if (stopped) return
     stopped = true
-    // Before anything is stopped: what still runs (a command, a background task) is about to be killed; the next start tells each session.
-    const except = restartDrain?.except()
-    // The queues the drain held are restored held by the next start; it lets go of these (not the ones a user pause or cancel holds).
-    const drainHeld = restartDrain?.held().filter((sessionId) => { const now = actors.get(sessionId)?.snapshot(); return now?.paused === true && !now.held }) ?? []
-    restartDrain?.dispose()
+    let except: string | undefined
+    let drainHeld: SessionId[] = []
+    release(() => {
+      // Before anything is stopped: what still runs (a command, a background task) is about to be killed; the next start tells each session.
+      except = restartDrain?.except()
+      // The queues the drain held are restored held by the next start; it lets go of these (not the ones a user pause or cancel holds).
+      drainHeld = restartDrain?.held().filter((sessionId) => { const now = actors.get(sessionId)?.snapshot(); return now?.paused === true && !now.held }) ?? []
+      restartDrain?.dispose()
+    })
     if (drainHeld.length) {
       try { (await import("./restart-drain")).recordHeld(store.meta, drainHeld) }
       catch (error) { logLine("warn", `[DAEMON]: could not record the sessions the restart held: ${error instanceof Error ? error.message : String(error)}`) }
     }
-    if ([...actors.values()].some(actorWorking) || engineJobs() > 0 || scheduler.snapshot().length > 0 || background.listAll().some((task) => task.status === "running")) {
+    let working = false
+    release(() => { working = [...actors.values()].some(actorWorking) || engineJobs() > 0 || scheduler.snapshot().length > 0 || background.listAll().some((task) => task.status === "running") })
+    if (working) {
       try {
         const { collectHeld, recordLost, openToolCalls, heldText } = await import("./restart-drain")
         const held = collectHeld({ sessions: actors.keys(), running: (sessionId) => runningWork(sessionId, openToolCalls), title: sessionTitle, except })
@@ -8418,80 +8448,97 @@ export async function startDaemon(options: DaemonOptions) {
         if (held.length) logLine("warn", `[DAEMON]: stopping kills work still running:\n${heldText(held)}`)
       } catch (error) { logLine("warn", `[DAEMON]: could not record the work a stop kills: ${error instanceof Error ? error.message : String(error)}`) }
     }
-    audio.dispose()
-    voice.dispose()
-    await releases.stop()
-    await github?.dispose()
-    computer.stop()
-    await browser.stop()
-    uiReload.stop()
-    tuiRequests.stop()
-    reasoning.port.dispose()
-    await sessionSharing.stop()
+    release(() => audio.dispose())
+    release(() => voice.dispose())
+    await release(() => releases.stop())
+    await release(() => github?.dispose())
+    release(() => computer.stop())
+    await release(() => browser.stop())
+    release(() => uiReload.stop())
+    release(() => tuiRequests.stop())
+    release(() => reasoning.port.dispose())
+    await release(() => sessionSharing.stop())
     // Before the turns are interrupted: their time is counted now, and the interruptions are not read as failures.
-    goals.dispose()
-    usageLimit.dispose()
-    loops.dispose()
-    providerAuth.stop()
-    workflows.dispose()
-    if (compound) await (await compound).dispose()
-    dreamTimer?.cancel()
-    retentionTimer?.cancel()
-    worktreeStartTimer?.cancel()
-    storagePasses.abort.abort()
-    await Promise.all(storagePasses.running)
-    idleDeltaFold.dispose()
-    idleSettledPrune.dispose()
-    idleCompaction.dispose()
-    memoryAssistant.stop()
-    metadata.stop()
-    cliMemory.stop()
-    for (const controller of setupCalls) controller.abort()
-    usageToday.stop()
-    ownerWake.stop()
-    await extraction.stop()
-    continuity.stop()
-    extensionDialogs.stop()
-    elevation?.stop()
-    childApprovals?.stop()
-    background.stop()
-    interactive.stop()
-    statusLines.stop()
-    shellHooks.halt()
-    mflowListener?.stop(true)
-    await channels.stop()
-    clearInterval(remoteWatch)
-    tlsWatch?.close()
-    clearInterval(idleWatch)
-    loopWatch.stop()
-    httpAdapter?.close()
-    pty.dispose()
-    serverEventObservers.clear()
-    restSessions?.close()
-    await httpListener?.stop(true)
-    remoteListener?.stop(true)
-    await sessionHttpListener?.stop(true)
-    listener.stop(true)
-    for (const connection of connections) connection.socket.end()
+    release(() => goals.dispose())
+    release(() => usageLimit.dispose())
+    release(() => loops.dispose())
+    release(() => providerAuth.stop())
+    release(() => workflows.dispose())
+    await release(async () => { if (compound) await (await compound).dispose() })
+    release(() => dreamTimer?.cancel())
+    release(() => retentionTimer?.cancel())
+    release(() => worktreeStartTimer?.cancel())
+    release(() => storagePasses.abort.abort())
+    await release(() => Promise.all(storagePasses.running))
+    release(() => idleDeltaFold.dispose())
+    release(() => idleSettledPrune.dispose())
+    release(() => idleCompaction.dispose())
+    release(() => memoryAssistant.stop())
+    release(() => metadata.stop())
+    release(() => cliMemory.stop())
+    release(() => { for (const controller of setupCalls) controller.abort() })
+    release(() => usageToday.stop())
+    release(() => ownerWake.stop())
+    await release(() => extraction.stop())
+    release(() => continuity.stop())
+    release(() => extensionDialogs.stop())
+    release(() => elevation?.stop())
+    release(() => childApprovals?.stop())
+    release(() => background.stop())
+    release(() => interactive.stop())
+    release(() => statusLines.stop())
+    release(() => shellHooks.halt())
+    release(() => mflowListener?.stop(true))
+    await release(() => channels.stop())
+    release(() => clearInterval(remoteWatch))
+    release(() => tlsWatch?.close())
+    release(() => clearInterval(idleWatch))
+    release(() => loopWatch.stop())
+    release(() => httpAdapter?.close())
+    release(() => pty.dispose())
+    release(() => serverEventObservers.clear())
+    release(() => restSessions?.close())
+    await release(() => httpListener?.stop(true))
+    release(() => remoteListener?.stop(true))
+    await release(() => sessionHttpListener?.stop(true))
+    release(() => listener.stop(true))
+    release(() => { for (const connection of connections) connection.socket.end() })
     // The turns this orderly stop ends are kept for the next start to resume.
-    for (const [sessionId, actor] of actors) {
-      const now = actor.snapshot()
-      if (now.turnId && !now.stopping && now.foreground !== "compacting") restartResume.record(sessionId, now.turnId)
-    }
-    await Promise.all([...actors.values()].map((actor) => actor.interrupt("restart", "daemon_shutdown")))
-    for (let i = 0; i < 20 && [...actors.values()].some((actor) => actor.snapshot().turnId); i++) await new Promise((r) => setTimeout(r, 10))
-    engine.stop?.()
-    for (const active of tracedTurns.values()) active.span.end("cancelled")
-    tracedTurns.clear()
-    await trace.stop()
-    await mflowHooks.stop()
-    mflow.stop()
-    root.dispose()
-    await projectRest?.close()
-    await sync?.then((service) => service.stop(), () => {})
-    store.close()
-    rmSync(options.socketPath, { force: true })
-    if (localSecret) removeLocalEndpoint(options.dir, localSecret)
+    release(() => {
+      for (const [sessionId, actor] of actors) {
+        const now = actor.snapshot()
+        if (now.turnId && !now.stopping && now.foreground !== "compacting") restartResume.record(sessionId, now.turnId)
+      }
+    })
+    await release(() => Promise.all([...actors.values()].map((actor) => actor.interrupt("restart", "daemon_shutdown"))))
+    await release(async () => { for (let i = 0; i < 20 && [...actors.values()].some((actor) => actor.snapshot().turnId); i++) await new Promise((r) => setTimeout(r, 10)) })
+    release(() => engine.stop?.())
+    release(() => {
+      for (const active of tracedTurns.values()) active.span.end("cancelled")
+      tracedTurns.clear()
+    })
+    await release(() => trace.stop())
+    await release(() => mflowHooks.stop())
+    release(() => mflow.stop())
+    release(() => root.dispose())
+    await release(() => projectRest?.close())
+    await release(() => sync?.then((service) => service.stop(), () => {}))
+    release(() => store.close())
+    release(() => rmSync(options.socketPath, { force: true }))
+    release(() => { if (localSecret) removeLocalEndpoint(options.dir, localSecret) })
+  }
+  /** One step of `stop()`: what it throws (or its promise rejects with) is logged, and the stop goes on. */
+  function release(step: () => unknown): Promise<void> | undefined {
+    try {
+      const result = step()
+      return result instanceof Promise ? result.then(() => {}, releaseProblem) : undefined
+    } catch (error) { releaseProblem(error) }
+  }
+  function releaseProblem(error: unknown) {
+    // A start that failed part-way stops before every part was made: one not made yet has nothing to release.
+    if (error instanceof ReferenceError && error.message.includes("before initialization")) return
+    const message = `[DAEMON]: stopping: ${error instanceof Error ? error.message : String(error)}`
+    try { logLine("warn", message) } catch { process.stderr.write(`WARN ${message}\n`) }
   }
 
   setupDone = true

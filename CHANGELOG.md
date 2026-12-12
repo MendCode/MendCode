@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- When the daemon cannot start, the terminal and the daemon's log now say why, instead of an unrelated internal error from its shutdown, and the data directory is released so the next start can take it.
 - A session paused on a usage limit no longer keeps waiting after the provider resets the window early: once a fresh reading shows the limit gone, an armed resume continues at once, and a paused one becomes ready to continue. Another provider's reset never resumes it.
 - The daemon starts as fast on a data directory with years of chats and attachments as on a new one, so `/restart` into a new build and `mendcode daemon restart` switch over without a wait of several seconds. A restart also no longer waits while sync retries a hub it cannot reach.
 - A daemon stop or restart that comes while the daily storage clean-up runs now ends that clean-up first, instead of letting it fail against the closed database.
