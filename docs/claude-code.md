@@ -346,6 +346,8 @@ Use `/relaunch`, or `/relaunch <words of its description>`, to ask Claude to sta
 
 An agent Claude Code backgrounds on its own without `run_in_background`, whose result says `async_launched`, counts as a background agent too.
 
+Background agents run inside the session's Claude Code process. When that process ends (it was killed, crashed, or its bridged turn closed), every agent it still ran ends with it: its row under the call and in the Agents strip says `interrupted · engine exited`, the left list stops counting it and the daemon no longer lists it as background work. An agent the daemon never heard end, because the daemon itself was killed, gets the same end when the daemon starts again.
+
 **Send now** on a queued message (`ctrl+s`, its `SEND` button) does not stop agents. The message enters the running turn like Claude Code's own send-now:
 
 1. The step at hand ends; a command it was waiting on moves to the background.

@@ -10,6 +10,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 - A large paste's `[Pasted Content N chars]` chip keeps its colours at the edge of the prompt: it wraps to the next row whole instead of breaking into plain text, and the cursor and Backspace treat it as one piece, like an image token.
+- A Claude Code background agent whose process was killed or crashed no longer shows as working forever: it ends as `interrupted · engine exited` under its call and in the Agents strip, and the left list stops counting it. One a killed daemon never heard end gets the same end when the daemon starts again.
+- `mendcode daemon restart` no longer reports that the daemon did not start while the new one is still opening a large data directory: it waits for it and says it is starting. A terminal that finds a daemon still starting now waits for it instead of trying to start a second one.
 - Installs that never chose a tier now give Claude Code, Codex, pi and ACP sessions MendCode's tools, the same way native sessions there already get the code graph. Minimalist still leaves them out; `/tier harness_tools off` turns them off.
 - `mendcode run` no longer waits forever after a usage limit: when the turn resumes by itself at the reset, the run follows it and ends with its answer, and when the pause needs you, the run ends with an error that names the session. Clients now also see a turn that failed on a usage limit, which they used to miss.
 - `mendcode run`, `session send --wait` and `session wait` now end when the shell or agent that started them is killed, and never start the daemon again after it was stopped: they wait briefly for one that a restart brings back, then exit.

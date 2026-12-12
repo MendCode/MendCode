@@ -158,6 +158,17 @@ export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; 
       if (up) return { ...up, started: false }
     }
   }
+  // A daemon that took the data directory moments ago and does not listen yet is starting (a large store takes seconds to open):
+  // it is the one to attach to. A second one would only lose the lock and record a start failure. An old lock is a daemon still
+  // stopping (or frozen mid-exit), handled below. Not while a handover waits for the previous daemon.
+  const starting = handover ? undefined : await startingSince(dir)
+  if (starting !== undefined) {
+    const owner = inspectLockOwner({ dir })
+    if (owner.state !== "none") options.onWait?.(`waiting for the daemon (process ${owner.pid}) to finish starting…`)
+    const { DAEMON_START_LIMIT_MS } = await import("./restart-mark")
+    const up = await ownerListening(dir, starting + DAEMON_START_LIMIT_MS)
+    if (up) return { ...up, started: false }
+  }
   const engineArgs = ["--cwd", options.cwd ?? process.cwd(), "--local-transport", defaultLocalTransport(), ...(options.engine ? ["--engine", options.engine] : []), ...(options.logLevel ? ["--log-level", options.logLevel] : []), ...(options.pure || options.safeMode ? ["--pure"] : []), ...(options.safeMode ? ["--safe-mode"] : [])]
   // detached = setsid(): the daemon gets its own session and no controlling terminal, so it survives
   // closing this terminal (no SIGHUP) and its children (e.g. codex app-server) can never compete with
@@ -360,12 +371,23 @@ export async function ownerListening(dir: string, deadline: number) {
   for (;;) {
     const up = await liveDaemon(dir)
     if (up) return up
-    // Only a daemon of this directory (or a MendCode terminal that hosts one) is waited for: a stale lock whose pid was reused ends the wait.
-    const owner = inspectLockOwner({ dir })
-    const waitable = owner.state === "daemon" || (owner.state === "foreign" && owner.mendcode === true)
-    if (!waitable || Date.now() > deadline) return undefined
+    if (!waitableOwner(dir) || Date.now() > deadline) return undefined
     await Bun.sleep(20)
   }
+}
+
+/** When the daemon that holds `dir` took it, if that was within the start limit: it is starting. Undefined for none, or an old lock. */
+async function startingSince(dir: string): Promise<number | undefined> {
+  let taken: number
+  try { taken = statSync(path.join(dir, "mendd.lock")).mtimeMs } catch { return undefined }
+  const { DAEMON_START_LIMIT_MS } = await import("./restart-mark")
+  return Date.now() - taken < DAEMON_START_LIMIT_MS && waitableOwner(dir) ? taken : undefined
+}
+
+/** Only a daemon of this directory (or a MendCode terminal that hosts one) is waited for: a stale lock whose pid was reused is not. */
+export function waitableOwner(dir: string) {
+  const owner = inspectLockOwner({ dir })
+  return owner.state === "daemon" || (owner.state === "foreign" && owner.mendcode === true)
 }
 
 export async function waitForSocketGone(socketPath: string, timeoutMs = 3_000) {

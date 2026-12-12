@@ -273,3 +273,9 @@ test("a sub-agent whose call shares its checkout with another running call is ma
   expect(rows[0]).toMatch(/await\s+⇄ bun test\s/)
   expect(rows[1]).not.toContain("⇄")
 })
+
+test("a sub-agent whose engine went away says why it was interrupted on its row", () => {
+  const rows = draw([{ ...task({ taskId: "item_a", state: "interrupted", background: true }), endReason: "engine exited" } as TaskRecord])
+  expect(rows[0]).toMatch(/^   └ Review the Swift sources\s+async\s+interrupted · engine exited\s+1m 11s$/)
+  expect(draw([task({ taskId: "item_b", state: "interrupted" })])[0]).toMatch(/\sinterrupted\s+1m 11s$/)
+})

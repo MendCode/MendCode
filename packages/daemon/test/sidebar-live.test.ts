@@ -27,15 +27,17 @@ async function until(check: () => boolean, ms = 5_000) {
  * with `background`, its end comes in a later turn as `/agent-end`), `/agent-fg` runs a foreground one until `release()`, and `/compact`
  * holds a compaction item open until `release()`.
  */
-async function boot() {
-  const dir = mkdtempSync(path.join(tmpdir(), "mendd-sidebar-live-"))
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+async function boot(existing?: string) {
+  const dir = existing ?? mkdtempSync(path.join(tmpdir(), "mendd-sidebar-live-"))
+  if (!existing) cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   let release: () => void = () => {}
   let launched = "" as ItemId
+  let launchedIn = ""
+  let engineDied: () => void = () => {}
   const daemon = await startDaemon({
     dir,
     socketPath: path.join(dir, "mendd.sock"),
-    engine: ({ clock }) => {
+    engine: ({ clock, engineAgentEvent }) => {
       const faux = createFauxEngine({ clock, deltaMs: 1 })
       return {
         ...faux,
@@ -43,7 +45,15 @@ async function boot() {
           const text = input.text.trim()
           const held = () => new Promise<void>((resolve) => { release = resolve })
           if (text === "/agent-bg") {
-            launched = input.newItemId()
+            // Its process dying later ends it under this turn, as Claude Code's engine reports it (`stopBackground` with a reason).
+            const parent = input.newItemId()
+            engineDied = () => {
+              const itemId = input.newItemId()
+              engineAgentEvent(input.sessionId, input.turnId, { type: "item.started", itemId, kind: "agent_message", meta: { agentParent: parent } })
+              engineAgentEvent(input.sessionId, input.turnId, { type: "item.completed", itemId, status: "interrupted", text: "", meta: { agentParent: parent, agentEnd: true, stoppedBy: "engine", endReason: "engine exited" } })
+            }
+            launched = parent
+            launchedIn = input.sessionId
             input.emit({ type: "item.started", itemId: launched, kind: "tool_call", meta: { tool: "agent explore", subagent: true, background: true } })
             input.emit({ type: "item.completed", itemId: launched, status: "ok", text: "running in the background", meta: { subagent: true, background: true, tool: "agent explore" } })
             return { status: "ok" }
@@ -84,7 +94,9 @@ async function boot() {
     return ((reply.ok ? (reply.result?.sessions as SessionSummary[]) : []) ?? []).find((session) => session.sessionId === sessionId)
   }
   const turns = (sessionId: SessionId) => daemon.store.readAfter(sessionId, 0).filter((e) => e.type === "turn.completed").length
-  return { create, submit, last, listed, turns, release: () => release() }
+  const marks = () => daemon.store.meta.list("engine-agent:")
+  const ends = (sessionId: SessionId) => daemon.store.readAfter(sessionId, 0).filter((e) => e.type === "item.completed" && e.meta?.agentEnd === true)
+  return { dir, daemon, client, create, submit, last, listed, turns, marks, ends, launched: () => ({ itemId: launched, sessionId: launchedIn }), engineDied: () => engineDied(), release: () => release() }
 }
 
 describe("what the left list hears of sub-agents and compaction", () => {
@@ -120,6 +132,38 @@ describe("what the left list hears of sub-agents and compaction", () => {
     await h.submit(id, "/agent-end")
     await until(() => h.turns(id) === 3)
     await until(() => h.last(id)?.state === "idle" && h.last(id)?.agents === undefined)
+  })
+
+  test("a background agent whose engine process died stops counting: the session rests with no agent at work and nothing marked", async () => {
+    const h = await boot()
+    const id = await h.create("claude")
+    await h.submit(id, "/agent-bg")
+    await until(() => h.turns(id) === 1)
+    await until(() => h.last(id)?.state === "idle" && h.last(id)?.agents === 1)
+    expect(h.marks()).toHaveLength(1)
+    h.engineDied()
+    await until(() => h.last(id)?.agents === undefined)
+    expect((await h.listed(id))?.agents).toBeUndefined()
+    expect(h.marks()).toEqual([])
+    expect(h.ends(id)).toEqual([expect.objectContaining({ status: "interrupted", meta: expect.objectContaining({ agentParent: h.launched().itemId, endReason: "engine exited" }) })])
+  })
+
+  test("a background agent a daemon never heard end (it was killed) ends interrupted at the next start, once", async () => {
+    const first = await boot()
+    const id = await first.create("claude")
+    await first.submit(id, "/agent-bg")
+    await until(() => first.turns(id) === 1)
+    await until(() => first.last(id)?.agents === 1)
+    // The daemon goes away without the engine reporting the agent's end.
+    await first.client.close()
+    await first.daemon.stop()
+    const next = await boot(first.dir)
+    expect(next.ends(id)).toEqual([expect.objectContaining({ status: "interrupted", meta: expect.objectContaining({ agentParent: first.launched().itemId, agentEnd: true, stoppedBy: "engine", endReason: "engine exited" }) })])
+    expect(next.marks()).toEqual([])
+    expect((await next.listed(id))?.agents).toBeUndefined()
+    await next.daemon.stop()
+    const third = await boot(first.dir)
+    expect(third.ends(id)).toHaveLength(1)
   })
 
   test("a compaction item marks the session compacting until it completes", async () => {

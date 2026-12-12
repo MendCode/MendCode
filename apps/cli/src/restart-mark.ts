@@ -3,8 +3,15 @@ import path from "node:path"
 
 /** `<dir>/daemon-restart`: `<pid> <until>` while a `daemon restart` stops the daemon and starts the next one itself. */
 export const RESTART_MARK = "daemon-restart"
-/** Longer than a restart takes (stop up to 5 s for the lock, start up to 5 s); a mark past it is ignored, whoever left it. */
+/**
+ * Longer than a restart takes (stop up to 5 s for the lock, start up to 5 s); a restart whose daemon is still starting renews it
+ * while it waits. A mark past it is ignored, whoever left it.
+ */
 export const RESTART_MARK_MS = 15_000
+/** How long a daemon that holds the data directory but does not listen yet is waited for: opening a large store takes seconds. */
+export const DAEMON_START_LIMIT_MS = 60_000
+/** A launched daemon that has not taken the data directory within this long did not start. */
+export const DAEMON_START_WAIT_MS = 5_000
 
 const markPath = (dir: string) => path.join(dir, RESTART_MARK)
 

@@ -384,6 +384,9 @@ const IDLE_STEP_AGAIN_MS = 50
 const BUSY = new Set(["generating", "tool", "waiting_approval", "compacting", "cancelling"])
 /** Sub-agents counted per session for the left list; more than this many at once still shows as this many. */
 const MAX_LIVE_AGENTS = 99
+/** `meta` keys of engine sub-agents counted as running (`markAgent`); the most a start ends as orphaned. */
+const ENGINE_AGENT_MARK = "engine-agent:"
+const MAX_ORPHANED_AGENTS = 200
 /** `session.tree`: nodes returned in all, how many forks get their unmerged count, and how deep sub-agents of sub-agents go. */
 const TREE_NODES = 400
 const TREE_MERGE_COUNTS = 50
@@ -2241,11 +2244,33 @@ export async function startDaemon(options: DaemonOptions) {
       if (parentId && noteAgent(parentId, `child:${id}`, event.type === "turn.started")) publishActivity(parentId, actors.get(parentId)?.snapshot().foreground ?? "idle")
       return false
     }
-    if (event.type === "item.started" && event.kind === "tool_call" && event.meta?.subagent === true) return noteAgent(id, `item:${event.itemId}`, true)
+    if (event.type === "item.started" && event.kind === "tool_call" && event.meta?.subagent === true) return noteAgent(id, `item:${event.itemId}`, true) && markAgent(id, event.itemId, event.turnId)
     if (event.type !== "item.completed") return false
     // A background agent's call completes as soon as it is launched; its end comes later as an `agentEnd` under that call.
-    if (event.meta?.agentEnd === true && typeof event.meta.agentParent === "string") return noteAgent(id, `item:${event.meta.agentParent}`, false)
-    return event.meta?.background === true && event.status === "ok" ? false : noteAgent(id, `item:${event.itemId}`, false)
+    if (event.meta?.agentEnd === true && typeof event.meta.agentParent === "string") return noteAgent(id, `item:${event.meta.agentParent}`, false) && markAgent(id, event.meta.agentParent)
+    return event.meta?.background === true && event.status === "ok" ? false : noteAgent(id, `item:${event.itemId}`, false) && markAgent(id, event.itemId)
+  }
+  /**
+   * An engine's sub-agent counted as running is kept in `meta` too (`engine-agent:<session>:<call>` → its turn): a daemon that ended
+   * before hearing it end (killed, crashed) leaves the mark, and the next start ends that agent (`endOrphanedAgents`).
+   */
+  function markAgent(sessionId: SessionId, itemId: string, turnId?: string) {
+    const key = `${ENGINE_AGENT_MARK}${sessionId}:${itemId}`
+    if (turnId) store.meta.set(key, turnId)
+    else store.meta.delete(key)
+    return true
+  }
+  /** The sub-agents a previous daemon left marked running: nothing runs them now, so each ends `interrupted`, "engine exited". */
+  function endOrphanedAgents() {
+    for (const { key, value } of store.meta.list(ENGINE_AGENT_MARK, MAX_ORPHANED_AGENTS)) {
+      store.meta.delete(key)
+      const [sessionId, itemId] = key.slice(ENGINE_AGENT_MARK.length).split(":") as [SessionId | undefined, string | undefined]
+      if (!sessionId || !itemId || !value || !store.hasSession(sessionId) || store.writeRefusal(sessionId, "item.completed")) continue
+      const endId = ids("item")
+      sessionSink.append({ type: "item.started", sessionId, turnId: value as import("@mendcode/protocol").TurnId, itemId: endId, kind: "agent_message", meta: { agentParent: itemId } })
+      sessionSink.append({ type: "item.completed", sessionId, itemId: endId, status: "interrupted", text: "", meta: { agentParent: itemId, agentEnd: true, stoppedBy: "engine", endReason: "engine exited" } })
+      logLine("warn", `[DAEMON]: session ${sessionId} had a sub-agent running when its engine ended unseen; marked interrupted`)
+    }
   }
   function trackLive(event: SessionEvent) {
     const id = event.sessionId
@@ -3155,6 +3180,7 @@ export async function startDaemon(options: DaemonOptions) {
     }
   }
   recoverInterruptedTurns()
+  endOrphanedAgents()
   for (const task of store.tasks.list()) if (task.background && task.state === "interrupted" && ["queued", "working", "needs_input"].includes(store.sessionBackground.get(task.taskId)?.state ?? "")) sessionBackground.register(task.taskId, { state: "stopped", summary: task.result.slice(0, 4000) })
   ownerWake.schedule()
   continuity.recover()

@@ -689,8 +689,10 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
   /**
    * Ends the background agents still running: an interrupt from the SDK stops them all, and Claude Code then refuses to resume
    * them, so each ends here, `cancelled` and marked `stoppedBy: "user"`, for clients to keep it in sight with a way to start it again.
+   * With `engine` the process they ran in is gone (it exited, was killed, or its bridge closed): each ends `interrupted`, marked
+   * `stoppedBy: "engine"` with the reason, so no agent is left counted as running after nothing runs it.
    */
-  function stopBackground() {
+  function stopBackground(engine?: { reason: string }) {
     for (const toolUseId of backgroundAgents) {
       const parent = agents.get(toolUseId)
       if (!parent || stopped.has(parent)) continue
@@ -698,7 +700,7 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
       agentLastText.delete(parent)
       const itemId = input.newItemId()
       input.emit({ type: "item.started", itemId, kind: "agent_message", meta: { agentParent: parent } })
-      input.emit({ type: "item.completed", itemId, status: "cancelled", text: "", meta: { agentParent: parent, agentEnd: true, stoppedBy: "user" } })
+      input.emit({ type: "item.completed", itemId, status: engine ? "interrupted" : "cancelled", text: "", meta: { agentParent: parent, agentEnd: true, ...(engine ? { stoppedBy: "engine", endReason: engine.reason.slice(0, 120) } : { stoppedBy: "user" }) } })
     }
     backgroundAgents.clear()
   }

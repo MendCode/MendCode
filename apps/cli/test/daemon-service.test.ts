@@ -253,6 +253,43 @@ describe("daemon lifecycle CLI", () => {
     expect(busy.calls.filter((call) => call.startsWith("restarting"))).toEqual([])
   })
 
+  test("restart waits for a next daemon that holds the data directory while it opens a large store, keeps the terminals waiting, and says no false error", async () => {
+    const h = harness(true)
+    h.deps.restarting = (on) => void h.calls.push(`restarting ${on}`)
+    const launch = h.deps.launch
+    const connect = h.deps.connect
+    let readyAt = Number.POSITIVE_INFINITY
+    let launched = false
+    // The new daemon takes the lock at once and answers only 12 s later, past the old flat 5 s wait.
+    h.deps.launch = async (remote) => { await launch(remote); launched = true; readyAt = h.deps.now() + 12_000 }
+    h.deps.lockOwner = () => (launched ? 4242 : undefined)
+    h.deps.connect = async () => (launched && h.deps.now() < readyAt ? undefined : connect())
+    expect(await h.run("daemon", "restart")).toBe(0)
+    expect(h.error()).not.toContain("did not start")
+    expect(h.error()).toContain("Daemon process 4242 is starting…")
+    // The terminals' wait is renewed while the start goes on, so none starts a daemon of its own beside it.
+    expect(h.calls.filter((call) => call === "restarting true").length).toBeGreaterThanOrEqual(3)
+    expect(h.calls.at(-1) === "restarting false" || h.calls.includes("restarting false")).toBe(true)
+    expect(h.output()).toContain("Daemon: running")
+  })
+
+  test("a launched daemon that never takes the data directory fails after the short wait; one that holds it and never answers fails at the limit, naming it", async () => {
+    const none = harness()
+    none.deps.launch = async () => {}
+    expect(await none.run("daemon", "start")).toBe(1)
+    expect(none.error()).toContain("Daemon did not start within 5000 ms")
+    const stuck = harness()
+    stuck.deps.launch = async () => {}
+    let launched = false
+    const launch = stuck.deps.launch
+    stuck.deps.launch = async (remote) => { await launch(remote); launched = true }
+    stuck.deps.lockOwner = () => (launched ? 4242 : undefined)
+    const begun = stuck.deps.now()
+    expect(await stuck.run("daemon", "start")).toBe(1)
+    expect(stuck.error()).toContain("Daemon process 4242 holds /tmp/data but did not answer within 60 s")
+    expect(stuck.deps.now() - begun).toBeGreaterThanOrEqual(60_000)
+  })
+
   test("a busy refusal names the turns and who started them; --force says what it interrupted and that it resumes", async () => {
     const busy = harness(true)
     busy.report.activeTurns = 2
