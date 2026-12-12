@@ -95,7 +95,8 @@ describe("agent view data in the daemon", () => {
     expect(h.last(child)).toBeUndefined()
     await h.submit(child, "/ask")
     await until(() => h.last(child)?.pending === "faux tool")
-    expect(h.last(child)).toMatchObject({ state: "waiting_approval", title: "child" })
+    // The push names its parent, so a list that never held the child keeps it under the parent instead of as a row of its own.
+    expect(h.last(child)).toMatchObject({ state: "waiting_approval", title: "child", parentId: parent })
     const request = h.daemon.store.readAfter(child, 0).find((e) => e.type === "server.request")
     if (request?.type !== "server.request") throw new Error("no request")
     await h.client.send({ type: "request.resolve", sessionId: child, requestId: request.requestId, decision: { kind: "approve", scope: "once" } })

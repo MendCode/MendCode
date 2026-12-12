@@ -181,9 +181,9 @@ export const restingWorkflow = (session: { title: string; named?: boolean | unde
 /** The folder's top sessions in list order (pinned, then the ones a person wrote in last: see `sessionOrderAt`); a workflow's sessions stay out of it unless one is `current`. */
 export function projectSessions(sessions: readonly SessionSummary[], directory: string, current?: string) {
   const section = (session: SessionSummary) => session.archivedAt !== undefined ? 2 : session.lifecycle?.pinnedAt !== undefined ? 0 : 1
-  // The top sessions only: a child listed with its parent (as /sessions lists a folder) stays under it there, not here.
-  const listed = new Set(sessions.map((session) => session.sessionId))
-  return sessions.filter((session) => session.directory === directory && !(session.parentId && listed.has(session.parentId)) && (session.sessionId === current || !restingWorkflow(session))).sort((a, b) => section(a) - section(b) || sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
+  // The top sessions only: a sub-agent is counted on its parent's row (`↳N`) and listed under it on /sessions, never a row here, whether
+  // or not the list holds its parent (a push can bring a child the list asked without, and the next list leaves it out again).
+  return sessions.filter((session) => session.directory === directory && !session.parentId &&(session.sessionId === current || !restingWorkflow(session))).sort((a, b) => section(a) - section(b) || sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
 }
 
 /** The collapsed Settled row's stop among the hits and the keyboard's rows; never a session id (those are ULID-like). */

@@ -496,6 +496,8 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   type: z.literal("session.activity"),
   lifecycle: SessionLifecycle.optional(),
   sessionId: SessionId,
+  /** Set on a sub-agent's push: the session that started it, so a list that did not hold the child keeps it under its parent, never as a row of its own. */
+  parentId: SessionId.optional(),
   directory: z.string().max(4096),
   title: z.string().max(200),
   state: ForegroundState,

@@ -44,10 +44,12 @@ export function mergeActivity(list: SessionSummary[], event: ActivityEvent, { ca
   const live = { since: event.since, tool: event.tool, pending: event.pending, pendingKind: event.pendingKind, agents: event.agents, compacting: event.compacting, hubAway: event.hubAway }
   // A copy of a chat the sync hub runs carries the hub's name and folder in every push; a push without them leaves what the list already knows.
   const owner = event.hub ? { hub: event.hub, ...(event.hubDirectory ? { hubDirectory: event.hubDirectory } : {}) } : {}
+  // A sub-agent's push names its parent: a list that takes it in keeps it a child, so it never stands as a row of its own.
+  const parent = event.parentId ? { parentId: event.parentId } : {}
   const known = list.some((session) => session.sessionId === id)
   // The draft of an untitled session labels it in every list: the push carries it when it appeared, changed its first line or went.
   const merged = known
-    ? list.map((session) => (session.sessionId === id ? withPushedDraft({ ...session, ...archived, ...(event.lifecycle ? { lifecycle: event.lifecycle } : {}), title, directory, state, updatedAt, queued: event.queued ?? 0, paused: event.paused === true, ...owner, ...live }, event.draft) : session))
-    : [withPushedDraft({ sessionId: id, ...archived, ...(event.lifecycle ? { lifecycle: event.lifecycle } : {}), title, directory, createdAt: updatedAt, updatedAt, lastSeq: 0, state, queued: event.queued ?? 0, paused: event.paused === true, ...owner, ...live }, event.draft), ...list]
+    ? list.map((session) => (session.sessionId === id ? withPushedDraft({ ...session, ...parent, ...archived, ...(event.lifecycle ? { lifecycle: event.lifecycle } : {}), title, directory, state, updatedAt, queued: event.queued ?? 0, paused: event.paused === true, ...owner, ...live }, event.draft) : session))
+    : [withPushedDraft({ sessionId: id, ...parent, ...archived, ...(event.lifecycle ? { lifecycle: event.lifecycle } : {}), title, directory, createdAt: updatedAt, updatedAt, lastSeq: 0, state, queued: event.queued ?? 0, paused: event.paused === true, ...owner, ...live }, event.draft), ...list]
   return merged.length > cap ? merged.filter((session, at) => at < cap || session.sessionId === keep) : merged
 }
