@@ -638,6 +638,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const insights = createUsageInsights({ db, dayOf })
   insights.backfill()
   const usageScopes = createUsageScopes({ db, dayOf, toolBucket })
+  insights.recountTokens()
   const usageCalls = createUsageCalls({ db, dayOf })
   usageCalls.backfill()
   const usageAuxiliary = createUsageAuxiliary({ db, dayOf })
@@ -2021,7 +2022,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         .query<{ provider: string; model: string; input: number; output: number; calls: number; costMicros: number; costUnknownCalls: number; reasoning: number; cacheRead: number; cacheWrite: number }, [string, string]>(`
           SELECT provider, model, SUM(input) AS input, SUM(output) AS output, SUM(calls) AS calls, SUM(cost_micros) AS costMicros, SUM(cost_unknown_calls) AS costUnknownCalls,
             SUM(reasoning) AS reasoning, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite
-          FROM usage_daily WHERE day BETWEEN ? AND ? GROUP BY provider, model ORDER BY input + output DESC`)
+          FROM usage_daily WHERE day BETWEEN ? AND ? GROUP BY provider, model ORDER BY SUM(input) + SUM(output) + SUM(cache_read) + SUM(cache_write) DESC`)
         .all(range.from, range.to)
     },
     /** Lifetime, peak day, streaks and longest session (all time), with efforts, skills and top sessions for the range. */

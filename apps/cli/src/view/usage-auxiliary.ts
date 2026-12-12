@@ -1,4 +1,5 @@
 import type { UsageAuxiliary } from "@mendcode/protocol"
+import { usageTokens } from "@mendcode/protocol/wire"
 
 /**
  * The calls MendCode made outside the user's turns (`usage.query`'s `auxiliary`: titles, summaries, memory, hooks...), shared by
@@ -17,7 +18,7 @@ export function auxiliaryTotals(entries: readonly UsageAuxiliary[]): AuxiliaryTo
     out.calls += entry.calls
     out.input += entry.input
     out.output += entry.output
-    out.tokens += entry.input + entry.output + entry.cacheRead + entry.cacheWrite
+    out.tokens += usageTokens(entry)
     out.costMicros += entry.costMicros
     out.unpriced += entry.costUnknownCalls
   }

@@ -4,7 +4,7 @@ import type { ColorName, Glyphs, Line, Span } from "../ui/theme"
 import { beside, boxPanel, columns, panelGrid, clip, fit, lineWidth, type GridPanel } from "./deck"
 import { compact, thousands } from "./format"
 import { center, kpiRow, kvList, section, twoColumns } from "./page"
-import { activityGrid, dayTokens, legendRow, type Bounds, type HeatMode } from "./usage-heatmap"
+import { activityGrid, dayTokens, legendRow, modelTokens, type Bounds, type HeatMode } from "./usage-heatmap"
 import { clockRows } from "./usage-clock"
 import { textWidth, wrap } from "./wrap"
 import { usageWeatherRows } from "./usage-widgets"
@@ -241,7 +241,7 @@ export function overviewTab(view: UsageView): Line[] {
     [
       { title: "Per-day tokens", body: daily },
       { title: "Most used tools & skills", body: (room) => tools.length || skills.length ? kvList([...tools.map((tool) => ({ label: tool.tool, value: `${thousands(tool.calls)} calls`, count: tool.calls })), ...skills.map((skill) => ({ label: skill.skill, value: `${thousands(skill.runs)} runs`, count: skill.runs }))].sort((a, b) => b.count - a.count).slice(0, 5), room) : empty("No tools or skills in this range") },
-      { title: "Models", body: (room) => models.length ? models.slice(0, 4).flatMap((model) => [...kvList([{ label: `${model.provider}/${model.model}`, value: `${compact(model.input + model.output)} · ${percent(model.input + model.output, models.reduce((sum, model) => sum + model.input + model.output, 0))}` }], room), note(`${model.calls} calls · in ${compact(model.input)} / out ${compact(model.output)}`)]) : empty("No model usage in this range") },
+      { title: "Models", body: (room) => models.length ? models.slice(0, 4).flatMap((model) => [...kvList([{ label: `${model.provider}/${model.model}`, value: `${compact(modelTokens(model))} · ${percent(modelTokens(model), models.reduce((sum, model) => sum + modelTokens(model), 0))}` }], room), note(`${model.calls} calls · in ${compact(model.input)} / out ${compact(model.output)}`)]) : empty("No model usage in this range") },
     ],
     [
       { title: "Cost per model", body: (room) => models.length ? models.flatMap((model) => [...kvList([{ label: `${model.provider}/${model.model}`, value: model.costMicros > 0 || model.costUnknownCalls === 0 ? `${money(model.costMicros)}${model.costUnknownCalls ? " partial" : ""}` : "Pricing unavailable" }], room), note(`${model.calls} calls · ${model.costUnknownCalls ?? "unknown"} unpriced`)]) : empty("No model usage in this range") },
@@ -259,7 +259,7 @@ export function overviewTab(view: UsageView): Line[] {
       { id: "tools", panel: lowerRows[1]![1]! },
       { id: "agents-models", panel: { title: "Agents & models", body: (room) => [
         ...(report.agents?.length ? kvList(report.agents.slice(0, 2).map((agent) => ({ label: agent.name, value: `${agent.turns} turns` })), room) : empty(report.agents ? "No agent activity" : "Agent activity unavailable")),
-        ...(models.length ? kvList(models.slice(0, 2).map((model) => ({ label: `${model.provider}/${model.model}`, value: `${compact(model.input + model.output)} · ${model.costMicros > 0 || model.costUnknownCalls === 0 ? `${money(model.costMicros)}${model.costUnknownCalls ? " partial" : ""}` : "unpriced"}` })), room) : empty("No model usage")),
+        ...(models.length ? kvList(models.slice(0, 2).map((model) => ({ label: `${model.provider}/${model.model}`, value: `${compact(modelTokens(model))} · ${model.costMicros > 0 || model.costUnknownCalls === 0 ? `${money(model.costMicros)}${model.costUnknownCalls ? " partial" : ""}` : "unpriced"}` })), room) : empty("No model usage")),
       ] } },
     ]
     const rail: GridPanel[] = [
@@ -300,7 +300,7 @@ export function overviewTab(view: UsageView): Line[] {
   }
   if (width >= 108 && lowerCount === 2) {
     const costs = lowerRows.pop()!
-    lowerRows[1]![2] = { title: "Models & cost", body: (room) => models.length ? models.flatMap((model) => [...kvList([{ label: `${model.provider}/${model.model}`, value: `${compact(model.input + model.output)} · ${model.costUnknownCalls === 0 || model.costMicros > 0 ? `${money(model.costMicros)}${model.costUnknownCalls ? " partial" : ""}` : "unpriced"}` }], room), note(`${model.calls} calls · in ${compact(model.input)} / out ${compact(model.output)}`)]) : empty("No model usage in this range") }
+    lowerRows[1]![2] = { title: "Models & cost", body: (room) => models.length ? models.flatMap((model) => [...kvList([{ label: `${model.provider}/${model.model}`, value: `${compact(modelTokens(model))} · ${model.costUnknownCalls === 0 || model.costMicros > 0 ? `${money(model.costMicros)}${model.costUnknownCalls ? " partial" : ""}` : "unpriced"}` }], room), note(`${model.calls} calls · in ${compact(model.input)} / out ${compact(model.output)}`)]) : empty("No model usage in this range") }
     lowerRows[1]!.push(costs[1]!)
   }
   const heights = lowerHeight === undefined ? undefined : lowerCount === 3 ? [lowerHeight, lowerHeight, Math.max(5, remaining - 2 - lowerHeight * 2)] : [lowerHeight, Math.max(5, remaining - 1 - lowerHeight)]

@@ -1,13 +1,14 @@
 import type { UsageDay, UsageHarness, UsageReport } from "@mendcode/protocol"
+import { usageTokens } from "@mendcode/protocol/wire"
 import type { Store } from "@mendcode/store"
+import { ATTRIBUTION_ROLES } from "./usage-auxiliary"
 
 /**
  * What `/usage` adds to a report when it opens (docs/usage.md, "Every harness"): the turns' usage by harness and the calls outside
  * turns per day. Read on demand from projections that already exist; loaded by the first `usage.query`, never at start-up.
  */
 
-/** Auxiliary roles whose calls are turns of hidden sessions, already in `days`: they attribute, never add. */
-export const ATTRIBUTION_ROLES: readonly string[] = ["prReview"]
+export { ATTRIBUTION_ROLES }
 
 type Range = { from: string; to: string; directories?: string[] }
 type Sums = Omit<UsageHarness, "harness" | "subagents">
@@ -22,10 +23,8 @@ function add(target: Sums, row: Partial<Record<(typeof FIELDS)[number], number>>
   for (const field of FIELDS) target[field] += row[field] ?? 0
 }
 
-/** Tokens of a row: reasoning is part of `output`, so it is not added again. */
-export function rowTokens(row: { input: number; output: number; cacheRead: number; cacheWrite: number }) {
-  return row.input + row.output + row.cacheRead + row.cacheWrite
-}
+/** Tokens of a row, as every usage total counts them (`usageTokens`): reasoning is part of `output`, so it is not added again. */
+export const rowTokens = usageTokens
 
 /**
  * `harnesses`: one row per harness, adding up to `days` (which carry recovered usage too). Calls of sessions deleted since stay in

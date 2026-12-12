@@ -164,9 +164,9 @@ Its input is what the provider did not serve from cache; cached tokens are in `c
 
 ### Read auxiliary totals
 
-Auxiliary calls are not part of the report's `days` or `models`, nor the footer's today count, which stay the turns' own.
+Auxiliary calls are not part of the report's `days` or `models`, which stay the turns' own.
 
-The `/usage` page and `mendcode usage`/`stats` add them to totals from `auxiliaryDays` (see [Every harness](#every-harness)), so nothing is counted twice or left out.
+The `/usage` page, `mendcode usage`/`stats` and the footer's today count add them to totals from `auxiliaryDays` (see [Every harness](#every-harness)), so nothing is counted twice or left out. The footer adds each call as it is recorded; `prReview` rows never add, as below.
 
 `usage.query` returns `auxiliary` per role and model, most tokens first; it is absent when there were none. Global shows all; project or directory scope shows those made for its directories.
 
@@ -195,14 +195,19 @@ The page's totals (the header's token count, the tiles, the calendar, the Tokens
 - the turns of every harness: the native engine, Claude Code, Codex, pi and ACP agents (an ACP agent counts when it reports
   `usage` in its `session/prompt` answer; its context comes from its last `usage_update`);
 - child sessions (sub-agents, the PR reviewer's children): each is a session of its own, counted in its own harness and never
-  again in its parent. Claude Code's own sub-agents are inside Claude Code's turn sums; the `/btw` side chat runs turns of a
+  again in its parent. Claude Code's own sub-agents (foreground and background) and its compactions are inside Claude Code's
+  turn, one record per model they used ([Claude Code turns](claude-code.md#quota-and-usage)); the `/btw` side chat runs turns of a
   session of its own and counts like one;
 - the calls outside turns ([Auxiliary calls](#auxiliary-calls)), from `auxiliaryDays`; `prReview` is left out there because its
   turns are already in the days;
 - usage imported from a harness's own log (`usage recover`), already in `days`.
 
-Tokens are input + output + cache read + cache write. Reasoning is part of output in every engine's count, so it is shown as
-"of it reasoning" and never added again. Cache hit is cache read / (input + cache read + cache write).
+Tokens are input + output + cache read + cache write, everywhere a total says "tokens": this page, the footer's today count,
+`mendcode usage` (headline, model and engine rows), lifetime, peak day and the top and longest sessions. Input is the part not
+read from cache, so nothing is counted twice. Reasoning is part of output in every engine's count, so it is shown as "of it
+reasoning" and never added again. Cache hit is cache read / (input + cache read + cache write). Session totals recorded before
+this meaning was shared counted input and output only; they are recounted once from the per-session daily sums when the
+daemon opens its data.
 
 ### Read token and model breakdowns
 
@@ -243,13 +248,16 @@ Nothing new is stored and nothing runs at start-up; the breakdown loads with the
 `mendcode usage` also ends with two blocks, the same figures `--json` holds:
 
 - `by day:` one row per day with calls (the last 14): input, output, cache read, cache write and calls. A range of one day has no such block.
-- `by engine:` one row per harness: tokens, cached tokens, calls and, when it ran any, its sub-agents: how many, their calls and their tokens. A sub-agent is a child session MendCode started; Claude Code's own internal agents are part of their parent's calls.
+- `by engine:` one row per harness: tokens, the cache part of them (read and write), calls and, when it ran any, its sub-agents: how many, their calls and their tokens. A sub-agent is a child session MendCode started; Claude Code's own internal agents are part of their parent's calls.
+
+The headline names the cache read, cache write and reasoning inside its token count, never on top of it:
 
 ```text
+last 30 days: 10.8M tokens (7.5M cache read, 200K cache write, 180K of output was reasoning) · 581 calls · 12 sessions · cost n/a
 by day:           input   output  cache read  cache write   calls
   2026-11-13       2.8M     927K        153M         4.5M     592
 by engine:
-  native             3.1M tokens (+7.7M cached) · 581 calls · 106 sub-agents (542 calls, 8.7M tokens)
+  native            10.8M tokens (7.7M cache) · 581 calls · 106 sub-agents (542 calls, 8.7M tokens)
 ```
 
 ## Waste

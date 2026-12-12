@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -130,6 +131,25 @@ describe("usage insights", () => {
     const insights = again.usageInsights({ from: "2026-09-20", to: "2026-09-20", today: "2026-09-20" })
     expect(insights.skills).toEqual([{ skill: "build", runs: 1 }])
     expect(insights.topSessions[0]).toMatchObject({ sessionId: s, turns: 1, tokens: 15 })
+    again.close()
+  })
+
+  test("session tokens count cache too, and a store counted before that is recounted once from its daily sums", () => {
+    const h = harness()
+    const s = h.session()
+    const turnId = ids("turn")
+    h.store.sessionSink.append({ ...usage(s, turnId, 10, 5), reasoning: 3, cacheRead: 1_000, cacheWrite: 40 })
+    expect(h.store.usageInsights({ from: "2026-09-20", to: "2026-09-20", today: "2026-09-20" }).topSessions[0]).toMatchObject({ tokens: 1_055 })
+    h.store.close()
+    // What an older build left: input + output only, and no mark that the recount ran.
+    const db = new Database(path.join(h.dir, "mendd.db"))
+    db.run("UPDATE usage_session_stats SET tokens = 15")
+    db.run("DELETE FROM meta WHERE key = 'usage_insights_all_tokens'")
+    db.close()
+    const again = openStore({ dir: h.dir, now: () => T0, dayOf })
+    const insights = again.usageInsights({ from: "2026-09-20", to: "2026-09-20", today: "2026-09-20" })
+    expect(insights.topSessions[0]).toMatchObject({ sessionId: s, tokens: 1_055 })
+    expect(insights.lifetime).toEqual({ tokens: 1_055, since: "2026-09-20" })
     again.close()
   })
 })

@@ -380,6 +380,14 @@ Your Claude subscription's 5h and 7d windows appear in `/usage` and the footer, 
 
 Tokens are counted under provider `claude`. No cost is shown because the subscription has no per-token charge.
 
+A turn counts every call Claude Code made for it: the main thread's, every sub-agent's (foreground and background) and its compactions'. It is the growth of Claude Code's own running total by model since the last counted turn, one record per model, so a Sonnet or Haiku sub-agent shows under its own model. Reasoning is part of output.
+
+- A background agent that ends between turns counts with the process's next turn.
+- The first turn after Claude Code is resumed (a new process for an existing chat) counts the calls its stream showed, sub-agents included; a compaction in that one turn is not in the stream and stays out.
+- A turn cut before Claude Code's end counts its calls as they were reported; the rest counts with the next turn.
+- Claude Code reports usage only when a turn ends, so a turn that runs past midnight is booked whole on the day it ends.
+- Turns recorded before this counted only the main thread, except fresh-process turns that compacted. `mendcode usage recover` can add their sub-agents from Claude Code's logs ([recover usage](usage-recovery.md)).
+
 During a turn, the working row updates its output-token count live. That count is not stored; the exact figure arrives with the turn's usage record.
 
 ### Cache lifetime

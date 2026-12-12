@@ -73,8 +73,9 @@ test("scoped projections isolate all metrics and range/lifetime insights; empty 
     expect(s.models(range)).toMatchObject([{ provider: "local", model: "review", input: 100, calls: 1 }])
     expect(s.activity(range)).toMatchObject([{ day: "2026-09-20", prompts: 1, words: 3, aiMs: 0, toolMs: 200 }])
     expect(s.tools(range)).toEqual([{ tool: "skill", calls: 1, ms: 200, errors: 1 }])
-    expect(s.insights({ ...range, today: "2026-09-21" })).toMatchObject({ lifetime: { tokens: 170, since: "2026-09-20" }, peakDay: { day: "2026-09-20", tokens: 110 },
-      streak: { current: 2, longest: 2 }, efforts: [{ effort: "high", turns: 1 }], skills: [{ skill: "review", runs: 1 }], topSessions: [{ sessionId: selected, tokens: 110, ms: 500, turns: 1 }] })
+    // Tokens are input + output + cache read + cache write (reasoning is inside output): 132 and 82.
+    expect(s.insights({ ...range, today: "2026-09-21" })).toMatchObject({ lifetime: { tokens: 214, since: "2026-09-20" }, peakDay: { day: "2026-09-20", tokens: 132 },
+      streak: { current: 2, longest: 2 }, efforts: [{ effort: "high", turns: 1 }], skills: [{ skill: "review", runs: 1 }], topSessions: [{ sessionId: selected, tokens: 132, ms: 500, turns: 1 }] })
     const empty = { ...range, directories: [] }
     expect(s.daily(empty)).toEqual([])
     expect(s.sessions(empty)).toBe(0)

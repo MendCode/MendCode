@@ -485,13 +485,16 @@ export function createResponsesProvider(options: {
         }
         text += decoder.decode()
         if (request.signal.aborted) throw new NativeCompactionError("cancelled", "Native compaction cancelled")
-        let result: { output?: unknown; usage?: { input_tokens?: number; output_tokens?: number }; id?: unknown }
+        let result: { output?: unknown; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } }; id?: unknown }
         try { result = JSON.parse(text) } catch { throw new NativeCompactionError("malformed", "Native compaction returned invalid JSON") }
         if (!result || !Array.isArray(result.output) || !result.output.length || result.output.some((item) => !item || typeof item !== "object" || Array.isArray(item)) || !result.output.some((item) => item.type === "compaction" && typeof item.encrypted_content === "string" && item.encrypted_content.length > 0)) throw new NativeCompactionError("malformed", "Native compaction returned no canonical checkpoint")
         if (Buffer.byteLength(JSON.stringify(result.output)) > 4 * 1024 * 1024) throw new NativeCompactionError("oversized", "Native checkpoint exceeds 4 MiB")
         const requestId = response.headers.get("x-request-id") ?? (typeof result.id === "string" ? result.id : undefined)
         const tokens = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
-        return { output: result.output as Record<string, unknown>[], ...(requestId ? { requestId } : {}), ...(result.usage ? { usage: { input: tokens(result.usage.input_tokens), output: tokens(result.usage.output_tokens), reasoning: 0, cacheRead: 0, cacheWrite: 0 } } : {}) }
+        // Mapped as a streamed call's usage is: the cached part of the input is cache read, reasoning is the part of output it names.
+        const usage = result.usage
+        const cached = usage ? Math.min(tokens(usage.input_tokens_details?.cached_tokens), tokens(usage.input_tokens)) : 0
+        return { output: result.output as Record<string, unknown>[], ...(requestId ? { requestId } : {}), ...(usage ? { usage: { input: tokens(usage.input_tokens) - cached, output: tokens(usage.output_tokens), reasoning: Math.min(tokens(usage.output_tokens_details?.reasoning_tokens), tokens(usage.output_tokens)), cacheRead: cached, cacheWrite: 0 } } : {}) }
       } finally {
         request.signal.removeEventListener("abort", cancel)
         cancel()

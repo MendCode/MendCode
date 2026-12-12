@@ -27,7 +27,7 @@ import {
   userMessage,
   type ClaudeMessage,
   type ClaudePermissionMode,
-  type ClaudeSpend,
+  type ClaudeSpendMark,
   type QuotaDraft,
 } from "./protocol"
 import { backoffMs, probeUrl, waitToRetry } from "@mendcode/engine-native/network-wait"
@@ -273,8 +273,8 @@ type Connection = {
   overlaps?: Map<string, OverlapHandle>
   /** The tasks TaskCreate and TaskUpdate keep in this process, so every turn's card shows the whole list. */
   plan: ClaudePlan
-  /** The process's token total at its last `result`: a compaction's calls are the gap `result.usage` leaves. */
-  spendMark: { spend?: ClaudeSpend | undefined }
+  /** What of the process's running token total (`result.modelUsage`) is already counted: a turn is its growth since. */
+  spendMark: ClaudeSpendMark
   /** How many records the process wrote: a turn's liveness (`watchStall`). */
   records: number
 }
@@ -1026,7 +1026,7 @@ export function createClaudeEngine(options: {
     const env = Object.keys(extra).length ? { env: extra } : {}
     const transport = options.transportFactory?.({ args, cwd, ...env }) ?? spawnClaude({ bin: options.bin ?? "claude", args, cwd, ...env })
     // A new conversation's running total starts at zero; a resumed one's starts from what the session spent before, unknown until its first result.
-    const spendMark = options.bindings?.get(sessionId) ? {} : { spend: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+    const spendMark: ClaudeSpendMark = options.bindings?.get(sessionId) ? {} : { spend: {} }
     const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), compactAt: compactWindow(extra), plan: createClaudePlan(), spendMark, records: 0 }
     connections.set(sessionId, connection)
     if (options.onProcess && transport.pid) {

@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
 import type { SessionEvent, UsageActivityDay, UsageDay, UsageInsights, UsageModel, UsageTool } from "@mendcode/protocol"
+import { usageTokens } from "@mendcode/protocol/wire"
 import { streaks } from "./usage-insights"
 import { eventFromRow } from "./compress"
 
@@ -144,10 +145,11 @@ export function createUsageScopes(input: { db: Database; dayOf(at: number): stri
   function insights(range: Range & { today: string }): UsageInsights {
     const all = { ...range, from: "0000-01-01", to: "9999-12-31" }
     const days = daily(all)
-    const peak = [...days].sort((a, b) => b.input + b.output - a.input - a.output || b.day.localeCompare(a.day))[0]
+    // Tokens as every usage total counts them (`usageTokens`).
+    const peak = [...days].sort((a, b) => usageTokens(b) - usageTokens(a) || b.day.localeCompare(a.day))[0]
     const activeDays = new Set([...days.map((d) => d.day), ...activities(all).filter((d) => d.prompts > 0).map((d) => d.day)])
     const sessionRows = (window: Range, longest = false) => rows<UsageInsights["topSessions"][number]>(`WITH u AS (
-      SELECT session_id, SUM(input + output) AS tokens FROM usage_scope_daily WHERE day BETWEEN ?1 AND ?2 AND ${VISIBLE} GROUP BY session_id
+      SELECT session_id, SUM(input + output + cache_read + cache_write) AS tokens FROM usage_scope_daily WHERE day BETWEEN ?1 AND ?2 AND ${VISIBLE} GROUP BY session_id
     ), a AS (
       SELECT session_id, SUM(turns) AS turns, SUM(active_ms) AS ms FROM usage_scope_activity WHERE day BETWEEN ?1 AND ?2 AND ${VISIBLE} GROUP BY session_id
     ) SELECT x.id AS sessionId, x.title, x.directory, COALESCE(u.tokens, 0) AS tokens, COALESCE(a.ms, 0) AS ms, COALESCE(a.turns, 0) AS turns
@@ -157,8 +159,8 @@ export function createUsageScopes(input: { db: Database; dayOf(at: number): stri
     const labels = (kind: string) => rows<{ label: string; count: number }>(`SELECT label, SUM(count) AS count FROM usage_scope_labels
       WHERE day BETWEEN ?1 AND ?2 AND ${VISIBLE} AND kind = '${kind}' GROUP BY label ORDER BY count DESC, label LIMIT 10`, range)
     return {
-      ...(days.length ? { lifetime: { tokens: days.reduce((sum, d) => sum + d.input + d.output, 0), since: days[0]!.day } } : {}),
-      ...(peak ? { peakDay: { day: peak.day, tokens: peak.input + peak.output } } : {}),
+      ...(days.length ? { lifetime: { tokens: days.reduce((sum, d) => sum + usageTokens(d), 0), since: days[0]!.day } } : {}),
+      ...(peak ? { peakDay: { day: peak.day, tokens: usageTokens(peak) } } : {}),
       streak: streaks([...activeDays].sort(), range.today),
       ...(longest ? { longestSession: longest } : {}),
       efforts: labels("effort").map((l) => ({ effort: l.label, turns: l.count })),

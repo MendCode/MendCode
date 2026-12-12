@@ -10,6 +10,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 - Sub-agents a chat starts no longer appear and disappear as chats of their own in the left list: they stay counted on their parent's row, so the rows no longer jump and a click opens the chat you aimed at.
+- Claude Code chats now count everything a turn used: its sub-agents (foreground and background) and its compactions, each under the model that ran it, with reasoning taken from Claude Code's own totals. Usage for Claude Code chats that use agents reads higher than before because those calls were missing; turns recorded earlier keep their old figures.
+- "Tokens" now means the same everywhere: input, output, cache read and cache write. The footer's today count no longer adds reasoning a second time and now includes calls outside turns (titles, memory), and `mendcode usage`, its model and engine rows, lifetime, peak day and top sessions count cache like the usage page. Reasoning is shown as part of output, not as extra.
+- Codex chats no longer count a token update twice when Codex repeats it, and a native compaction's cached input and reasoning are counted as cache read and as part of its output.
+- `mendcode usage recover` on a Claude Code log now also reads that session's sub-agent logs beside it, so you can add the sub-agent usage older Claude Code turns left out; as before it only adds what is missing, and `undo` removes it.
 - A prompt from your own desktop or web app on this machine (loopback, full token and the daemon's local key) no longer marks the chat as remote, so its Claude Code and other-engine sub-agents start as from the terminal; when a prompt really came from a remote client, the refusal now tells the model why and to use one of MendCode's own models instead of calling the chat remote.
 - The left list marks only the chats that run on a hub with the remote mark; a project's header no longer shows it, so a local project with a few remote chats no longer reads as remote.
 - The daemon removes the empty chats left from earlier runs faster when it starts on a large data directory, and the same chats are removed as before.

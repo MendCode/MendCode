@@ -1,4 +1,5 @@
 import type { UsageDay } from "@mendcode/protocol"
+import { usageTokens } from "@mendcode/protocol/wire"
 import { activeTheme, type ColorName, type Line, type Span } from "../ui/theme"
 
 /**
@@ -42,7 +43,10 @@ export function clampDay(day: string, bounds: Bounds) {
 }
 
 /** Every token the day's calls moved: input, output (reasoning is part of it, not added again), cache read and cache write. */
-export const dayTokens = (day: Pick<UsageDay, "input" | "output" | "cacheRead" | "cacheWrite">) => day.input + day.output + day.cacheRead + day.cacheWrite
+export const dayTokens: (day: Pick<UsageDay, "input" | "output" | "cacheRead" | "cacheWrite">) => number = usageTokens
+
+/** A model row's tokens, counted as a day's; an older daemon sends no cache figures for a model. */
+export const modelTokens = (model: { input: number; output: number; cacheRead?: number | undefined; cacheWrite?: number | undefined }) => usageTokens({ input: model.input, output: model.output, cacheRead: model.cacheRead ?? 0, cacheWrite: model.cacheWrite ?? 0 })
 
 export function emptyDay(day: string): UsageDay {
   return { day, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, costMicros: 0, costUnknownCalls: 0, calls: 0, sessions: 0 }
