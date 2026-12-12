@@ -88,8 +88,8 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   session_meta: { label: "Session lifecycle", tier: "balanced", mode: "tier", cost: ["tools", "calls"], legacy: false, own: "/tier session_meta on", tools: ["session_meta"], safe: true, doc: "docs/sessions.md" },
   // Calls: `/fanout compare` writes the summary of each branch that moved on since its last one.
   fanout: { label: "Fan-out comparison", tier: "full", mode: "tier", cost: ["calls"], legacy: false, own: "/tier fanout on", safe: true, doc: "docs/agents.md" },
-  // Permit: nothing runs until the user lists a provider in `quotaRefresh`; the tier never turns it on, safe mode always turns it off.
-  quota_refresh: { label: "Quota refresh probe", tier: "minimalist", mode: "permit", cost: ["calls"], legacy: true, own: "/customize · quotaRefresh (off until a provider is listed; each probe spends some of the quota it measures)", safe: true, doc: "docs/usage-limit.md" },
+  // Permit: no paid probe runs until the user lists a provider in `quotaRefresh`; the free usage reads (no model call) run while it is on. Safe mode always turns it off.
+  quota_refresh: { label: "Quota refresh probe", tier: "minimalist", mode: "permit", cost: ["calls"], legacy: true, own: "/customize · quotaRefresh (paid probes off until a provider is listed; free usage reads of ChatGPT and Claude Code run by themselves; /tier quota_refresh off stops both)", safe: true, doc: "docs/usage-limit.md" },
   limit_checkpoint: { label: "Pre-limit checkpoint", tier: "balanced", mode: "tier", cost: [], legacy: false, own: "/tier limit_checkpoint off", doc: "docs/usage-limit.md" },
   graph_context: { label: "Graph orientation and impact", tier: "balanced", mode: "permit", cost: ["prompt"], legacy: false, optIn: true, own: "/tier graph_context on (off until then: the model calls the graph tools itself)", doc: "docs/code-graph.md" },
   // MendCode builds the code graph of a real project by itself, keeps it fresh and tells the model in one prompt line to use it first (docs/code-graph.md, "Autopilot"). Nightly, dev and local builds only by default while it is tested; elsewhere `/tier graph_autopilot on`.

@@ -139,13 +139,15 @@ The answer is kept in `<dataDir>/chatgpt-models.json`: each model's name, effort
 | Condition | Behavior |
 |---|---|
 | List older than 5 minutes | Show it at once and refresh in the background; 304 when nothing changed. |
-| No network, error or empty answer | Keep the last list; retry after a minute. |
+| No network, error or empty answer | Keep the last list; retry after a minute, then 2, 4, 8 minutes, at most every 30 minutes. |
 | List of another account | Ask again. |
 | First listing, no list yet | Wait up to 5 s. |
 | No login, or before the first answer | List only the engine default, `gpt-6-luna`. |
 | Model absent from list | Ask again once before refusing, including `models set-default chatgpt gpt-6-astra` or `/model gpt-6-astra`. |
 
 With a Sign in with ChatGPT login, the list is asked of `api.openai.com/v1/models` instead, OpenAI's own request for that route. Models marked `supported_in_api: false` are left out.
+
+The backend lists a new model only to clients of a Codex version that knows it, so the list is asked as the latest Codex release (npm's `latest` tag of `@openai/codex`), checked every hour. A failed check keeps the last known version and is asked again at the next refresh.
 
 ### Claude Code
 
@@ -158,6 +160,22 @@ Claude Code has no command that lists models, so there is nothing to refresh. Th
 The list uses the provider's preset, filled in by models.dev, or the `models` saved in `providers.json`. The models.dev cache, `<dataDir>/models.dev.json`, refreshes in the background when a week old.
 
 `providers refresh <id>` asks the provider's own list. An empty answer or error keeps the current one. Azure, Vertex and Cloudflare AI Gateway have no list to ask: their models are the ids you configure.
+
+An API provider you connected is also refreshed by itself (see [New models](#new-models)) when its list is the provider's own: never refreshed, or refreshed before. A `models` list you wrote by hand in `providers.json`, or a `models.dev.json` override, is never replaced. Ollama and LM Studio are asked only once you set them up.
+
+### New models
+
+MendCode keeps every list current by itself, so a model a provider releases shows in `/model` and `mendcode models` without you asking:
+
+| When | What is asked |
+|---|---|
+| A minute after the daemon starts, then every hour | The ChatGPT list, and each API provider whose list is older than 6 hours. |
+| After a failed sweep | The next one in 2 minutes, then 4, 8, …, never later than the hourly one. |
+| `mendcode models --refresh` | Every list now: ChatGPT, then each enabled API provider. `mendcode models <provider> --refresh` asks that one. |
+
+A new model is listed as the provider describes it: its name, context window and efforts come from the provider's answer. The terminal says it once: `New model available: GPT-6.3 Astra · /model to use it`, with `/model` as its action. A model found while no terminal is open is said when a terminal next lists the models.
+
+What was already seen is kept in `<dataDir>/known-models.json` (model ids only). The first sweep only remembers, and a provider connected for the first time is not announced model by model. More than three new models at once are said as a count.
 
 ### ACP and pi
 

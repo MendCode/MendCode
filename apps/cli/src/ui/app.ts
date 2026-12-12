@@ -159,7 +159,7 @@ const STATE_LABEL: Record<ForegroundState, string> = {
   error: "error",
 }
 const PERMISSION_LABEL: Record<PermissionMode, string> = { ask: "ask before edits", smart: "smart approval", edits: "auto edits", full: "full access", plan: "plan mode" }
-type Quota = Extract<GlobalEvent, { type: "quota.snapshot" }>
+type Quota = import("../view/footer-quota").ShownQuota
 
 function localDay(at: number) {
   const date = new Date(at)

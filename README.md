@@ -546,7 +546,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Orientation block in the first message](docs/tool-discovery.md) (`orientation`) | — | Included | Included | /tier orientation off |
 | [Git page (review, commit, worktrees)](docs/git.md) (`git_hub`) | — | Included | Included | /git · git.defaultTab |
 | [Git page push and pull request](docs/git.md) (`git_actions`) | — | Opt-in | Opt-in | experimental.git_actions |
-| [Quota refresh probe](docs/usage-limit.md) (`quota_refresh`) | Opt-in | Opt-in | Opt-in | /customize · quotaRefresh (off until a provider is listed; each probe spends some of the quota it measures) |
+| [Quota refresh probe](docs/usage-limit.md) (`quota_refresh`) | Opt-in | Opt-in | Opt-in | /customize · quotaRefresh (paid probes off until a provider is listed; free usage reads of ChatGPT and Claude Code run by themselves; /tier quota_refresh off stops both) |
 | [Compact while idle](docs/compaction.md) (`idle_compact`) | — | — | Included | /tier idle_compact off · /settings · idle compact |
 | [1h cache after long waits](docs/prompt-cache.md) (`wait_cache`) | — | — | Included | /tier wait_cache off · /settings · cache ttl |
 | [Notice before a compaction](docs/compaction.md) (`compact_notice`) | — | Included | Included | /tier compact_notice off · /settings · compact notice |

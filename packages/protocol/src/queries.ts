@@ -891,7 +891,7 @@ export const DaemonInfoReport = lazySchema(() => z.strictObject({
   })).max(4).optional(),
   /** The `ownLogins` setting in force: the native engine signs in to ChatGPT for itself, without the Codex CLI's login. */
   ownLogins: z.boolean().optional(),
-  /** The quota refresh probe per listed provider (docs/usage-limit.md); absent when the user listed none. */
+  /** The quota refresh per provider (docs/usage-limit.md): the ones the user listed and the free reads running by themselves; absent when none runs. */
   quotaRefresh: z.array(z.strictObject({
     provider: z.enum(["codex", "claude"]),
     everyMinutes: z.number().int(),
@@ -900,6 +900,8 @@ export const DaemonInfoReport = lazySchema(() => z.strictObject({
     lastProbeAt: z.number().int().optional(),
     probesToday: z.number().int().nonnegative(),
     lastError: z.string().max(200).optional(),
+    /** A free read of the provider's usage page (it spends no quota), running by itself or listed by the user. */
+    free: z.boolean().optional(),
   })).max(2).optional(),
 }))
 export type DaemonInfoReport = z.infer<typeof DaemonInfoReport>

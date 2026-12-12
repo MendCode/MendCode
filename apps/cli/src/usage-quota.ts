@@ -1,7 +1,7 @@
 import { createClient } from "@mendcode/client"
 import { readLocalEndpoint } from "@mendcode/client/local-endpoint"
 import { PROGRAM_NAME } from "@mendcode/program"
-import { quotaReadings, shortSpan, type QuotaSnapshotLike } from "@mendcode/protocol/wire"
+import { quotaReadings, resetCreditsSummary, RESET_CREDIT_SOON_MS, shortSpan, type QuotaSnapshotLike } from "@mendcode/protocol/wire"
 import { liveDaemon } from "./launcher"
 
 /**
@@ -70,6 +70,22 @@ export function quotaText(list: ReturnType<typeof quotaList>, now: number, statu
   }).join("")
 }
 
+/** The early resets each provider granted and not used yet, with the nearest expiry; only providers that say they have some. */
+export function resetCreditsList(snapshots: readonly QuotaSnapshotLike[], now: number) {
+  return snapshots.flatMap((snapshot) => {
+    const summary = resetCreditsSummary(snapshot, now)
+    return summary ? [{ provider: snapshot.provider, ...summary }] : []
+  })
+}
+
+/** `codex resets  2 available · next expires in 19h (soon: 1 within a day)`. */
+export function resetCreditsLines(list: ReturnType<typeof resetCreditsList>, now: number) {
+  return list.map((entry) => {
+    const next = entry.nextExpiresAt === undefined ? "" : ` · next expires in ${shortSpan(entry.nextExpiresAt - now)}${entry.expiringSoon ? ` (soon: ${entry.expiringSoon} within ${shortSpan(RESET_CREDIT_SOON_MS)})` : ""}`
+    return `${entry.provider} resets  ${entry.available} available${next}\n`
+  }).join("")
+}
+
 type Output = { write(text: string): unknown }
 
 /** Runs the command; the exit code is the return value. */
@@ -78,6 +94,7 @@ export async function runUsageQuota(command: UsageQuotaCommand, io: { dataDir: s
   const result = await (io.read ?? daemonQuotas)(command.dir ?? io.dataDir)
   const now = io.now?.() ?? Date.now()
   const list = quotaList(result.status === "ok" ? result.snapshots : [], now)
-  io.out.write(command.json ? `${JSON.stringify({ now, daemon: result.status !== "absent", quota: list, ...(result.status === "unanswered" ? { error: "daemon_unanswered" } : {}) })}\n` : quotaText(list, now, result.status))
+  const resets = resetCreditsList(result.status === "ok" ? result.snapshots : [], now)
+  io.out.write(command.json ? `${JSON.stringify({ now, daemon: result.status !== "absent", quota: list, resetCredits: resets, ...(result.status === "unanswered" ? { error: "daemon_unanswered" } : {}) })}\n` : quotaText(list, now, result.status) + resetCreditsLines(resets, now))
   return 0
 }

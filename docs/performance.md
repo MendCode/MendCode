@@ -878,6 +878,28 @@ the first shell or edit call while `overlap_notes` is on; `git status` runs only
 
 Every difference is inside the spread of the runs; the binary grows by the new code (16 KB).
 
+### Measured, new models and free quota reads (2026-12-12)
+
+Model discovery (`model-discovery.ts`), the usage-page readers (`chatgpt-usage.ts`, `claude-usage.ts`, engine-claude's
+`usage-command.ts`) are outside the start-up graph: the discovery loads with its first sweep a minute after start, the readers
+with their first read. The start-up chunks grow by 368 bytes (387,929 to 388,297, minified) of glue in modules already loaded.
+At rest there is one more timer (the hourly sweep, unref'd); the free reads ride the quota schedule's existing tick and run
+only while a terminal is attached: a 2 KB request every 5 minutes for ChatGPT, and a `claude` process (about 8 s, outside
+MendCode's own process) every 15 minutes once a Claude turn ran here, skipped when a real turn gave a newer reading.
+`real.ts mendcode-balanced`, 3 alternating rounds of the base build against the change, medians:
+
+| | Base | Change |
+|---|---|---|
+| Footprint at the prompt | 65 MB | 65 MB |
+| Footprint after the reply | 70 MB | 68 MB |
+| Peak footprint | 75 MB | 75 MB |
+| Footprint at rest | 68 MB | 69 MB |
+| Turn CPU | 0.88 s | 0.78 s |
+| Disk per session | 2,689 B | 2,689 B |
+| Binary | 73,587,392 B | 73,603,808 B |
+
+Every difference is inside the spread of the runs; the binary grows by the new code (16 KB).
+
 ### Fixed, client: many sub-agents at work (2026-12-11)
 
 Measured with a probe (not committed) that drives the real app and screen (160 by 48, orbit panel on) with 16 sub-agents, each

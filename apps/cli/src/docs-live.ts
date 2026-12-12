@@ -13,7 +13,7 @@ import { QUOTA_MAX_AGE_MS, QUOTA_REFRESH_DEFAULT_MINUTES, QUOTA_REFRESH_PROVIDER
  * through the daemon); what only the daemon knows comes from `settings`/`prompt`, which are undefined when no daemon runs, and then the
  * card prints without those lines. Nothing here writes, starts a process or reads a credential.
  */
-export type RefreshLine = { provider: string; everyMinutes: number; model?: string | undefined; state: "on" | "waiting" | "stopped"; lastProbeAt?: number | undefined; probesToday: number; lastError?: string | undefined }
+export type RefreshLine = { provider: string; everyMinutes: number; model?: string | undefined; state: "on" | "waiting" | "stopped"; lastProbeAt?: number | undefined; probesToday: number; lastError?: string | undefined; free?: boolean | undefined }
 
 export type LiveContext = {
   dataDir: string
@@ -140,6 +140,11 @@ function refreshLines(context: LiveContext): string[] {
   const reported = new Map((context.refresh ?? []).map((line) => [line.provider, line]))
   return QUOTA_REFRESH_PROVIDERS.map((provider) => {
     const entry = listed.find((item) => item.provider === provider)
+    const free = reported.get(provider)
+    if (!entry && free?.free) {
+      const last = free.lastProbeAt === undefined ? "no read yet" : `last read ${shortSpan(Math.max(0, now - free.lastProbeAt))} ago`
+      return `${provider} refresh: free read every ${free.everyMinutes} min (the provider's usage page; spends no quota) · ${free.state === "on" ? "running" : "waiting (no terminal attached)"} · ${last}${free.lastError ? ` · last error: ${free.lastError}` : ""}`
+    }
     if (!entry) return `${provider} refresh: off, nothing is sent`
     const every = `every ${entry.everyMinutes ?? QUOTA_REFRESH_DEFAULT_MINUTES} min${entry.model ? ` on ${entry.model}` : ""}`
     const line = reported.get(provider)
@@ -147,7 +152,7 @@ function refreshLines(context: LiveContext): string[] {
     if (!line) return `${provider} refresh: on, ${every} (the daemon has not picked it up yet)`
     const last = line.lastProbeAt === undefined ? "no probe yet" : `last probe ${shortSpan(Math.max(0, now - line.lastProbeAt))} ago`
     const state = line.state === "stopped" ? `STOPPED (${line.lastError ?? "failed too often"}); edit quotaRefresh to start again` : line.state === "waiting" ? "waiting (no terminal attached, or the provider is at its limit)" : "running"
-    return `${provider} refresh: on, ${every} · ${state} · ${last} · ${line.probesToday} probes today (each spends some of the quota it measures)`
+    return `${provider} refresh: on, ${every} · ${state} · ${last} · ${line.probesToday} probes today (${line.free ? "a free read of the usage page first; the paid probe only when it fails" : "each spends some of the quota it measures"})`
   })
 }
 

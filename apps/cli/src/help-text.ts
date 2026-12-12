@@ -343,6 +343,9 @@ export const CONTEXT_HELP = text([
 export const MODELS_HELP = text([
   `usage: ${P} models [provider] [--verbose] [--refresh] [--json]`,
   "",
+  "  --refresh               ask each provider for its list now (ChatGPT and",
+  "                          API providers); lists also refresh by themselves",
+  "",
   "  control-plane models status|show|plan|presets",
   "  control-plane models set-default <provider> <model>",
   "                          --auth-mode api-key|chatgpt-subscription-oauth",

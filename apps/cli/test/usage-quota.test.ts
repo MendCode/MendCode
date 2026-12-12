@@ -36,7 +36,7 @@ describe("usage --quota", () => {
     const dataDir = temp()
     const json = await run(["usage", "--quota", "--json"], dataDir)
     expect(json.code).toBe(0)
-    expect(JSON.parse(json.out)).toEqual({ now: NOW, daemon: false, quota: [] })
+    expect(JSON.parse(json.out)).toEqual({ now: NOW, daemon: false, quota: [], resetCredits: [] })
     expect((await run(["usage", "--quota"], dataDir)).out).toBe("quota: unknown (no daemon is running)\n")
     expect(readdirSync(dataDir)).toEqual([])
   })
@@ -48,7 +48,19 @@ describe("usage --quota", () => {
     expect(out).toBe("quota: unknown (the daemon is running but did not answer within 5 s; try again)\n")
     out = ""
     expect(await runUsageQuota({ json: true }, io)).toBe(0)
-    expect(JSON.parse(out)).toEqual({ now: NOW, daemon: true, quota: [], error: "daemon_unanswered" })
+    expect(JSON.parse(out)).toEqual({ now: NOW, daemon: true, quota: [], resetCredits: [], error: "daemon_unanswered" })
+  })
+
+  test("the resets a provider granted are listed with the nearest expiry and how many expire within a day", async () => {
+    const H = 3_600_000
+    const snapshot = { type: "quota.snapshot", provider: "codex", windows: [{ id: "primary", label: "7d", usedPercent: 44, resetsAt: NOW + 5 * 24 * H }], fetchedAt: NOW, source: "chatgpt usage page", resetCredits: { available: 2, usableNow: 0, expiresAt: [NOW + 19 * H, NOW + 14 * 24 * H] } } as never
+    let out = ""
+    const io = { dataDir: temp(), out: { write: (text: string) => { out += text } }, err: { write: () => {} }, now: () => NOW, read: async () => ({ status: "ok" as const, snapshots: [snapshot] }) }
+    expect(await runUsageQuota({ json: false }, io)).toBe(0)
+    expect(out).toContain("codex resets  2 available · next expires in 19h (soon: 1 within 1d)\n")
+    out = ""
+    expect(await runUsageQuota({ json: true }, io)).toBe(0)
+    expect(JSON.parse(out).resetCredits).toEqual([{ provider: "codex", available: 2, nextExpiresAt: NOW + 19 * H, expiringSoon: 1 }])
   })
 
   test("with a daemon: the footer's list of windows, fresh and stale, read from what the daemon already holds", async () => {

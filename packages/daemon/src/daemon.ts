@@ -70,7 +70,7 @@ import { createSessionRecall, SessionRecallError } from "./session-recall"
 import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
-import { parseRemoteAddress, replaceSecretMarkers } from "@mendcode/protocol/wire"
+import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers } from "@mendcode/protocol/wire"
 import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
@@ -2411,7 +2411,8 @@ export async function startDaemon(options: DaemonOptions) {
   sessionObservers.push(limitCheckpoint.observe)
   const globalSink = {
     append(draft: GlobalEventDraft) {
-      const event: GlobalEvent = store.globalSink.append(draft)
+      // A turn's quota headers say nothing of reset credits: the ones the provider's usage page listed last stay with the reading.
+      const event: GlobalEvent = store.globalSink.append(keepResetCredits(draft, store.latestQuota()))
       limitCheckpoint.quota(event)
       publishServerEvent(event)
       for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
@@ -7433,7 +7434,7 @@ export async function startDaemon(options: DaemonOptions) {
         if (sessionId && !store.hasSession(sessionId)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         const baseCatalog = options.models ?? { selectable: false, list: () => [], defaults: { model: options.info?.model ?? "engine default" } }
         // The list is whole or says so: a first request that arrives while the daemon still asks whether Claude Code is installed waits for the answer.
-        await baseCatalog.refresh?.()
+        await baseCatalog.refresh?.(command.type === "models.list" && command.refresh === true && !connection.remoteAddress && !connection.peer)
         const extra = baseCatalog.selectable && !connection.peer?.readOnly ? await extensions.providerModels(sessionId ? store.sessionDirectory(sessionId)! : process.cwd()) : []
         const catalog = extra.length ? { ...baseCatalog, list: () => [...baseCatalog.list().filter((model) => !extra.some((item) => item.id === model.id)), ...extra] } : baseCatalog
         if (command.type === "session.model.set") {

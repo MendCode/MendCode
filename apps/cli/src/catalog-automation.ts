@@ -51,13 +51,16 @@ export function createCatalogAutomation(ctx: CatalogContext) {
           const found = await request({ type: "providers.list" })
           if (!found.ok) return fail(found.message, 1, found.code)
           const providers = (found.result.providers as ProviderInfo[]).filter((provider) => provider.enabled && (!command.provider || command.provider === provider.id))
-          if (!providers.length) return fail("no refreshable API provider; subscription catalogs are read from the adapter's cache", 1, "unsupported")
           for (const provider of providers) {
             const reply = await request({ type: "providers.refresh", provider: provider.id })
             if (!reply.ok) return fail(reply.message, 1, reply.code)
             refreshed.push(provider.id)
           }
-          const after = await request({ type: "models.list" })
+          // The subscriptions (ChatGPT) are asked by the daemon itself; a named API provider was asked above.
+          const subscription = !command.provider || !providers.length
+          const after = await request({ type: "models.list", ...(subscription ? { refresh: true } : {}) })
+          if (subscription && after.ok) refreshed.push(...(command.provider ? [command.provider] : ["subscriptions"]))
+          if (command.provider && after.ok && !(after.result as unknown as ModelsReport).models.some((entry) => modelReference(entry).provider === command.provider)) return fail(`Provider not found: ${command.provider}`)
           if (!after.ok) return fail(after.message, 1, after.code)
           report = after.result as unknown as ModelsReport
         }
