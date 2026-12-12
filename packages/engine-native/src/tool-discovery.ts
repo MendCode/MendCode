@@ -70,6 +70,13 @@ export const PLAN_TOOLS: ReadonlySet<string> = new Set(["todo", "get_goal", "cre
  */
 export const AUX_TOOLS: ReadonlySet<string> = new Set(["shell_output", "shell_kill", "task_status", "webfetch", "question", "plan_submit", "plan_review", "plan_exit"])
 
+/**
+ * The auxiliary tools a listed tool can call for, listed with it from a chat's first call. The tool list opens every provider's cached
+ * prefix, so listing one only once its situation arose (a background command started, a sub-agent launched, a project search ran) made
+ * that call read the whole conversation uncached (test/tool-list-fixed.test.ts).
+ */
+export const COMPANION_TOOLS: Readonly<Record<string, readonly string[]>> = { shell: ["shell_output", "shell_kill"], task: ["task_status"], session_search: ["session_open"] }
+
 /** The user's visible plan (feature `visible_plan`): listed in every request of balanced and full whatever `plan_tools` says. */
 export const VISIBLE_PLAN_TOOL = "todo"
 

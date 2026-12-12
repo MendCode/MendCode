@@ -92,6 +92,8 @@ The tool list keeps one order. A tool found with `tool_search` is appended after
 
 The list only grows until the next compaction. A deferred tool listed once in a chat stays listed, in the order it first appeared, even when what implied it is gone: `shell_output` and `shell_kill` are implied while a background command runs, and before this they left the list when it ended and came back with the next one, so each of those calls read the whole conversation uncached. Plan-mode tools still leave with plan mode. `packages/engine-native/test/tool-list-stable.test.ts` holds it.
 
+Nothing is added mid-chat either when it can be avoided. The tools a listed tool calls for are listed with it from the first call (`shell_output` and `shell_kill` with `shell`, `task_status` with `task`, `session_open` with `session_search`; about 290 tokens for the shell pair, cached after the first call), and on the ChatGPT subscription backend a tool found with `tool_search` is defined in the search result, not added to `tools`. The ChatGPT plan route refuses the client-executed search (400 `subscription_sharing_unsupported_capability`), so there a find still adds the tool once and that one call reads the conversation uncached. `packages/engine-native/test/tool-list-fixed.test.ts` holds it.
+
 Finding a tool does not move the request to another cache route, but it does end the shared prefix. The tool list comes before the system prompt and conversation, so the one call after a find reads all of those uncached; later calls hit again (`packages/engine-native/test/cache-discovery.test.ts`).
 
 Seen on the ChatGPT backend: the call after a find read nothing from the cache, and the call after that read the whole prefix again.

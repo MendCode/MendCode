@@ -49,7 +49,7 @@ import { runSnip, SNIP_TOOL } from "./snip"
 import type { CompoundCall } from "./compound-budget"
 import { hostable, hostAlwaysLoaded } from "./host-tools"
 import { batchEnd, orderedAsk, runsConcurrently } from "./parallel-calls"
-import { activeToolNames, createToolSearch, impliedTools, isPrimaryIn, MAX_DISCOVERED_TOOLS, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
+import { activeToolNames, COMPANION_TOOLS, createToolSearch, impliedTools, isPrimaryIn, MAX_DISCOVERED_TOOLS, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
 import { compactToolSchema } from "./tool-schema"
 import { CODE_TOOL } from "./code-mode"
 import { createIdFactory, tierIncludes, featureOn } from "@mendcode/protocol/wire"
@@ -887,7 +887,10 @@ export function createNativeEngine(options: {
     const eligible = withPolicy(codeAllowed ? { ...base, specs: [...base.specs.filter((spec) => spec.name !== CODE_TOOL.name), toSpec(CODE_TOOL)], codeCatalog: base, codeActive: active } : base)
     const discovery = discoveryOn()
     const planDeferred = planToolsDeferred()
-    const deferred = (name: string) => name === "profiles" || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
+    const behindSearch = (name: string) => name === "profiles" || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
+    // A listed tool's companions are listed with it from the first call, so the list never grows when their situation arises.
+    const companions = new Set(eligible.specs.flatMap((spec) => behindSearch(spec.name) ? [] : COMPANION_TOOLS[spec.name] ?? []))
+    const deferred = (name: string) => !companions.has(name) && behindSearch(name)
     const allListed = (specs: ToolSpec[]): Toolset => ({ ...eligible, specs, catalog: { listed: specs.map((spec) => spec.name), deferred: [], ...(eligible.taskLimited ? { noTask: true as const } : {}) } })
     if (!eligible.specs.some((spec) => deferred(spec.name))) return allListed(eligible.specs)
     // Without permission to search, keep the allowed catalog usable directly.

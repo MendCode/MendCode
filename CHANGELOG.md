@@ -10,6 +10,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 - A chat that runs background commands no longer loses its prompt cache every time one ends and the next starts: the tools the first one brought stay offered to the model for the rest of the chat instead of coming and going with each command.
+- Starting the first background command or sub-agent of a chat no longer costs the prompt cache either: the tools that read and stop them are offered from the first message.
 - ChatGPT chats signed in with Sign in with ChatGPT now read earlier parts of the conversation from the prompt cache, as chats on the ChatGPT subscription backend always did, so long chats cost far fewer uncached tokens.
 - ChatGPT chats now send the stable part of MendCode's instructions as the first message of the conversation, where newer models cache it, instead of re-reading it uncached on every call; the memories picked for your latest prompt stay apart so a new one does not reset the cache.
 - With many skills installed, the model is now told the name of every skill, not only the ones whose descriptions fit, so a skill you ask for by name is no longer missed.
