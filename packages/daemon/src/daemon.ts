@@ -2409,13 +2409,21 @@ export async function startDaemon(options: DaemonOptions) {
     return !model.model.includes(":") && !catalog.list().find((entry) => entry.id === model.model)?.provider
   }, () => tuiControl.run({ operation: "profile" }).profile.limitCheckpoint !== false)
   sessionObservers.push(limitCheckpoint.observe)
+  /** Quota readings with the provider's previous one, for what is created after the sink (the usage-limit pauses). */
+  const quotaObservers: Array<(previous: Extract<GlobalEvent, { type: "quota.snapshot" }> | undefined, next: Extract<GlobalEvent, { type: "quota.snapshot" }>) => void> = []
   const globalSink = {
     append(draft: GlobalEventDraft) {
+      const latest = draft.type === "quota.snapshot" ? store.latestQuota() : []
       // A turn's quota headers say nothing of reset credits: the ones the provider's usage page listed last stay with the reading.
-      const event: GlobalEvent = store.globalSink.append(keepResetCredits(draft, store.latestQuota()))
+      const event: GlobalEvent = store.globalSink.append(keepResetCredits(draft, latest))
       limitCheckpoint.quota(event)
       publishServerEvent(event)
       for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
+      if (event.type === "quota.snapshot" && quotaObservers.length) {
+        const previous = latest.find((snapshot) => snapshot.provider === event.provider)
+        // After the reading went out, and outside this append: a pause that resumes writes session events of its own.
+        queueMicrotask(() => { for (const observe of quotaObservers) observe(previous, event) })
+      }
       return event
     },
   }
@@ -4077,6 +4085,7 @@ export async function startDaemon(options: DaemonOptions) {
     },
   })
   sessionObservers.push(usageLimit.observe)
+  quotaObservers.push(usageLimit.quotaChanged)
   usageLimit.recover()
   workflows.boot()
   armDreamSchedule()

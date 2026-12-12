@@ -414,6 +414,96 @@ describe("usage limit pause", () => {
   })
 })
 
+describe("usage limit pause and an early reset", () => {
+  type Quota = Extract<GlobalEvent, { type: "quota.snapshot" }>
+  const reading = (provider: string, fetchedAt: number, windows: Array<{ used: number; resetsAt: number; id?: string }>, status?: Quota["status"]): Quota => ({
+    gseq: 1, at: fetchedAt, type: "quota.snapshot", provider, fetchedAt, source: "test", ...(status ? { status } : {}),
+    windows: windows.map((window, index) => ({ id: window.id ?? `w${index}`, label: "7d", usedPercent: window.used, resetsAt: window.resetsAt })),
+  })
+  const WEEK = 7 * 24 * HOUR
+  /** A session that ran on `provider` and stopped on its limit, armed for a reset 3 days away; the clock then moves 10 minutes. */
+  async function limited(provider: string) {
+    const t = setup()
+    t.manager.observe({ type: "usage.recorded", sessionId: t.sessionId, provider } as SessionEvent)
+    t.fail(`${LIMIT} {"resets_in_seconds":${3 * 24 * 3600}}`)
+    await t.time.advance(10 * 60_000)
+    return t
+  }
+
+  test("an early reset of the provider's window resumes the paused session at once, through the armed resume", async () => {
+    const t = await limited("chatgpt")
+    expect(t.store.usagePauses.get(t.sessionId)?.state).toBe("scheduled")
+    t.manager.quotaChanged(reading("codex", NOW - 60_000, [{ used: 100, resetsAt: NOW + 3 * 24 * HOUR }]), reading("codex", NOW + 10 * 60_000, [{ used: 0, resetsAt: NOW + WEEK }]))
+    await flush()
+    expect(t.resumed).toEqual([t.sessionId])
+    expect(t.states()).toEqual(["scheduled", "resumed"])
+    expect(t.store.usagePauses.get(t.sessionId)).toBeUndefined()
+    expect(t.time.pending()).toBe(0)
+  })
+
+  test("a spent window with room again in a fresh reading ends the wait too; a pause the user cancelled only becomes ready", async () => {
+    const armed = await limited("claude")
+    // The window reached its own reset between readings: not an early reset, but the limit is plainly gone.
+    armed.manager.quotaChanged(reading("claude", NOW - 60_000, [{ used: 100, resetsAt: NOW + 5 * 60_000 }]), reading("claude", NOW + 10 * 60_000, [{ used: 3, resetsAt: NOW + 5 * HOUR }]))
+    await flush()
+    expect(armed.resumed).toEqual([armed.sessionId])
+
+    const cancelled = await limited("claude")
+    await cancelled.manager.handle({ type: "usage.limit", sessionId: cancelled.sessionId, action: "cancel" } as never)
+    cancelled.manager.quotaChanged(reading("claude", NOW - 60_000, [{ used: 100, resetsAt: NOW + 3 * 24 * HOUR }]), reading("claude", NOW + 10 * 60_000, [{ used: 0, resetsAt: NOW + WEEK }]))
+    await flush()
+    expect(cancelled.resumed).toEqual([])
+    expect(cancelled.store.usagePauses.get(cancelled.sessionId)?.state).toBe("ready")
+  })
+
+  test("the reset still goes through the safeguards: a draft typed meanwhile makes it ask", async () => {
+    const t = setup({ draftSince: () => true })
+    t.manager.observe({ type: "usage.recorded", sessionId: t.sessionId, provider: "codex" } as SessionEvent)
+    t.fail(`${LIMIT} {"resets_in_seconds":86400}`)
+    await t.time.advance(10 * 60_000)
+    t.manager.quotaChanged(reading("codex", NOW - 60_000, [{ used: 100, resetsAt: NOW + HOUR * 20 }]), reading("codex", NOW + 10 * 60_000, [{ used: 0, resetsAt: NOW + WEEK }]))
+    await flush()
+    expect(t.resumed).toEqual([])
+    expect(t.store.usagePauses.get(t.sessionId)?.state).toBe("ready")
+  })
+
+  test("another provider's early reset does not resume a session paused on its own limit", async () => {
+    const t = await limited("claude")
+    t.manager.quotaChanged(reading("codex", NOW - 60_000, [{ used: 100, resetsAt: NOW + 3 * 24 * HOUR }]), reading("codex", NOW + 10 * 60_000, [{ used: 0, resetsAt: NOW + WEEK }]))
+    await flush()
+    expect(t.resumed).toEqual([])
+    expect(t.store.usagePauses.get(t.sessionId)).toMatchObject({ state: "scheduled", resetsAt: NOW + 3 * 24 * HOUR })
+  })
+
+  test("a stale or ambiguous reading resumes nothing", async () => {
+    const t = await limited("codex")
+    const spent = reading("codex", NOW - 60_000, [{ used: 100, resetsAt: NOW + 3 * 24 * HOUR }])
+    const now = NOW + 10 * 60_000
+    const cases: Array<[string, Quota | undefined, Quota]> = [
+      ["older than 15 minutes", spent, reading("codex", now - 20 * 60_000, [{ used: 0, resetsAt: NOW + WEEK }])],
+      ["taken before the turn stopped", reading("codex", NOW - 2 * 60_000, [{ used: 100, resetsAt: NOW + 3 * 24 * HOUR }]), reading("codex", NOW - 60_000, [{ used: 0, resetsAt: NOW + WEEK }])],
+      ["another window still spent", spent, reading("codex", now, [{ used: 0, resetsAt: NOW + WEEK }, { id: "w5h", used: 100, resetsAt: NOW + 2 * HOUR }])],
+      ["the provider still refuses", spent, reading("codex", now, [{ used: 0, resetsAt: NOW + WEEK }], "rejected")],
+      ["no windows at all", spent, reading("codex", now, [])],
+      ["no earlier reading to compare", undefined, reading("codex", now, [{ used: 0, resetsAt: NOW + WEEK }])],
+      ["a small drop in a window that was not spent", reading("codex", NOW - 60_000, [{ used: 60, resetsAt: NOW + 3 * 24 * HOUR }]), reading("codex", now, [{ used: 52, resetsAt: NOW + 3 * 24 * HOUR }])],
+      ["an earlier reading newer than this one", reading("codex", now + 1, [{ used: 100, resetsAt: NOW + 3 * 24 * HOUR }]), reading("codex", now, [{ used: 0, resetsAt: NOW + WEEK }])],
+    ]
+    for (const [, previous, next] of cases) t.manager.quotaChanged(previous, next)
+    await flush()
+    expect(t.resumed).toEqual([])
+    expect(t.store.usagePauses.get(t.sessionId)?.state).toBe("scheduled")
+
+    // A pause whose provider is unknown is never matched to a reading.
+    const unknown = setup()
+    unknown.fail(`${LIMIT} {"resets_in_seconds":86400}`)
+    await unknown.time.advance(10 * 60_000)
+    unknown.manager.quotaChanged(spent, reading("codex", now, [{ used: 0, resetsAt: NOW + WEEK }]))
+    await flush()
+    expect(unknown.resumed).toEqual([])
+  })
+})
+
 describe("usage limit protocol", () => {
   test("the command and the event parse; the command changes state, so a read-only peer is refused", () => {
     expect(Command.safeParse({ id: ids("command"), clientId: ids("client"), type: "usage.limit", sessionId: ids("session"), action: "snooze" }).success).toBe(true)

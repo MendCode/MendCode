@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A session paused on a usage limit no longer keeps waiting after the provider resets the window early: once a fresh reading shows the limit gone, an armed resume continues at once, and a paused one becomes ready to continue. Another provider's reset never resumes it.
 - A daemon stop or restart that comes while the daily storage clean-up runs now ends that clean-up first, instead of letting it fail against the closed database.
 - Computer use gives the model more time to think: an action can use an observation up to two minutes old, and a session stays open for three minutes without a call. A different app or window, or a minimized one, is still refused.
 - Computer use keeps working when the app's window moves or is resized: an action lands on the element where it is now and says the window changed, instead of failing. An element that is really gone gives one clear error to observe again, and a window screenshot on macOS shows that window itself, also when it is behind other windows.
