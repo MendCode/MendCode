@@ -67,6 +67,33 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
         }
       }
     },
+    /**
+     * The opening header check of `convert(true)` without blocking the process: one shard directory per turn of the event loop,
+     * nothing read past a header, nothing written. True at the first entry the opening conversion would act on (a temporary, a
+     * header that does not match `encrypted()`, a file it cannot read), so the caller runs that conversion; false when `stop()` says so.
+     */
+    async needsOpeningConversion(stop: () => boolean): Promise<boolean> {
+      if (!privacy || !existsSync(root) || !lstatSync(root).isDirectory()) return false
+      for (const dir of readdirSync(root, { withFileTypes: true })) {
+        if (!/^[a-f0-9]{2}$/.test(dir.name) || !dir.isDirectory()) continue
+        await new Promise((resolve) => setImmediate(resolve))
+        if (stop()) return false
+        let names: string[]
+        try { names = readdirSync(path.join(root, dir.name)) } catch { return true }
+        for (const name of names) {
+          const tempTarget = privateTempTarget(name)
+          if (tempTarget && /^[a-f0-9]{64}$/.test(tempTarget) && tempTarget.startsWith(dir.name)) return true
+          if (!/^[a-f0-9]{64}$/.test(name) || !name.startsWith(dir.name)) continue
+          const file = path.join(root, dir.name, name)
+          try {
+            const stat = lstatSync(file)
+            if (!stat.isFile() || stat.nlink !== 1) continue
+            if (isSealedFile(file) !== privacy.enabled()) return true
+          } catch { return true }
+        }
+      }
+      return false
+    },
     write(bytes: Uint8Array, mime: string): BlobRef {
       const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
       const target = pathOf(sha256)

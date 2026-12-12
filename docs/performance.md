@@ -233,6 +233,30 @@ Claude Code saw the graph lookups and `remember` from the start instead of behin
 
 Measured read-only on a private monorepo (worktrees and vendored copies inside it), revision `92a18292`: the old walk counted 77,669 files and `auto` refused the project as too large; the new walk counts 4,255 real source files (no worktrees, second clones or vendored folders) and `auto` indexes them in 1.3 s. Method: the index gate's verdict and `walkProject` run from a script on that folder, nothing written to it.
 
+### Daemon start on a large data directory (2026-12-11)
+
+A copy of a long-used data directory (a 1 GB database with 3,000 sessions, 9,350 attachment files, a 10 MB PR reviewer ledger, a sync device configured) took seconds to answer after a start, so `/restart` into a new build sat on "switching to the new build…". The daemon ran on the copy in a macOS sandbox with no network and no write access outside the copy; phases were timed with markers in a source run and a 20 ms loop-lag probe.
+
+| Phase (before) | Cost | Now |
+|---|---|---|
+| Header check of every attachment file (open, read 8 bytes) at store open | 0.3 s warm, 1.8–3.6 s on a busy disk | after listening, one shard folder per loop turn; `privacy.get` runs it first |
+| Recovery reads at start: open permission reviews, unfinished agent commands, live sub-agent tasks (parsing all of them), open turns, running dream runs | 0.1–1.4 s each with a cold cache | partial indexes hold only the open rows (none, normally) |
+| Automation ledger seed: every workflow payload read and parsed | 0.7 s cold | only the ids are read; a payload only for a workflow the ledger lacks |
+| PR reviewer ledger parsed and validated whole, between listening and the first answer | about 0.1 s | after listening; `daemon.status` loads it when asked first |
+| A stop with a sync hub out of reach: the live tail's back-off or a connection still opening | 5.7 s (up to the 35 s connect timeout) | the stop ends those waits at once |
+
+Compiled binaries, same copy (each side its own copy of the database after one start), alternating rounds, medians, load 15–30 from other work on the machine:
+
+| | Base | Candidate |
+|---|---|---|
+| Daemon spawn to socket / to `hello` answered (5 rounds) | 2,102 / 2,221 ms | 312 / 357 ms |
+| `daemon.shutdown` to exit, hub unreachable (5 rounds) | 5,731 ms | 49 ms |
+| A terminal of the new build opening a 6,000-event chat over an older daemon, to the first frame of the chat (5 rounds) | 849 ms | 527 ms |
+| Daemon at rest 30 s after start: footprint / RSS / CPU (3 rounds) | 112–115 / 265–272 MB / 1.08–1.37 s | 104 / 252–256 MB / 0.99–1.29 s |
+| Binary | 73,603,808 B | 73,603,808 B |
+
+Ten seconds after start the candidate's footprint is 8–12 MB above the base's: the deferred work (the PR reviewer's ledger, the header check) runs at 2 s instead of during start; by 30 s it is below. The partial indexes cost one database page each (five pages per data directory) and add nothing per session. With the database file's pages not cached (a fresh copy, 2 rounds), spawn to `hello` was 1,159–1,173 ms on the base and 546–558 ms on the candidate.
+
 ### Chat switches on a large data directory (2026-11-22)
 
 A copy of a long-used data directory (hundreds of sessions, a few hundred sub-agent tasks, a dozen projects with code-graph caches) stalled the daemon on every chat switch. What held the loop, measured with a 20 ms lag probe and CPU profiles of the daemon on the copy (fake engines, private HOME):

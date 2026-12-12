@@ -701,3 +701,15 @@ test("a device stops at once while a round waits on a hub that does not answer, 
   await until(() => turnsDone(next, seed) === 2, "the restarted device caught up")
   expect(bare(events(next, seed))).toEqual(bare(events(hub, seed)))
 }, 30_000)
+
+for (const gone of ["refuses connections", "drops every packet"] as const) test(`a device stops at once while its live tail waits on a hub that ${gone}`, async () => {
+  const { device, link } = await pair()
+  // The tail's connection is lost; its retries back off (up to a minute) or hang on a connection that never opens.
+  if (gone === "refuses connections") link.pause()
+  else link.blackhole()
+  await Bun.sleep(3_000)
+  const stopping = performance.now()
+  device.client.close()
+  await device.daemon.stop()
+  expect(performance.now() - stopping).toBeLessThan(500)
+}, 30_000)

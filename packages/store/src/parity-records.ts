@@ -22,11 +22,18 @@ export type MemoryReviewRow = {
   reason: string
 }
 
+/** Task states a restart acts on: the live ones it interrupts and the interrupted ones whose background record it settles. */
+export const UNSETTLED_TASK_STATES = ["queued", "running", "needs_input", "interrupted"] as const
+export type UnsettledTaskState = typeof UNSETTLED_TASK_STATES[number]
+const UNSETTLED_SQL = `(${UNSETTLED_TASK_STATES.map((state) => `'${state}'`).join(", ")})`
+
 /** The daemon is the only writer. Claims and admission never cross an await. */
 export function createParityRecords(db: Database) {
   db.run(`CREATE TABLE IF NOT EXISTS child_tasks (
     id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL
   ) WITHOUT ROWID`)
+  // A restart's recovery reads the unsettled tasks (`unsettled`): a handful, among every task the data directory ever held.
+  db.run(`CREATE INDEX IF NOT EXISTS child_tasks_unsettled ON child_tasks(id) WHERE json_extract(payload, '$.state') IN ${UNSETTLED_SQL}`)
   db.run(`CREATE TABLE IF NOT EXISTS memory_extractions (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     turn_id TEXT NOT NULL, payload TEXT NOT NULL, UNIQUE(session_id, turn_id)
@@ -53,6 +60,12 @@ export function createParityRecords(db: Database) {
           ? db.query<{ payload: string }, []>("SELECT payload FROM child_tasks").all()
           : db.query<{ payload: string }, [string]>("SELECT payload FROM child_tasks WHERE json_extract(payload, '$.parentId') = ?").all(parentId)
         return rows.map((row) => TaskRecord.parse(JSON.parse(row.payload)))
+      },
+      /** The tasks in `states` (a subset of `UNSETTLED_TASK_STATES`), read through their partial index, never by parsing every task. */
+      unsettled(states: readonly UnsettledTaskState[] = UNSETTLED_TASK_STATES): TaskRecord[] {
+        return db.query<{ payload: string }, []>(`SELECT payload FROM child_tasks WHERE json_extract(payload, '$.state') IN ${UNSETTLED_SQL}`).all()
+          .map((row) => TaskRecord.parse(JSON.parse(row.payload)))
+          .filter((task) => (states as readonly string[]).includes(task.state))
       },
       /** Each task's run number, read without validating whole records (the owner-wake check asks on every delivery round). */
       generations(): Map<string, number> {

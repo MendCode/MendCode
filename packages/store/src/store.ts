@@ -413,6 +413,9 @@ function migrate(db: Database) {
   if (!columns("evolution_suggestions").has("policy_revision")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN policy_revision TEXT")
   if (!columns("evolution_suggestions").has("receipt")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN receipt TEXT")
   db.run("CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC)")
+  // A start reads the turns and dream runs the previous daemon left open: a handful each, found without reading every row.
+  db.run("CREATE INDEX IF NOT EXISTS sessions_active_turn ON sessions(id) WHERE active_turn IS NOT NULL")
+  db.run("CREATE INDEX IF NOT EXISTS dream_runs_running ON dream_runs(id) WHERE status = 'running'")
   if (!columns("queue_items").has("authority_text")) db.run("ALTER TABLE queue_items ADD COLUMN authority_text TEXT")
   if (!columns("turn_files").has("after_mode")) db.run("ALTER TABLE turn_files ADD COLUMN after_mode INTEGER")
   if (!columns("turn_files").has("after_skip_reason")) db.run("ALTER TABLE turn_files ADD COLUMN after_skip_reason TEXT")
@@ -482,7 +485,7 @@ function blobRefsOf(event: SessionEvent): BlobRef[] {
  * assigns `seq`, validates, persists and updates projections in one transaction, so pages read
  * precomputed rows instead of scanning history (A8).
  */
-export function openStore(options: { dir: string; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number }) {
+export function openStore(options: { dir: string; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
   mkdirSync(options.dir, { recursive: true })
   const now = options.now ?? Date.now
   const dayOf = options.dayOf ?? localDay
@@ -658,12 +661,13 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const automationLedger = createAutomationLedger(db)
   const workflowJournal = createWorkflowJournal(db)
   // Existing projections can seed available evidence, never reconstruct their missing event history.
+  // Only the ids are read at open (their primary key index): a payload is read and parsed for a run the ledger does not know yet.
   db.transaction(() => {
-    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM workflows").all()) {
+    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM workflows WHERE id IN (SELECT id FROM workflows WHERE id NOT IN (SELECT owner FROM automation_ledger_heads WHERE scope = 'workflow'))").all()) {
       const parsed = WorkflowRun.safeParse(JSON.parse(row.payload))
       if (parsed.success && !automationLedger.known("workflow", parsed.data.workflowId)) automationLedger.workflow(parsed.data, undefined, false)
     }
-    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM loops").all()) {
+    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM loops WHERE id IN (SELECT id FROM loops WHERE id NOT IN (SELECT owner FROM automation_ledger_heads WHERE scope = 'loop'))").all()) {
       const parsed = Loop.safeParse(JSON.parse(row.payload))
       if (parsed.success && !automationLedger.known("loop", parsed.data.loopId)) automationLedger.loop(parsed.data, undefined, false)
     }
@@ -948,7 +952,12 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     } else if (conversion) saveConversion()
   }
   privateDb.start()
-  convertFiles(true)
+  // The header check reads every blob's first bytes: thousands of files in a long-used data directory, seconds on a busy disk.
+  // Deferred, reads already accept either form (blobs.ts `read`); an interrupted conversion has its list and resumes here.
+  let fileCheck: "due" | "running" | "done" = options.deferFileCheck && !conversion ? "due" : "done"
+  let fileChecking: Promise<void> | undefined
+  let closed = false
+  if (fileCheck === "done") convertFiles(true)
   return {
     sessionSink: {
       append: (draft: SessionEventDraft) => {
@@ -1952,7 +1961,20 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         const target = privacyDatabase.enabled()
         return { enabled: target && pending === 0, target, pending, unreadable: [...blobs.unreadable.keys(), ...privateFiles.unreadable.keys()] }
       },
-      set(enabled: boolean) { beginConversion(enabled); privacyDatabase.set(enabled); convertFiles() },
+      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles() },
+      /** The opening check `deferFileCheck` left for later, a shard directory per turn of the event loop; the full opening conversion runs only when it finds something to act on. */
+      checkFiles(): Promise<void> {
+        if (fileCheck === "running") return fileChecking ?? Promise.resolve()
+        if (fileCheck !== "due") return Promise.resolve()
+        fileCheck = "running"
+        const pass = () => closed || fileCheck !== "running"
+        return fileChecking = (async () => {
+          const found = privateFiles.needsOpeningConversion() || await blobs.needsOpeningConversion(pass)
+          if (pass()) return
+          fileCheck = "done"
+          if (found) convertFiles(true)
+        })()
+      },
     },
     /** A blob the session references (its events carry it): its size and type; undefined for any other hash. */
     sessionBlob(sessionId: SessionId, sha256: string): { bytes: number; mime: string } | undefined {
@@ -2328,6 +2350,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return { visited: envelopes.visited, removed: 0, complete: envelopes.complete }
     },
     close() {
+      closed = true
       try { db.run("PRAGMA wal_checkpoint(TRUNCATE)") } finally { try { db.close() } finally { lock.release() } }
     },
   }

@@ -88,7 +88,7 @@ export function createChildTasks(options: {
   /** What each live child spent and wrote in its running generation, from its earlier generations on. */
   const tallies = new Map<string, Tally>()
   // The previous process cannot own a live child in this single-writer store.
-  for (const task of store.tasks.list()) if (ACTIVE.has(task.state)) change(task, { state: "interrupted", result: "Daemon restarted; resume with task_id." }, false)
+  for (const task of store.tasks.unsettled(["queued", "running", "needs_input"])) if (ACTIVE.has(task.state)) change(task, { state: "interrupted", result: "Daemon restarted; resume with task_id." }, false)
 
   async function wait(parentId: SessionId, taskId: string, timeoutMs: number, signal: AbortSignal) {
     const end = Date.now() + timeoutMs

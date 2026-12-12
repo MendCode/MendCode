@@ -21,6 +21,22 @@ export function createPrivateFiles(dir: string, privacy: { enabled(): boolean; s
       if (!owned(file)) throw new Error("[PRIVACY]: path is not an owned transcript file")
       atomicPrivateWrite(file, privacy.enabled() ? privacy.sealed.seal(bytes, context(file)) : bytes)
     },
+    /** The opening header check of `convert(undefined, true)`, read-only: true at the first entry it would act on. */
+    needsOpeningConversion(): boolean {
+      for (const root of roots) {
+        if (!existsSync(root) || !lstatSync(root).isDirectory()) continue
+        for (const name of readdirSync(root)) {
+          if (name.endsWith(".tmp")) return true
+          const file = path.join(root, name)
+          try {
+            const stat = lstatSync(file)
+            if (!stat.isFile() || stat.nlink !== 1) continue
+            if (isSealedFile(file) !== privacy.enabled()) return true
+          } catch { return true }
+        }
+      }
+      return false
+    },
     convert(selected?: string[], opening = false) {
       pending.clear()
       unreadable.clear()

@@ -160,6 +160,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   const LIVE_FULL_ROUND_MS = 3_000
   let lastFull = 0
   let tailing: Promise<void> | undefined
+  /**
+   * Settles when the device stops. The tail's own waits (a retry's back-off, a connection still opening to a hub that drops packets)
+   * end with it: the next daemon cannot open the store until `stop` returns, and those waits ran up to a minute.
+   */
+  let markStopped: () => void = () => {}
+  const stopping = new Promise<"stopped">((resolve) => { markStopped = () => resolve("stopped") })
+  const pause = (ms: number) => Promise.race([Bun.sleep(ms), stopping])
   let tailClient: typeof client
   let tailHealthy = false
   let tailRetryAt = 0
@@ -864,7 +871,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const target = syncTarget(ports.dir, config)
     const { createClient } = await import("@mendcode/client")
     const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); feedFrame(body as unknown as Record<string, unknown>); inboxFrame(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
-    await next.connect()
+    // A stop while connecting: the connection is closed the moment it opens, never kept.
+    const opening = next.connect().then(() => "open" as const)
+    opening.catch(() => {})
+    if (await Promise.race([opening, stopping]) === "stopped" || stopped) {
+      next.close()
+      throw new Error("stopped")
+    }
     tailClient = next as unknown as typeof client
     attendRefused = false
     void pushAttend(true)
@@ -1016,7 +1029,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         try { tailClient?.close() } catch {}
         tailClient = undefined
         if (stopped) return
-        await Bun.sleep(Math.min(TAIL_RETRY_MS * 2 ** failures++, live.size ? TAIL_RETRY_MAX_MS : MAX_BACKOFF_MS))
+        await pause(Math.min(TAIL_RETRY_MS * 2 ** failures++, live.size ? TAIL_RETRY_MAX_MS : MAX_BACKOFF_MS))
         continue
       }
       failures = 0
@@ -1030,11 +1043,11 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       } catch (error) {
         if (!roundError(error)) ports.log(`[SYNC]: a live chat was not copied: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
         failures++
-        await Bun.sleep(Math.min(TAIL_RETRY_MS * 2 ** failures, TAIL_RETRY_MAX_MS))
+        await pause(Math.min(TAIL_RETRY_MS * 2 ** failures, TAIL_RETRY_MAX_MS))
         continue
       }
       // Events the copy would not take (a chat kept apart) must not turn the wait into a busy loop.
-      if (pages.length && pages.reduce((sum, page) => sum + (rows.get(page.sessionId)?.remoteSeq ?? 0), 0) === before) await Bun.sleep(LIVE_TICK_MS)
+      if (pages.length && pages.reduce((sum, page) => sum + (rows.get(page.sessionId)?.remoteSeq ?? 0), 0) === before) await pause(LIVE_TICK_MS)
     }
   }
 
@@ -1706,6 +1719,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
      */
     async stop() {
       stopped = true
+      markStopped()
       clearTimeout(timer)
       clearTimeout(awayTimer)
       awayTimer = undefined

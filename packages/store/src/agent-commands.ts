@@ -11,6 +11,8 @@ export function createAgentCommandRecords(db: Database, now = Date.now) {
   ) WITHOUT ROWID`)
   db.run("CREATE INDEX IF NOT EXISTS agent_commands_source ON agent_commands(source_id)")
   db.run("CREATE INDEX IF NOT EXISTS agent_commands_target ON agent_commands(target_id)")
+  // The commands a restart finds unfinished (`unfinished`), without reading every command ever sent.
+  db.run("CREATE INDEX IF NOT EXISTS agent_commands_unfinished ON agent_commands(id) WHERE json_extract(payload, '$.state') IN ('accepted', 'running')")
   return {
     list(sessionId: string, now: number): AgentCommandRecord[] {
       return db.query<{ payload: string }, [string, string, number]>("SELECT payload FROM agent_commands WHERE source_id = ? OR target_id = ? ORDER BY (json_extract(payload, '$.state') IN ('accepted', 'running') OR (json_extract(payload, '$.state') = 'pending' AND json_extract(payload, '$.expiresAt') > ?)) DESC, json_extract(payload, '$.updatedAt') DESC LIMIT 100").all(sessionId, sessionId, now).map((row) => AgentCommandRecord.parse(JSON.parse(row.payload)))

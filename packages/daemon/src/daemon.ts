@@ -381,6 +381,8 @@ const DEFAULT_DELTA_IDLE_DAYS = 3
 const SETTLED_PRUNE_DELAY_MS = 10_000
 /** The wait between two small steps of idle maintenance that has more to do. */
 const IDLE_STEP_AGAIN_MS = 50
+/** After the socket listens, how long start-up work no client waits for (`afterListen`) lets the first terminal open its chat. */
+const AFTER_LISTEN_MS = 2_000
 const BUSY = new Set(["generating", "tool", "waiting_approval", "compacting", "cancelling"])
 /** Sub-agents counted per session for the left list; more than this many at once still shows as this many. */
 const MAX_LIVE_AGENTS = 99
@@ -675,7 +677,12 @@ export async function startDaemon(options: DaemonOptions) {
   let promptPackaged: ReturnType<typeof loadSystemPrompt> | undefined
   const storeWarnings: string[] = []
   let warnStore = (message: string) => { storeWarnings.push(message) }
-  const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true })
+  const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true, deferFileCheck: true })
+  /**
+   * Start-up work no client waits for, run once the socket listens and the first requests (a terminal's hello, its chat) had their
+   * turn: a start answers in the same time on a data directory of years as on a new one.
+   */
+  const afterListen: Array<() => unknown> = [() => store.privacy.checkFiles()]
   // Session sync loads near the end of start: a device's copies of hub chats refuse local writes from here on, the restart's own repairs included.
   if (existsSync(path.join(options.dir, "sync.json"))) store.guardMirrors()
   // Saved loops need recovery at launch. Finish their import before arming any startup timers;
@@ -3206,7 +3213,7 @@ export async function startDaemon(options: DaemonOptions) {
   }
   recoverInterruptedTurns()
   endOrphanedAgents()
-  for (const task of store.tasks.list()) if (task.background && task.state === "interrupted" && ["queued", "working", "needs_input"].includes(store.sessionBackground.get(task.taskId)?.state ?? "")) sessionBackground.register(task.taskId, { state: "stopped", summary: task.result.slice(0, 4000) })
+  for (const task of store.tasks.unsettled(["interrupted"])) if (task.background && task.state === "interrupted" && ["queued", "working", "needs_input"].includes(store.sessionBackground.get(task.taskId)?.state ?? "")) sessionBackground.register(task.taskId, { state: "stopped", summary: task.result.slice(0, 4000) })
   ownerWake.schedule()
   continuity.recover()
   // Armed at the end of start, after every service below exists: start awaits lazy modules, and a resumed turn must not run first.
@@ -3898,8 +3905,14 @@ export async function startDaemon(options: DaemonOptions) {
     root.onDispose(prReview.stop)
     return prReview
   }
-  // jobs.json too: a queued `/pr review` or audit with no watch is recovered after a restart.
-  if (([ ["watches.json", "watches"], ["outbox.json", "sessions"], ["jobs.json", "jobs"] ] as const).some(([file, key]) => hasSavedPrWork(path.join(options.dir, "pr-review", file), key))) void prReviewService()
+  /** Saved PR reviewer work found at start; the service that recovers it loads after listening (`afterListen`). */
+  let prReviewDue = false
+  // jobs.json too: a queued `/pr review` or audit with no watch is recovered after a restart, once the first clients are served
+  // (its ledger is parsed and validated whole). A command that needs the reviewer before then loads it itself.
+  if (([ ["watches.json", "watches"], ["outbox.json", "sessions"], ["jobs.json", "jobs"] ] as const).some(([file, key]) => hasSavedPrWork(path.join(options.dir, "pr-review", file), key))) {
+    prReviewDue = true
+    afterListen.push(prReviewService)
+  }
   /**
    * The PR reviewer's standing work (`keepAliveReport`): a watch that has not ended (paused ones retry by themselves), notices held for
    * a session, and jobs this daemon still runs later (queued, waiting for a time, a claim or a slot, or checkpointed until a quota
@@ -3907,7 +3920,9 @@ export async function startDaemon(options: DaemonOptions) {
    * notices are read from their files, which the service writes on every change.
    */
   function prReviewStanding(): string[] {
-    if (!prReview || !prReviewOn()) return []
+    if (!prReviewOn()) return []
+    // Saved work the reviewer has not loaded yet (it loads after the first clients): it stands until it is read.
+    if (!prReview) return prReviewDue ? ["PR review"] : []
     const stored = (file: string): Record<string, unknown> | undefined => { try { return JSON.parse(readFileSync(path.join(options.dir, "pr-review", file), "utf8")) as Record<string, unknown> } catch { return undefined } }
     const watches = stored("watches.json")?.watches
     const watching = Array.isArray(watches) && watches.some((watch) => !!watch && typeof watch === "object" && !("ended" in watch && (watch as { ended?: unknown }).ended))
@@ -5635,6 +5650,8 @@ export async function startDaemon(options: DaemonOptions) {
       case "privacy.set": {
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[PRIVACY]: local owner only" })
         try {
+          // The opening file check a start leaves for after listening runs now when it has not yet: the status counts every file.
+          await store.privacy.checkFiles()
           if (command.type === "privacy.set") {
             if ([...actors.values()].some(actorWorking) || scheduler.snapshot().length) return reply(connection, command.id, { ok: false, code: "busy", message: "[PRIVACY]: wait for active turns and jobs to finish" })
             store.privacy.set(command.enabled)
@@ -7623,6 +7640,8 @@ export async function startDaemon(options: DaemonOptions) {
         return
       }
       case "daemon.status": {
+        // The standing work is named from the reviewer's own records: one still waiting to load after start is loaded now.
+        if (prReviewDue && !prReview && prReviewOn()) await prReviewService()
         const entries = loops.list()
         const at = store.settings.get().dreamAt
         return reply(connection, command.id, { ok: true, result: {
@@ -8313,6 +8332,14 @@ export async function startDaemon(options: DaemonOptions) {
   }, 1_000) : undefined
   remoteWatch?.unref()
   releases.wake()
+  const settle = setTimeout(() => {
+    for (const run of afterListen.splice(0)) {
+      if (stopped) return
+      try { void Promise.resolve(run()).catch((error: unknown) => logLine("warn", `[DAEMON]: start-up work after listening failed: ${error instanceof Error ? error.message : String(error)}`)) }
+      catch (error) { logLine("warn", `[DAEMON]: start-up work after listening failed: ${error instanceof Error ? error.message : String(error)}`) }
+    }
+  }, AFTER_LISTEN_MS)
+  settle.unref?.()
 
   /**
    * What a process hosting this daemon must not drop when its terminal closes (apps/cli/src/solo.ts), and what keeps a detached
