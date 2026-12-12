@@ -698,7 +698,7 @@ export function createApp(input: AppInput) {
   const { loadContext, contextWindowCommand, filesCommand } = createContext(ctx)
   const { loadSecretTails, noteSecretMarkers, loadSecrets, dropRevealedSecret, revealSecret, forgetSecret, secretTail } = createSecrets(ctx)
   const environmentPanel = createEnvironmentPanel(ctx)
-  const { openTranscript, resumeTranscript, loadEarlier, loadThreadStart, releaseFar } = createPaging(ctx, {
+  const { openTranscript, preloadWindow, resumeTranscript, loadEarlier, loadThreadStart, releaseFar } = createPaging(ctx, {
     chatWidth: () => transcriptWidth(),
     noteSecretMarkers,
     loadSecretTails,
@@ -776,6 +776,7 @@ export function createApp(input: AppInput) {
     loadProjectLists: async () => { await Promise.all([loadLiveLoops(), loadLiveWorkflows()]) },
     keepDiscarded: (...args) => keepDiscarded(...args),
     openTranscript,
+    preloadWindow,
     resumeTranscript,
     syncAppearance: () => syncAppearance(),
     loadEarlier,
@@ -1387,7 +1388,7 @@ export function createApp(input: AppInput) {
   function requestFrame() {
     // The held first frame goes out as soon as the history is on the transcript, not a frame's wait later.
     // Released here, not by the hold's own check: older pages may be loading by the time the sub-agents' answer lands.
-    if (firstFrameHeldUntil && appState.paging?.ready === true && openingTasks === undefined && !appState.placingReader) {
+    if (firstFrameHeldUntil && appState.paging?.ready === true && openingTasks === undefined && !appState.placingReader && appState.fillingScreen !== appState.transcript) {
       firstFrameHeldUntil = 0
       if (heldFrame) clearTimeout(heldFrame)
       heldFrame = undefined
@@ -1405,7 +1406,7 @@ export function createApp(input: AppInput) {
   function firstFrameHeld() {
     if (!firstFrameHeldUntil) return false
     const left = firstFrameHeldUntil - performance.now()
-    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || appState.placingReader === true || openingTasks !== undefined && appState.paging !== undefined)) {
+    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || appState.placingReader === true || appState.fillingScreen === appState.transcript || openingTasks !== undefined && appState.paging !== undefined)) {
       appState.frameScheduled = false
       heldFrame ??= setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
       return true

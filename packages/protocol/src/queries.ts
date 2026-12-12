@@ -1460,6 +1460,8 @@ export const EventsWindow = lazySchema(() => z.strictObject({
   sessionLastSeq: z.number().int().nonnegative(),
   /** The newest window only, when none of its events is a usage record (a long turn of an engine that records one per turn): the session's latest, older than the window, so the context and cache figures still show. */
   usage: SessionEvent.optional(),
+  /** The newest window only, when it begins inside a turn: that turn's `turn.started`, older than the window, so its closing line needs no pages back. */
+  turnStarted: SessionEvent.optional(),
 }))
 export type EventsWindow = z.infer<typeof EventsWindow>
 

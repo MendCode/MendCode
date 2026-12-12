@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { EventsWindow, SessionEvent, SessionId } from "@mendcode/protocol"
 import type { WindowReply } from "@mendcode/client"
 import { createTranscript } from "../src/view/transcript"
+import { FIRST_FRAME_HOLD_MS } from "../src/ui/app"
 import { appHarness, conversation, ids, NOW } from "./session-ui-harness"
 
 function log(sessionId = ids("session"), count = 100) {
@@ -180,11 +181,14 @@ describe("event paging in the terminal app", () => {
         loadBefore: () => { const page = deferred<WindowReply>(); pages.push(page); return page.promise },
       },
     })
-    // Opening waits for the screen to fill; the page it waits for is held.
+    // Opening waits for the screen to fill; the page it waits for is held. The first frame waits for it too, a short while at most.
     const started = h.app.start()
     await settle()
     h.app.render()
     expect(pages.length).toBe(1)
+    expect(h.text().join("\n")).not.toContain("answer 40")
+    await Bun.sleep(FIRST_FRAME_HOLD_MS + 20)
+    h.app.render()
     const rows = h.text()
     const answer = rows.findIndex((row) => row.includes("answer 40"))
     const prompt = rows.findIndex((row, at) => at > answer && /^\s*[❯›>]/.test(row))

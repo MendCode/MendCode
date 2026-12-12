@@ -41,7 +41,20 @@ export function readEventsWindow(input: { store: Store; sessionId: SessionId; be
   // An engine that records one usage per turn leaves a long turn's window without it: the context and cache figures would read n/a.
   const newest = input.before === undefined && !forward
   const usage = newest && more && !events.some((event) => event.type === "usage.recorded") ? store.recentUsage(sessionId, 1)[0] : undefined
-  return { events, firstSeq, lastSeq, more, sessionLastSeq, ...(usage && usage.seq < firstSeq ? { usage } : {}) }
+  const turnStarted = newest && more && raw.length ? cutTurnStart(store, sessionId, firstSeq) : undefined
+  return { events, firstSeq, lastSeq, more, sessionLastSeq, ...(usage && usage.seq < firstSeq ? { usage } : {}), ...(turnStarted ? { turnStarted } : {}) }
+}
+
+/**
+ * The `turn.started` of the turn the newest window begins inside of (a sub-agent's session is often one long turn): the terminal
+ * draws that turn's closing line from it instead of reading every page back to its start. Undefined when the window begins on a
+ * turn's start or the turn is undone.
+ */
+function cutTurnStart(store: Store, sessionId: SessionId, firstSeq: number): SessionEvent | undefined {
+  const turn = store.turns.covering(sessionId, firstSeq, firstSeq)[0]
+  if (!turn || turn.reverted || turn.seq >= firstSeq) return undefined
+  const started = store.readAfter(sessionId, turn.seq - 1, 1)[0]
+  return started?.type === "turn.started" && started.seq === turn.seq ? store.messages.project([started])[0] : undefined
 }
 
 /** Cuts the window to what one frame can carry, keeping the end nearest the cursor: the newest events when paging backwards, the oldest when forwards. */

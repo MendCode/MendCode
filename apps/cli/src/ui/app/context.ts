@@ -265,6 +265,11 @@ export type AppState = {
   paging: { firstSeq: number; more: boolean; loading: boolean; ready: boolean; loadedEarlier: boolean; held: Array<import("@mendcode/protocol").SessionEvent>; loaded?: number } | undefined
   /** After `/restart`, the pages back to the row the reader was on are being read: the held first frame waits for them too. */
   placingReader?: boolean
+  /**
+   * The transcript of an opening chat while the pages back to its newest turn's start and to a full screen are read: the held first
+   * frame waits for them too, so the chat appears whole instead of growing a page a frame. Ignored once another transcript is shown.
+   */
+  fillingScreen?: ReturnType<typeof createTranscript> | undefined
   memoryWorkspaces?: import("@mendcode/protocol").MemoryWorkspacesReport | undefined
   sharingStatus?: import("@mendcode/protocol").SharingStatusReport | undefined
   sharingResult?: import("@mendcode/protocol").SharingResult | undefined

@@ -332,6 +332,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   const requests = new Map<RequestId, { kind: "approval" | "question"; title: string; detail: string; itemId?: ItemId }>()
   /** Per turn: when it started and the tokens its model calls used, for the completion line. */
   const turns = new Map<TurnId, { startedAt: number | undefined; model: string | undefined; input: number; output: number; reasoning: number; usage: boolean; items: number; agent?: string; shell?: true; /** Model calls, the prompt tokens read from the cache, and the cost while every call had a price (null once one did not). */ calls?: number; cacheRead?: number; costMicros?: number | null }>()
+  /** Turns whose start came from `seedTurnStart`, not from a loaded page: the page that holds it joins by a replay. */
+  const seededTurns = new Set<TurnId>()
   /** Rows of a reasoning body, from the last viewport height. */
   let reasoningRows = DEFAULT_REASONING_ROWS
   /** Tool calls that draw no row (a running question call, which its question card stands for); rebuilt when blocks change. */
@@ -1702,7 +1704,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
           lastUndoAt = Math.max(lastUndoAt, event.seq)
           break
         case "turn.started":
-          if (turnsStarted.has(event.turnId)) return false
+          // A turn seeded from its start alone (`seedTurnStart`) is counted whole only by a replay of everything loaded.
+          if (turnsStarted.has(event.turnId) || seededTurns.has(event.turnId)) return false
           seen.turnStart = true
           turnStartedAt.set(event.turnId, event.seq)
           notesInput.push(event)
@@ -2001,6 +2004,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     requests.clear()
     continuity.clear()
     turns.clear()
+    seededTurns.clear()
     compactionUpdates.clear()
     const laidOut = new Map(cache)
     history.clear()
@@ -2126,6 +2130,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     for (const event of history.values()) if ("turnId" in event && typeof event.turnId === "string") keptTurns.add(event.turnId as TurnId)
     if (activeTurn) keptTurns.add(activeTurn)
     for (const turnId of turns.keys()) if (!keptTurns.has(turnId)) turns.delete(turnId)
+    for (const turnId of seededTurns) if (!keptTurns.has(turnId)) seededTurns.delete(turnId)
     for (const turnId of compactionUpdates.keys()) if (!keptTurns.has(turnId)) compactionUpdates.delete(turnId)
     for (const turnId of undoneTurns) if (!keptTurns.has(turnId)) undoneTurns.delete(turnId)
     firstSeq = cutSeq
@@ -2257,6 +2262,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       lastUsage = { provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
       usageNotes.apply(event)
       revision++
+    },
+    /**
+     * The start of the turn the opening window begins inside of (`EventsWindow.turnStarted`), applied before the window: its closing
+     * line knows when it began without the pages back to it. Only when and who started it; the page that holds it, once read, joins
+     * by replaying what is loaded, so the turn is then counted from its own events.
+     */
+    seedTurnStart(event: Extract<SessionEvent, { type: "turn.started" }>) {
+      if (turns.has(event.turnId) || firstSeq !== undefined) return
+      seededTurns.add(event.turnId)
+      turns.set(event.turnId, { startedAt: event.at > 0 ? event.at : undefined, model: undefined, input: 0, output: 0, reasoning: 0, usage: false, items: 0, ...(options.agent ? { agent: options.agent() } : {}) })
     },
     release,
     get lastSeq() {
