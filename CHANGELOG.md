@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Old tool output trimmed in a long chat no longer comes back in the next turn, which sent the whole conversation again uncached and could push it straight into compaction.
 - Long chats near the compaction point keep their prompt cache after old tool output is trimmed: what was trimmed stays trimmed, and more is trimmed only in rare batches, instead of the trimmed part shifting whenever an image, a notice or a message joined the work.
 - A chat that runs background commands no longer loses its prompt cache every time one ends and the next starts: the tools the first one brought stay offered to the model for the rest of the chat instead of coming and going with each command.
 - Starting the first background command or sub-agent of a chat no longer costs the prompt cache either: the tools that read and stop them are offered from the first message.

@@ -115,7 +115,7 @@ A hit is therefore never 100 %, and a prefix shorter than one step cannot show a
 ### Pruning and turn boundaries
 Messages of earlier turns are not edited far from the compaction threshold. Old tool results are pruned only once context reaches 80 % of that threshold (`pruneDue`, `compaction-policy.ts`).
 
-A prune makes the provider read uncached everything from the first pruned result on, so the results a session prunes only grow until its next compaction (`sessionPrunes`, engine.ts; `growPrune`, compaction-policy.ts). A result sent pruned stays pruned, and a prune adds results only in a batch that frees at least 20 K tokens.
+A prune makes the provider read uncached everything from the first pruned result on, so the results a session prunes only grow until its next compaction (`sessionPrunes`, engine.ts; `growPrune`, compaction-policy.ts). A result sent pruned stays pruned, and a prune adds results only in a batch that frees at least 20 K tokens. Pruning is done on each request's copy only, never on the loaded history: the store keeps what is appended, so a prune made on the loaded copy at a turn's start came undone at the next turn and that request sent every old result again. An image a tool read arrives as a user message but does not count as a turn for the protection of the two latest turns. After a daemon restart the set is chosen again once.
 
 The size judged is the context the last request sent, already pruned. A turn's first request prunes more when that size is past 80 % of the compaction threshold; inside a turn, only past 95 % (`pruneUrgent`), because compaction costs more than one uncached read. Crossing 80 % mid-turn, or a queued prompt, background notice or image joining the turn, does not rewrite a result already sent.
 

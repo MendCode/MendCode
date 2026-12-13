@@ -1,6 +1,6 @@
 import { estimateTokens, IMAGE_TOKENS, redactSecretsSliced, usageContext } from "@mendcode/protocol/wire"
 import { explicitMemoryConsent, memoryWrite, restatesRequest } from "./memory-consent"
-import { condenseCommandOutput, limitToolOutput, pruneToolOutputs as pruneHistoryToolOutputs, redactedToolStream } from "./tool-output"
+import { condenseCommandOutput, limitToolOutput, redactedToolStream } from "./tool-output"
 import { recentImageReferences } from "./image-references"
 import { CONTINUITY_TOOLS, continuityResult } from "./continuity"
 import { declaredRoots, expandedShellPatterns, externalPatterns, matchingRule, nestedShellPatterns, permissionMatch, permissionName, permissionPatterns, policyRules, projectRulesOf, splitDeclared, toolDisabled, withoutBlindAllow } from "./permission-rules"
@@ -139,10 +139,10 @@ type SharedPrefix = {
 type ForkPrefix = Pick<SharedPrefix, "system" | "tools" | "hostedTools" | "choice" | "effort" | "parameters" | "cache">
 type ForkStart = { prefix: ForkPrefix; messages: ModelMessage[] }
 /**
- * A turn's start: the history length once its user message was appended, whether old tool outputs were pruned in place then, and that message's text
+ * A turn's start: the history length once its user message was appended, and that message's text
  * (`prompt`: what the system prompt is built for during the whole turn, however many prompts and notices join it).
  */
-type TurnStart = { start: number; pruned: boolean; prompt: string }
+type TurnStart = { start: number; prompt: string }
 const historyDigest = (messages: readonly ModelMessage[]) => {
   const hash = createHash("sha256")
   for (const message of messages) hash.update(JSON.stringify(message)).update("\n")
@@ -150,20 +150,18 @@ const historyDigest = (messages: readonly ModelMessage[]) => {
 }
 /**
  * A stored history as the last main call had it in memory, or undefined when it no longer starts with what that call sent (a message
- * was edited, snipped or removed since). Two edits made at a turn's start never reach an append-only store, so they are repeated here
- * on copies: the signed reasoning dropped from earlier assistant messages (`appendUser`) and the old tool outputs pruned in place (`runTurn`).
+ * was edited, snipped or removed since). An edit made at a turn's start never reaches an append-only store, so it is repeated here on
+ * a copy: the signed reasoning dropped from earlier assistant messages (`appendUser`).
  */
 function asLastSent(messages: ModelMessage[], last: SharedPrefix): ModelMessage[] | undefined {
   if (messages.length < last.sent) return undefined
   const turn = last.turn
   const replayed = !turn ? messages : messages.map((message, index): ModelMessage => {
     if (index >= turn.start) return message
-    if (message.role === "tool") return turn.pruned ? { ...message } : message
     if (message.role !== "assistant" || message.reasoning === undefined) return message
     const { reasoning: _reasoning, ...rest } = message
     return rest
   })
-  if (turn?.pruned) pruneHistoryToolOutputs(replayed.slice(0, turn.start))
   return historyDigest(replayed.slice(0, last.sent)) === last.digest ? replayed : undefined
 }
 type CallInput = Pick<TurnInput, "sessionId" | "signal" | "newItemId" | "emit" | "selection" | "workflow" | "turnOptions" | "readOnlyRun"> & Partial<Pick<TurnInput, "ask" | "turnId" | "text">> & { /** The call's tools, listed and deferred, for the system prompt. */ catalog?: ToolCatalog }
@@ -475,7 +473,6 @@ export function createNativeEngine(options: {
   sandbox?(input: { sessionId: SessionId; cwd: string }): import("@mendcode/tools").SandboxPolicy | undefined
   toolOutput?(): Settings["tool_output"]
   saveToolOutput?(text: string, complete: boolean): Promise<{ path: string; complete: boolean }>
-  pruneToolOutputs?(): boolean
   maxSteps?: number
   /** Scripted-run limits of a session (`--tools`, `--offline`, `--max-turns`); they only narrow what the loop may do. */
   runLimits?(sessionId: SessionId): RunLimits | undefined
@@ -2598,9 +2595,9 @@ export function createNativeEngine(options: {
       await appendUser(input, messages)
       if (inherited.length) messages.unshift(...inherited)
       if (!compound && !input.turnOptions?.noReply && options.tasks?.isChild(input.sessionId) !== true) recallPackedTurns(input, messages)
-      const prunedInPlace = !inherited.length && options.pruneToolOutputs?.() !== false && pruneNow(input.sessionId, messages)
-      if (prunedInPlace) pruneHistoryToolOutputs(messages)
-      turnStarts.set(input.sessionId, { start: messages.length, pruned: prunedInPlace, prompt: lastPrompt(messages) })
+      // Old tool output is pruned on each request's copy only (`sessionPrune`): the store keeps what is appended, so a prune made on this
+      // loaded copy came undone at the next turn, which then sent every old result again.
+      turnStarts.set(input.sessionId, { start: messages.length, prompt: lastPrompt(messages) })
       await options.history.save(input.sessionId, messages)
       // `noReply`: the message is in the transcript and the history; the model is not called.
       if (input.turnOptions?.noReply) return { status: "ok" }

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { memoryHistory, type ModelMessage } from "../src"
 import { comparePrefix, fileTool, recordLineage, type Recorded, type Step, type Turn } from "./prefix-harness"
 
 /** A tool result of about 15k estimated tokens: five of them in one turn are what a prune can take back. */
@@ -117,6 +118,28 @@ describe("pruning old tool output never rewrites the prefix inside a turn", () =
       { text: "One more", steps: [{ text: "Done.", usage: usage(66_000) }] }],
     })
     const tail = calls.filter((call) => call.turn >= 2).slice(2)
+    for (const [i, report] of consecutive(tail).entries()) expect(report, `call ${i} -> ${i + 1}`).toMatchObject({ share: 1, firstDifference: "none" })
+  })
+
+  test("a prune made at the start of a turn holds in the turns after it, whose context is back under the prune point", async () => {
+    // The history is loaded from the store again at every turn, so a prune made only on the loaded copy came undone at the next turn
+    // whose (pruned) context no longer called for one: that request sent every old result again and re-read the whole conversation.
+    const stored = new Map<string, ModelMessage[]>()
+    // The daemon's store, append-only: `save` keeps only the messages past what it already holds; an edit to an earlier one is not kept.
+    const appendOnly = {
+      load: async (sessionId: string) => stored.get(sessionId)?.map((message) => structuredClone(message)),
+      save: async (sessionId: string, messages: ModelMessage[]) => void stored.set(sessionId, [...stored.get(sessionId) ?? [], ...messages.slice(stored.get(sessionId)?.length ?? 0).map((message) => structuredClone(message))]),
+      replace: async (sessionId: string, messages: ModelMessage[]) => void stored.set(sessionId, messages.map((message) => structuredClone(message))),
+    } as unknown as ReturnType<typeof memoryHistory>
+    const calls = await recordLineage({
+      adapter: "responses", ...options, history: appendOnly,
+      turns: [...history([
+        { calls: [read("src/a.ts")], usage: usage(60_000) },
+        { text: "Done.", usage: usage(62_000) },
+      ], 90_000), { text: "And the next part", steps: [{ calls: [read("src/f.ts")], usage: usage(64_000) }, { text: "Done.", usage: usage(66_000) }] }],
+    })
+    const tail = calls.filter((call) => call.turn >= 2)
+    expect(JSON.stringify(tail[0]!.body.input)).toContain("Old tool output pruned")
     for (const [i, report] of consecutive(tail).entries()) expect(report, `call ${i} -> ${i + 1}`).toMatchObject({ share: 1, firstDifference: "none" })
   })
 })

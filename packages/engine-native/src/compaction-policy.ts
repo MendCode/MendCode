@@ -111,7 +111,8 @@ export function pruneToolOutputs(messages: ModelMessage[], enabled: boolean | Re
     }
     if (message.role === "user") {
       if (message.content.startsWith(SUMMARY_PREFIX)) break
-      turns++
+      // An image a tool read arrives as a user message: it is not a turn of the user's and does not move the protected turns.
+      if (!message.content.startsWith("[image from ")) turns++
     }
     if (turns < 2 || message.role !== "tool" || message.isError || message.name === "skill") continue
     if (message.output === "[Old tool output pruned]") break
