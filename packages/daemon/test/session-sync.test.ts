@@ -1549,3 +1549,33 @@ test("switching the mode while an approval waits changes the mode for the next c
   expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: waiting.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
   await until(() => texts(events(hub.daemon, seed)).includes("re: ask remote (approve)"), "the remote approval ran after the mode change")
 }, 30_000)
+
+for (const cursorPassed of [false, true]) {
+  test(`a copy that shows a turn the hub never ended goes when the hub no longer has the chat${cursorPassed ? " (its deletion was read before)" : ""}`, async () => {
+    const hubFolder = path.join(tempDir("hubroot"), "app")
+    mkdirSync(hubFolder, { recursive: true })
+    const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS } })
+    const seed = await newSession(hub.client, hubFolder)
+    await turn(hub, seed, "first")
+    const here = path.join(tempDir("deviceroot"), "app")
+    const first = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder)
+    await syncNow(first.client)
+    await first.stop()
+    // What a run on the hub left in the copy: a turn that started and whose end never arrived.
+    const ids = createIdFactory()
+    const offline = openStore({ dir: first.dir })
+    offline.sessionSink.append({ type: "turn.started", sessionId: seed, turnId: ids("turn"), queueId: ids("queue") })
+    expect(offline.sessionsWithActiveTurn().map((entry) => entry.sessionId)).toEqual([seed])
+    offline.close()
+    expect(await hub.client.send({ type: "session.delete", sessionId: seed } as never)).toMatchObject({ ok: true })
+    if (cursorPassed) {
+      const db = new Database(path.join(first.dir, "mendd.db"))
+      db.query("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('session-cursor', '1000000')").run()
+      db.close()
+    }
+    const device = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder, first.dir)
+    await syncNow(device.client)
+    expect(device.daemon.store.hasSession(seed)).toBe(false)
+    expect(device.daemon.store.sessionsWithActiveTurn()).toEqual([])
+  }, 30_000)
+}
