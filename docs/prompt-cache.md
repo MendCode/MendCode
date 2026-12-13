@@ -115,11 +115,11 @@ A hit is therefore never 100 %, and a prefix shorter than one step cannot show a
 ### Pruning and turn boundaries
 Messages of earlier turns are not edited far from the compaction threshold. Old tool results are pruned only once context reaches 80 % of that threshold (`pruneDue`, `compaction-policy.ts`).
 
-A prune makes the provider read uncached everything from the first pruned result on. The first request fixes which results a turn prunes (`turnPrunes`, engine.ts).
+A prune makes the provider read uncached everything from the first pruned result on, so the results a session prunes only grow until its next compaction (`sessionPrunes`, engine.ts; `growPrune`, compaction-policy.ts). A result sent pruned stays pruned, and a prune adds results only in a batch that frees at least 20 K tokens.
 
-Crossing 80 % mid-turn, or adding a queued prompt or background notice that moves the "two latest user turns" protection, no longer rewrites a result already sent by that turn.
+The size judged is the context the last request sent, already pruned. A turn's first request prunes more when that size is past 80 % of the compaction threshold; inside a turn, only past 95 % (`pruneUrgent`), because compaction costs more than one uncached read. Crossing 80 % mid-turn, or a queued prompt, background notice or image joining the turn, does not rewrite a result already sent.
 
-The next turn decides again. Only context within 5 % of the compaction point (`pruneUrgent`) prunes again inside a turn, because compaction costs more than one uncached read.
+Before this, what a prune took out was counted back into the size, so a pruned session stayed "about to compact" for good and every request chose its pruned results again; an image or a notice joining the turn moved the "two latest user turns" protection and the next request re-read everything after the first changed result. `test/prune-prefix.test.ts` holds both cases.
 
 At a new user turn, signed reasoning of earlier assistant messages is dropped (engine.ts, `appendUser`). This changes the request from the first of those messages on for adapters that replay it: Anthropic thinking and Gemini.
 

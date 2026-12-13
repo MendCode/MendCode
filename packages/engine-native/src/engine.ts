@@ -8,7 +8,7 @@ import { workflowToolAsks, workflowToolDenied } from "./workflow-policy"
 import { createHash } from "node:crypto"
 import { resolve as resolveDirectory } from "node:path"
 import { createPromptTrace } from "./prompt-trace"
-import { compactionThreshold, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
+import { compactionThreshold, growPrune, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
 import { AUTO_RECALL_CHARS, AUTO_RECALL_PREFIX, AUTO_RECALL_TURNS, notInHistory, packedAway, recalledText } from "./auto-recall"
 import { contextFiles, readPaths } from "./context-files"
 import { toolOwner } from "./context-rent"
@@ -1051,20 +1051,35 @@ export function createNativeEngine(options: {
     return limits.contextWindow || !fallback ? limits : { ...limits, contextWindow: fallback }
   }
   const compactAt = (sessionId: SessionId) => compactionThreshold(compactionConfig(), limitsFor(sessionId), typeof options.compactAtTokens === "function" ? options.compactAtTokens(sessionId, choiceFor(modelFor(sessionId, "main"), lastAgent.get(sessionId))?.model) : options.compactAtTokens)
-  /** Tokens of old tool output each session's last request left out, so the size `pruneNow` compares does not fall because of the prune itself. */
-  const prunedTokens = new Map<SessionId, number>()
   const promptTrace = options.promptPrefixTrace ? createPromptTrace(options.promptPrefixTrace) : undefined
   /**
-   * The tool results each session's current turn prunes, fixed by its first request: a request that changes a result an earlier one sent
-   * makes the provider re-read everything after it uncached. A later turn (or an urgent prune, see `callModel`) decides again.
+   * The tool results each session prunes until its next compaction (`generation`), and the turn that last decided: a request that changes
+   * a result an earlier one sent makes the provider re-read everything after it uncached, so the set only grows (`growPrune`), at a turn's
+   * first request when the context it sends is past the prune point, or later in the turn only when it is about to reach the compaction point.
    */
-  const turnPrunes = new Map<SessionId, { turn: TurnStart; ids: ReadonlySet<string> }>()
+  const sessionPrunes = new Map<SessionId, { generation: number; turn: TurnStart | undefined; ids: ReadonlySet<string> }>()
+  /**
+   * What a session's request prunes (`sessionPrunes`). The size judged is the context the last request sent, already pruned: counting what
+   * a prune took out kept a pruned session "about to compact" for good, and each request re-chose the results, so a notice or an image
+   * joining the turn moved them and the provider re-read the conversation uncached.
+   */
+  function sessionPrune(sessionId: SessionId, turn: TurnStart, messages: ModelMessage[]): ReadonlySet<string> {
+    const generation = checkpointOf(messages)?.generation ?? 0
+    const held = sessionPrunes.get(sessionId)
+    const kept = held && held.generation === generation ? held.ids : new Set<string>()
+    const first = held?.turn !== turn
+    const sent = contextTokens.get(sessionId) ?? historyTokens(pruneToolOutputs(messages, kept).messages)
+    const due = compactionConfig().prune !== false && prunable(messages) && (first ? pruneDue : pruneUrgent)(sent, compactAt(sessionId))
+    const ids = due ? growPrune(messages, kept) : kept
+    sessionPrunes.set(sessionId, { generation, turn, ids })
+    return ids
+  }
   /**
    * Whether old tool outputs are pruned now (`pruneDue`, compaction-policy.ts): the `prune` setting allows it and the context is close to
    * the compaction threshold. Far from it a prune only costs: the provider re-reads, uncached, everything after the first pruned result.
    */
   const pruneNow = (sessionId: SessionId, messages: readonly ModelMessage[]) =>
-    compactionConfig().prune !== false && prunable(messages) && pruneDue((contextTokens.get(sessionId) ?? historyTokens(messages)) + (prunedTokens.get(sessionId) ?? 0), compactAt(sessionId))
+    compactionConfig().prune !== false && prunable(messages) && pruneDue(contextTokens.get(sessionId) ?? historyTokens(messages), compactAt(sessionId))
 
   /** Resolves attachment refs to bytes for the request only; a missing blob degrades to a text note. */
   async function withImages(messages: ModelMessage[]): Promise<ModelMessage[]> {
@@ -1222,14 +1237,8 @@ export function createNativeEngine(options: {
         const projection = await checkpointContext(options.provider, { system, messages: resumed, tools: callTools, model: choice?.model, parameters: choice?.parameters, effort: choice?.effort })
         // A fork's inherited messages were pruned as the parent sent them (`forkStart`); a prune counted from the child's end would change them.
         const ownTurn = turnStarts.get(input.sessionId)
-        const held = !share && !fork && ownTurn ? turnPrunes.get(input.sessionId) : undefined
-        // Inside a turn the first request fixes what is pruned. The one exception is a context about to hit the compaction point, where
-        // another prune is worth one cache miss (a compaction costs more).
-        const keep = held !== undefined && held.turn === ownTurn && !(prunable(projection.messages) && pruneUrgent((contextTokens.get(input.sessionId) ?? 0) + (prunedTokens.get(input.sessionId) ?? 0), compactAt(input.sessionId)))
-        const pruneEnabled: boolean | ReadonlySet<string> = share ? share.last.pruned : fork ? false : keep ? held!.ids : pruneNow(input.sessionId, projection.messages)
+        const pruneEnabled: boolean | ReadonlySet<string> = share ? share.last.pruned : fork ? false : ownTurn ? sessionPrune(input.sessionId, ownTurn, projection.messages) : pruneNow(input.sessionId, projection.messages)
         const pruned = pruneToolOutputs(projection.messages, pruneEnabled)
-        if (!share && !fork && ownTurn && !keep) turnPrunes.set(input.sessionId, { turn: ownTurn, ids: pruned.ids })
-        if (trackContext) prunedTokens.set(input.sessionId, pruned.tokens)
         let outgoing = pruned.messages
         // Hooks see a copy of the messages (history stays the engine's) and only cost an await when a handler exists.
         if (!compound && !bareHooks && hooks?.has("context", cwd)) outgoing = (await hooks.context?.({ sessionId: input.sessionId, cwd, role: hookRole, messages: structuredClone(outgoing) })) ?? outgoing
@@ -2521,7 +2530,7 @@ export function createNativeEngine(options: {
   return {
     forget(sessionId) {
       // A deleted session's prompts, schemas and profiles go with it; a fork of it keeps its own copy (`forkPrefixes` of the fork).
-      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, prunedTokens, turnPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
+      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
       for (const key of [...earlyCards.keys()]) if (key.startsWith(`${sessionId}\n`)) earlyCards.delete(key)
     },
     async hostTools({ directory, sessionId }) {
@@ -3008,7 +3017,7 @@ export function createNativeEngine(options: {
         return { status: "error", code: "compaction_failed", message: `[ENGINE]: ${error instanceof Error ? error.message : String(error)}` }
       }
       contextTokens.delete(input.sessionId)
-      prunedTokens.delete(input.sessionId)
+      sessionPrunes.delete(input.sessionId)
       // The history is another one now: the request on record cannot be repeated on it, and a fork's inherited prefix is gone.
       lastMain.delete(input.sessionId)
       forkPrefixes.delete(input.sessionId)

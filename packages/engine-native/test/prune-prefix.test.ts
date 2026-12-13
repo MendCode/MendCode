@@ -84,4 +84,39 @@ describe("pruning old tool output never rewrites the prefix inside a turn", () =
     expect(JSON.stringify(urgent!.body.input)).toContain("[Old tool output pruned]")
     expect(comparePrefix("responses", urgent!.body, after!.body)).toMatchObject({ share: 1, firstDifference: "none" })
   })
+
+  test("after a prune, a notice or image that joins the turn does not prune again: every later call repeats the one before", async () => {
+    const calls = await recordLineage({
+      adapter: "responses", ...options,
+      // The prune brings the context back to 80k; what it took out still counts toward the size it would have unpruned, which used to keep
+      // the turn "about to compact" and re-chose the pruned results on every call, so a message joining moved them.
+      turns: history([
+        { calls: [read("src/a.ts")], usage: usage(70_000) },
+        { calls: [read("src/b.ts")], usage: usage(97_000) },
+        { calls: [read("src/c.ts")], usage: usage(80_000) },
+        { calls: [read("src/d.ts")], usage: usage(82_000) },
+        { calls: [read("src/e.ts")], usage: usage(84_000) },
+        { text: "Done.", usage: usage(86_000) },
+      ]),
+      joins: { "2.2": "[image from read call]", "2.3": "[background task bg_1 exited 0]" },
+    })
+    const third = inTurn(calls, 2)
+    expect(third).toHaveLength(6)
+    expect(JSON.stringify(third[2]!.body.input)).toContain("[Old tool output pruned]")
+    for (const [i, report] of consecutive(third).slice(2).entries()) expect(report, `call ${i + 2} -> ${i + 3}`).toMatchObject({ share: 1, firstDifference: "none" })
+  })
+
+  test("a later turn keeps what an earlier one pruned and prunes again only when the context it sends nears the compaction point", async () => {
+    const calls = await recordLineage({
+      adapter: "responses", ...options,
+      turns: [...history([
+        { calls: [read("src/a.ts")], usage: usage(70_000) },
+        { calls: [read("src/b.ts")], usage: usage(97_000) },
+        { text: "Done.", usage: usage(60_000) },
+      ]), { text: "And the next part", steps: [{ calls: [read("src/f.ts")], usage: usage(62_000) }, { text: "Done.", usage: usage(64_000) }] },
+      { text: "One more", steps: [{ text: "Done.", usage: usage(66_000) }] }],
+    })
+    const tail = calls.filter((call) => call.turn >= 2).slice(2)
+    for (const [i, report] of consecutive(tail).entries()) expect(report, `call ${i} -> ${i + 1}`).toMatchObject({ share: 1, firstDifference: "none" })
+  })
 })

@@ -62,7 +62,7 @@ export const PRUNE_FROM = 0.8
 /**
  * Old tool outputs are pruned only once the context has reached 80 % of the compaction threshold: below that nothing is about to
  * overflow, and a prune makes the provider re-read, uncached, everything from the first pruned result on.
- * `contextTokens` is the context as it would be without pruning (the last call's size plus what that call had pruned).
+ * `contextTokens` is the context the last request sent, already pruned: what a prune took out stays out (`growPrune`), so it is not counted.
  */
 export const pruneDue = (contextTokens: number, compactAt: number) => contextTokens >= compactAt * PRUNE_FROM
 /** Tool output tokens that are never pruned, and the least a prune must save. */
@@ -72,6 +72,18 @@ export function prunable(messages: readonly ModelMessage[]) {
   let tokens = 0
   for (const message of messages) if (message.role === "tool" && (tokens += estimateTokens(message.output.length)) > PRUNE_PROTECTED + PRUNE_MINIMUM) return true
   return false
+}
+
+/**
+ * The results a session prunes from now on: the ones it already pruned, plus those a new prune would take when that frees at least
+ * `PRUNE_MINIMUM` tokens more. Never fewer: a result once sent pruned stays pruned until the next compaction, so a prune is a rare batch
+ * (the context it sends has to near the compaction point again) instead of a re-choice that moves with every message joining the turn.
+ */
+export function growPrune(messages: ModelMessage[], kept: ReadonlySet<string>): ReadonlySet<string> {
+  const fresh = pruneToolOutputs(messages, true)
+  let added = 0
+  for (const message of messages) if (message.role === "tool" && fresh.ids.has(message.callId) && !kept.has(message.callId)) added += estimateTokens(message.output.length)
+  return added > PRUNE_MINIMUM ? new Set([...kept, ...fresh.ids]) : kept
 }
 
 /** The share of the compaction threshold from which a prune may still change a turn that has already sent a request (see `pruneToolOutputs`). */
