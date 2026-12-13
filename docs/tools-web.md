@@ -131,7 +131,7 @@ Set `image_generation` through `settings.set` or the typed client helper. Settin
 | `enabled: false` | Hide the tool entirely. |
 | Captions | Require explicit `caption.enabled: true`. |
 
-Subscription calls use MendCode's own ChatGPT login first, then the Codex CLI's.
+Subscription calls use MendCode's own ChatGPT login first, then the Codex CLI's. A Sign in with ChatGPT login only reaches `api.openai.com`'s Responses, which has no image generation or search endpoint, so with that login images and search use the Codex CLI's login when one exists and `ownLogins` is off; with neither, they need an API key.
 
 ```json
 {
