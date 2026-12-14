@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The left list loads all your projects and bots as soon as MendCode opens, also beside a page such as the folder trust question and while the mouse moves, instead of showing only the open folder until then.
 - With a Sign in with ChatGPT login, image generation and web search now work through the Codex CLI's login when one is on the machine, instead of saying a ChatGPT login is missing.
 - A chat copied from a hub whose chat no longer exists there is no longer left showing "Writing" for hours: the copy is removed, and copies already stuck this way are cleared when the daemon next syncs.
 - Old tool output trimmed in a long chat no longer comes back in the next turn, which sent the whole conversation again uncached and could push it straight into compaction.
