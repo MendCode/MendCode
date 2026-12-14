@@ -28,7 +28,7 @@ const KEEP_BYTES = 8
 const KEEP_STARTS = 32
 
 type Entry = { status: "loading" | "failed"; session: SessionId } | { status: "ready"; session: SessionId; width: number; height: number }
-type Job = { kind: "size"; sessionId: SessionId; sha256: string } | { kind: "draw"; sessionId: SessionId; sha256: string; key: string; width: number; height: number }
+type Job = { kind: "size"; sessionId: SessionId; sha256: string; /** For an image still in the prompt (`pending`). */ unsent?: true } | { kind: "draw"; sessionId: SessionId; sha256: string; key: string; width: number; height: number }
 
 /**
  * Pictures in the transcript (docs/layout.md "Images in the transcript"): attachments of the messages and tool cards on screen are
@@ -45,6 +45,8 @@ export function createImageCards(ctx: AppContext, { host: hostOption }: { /** fa
   const drawing = new Set<string>()
   const held = new Map<string, Uint8Array>()
   const starts = new Map<string, Uint8Array>()
+  /** Images of the prompt the daemon would not serve before they were sent (an older daemon): their preview stays text. */
+  const unreadable = new Set<string>()
   let host: ImageHost | undefined = hostOption || undefined
   let epoch = 0
   const waiting: Job[] = []
@@ -220,7 +222,11 @@ export function createImageCards(ctx: AppContext, { host: hostOption }: { /** fa
       if (job.kind === "size") await size(job.sessionId, job.sha256)
       else await draw(job)
     } catch {
-      entries.set(job.sha256, { status: "failed", session: job.sessionId })
+      // An unsent image that could not be read is asked for again once its message is in the transcript.
+      if (job.kind === "size" && job.unsent) {
+        entries.delete(job.sha256)
+        unreadable.add(job.sha256)
+      } else entries.set(job.sha256, { status: "failed", session: job.sessionId })
       held.delete(job.sha256)
       starts.delete(job.sha256)
     } finally {
@@ -261,6 +267,20 @@ export function createImageCards(ctx: AppContext, { host: hostOption }: { /** fa
     pump()
   }
 
+  /** Where an image waiting in the prompt stands, starting its load the first time; undefined when pictures are not drawn here. */
+  function pending(sessionId: SessionId, sha256: string): Entry["status"] | undefined {
+    if (!enabled()) return undefined
+    if (unreadable.has(sha256)) return "failed"
+    const known = entries.get(sha256)
+    if (known) return known.status
+    entries.set(sha256, { status: "loading", session: sessionId })
+    waiting.push({ kind: "size", sessionId, sha256, unsent: true })
+    sizing++
+    void imageHost().then((helper) => helper?.warm())
+    pump()
+    return "loading"
+  }
+
   /** The terminal's graphics or cell size changed, or the setting did: every answer may differ. */
   function invalidate() {
     epoch++
@@ -269,7 +289,7 @@ export function createImageCards(ctx: AppContext, { host: hostOption }: { /** fa
     generation++
   }
 
-  return { images, ensure, place, invalidate, get loaded() { return [...entries.values()].filter((entry) => entry.status === "ready").length }, get idle() { return running === 0 && waiting.length === 0 }, get kept() { return { pictures: scaled.size, bytes: scaledBytes } } }
+  return { images, ensure, pending, place, invalidate, get loaded() { return [...entries.values()].filter((entry) => entry.status === "ready").length }, get idle() { return running === 0 && waiting.length === 0 }, get kept() { return { pictures: scaled.size, bytes: scaledBytes } } }
 }
 
 export type ImageCards = ReturnType<typeof createImageCards>

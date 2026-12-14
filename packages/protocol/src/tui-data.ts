@@ -247,6 +247,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "sidebarSections": "",
   "images": "auto",
   "transcriptImages": true,
+  "imagePreview": true,
   "hyperlinks": true,
   "fileOpener": "file",
   "pathClick": "auto",
