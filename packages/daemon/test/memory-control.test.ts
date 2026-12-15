@@ -82,7 +82,7 @@ describe("B19 daemon memory controls", () => {
     h.seed("Second remembered command", { status: "saved" })
     expect(await h.control({ operation: "preview", query: "pnpm" })).toMatchObject({ use: false, promptBlock: "", entries: [] })
     await h.control({ operation: "config", project: true, patch: { memoryUse: true, memoryProjectMaxEntries: 1, memoryGlobalCompactionMaxEntries: 2 } })
-    expect((await h.control({ operation: "preview", query: "pnpm" })).promptBlock).toContain("<mendcode_memory>")
+    expect((await h.control({ operation: "preview", query: "remembered command" })).promptBlock).toContain("<mendcode_memory>")
     expect((await h.control({ operation: "preview", mode: "manual" })).entries as unknown[]).toHaveLength(2)
     expect(await h.control({ operation: "status" }, "/other")).toMatchObject({ config: { use: false } })
     const selector = createMemorySelector({ visible: () => h.daemon.store.memories.list({ directory: "/repo", status: "saved" }), related: () => [], links: () => [] }, { settings: (directory) => memorySettings(h.daemon.store.settings.get(), directory) })

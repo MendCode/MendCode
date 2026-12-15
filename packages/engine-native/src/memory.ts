@@ -56,6 +56,10 @@ const STANDING_CATEGORIES = new Set(["preferences", "constraints", "security"])
 const DAY_MS = 86_400_000
 /** Entries of a session that were already in its prompt stay there unless clearly outranked, so the prompt prefix (and its cache) stays stable. */
 const STICKY_BOOST = 0.6
+/** A remembered entry stays sticky for this many turns after the prompt last matched it; then it must match again to stay. */
+const STICKY_TURNS = 3
+/** Characters (about 300 tokens) the user's global constraints may add beyond what the prompt matched. */
+const STANDING_CHARS = 1_200
 const MAX_HITS = 50
 const SESSIONS_REMEMBERED = 200
 
@@ -63,9 +67,9 @@ type Scored = { memory: MemoryEntry; score: number; relevant: boolean }
 
 /**
  * Orders saved memories for one prompt. Pinned ones come first and are always in (up to 3× the budget in all). Then the
- * ones the prompt matches or that link to a match (or were shown earlier in the session), best score first, within
- * `maxChars`. Last, at most a quarter of the budget (1 500 characters) of unmatched memories by score, so standing rules and
- * fresh notes still surface. Score = full-text relevance + recency (30-day half-life) + links to matches
+ * ones the prompt matches or that link to a match (or are still sticky from earlier in the session), best score first, within
+ * `maxChars`. Unmatched memories are not added, except the user's global constraints (a fixed ~300 tokens, newest first), and the rest unless `ambient` is set (there is no prompt to match against): then at most a
+ * quarter of the budget (1 500 characters) of them by score. Score = full-text relevance + recency (30-day half-life) + links to matches
  * + a lift for standing categories and for the session's own memories − a penalty when another memory supersedes it.
  */
 export function selectMemories(input: {
@@ -75,6 +79,8 @@ export function selectMemories(input: {
   now: number
   previous?: ReadonlySet<string>
   maxChars?: number
+  /** Fill with unmatched memories by score. Only for callers that have no prompt to match. */
+  ambient?: boolean
 }): MemoryEntry[] {
   const maxChars = input.maxChars ?? MEMORY_BLOCK_CHARS
   const position = new Map(input.hits.map((hit, index) => [hit.memory.memoryId as string, index]))
@@ -113,8 +119,13 @@ export function selectMemories(input: {
   }
   for (const item of scored.filter((entry) => entry.memory.pinned).sort((a, b) => b.memory.updatedAt - a.memory.updatedAt)) take(item.memory, maxChars * 3)
   for (const item of scored) if (!item.memory.pinned && item.relevant) take(item.memory, maxChars)
-  const ambientEnd = Math.min(maxChars, used + Math.min(1_500, Math.floor(maxChars / 4)))
-  for (const item of scored) if (!item.memory.pinned && !item.relevant) take(item.memory, ambientEnd)
+  // The owner's global rules (user scope, constraints) apply whatever the prompt says: newest first, in a small fixed share.
+  const standingEnd = Math.min(maxChars, used + STANDING_CHARS)
+  for (const item of scored.filter((entry) => !entry.memory.pinned && !entry.relevant && entry.memory.scope === "user" && memoryCategoryId(entry.memory.category) === "constraints").sort((a, b) => b.memory.updatedAt - a.memory.updatedAt)) take(item.memory, standingEnd)
+  if (input.ambient) {
+    const ambientEnd = Math.min(maxChars, used + Math.min(1_500, Math.floor(maxChars / 4)))
+    for (const item of scored) if (!item.memory.pinned && !item.relevant) take(item.memory, ambientEnd)
+  }
   return chosen
 }
 
@@ -124,7 +135,8 @@ export function selectMemories(input: {
  */
 export function createMemorySelector(port: MemoryRetrievalPort, options: { now?: () => number; maxChars?: number; settings?: (directory?: string) => { memoryEnabled?: boolean | undefined; memoryUse?: boolean | undefined; memoryMaxPromptTokens?: number | undefined; memoryMaxEntries?: number | undefined; memoryProjectMaxEntries?: number | undefined } } = {}) {
   const now = options.now ?? Date.now
-  const shown = new Map<string, Set<string>>()
+  /** Per session: the turn count and, for every memory shown, the last turn the prompt matched it (or it came in). */
+  const shown = new Map<string, { turn: number; seen: Map<string, number> }>()
   const selector = {
     /** The `<mendcode_memory>` block for the prompt (empty when nothing is visible). Pinned entries may use up to 3× the budget, so the block's own cut is 3× too. */
     block(input: { directory: string; sessionId?: SessionId; prompt: string }): string {
@@ -141,23 +153,33 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
       if (entries.length === 0) return { memories: [], total: 0 }
       const hits = input.prompt.trim() ? port.related({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}), prompt: input.prompt, limit: MAX_HITS }) : []
       const ids = new Set(entries.map((entry) => entry.memoryId as string))
-      const previous = input.sessionId ? shown.get(input.sessionId) : undefined
+      const state = input.sessionId ? shown.get(input.sessionId) : undefined
+      const turn = (state?.turn ?? 0) + 1
+      const previous = state ? new Set([...state.seen].filter(([, last]) => turn - last <= STICKY_TURNS).map(([id]) => id)) : undefined
       const ranked = selectMemories({
         entries,
         hits: hits.filter((hit) => ids.has(hit.memory.memoryId)),
         links: entries.length > 1 ? port.links(entries.map((entry) => entry.memoryId)) : [],
         now: now(),
         ...(previous ? { previous } : {}),
+        ambient: !input.prompt.trim(),
         maxChars: Math.min(options.maxChars ?? MEMORY_BLOCK_CHARS, (settings.memoryMaxPromptTokens ?? 32_000) * 4),
       })
       // The block sits in the system prompt, ahead of the whole conversation: a different text re-reads every message after it
       // from scratch. Ranking decides which memories are in; the order stays the one they first appeared in, so a prompt that
       // only reshuffles scores leaves the text, and the provider's cached prefix, as it was. New memories join at the end.
-      const memories = previous ? [...[...previous].flatMap((id) => ranked.filter((memory) => memory.memoryId === id)), ...ranked.filter((memory) => !previous.has(memory.memoryId as string))] : ranked
+      const order = state ? [...state.seen.keys()] : []
+      const memories = state ? [...order.flatMap((id) => ranked.filter((memory) => memory.memoryId === id)), ...ranked.filter((memory) => !state.seen.has(memory.memoryId as string))] : ranked
       if (input.sessionId) {
         // Least recently used sessions are forgotten; a forgotten session simply ranks from scratch.
+        const matched = new Set(hits.map((hit) => hit.memory.memoryId as string))
+        const seen = new Map<string, number>()
+        for (const memory of memories) {
+          const id = memory.memoryId as string
+          seen.set(id, matched.has(id) || !state?.seen.has(id) ? turn : state.seen.get(id)!)
+        }
         shown.delete(input.sessionId)
-        shown.set(input.sessionId, new Set(memories.map((memory) => memory.memoryId as string)))
+        shown.set(input.sessionId, { turn, seen })
         if (shown.size > SESSIONS_REMEMBERED) shown.delete(shown.keys().next().value!)
       }
       return { memories, total: entries.length }
