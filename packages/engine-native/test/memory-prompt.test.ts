@@ -25,7 +25,8 @@ test("memory guidance and the orientation line stay within the prompt budget", a
   // Charts drawn in the reply without being asked for Mermaid: one sentence, ~80 characters.
   // Code found through the graph lookups first where the folder is indexed (they are listed only there): ~60 characters on purpose.
   // What the terminal draws (swatches, callouts, path links, images) moved out of this file into packages/daemon/prompts/rendering.md, sent by prompt mode; only the diff-card line stayed.
-  expect(total - 2381).toBeLessThanOrEqual(0)
+  // The line on system commands before Python (read, search, transform, move files) added 241 characters to the base prompt.
+  expect(total - 2381 - 241).toBeLessThanOrEqual(0)
   expect(system).toContain("If a request needs no code, answer without tools.")
   // Code questions reach for the graph before text search, without the user having to say "use graph".
   expect(system).toContain("Find code with `graph_find`/`graph_callers` when listed, text with `grep`/`glob`")

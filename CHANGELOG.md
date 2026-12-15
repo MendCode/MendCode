@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The model now reaches for MendCode's own tools and plain system commands (grep, sed, awk, jq, find on macOS and Linux, PowerShell on Windows) before writing a Python script, and uses Python only when the project does, the task needs it or you ask.
+- A long answer that streams in one big list, table or code block no longer slows the terminal as it grows: lines already written are not styled or highlighted again at every new piece of text.
 - A comment on a passage that is still being typed is saved with the chat's draft, so switching chats, closing the terminal or restarting brings it back on the same passage together with the prompt it replaced; if the passage is gone it comes back as prompt text.
 - MendCode's own engine now writes the compaction summary in the background before the context is full and swaps it in with no wait; a ready summary is also installed as soon as the chat is idle. The footer says when a summary is being written or ready. `/settings` > Compaction, `/compaction mode` and `mendcode compaction` choose between ahead, classic and off and adjust when it starts and swaps.
 - Pasting an image shows it in a card over the prompt, with its format, dimensions and size. It closes when you go on typing and comes back with the cursor or the mouse on its `[Image #1]`. `/customize` > Image preview turns it off.
