@@ -120,7 +120,7 @@ import { graphIndexMode } from "./graph-gate"
 import { normalizeQuotaRefresh, type QuotaRefreshProvider } from "@mendcode/protocol/wire"
 import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, structuredValidator } from "@mendcode/engine-native"
 import { expiredPending, memoryMaintenance } from "./memory-maintenance"
-import { findDuplicate } from "./memory-duplicates"
+import { closestMemories, findDuplicate, findNearDuplicate, projectNamedIn } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
 import { createChildTasks } from "./child-tasks"
 import { createTaskOwnerWake } from "./task-owner-wake"
@@ -596,7 +596,7 @@ export type DaemonOptions = RemoteListenerOptions & {
    * role's model when the engine lets the user choose. Returning the provider's token counts lets the run keep to its
    * budget exactly; a plain string is counted by estimate.
    */
-  extractMemory?(job: import("@mendcode/protocol").ExtractionJob, signal: AbortSignal, onUsage?: (usage: BudgetUsage) => void): Promise<ExtractedMemory[]>
+  extractMemory?(job: import("@mendcode/protocol").ExtractionJob, signal: AbortSignal, onUsage?: (usage: BudgetUsage) => void, saved?: readonly string[]): Promise<ExtractedMemory[]>
   dream?: { complete(prompt: string, signal: AbortSignal, model?: ModelChoice): Promise<Completion> }
   /** Whether the schedule and the recovery may run Dream for a folder; the default skips temporary folders, missing folders, linked worktrees and the data directory. */
   dreamEligible?(directory: string): boolean
@@ -1480,7 +1480,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     await budgets.guard({ model: model.model, signal })
     let usage: BudgetUsage | undefined
     let failed = false
-    try { return await options.extractMemory!(job, signal, (value) => { usage = value }) }
+    try { return await options.extractMemory!(job, signal, (value) => { usage = value }, closestMemories(store.memories.list({ directory: job.directory, status: "saved", profile: areaOf(store.settings.get(), job.directory) }), job.text)) }
     catch (error) { failed = true; throw error }
     finally {
       budgets.record(usage)
@@ -2076,8 +2076,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const asked = job.text.split("\n").filter((line) => line.startsWith("user:")).map((line) => line.slice(5)).join(" ")
       for (const memory of memories.slice(0, 20)) {
         if (!memory.text.trim() || memory.text.length > 2_000) continue
-        if (findDuplicate(store.memories.list({ directory: job.directory, profile: areaOf(store.settings.get(), job.directory) }), memory.text)) continue
-        const result = proposeMemory({ ...memory, directory: job.directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) })
+        // A user rule that names one known project belongs to that project, not to every chat.
+        const home = memory.scope === "user" ? projectNamedIn(memory.text, [job.directory, ...new Set([...store.memories.list({ profile: areaOf(store.settings.get(), job.directory) }).flatMap((entry) => (entry.scope === "project" && entry.directory ? [entry.directory] : [])), ...(store.settings.get().trustedToolDirs ?? [])])]) : undefined
+        const scope = home ? "project" : memory.scope
+        const directory = home ?? job.directory
+        const known = store.memories.list({ directory, profile: areaOf(store.settings.get(), directory) })
+        if (findDuplicate(known, memory.text)) continue
+        // Almost the same as one already kept: that one is refreshed, not a second one made. One that was archived stays archived.
+        const near = findNearDuplicate(known, memory.text, scope)
+        if (near) { if (near.status !== "archived") store.memories.update(near.memoryId, {}); continue }
+        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) })
         if (result.outcome !== "dropped") proposed++
         if (result.outcome === "saved" && result.memoryId) {
           const written = store.memories.get(result.memoryId as MemoryId)
