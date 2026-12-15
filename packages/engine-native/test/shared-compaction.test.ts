@@ -17,7 +17,7 @@ const usage = (input: number, output = 10): ModelEvent => ({ type: "usage", usag
 function fixture(steps: Parameters<typeof scriptedProvider>[0], options: Options = {}) {
   const scripted = scriptedProvider(steps)
   const history = options.history ?? memoryHistory()
-  const engine = createNativeEngine({ provider: scripted.provider, tools: [echoTool], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "Summarize", ...options })
+  const engine = createNativeEngine({ provider: scripted.provider, tools: [echoTool], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "Summarize", compaction: () => ({ mode: "classic" }), ...options })
   const sessionId = ids("session")
   const say = (text: string) => engine.runTurn(turn({ text, sessionId, mode: () => "full" }).input)
   const compact = async (extra: { instructions?: string; idle?: true; selection?: { model: { model: string; effort?: "low" | "high" } } } = {}) => {

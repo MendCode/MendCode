@@ -207,6 +207,26 @@ export const UNINSTALL_HELP = text([
   "Removed files go to Trash; unowned installations are left alone.",
 ])
 
+export const COMPACTION_HELP = text([
+  `usage: ${P} compaction [command] [--dir D] [--json]`,
+  "",
+  "  status                  the settings in force (the default)",
+  "  mode ahead|classic|off  ahead: summary written in the background",
+  "                          classic: written at the point; off: /compact only",
+  "  set KEY VALUE           change one setting",
+  "  reset [KEY]             back to the default (all without KEY)",
+  "",
+  "keys:",
+  "  ahead_start 50-99       percent of the compaction point to start at (90)",
+  "  ahead_swap 51-100       percent where a ready summary is installed (100)",
+  "  ahead_idle on|off       install a ready summary when the chat is idle (on)",
+  "  ahead_max_turns 1-200   turns before an unused summary is dropped (20)",
+  "  tail_turns 0-1000       newest turns kept verbatim (2)",
+  "  idle on|off             compact before the prompt cache expires",
+  "",
+  "The summary prompt is COMPACTION.md (project over user). Also in /settings.",
+])
+
 export const CACHE_HELP = text([
   `usage: ${P} cache <command> [options]`,
   "",

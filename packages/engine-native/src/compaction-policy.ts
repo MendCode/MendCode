@@ -54,7 +54,7 @@ export function splitCompaction(messages: ModelMessage[], config: CompactionConf
     }
     break
   }
-  return { head: messages.slice(0, boundary), tail: pairToolCalls(messages.slice(boundary)), tailTurns: starts.filter((start) => start >= boundary).length }
+  return { head: messages.slice(0, boundary), tail: pairToolCalls(messages.slice(boundary)), tailTurns: starts.filter((start) => start >= boundary).length, boundary }
 }
 
 /** The share of the compaction threshold from which old tool outputs are pruned. */

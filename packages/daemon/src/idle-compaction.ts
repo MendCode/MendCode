@@ -1,5 +1,5 @@
 import type { Clock, TimerHandle } from "@mendcode/kernel"
-import { CACHE_HIT_SHARE, CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_GAP_MS, CACHE_SAMPLE_MIN_PROMPT_TOKENS, DEFAULT_IDLE_COMPACT_AT_TOKENS, IDLE_COMPACT_MARGIN_MS, cacheLifetime, observedCacheLifetime, usageContext, type CacheLifetime, type CacheSample, type CacheTtl, type IdleCompactOffReason, type ObservedCacheLifetime } from "@mendcode/protocol/wire"
+import { autoCompactionOn, CACHE_HIT_SHARE,CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_GAP_MS, CACHE_SAMPLE_MIN_PROMPT_TOKENS, DEFAULT_IDLE_COMPACT_AT_TOKENS, IDLE_COMPACT_MARGIN_MS, cacheLifetime, observedCacheLifetime, usageContext, type CacheLifetime, type CacheSample, type CacheTtl, type IdleCompactOffReason, type ObservedCacheLifetime } from "@mendcode/protocol/wire"
 import type { ContextLimits, SessionEvent, SessionId, Settings } from "@mendcode/protocol"
 
 /**
@@ -111,7 +111,7 @@ export function createIdleCompaction(ports: IdleCompactionPorts) {
   function blocked(sessionId: SessionId, entry: Entry | undefined): IdleCompactOffReason | undefined {
     if (!ports.enabled()) return "feature-off"
     const { compaction } = ports.settings()
-    if (compaction?.auto === false) return "auto-off"
+    if (!autoCompactionOn(compaction)) return "auto-off"
     if (compaction?.strategy === "native") return "native-strategy"
     if (ports.elsewhere?.(sessionId)) return "hub-chat"
     if (!ports.packs(sessionId)) return "engine-managed"

@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- MendCode's own engine now writes the compaction summary in the background before the context is full and swaps it in with no wait; a ready summary is also installed as soon as the chat is idle. The footer says when a summary is being written or ready. `/settings` > Compaction, `/compaction mode` and `mendcode compaction` choose between ahead, classic and off and adjust when it starts and swaps.
 - Pasting an image shows it in a card over the prompt, with its format, dimensions and size. It closes when you go on typing and comes back with the cursor or the mouse on its `[Image #1]`. `/customize` > Image preview turns it off.
 - The left list loads all your projects and bots as soon as MendCode opens, also beside a page such as the folder trust question and while the mouse moves, instead of showing only the open folder until then.
 - With a Sign in with ChatGPT login, image generation and web search now work through the Codex CLI's login when one is on the machine, instead of saying a ChatGPT login is missing.

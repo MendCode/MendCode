@@ -1,5 +1,5 @@
 import type { SessionEvent } from "@mendcode/protocol"
-import { DEFAULT_COMPACT_AT_TOKENS, compactEstimate, compactEstimateText, compactNoticePercent, createCompactNotice, featureOn, usageContext, type ContextSample, type TierSettings } from "@mendcode/protocol/wire"
+import { autoCompactionOn, type CompactionMode, DEFAULT_COMPACT_AT_TOKENS,compactEstimate, compactEstimateText, compactNoticePercent, createCompactNotice, featureOn, usageContext, type ContextSample, type TierSettings } from "@mendcode/protocol/wire"
 import { compact } from "./format"
 
 /** What a session has used so far, from the usage events this client has seen (the loaded window). */
@@ -14,10 +14,10 @@ export type UsageNote = { kind: "cache" | "thinking" | "compaction" | "context";
 
 /** What the notice before a compaction reads from the settings; undefined while it is off. */
 export type CompactNoticeConfig = { percent: number; autoCompact: boolean; compactAtTokens?: number | undefined }
-export function compactNoticeConfig(settings: TierSettings & { compactNoticePercent?: number | "off" | undefined; compactAtTokens?: number | undefined; compaction?: { auto?: boolean | undefined } | undefined }): CompactNoticeConfig | undefined {
+export function compactNoticeConfig(settings: TierSettings & { compactNoticePercent?: number | "off" | undefined; compactAtTokens?: number | undefined; compaction?: { auto?: boolean | undefined; mode?: CompactionMode | undefined } | undefined }): CompactNoticeConfig | undefined {
   const percent = compactNoticePercent(settings.compactNoticePercent)
   if (percent === undefined || !featureOn(settings, "compact_notice")) return undefined
-  return { percent, autoCompact: settings.compaction?.auto !== false, compactAtTokens: settings.compactAtTokens }
+  return { percent, autoCompact: autoCompactionOn(settings.compaction), compactAtTokens: settings.compactAtTokens }
 }
 
 type Call = { provider: string; model: string; at: number; input: number; cacheRead: number; cacheWrite: number; context: number; longTtl?: true }

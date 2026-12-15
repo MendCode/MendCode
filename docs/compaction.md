@@ -149,7 +149,12 @@ Typed clients expose
 
 | Field | Default / behavior |
 | --- | --- |
-| `auto` | `true`; `false` disables automatic checks and the compaction while idle, while `/compact` still works |
+| `mode` | `ahead`; `classic` writes the summary at the compaction point, as before; `off` disables automatic checks and the compaction while idle, while `/compact` still works. See [Compaction ahead](#compaction-ahead) |
+| `auto` | `true`; `false` is the older spelling of `mode: off` and wins over `mode` |
+| `ahead_start` | `90`; percent of the compaction point where the background summary starts (50–99) |
+| `ahead_swap` | `100`; percent of the compaction point where a ready summary replaces the history (51–100) |
+| `ahead_idle` | `true`; a ready summary is installed as soon as the session is idle; `false` waits for `ahead_swap` |
+| `ahead_max_turns` | `20`; turns after the summary started before an unused one is dropped (1–200) |
 | `prune` | `true`; prune old successful tool outputs only once the context has reached 80 % of the compaction threshold (before that a prune saves nothing and costs an uncached re-read of everything after the first pruned result), and only when it saves over 20k tokens; the set a turn prunes is fixed by its first request (a context that crosses 80 % in the middle of a turn, or a prompt or notice that joins it, prunes nothing more until the next turn, unless the context is within 5 % of the compaction point); protect 40k tool tokens, recent turns, skills and errors; original transcript stays intact. `false` never prunes |
 | `tail_turns` | `2`; recent user turns with their assistant/tool results; `0` preserves none |
 | `preserve_recent_tokens` | 25% of usable input, bounded to 2k–8k; `0` preserves none; oversized turns keep a safe suffix without orphan results |
@@ -232,10 +237,62 @@ known and `contextSetting` (`{ window?, compactAt? }`) when the model has a `mod
 The user sets `compactAtTokens` in `/settings`, section Behavior, row `compact at` (a preset with the arrows, or a typed count
 such as `450k`, 8,000 to 2,000,000; `default` clears it).
 
-The `compaction` object has no `/settings` row and no CLI command: a
-client sets it with `settings.set`.
+The `compaction` fields of [Compaction ahead](#compaction-ahead) (`mode`, `ahead_*`, `tail_turns`) have rows in `/settings`,
+section Compaction, and the command `mendcode compaction`; the others are set with `settings.set`.
 
 No model tool writes either.
+
+## Compaction ahead
+
+With `compaction.mode` `ahead` (the default), the native engine writes the summary in the background before the compaction
+point, while the session keeps working, and swaps it in at the point with no wait. `classic` writes it at the point, and the
+turn waits for it; `off` compacts only on `/compact`.
+
+1. When a call leaves the context at `ahead_start` percent of the compaction point (90 by default), the engine takes the history
+   as that call sent it, with its length, and starts the summary request. It is the same request a classic compaction sends:
+   the session's last request repeated with the summary prompt after it, same model, same system prompt and tools, so the
+   provider reads it from its prompt cache ([The summary request and the prompt cache](#the-summary-request-and-the-prompt-cache)).
+   The turn does not wait for it, and its tokens count in the session's usage like any other call.
+2. The session goes on. Every message added since stays after the summary.
+3. When a call reaches `ahead_swap` percent of the point (100 by default) and the summary is ready, the next compaction installs
+   it without a model call: the summary replaces the messages it covered, and every later message stays verbatim. A summary still
+   being written is awaited there, never written twice.
+4. With `ahead_idle` on (default), a ready summary is installed as soon as the session is idle, without waiting for the point,
+   so a computer that sleeps does not keep a large context for the next turn.
+
+90 % of a 475,000-token point starts 47,500 tokens early. In measured sessions (5,290 native calls above 150k tokens) the context
+grew less than that in 180 s, a slow summary's time, 97 times in 100; 95 % (23,750 tokens) did so 88 times in 100.
+
+The summary is dropped, and the classic path runs at the point, when its history no longer starts the same (an undo, an edit or
+a fork changed it: `prefix_changed`), the model or the summary prompt changed (`model_changed`, `prompt_changed`), another
+compaction ran (`compacted`), more than `ahead_max_turns` turns ended since it started (`too_many_turns`), the reply was not a
+summary (`failed`), the covered history does not fit one request (`too_large`), or the mode is no longer `ahead`
+(`mode_changed`). At most three summaries start between two compactions. Nothing is stored before the swap: a daemon restart or
+shutdown while it is written loses only that request, and the next call past the start point writes it again.
+
+Sub-agent sessions, workflow turns and sessions that use the model's own compaction (`strategy` `native` or `auto`) compact
+the classic way.
+
+The context figure of the footer and the prompt status line adds `summary…` while it is written and `summary ready` when ready.
+A summary installed while idle says "Summary written ahead, installed while idle" on its card.
+
+Cost: when the summary is used, none beyond the classic compaction, and the turns after it start from a slightly longer
+history (the messages added after the start point stay verbatim). A dropped summary costs its request.
+
+Claude Code packs its own context: with Claude Code as the engine nothing changes, and its compaction stays classic.
+
+Settings: `/settings`, section Compaction (`mode`, `ahead start`, `ahead swap`, `ahead on idle`, `ahead turns`, `kept turns`
+for `tail_turns`, `on idle` for the `idle_compact` feature), `/compaction mode ahead|classic|off`, or:
+
+```text
+mendcode compaction                        the settings in force
+mendcode compaction mode classic           ahead | classic | off
+mendcode compaction set ahead_start 85     ahead_start, ahead_swap, ahead_idle, ahead_max_turns, tail_turns, idle
+mendcode compaction reset [KEY]
+```
+
+The summary prompt is `COMPACTION.md` when present ([prompt files](extensions.md#prompt-files): project over profiles over user),
+as for every compaction; an edit to it drops a summary written with the old prompt.
 
 ### Notice before a compaction
 

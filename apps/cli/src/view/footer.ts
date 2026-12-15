@@ -7,6 +7,7 @@ import { footerIcon } from "../ui/footer-icons"
 import { goalSpans } from "./goal"
 import { truncateEnd } from "./session-list"
 import { compact } from "./format"
+import { aheadSpans, type AheadMark } from "./ahead-mark"
 import type { SessionStats } from "@mendcode/extension-api"
 import { partSpans } from "./stat-parts"
 import { computeSessionStats, EMPTY_USAGE } from "./session-stats"
@@ -30,7 +31,7 @@ export type FooterInput = {
   /** The profile's `showPermission`; false keeps the rows from adding the label on their own. */
   showPermission?: boolean
   /** Context tokens of the session's last model call and the compaction threshold. */
-  context?: { tokens: number; threshold: number }
+  context?: { tokens: number; threshold: number; /** The summary written ahead: being written or ready. */ ahead?: AheadMark }
   model?: string
   quotas: readonly Quota[]
   /** How the `quota` segment draws: what is spent (`used`, the default) or what is left, in pressure colours or the theme's primary. */
@@ -136,7 +137,7 @@ export function segmentSpans(id: FooterSegment, input: FooterInput): Span[] {
     case "context": {
       if (!input.context || input.context.threshold <= 0) return []
       const percent = Math.round((input.context.tokens / input.context.threshold) * 100)
-      return [{ text: "compact ", fg: "muted" }, { text: `${percent}%`, fg: pressureColor(percent, 60, 85) }]
+      return [{ text: "compact ", fg: "muted" }, { text: `${percent}%`, fg: pressureColor(percent, 60, 85) }, ...aheadSpans(input.context.ahead)]
     }
     case "model":
       return input.model ? [{ text: input.model, fg: "muted" }, ...(input.fast ? [{ text: ` ${fastMark(input)}`, fg: "warning" as const }] : input.fastIgnored ? [{ text: ` ${fastMark(input)} n/a`, fg: "muted" as const }] : [])] : []

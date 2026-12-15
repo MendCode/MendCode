@@ -26,6 +26,12 @@ export function noteCustomPanels(presets: readonly string[]) {
 }
 
 const ARGUMENTS: Readonly<Record<string, () => readonly SlashArgument[]>> = {
+  compaction: () => [{ word: "mode", summary: "How a full context is packed: ahead, classic or off", more: true }],
+  "compaction mode": () => [
+    { word: "ahead", summary: "Write the summary in the background and swap it in with no wait (default)" },
+    { word: "classic", summary: "Write the summary at the compaction point; the turn waits for it" },
+    { word: "off", summary: "Only /compact packs" },
+  ],
   bot: () => [
     { word: "list", summary: "Show the bots, their state and the folders they work in" },
     { word: "new", summary: "Make a bot in a form: a name, or -d and a description for the model to draft", more: true },
