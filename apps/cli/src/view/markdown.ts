@@ -63,7 +63,7 @@ export function detailsDefaults(source: string): boolean[] {
  * line is wider than `width`. `options.style` selects the enhanced engine of the `full` renderer.
  */
 export function renderMarkdown(source: string, width: number, base: ColorName = "body", options: MarkdownOptions = {}): Line[] {
-  if (source.length < SETTLED_MIN_CHARS || STATEFUL_SOURCE.test(source)) return render(source, width, base, contextOf(options))
+  if (source.length < SETTLED_MIN_CHARS || STATEFUL_SOURCE.test(source) || (DIAGRAM_FENCE.test(source) && !ensureMermaid())) return render(source, width, base, contextOf(options))
   return renderSettled(source, width, base, options.style ?? CLASSIC_STYLE)
 }
 
@@ -77,11 +77,13 @@ export function renderMarkdownWhole(source: string, width: number, base: ColorNa
  * ends a block whose rows depend on nothing after it, provided the next line is not indented (an indented list item
  * would nest under the previous list). The rows before the last such line are kept per (width, colour, style) and
  * only the tail is rendered again, so a frame costs the length of the open paragraph, not of the whole answer.
- * `<details>` (numbered across blocks), display math (looks ahead) and diagrams (load lazily) render whole.
+ * `<details>` (numbered across blocks) and display math (looks ahead) render whole, and so does a diagram until its renderer loads.
  */
 const SETTLED_MIN_CHARS = 240
 const SETTLED_KEPT = 4
-const STATEFUL_SOURCE = /<details|\$\$|\\\[|mermaid/i
+const STATEFUL_SOURCE = /<details|\$\$|\\\[/i
+/** A diagram fence draws a placeholder until its renderer loads, and rows kept with a placeholder would stay: those frames render whole. */
+const DIAGRAM_FENCE = /^\s*(`{3,}|~{3,})\s*mermaid/im
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/
 type Settled = { width: number; base: ColorName; style: string; text: string; rows: Line[] }
 const settledSources: Settled[] = []
@@ -526,8 +528,28 @@ function codeHeader(input: { lang: string; code: string; width: number; style: M
   return blockHeader({ label, width, roles, buttons })
 }
 
+/**
+ * A closed diagram's rows depend only on its source, the width and the style, and laying one out is the costliest thing a
+ * frame does: a streamed answer with many diagrams drew every closed one again at each delta. The last ones are kept; the
+ * placeholder shown while the renderer loads is never kept.
+ */
+const DIAGRAMS_KEPT = 24
+const diagramsKept = new Map<string, Line[]>()
+
 /** A mermaid fence as a rendered diagram, or its source when it cannot be drawn (and a placeholder while the renderer loads). */
 function diagramRows(input: { body: string[]; width: number; style: MarkdownStyle; roles: Roles }): Line[] {
+  const { body, width, style } = input
+  const key = `${styleKey(style)}\0${width}\0${body.join("\n")}`
+  const kept = diagramsKept.get(key)
+  if (kept) return kept.slice()
+  const rows = drawDiagram(input)
+  if (!ensureMermaid()) return rows
+  if (diagramsKept.size >= DIAGRAMS_KEPT) diagramsKept.delete(diagramsKept.keys().next().value!)
+  diagramsKept.set(key, rows)
+  return rows.slice()
+}
+
+function drawDiagram(input: { body: string[]; width: number; style: MarkdownStyle; roles: Roles }): Line[] {
   const { body, width, style, roles } = input
   const code = body.join("\n")
   const kind = body.find((line) => line.trim() && !line.trim().startsWith("%%"))?.trim().split(/\s+/)[0] ?? "mermaid"
