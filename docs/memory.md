@@ -112,7 +112,7 @@ Category `never` still drops proposals, `review` still requires review, and secr
 
 ### Caps and project overrides
 
-`memoryMaxPromptTokens` defaults to 10 000 (estimated at four characters per token, including wrapper); `memoryMaxEntries` defaults to 50 and `memoryProjectMaxEntries` to 3. These cap generated proposals and prompt retrieval; manual facts are retained. Pinned facts obey the configured overall prompt cap.
+`memoryMaxPromptTokens` defaults to 10 000 (estimated at four characters per token, including wrapper); `memoryMaxEntries` defaults to 50 and `memoryProjectMaxEntries` to 3 when no tier fills them (balanced fills 50 and 10, full fills 100 and 20; see [Memory by tier](#memory-by-tier)). `mendcode docs memory`, the memory tool's `status`, the memory assistant and the Extraction tab show these effective values, with where each came from (set, tier or default). These cap generated proposals and prompt retrieval; manual facts are retained. Pinned facts obey the configured overall prompt cap.
 
 `memoryGlobalCompactionMaxEntries` (default 50) is the user-scope entry cap for the memory preview taken after a compaction, where `memoryMaxEntries` applies to an ordinary request.
 
@@ -270,7 +270,7 @@ Two safeguards hold whatever the policy: a proposal in which a secret was redact
 
 ## Protocol
 
-The [automation memory commands](automation.md#memory-control-plane) expose status, retrieval preview, editing, deletion, proposals, Codex import, resolution, index rebuilding and scoped configuration.
+`mendcode memory status` and `mendcode memory preview` are read-only and also work from a session's shell (its own project only); the `memory` tool's `preview` action shows the same block. The [automation memory commands](automation.md#memory-control-plane) expose status, retrieval preview, editing, deletion, proposals, Codex import, resolution, index rebuilding and scoped configuration.
 
 Codex `--apply` creates Pending user proposals, visible here with `codex-import` tags; approval is a separate action. Ordinary and imported revisions capture their target's full revision at creation, so later edits, moves or metadata changes invalidate approval.
 

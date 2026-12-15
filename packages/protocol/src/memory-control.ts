@@ -39,6 +39,16 @@ export const MemoryControlInput = lazySchema(() => z.strictObject({
 }))
 export type MemoryControlInput = z.infer<typeof MemoryControlInput>
 
+/** The read-only part of memory control: what applies here (`status`) and what a request would inject (`preview`). Nothing in it writes, so a session's shell may use it. */
+export const MemoryInspectInput = lazySchema(() => z.strictObject({
+  operation: z.enum(["status", "preview"]),
+  query: z.string().max(500).optional(),
+  mode: z.enum(["request", "after-compaction", "manual"]).optional(),
+  provider: z.string().max(100).optional(),
+  model: z.string().max(100).optional(),
+}))
+export type MemoryInspectInput = z.infer<typeof MemoryInspectInput>
+
 export const DreamControlInput = lazySchema(() => z.strictObject({
   operation: z.enum(["status", "tick", "run", "consolidate"]),
   policy: z.enum(["disabled", "preview", "auto-consolidate"]).optional(),

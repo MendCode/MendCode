@@ -3,6 +3,7 @@ import type { DreamRun, EvolutionSuggestion, MemoryCategoryInfo, MemoryEntry, Me
 import type { MemoryPageData } from "../../view/memory-page"
 import type { EvolutionData } from "../../view/memory-evolution"
 import type { AppContext } from "./context"
+import { memorySettings } from "@mendcode/daemon/memory-config"
 
 export function createMemory(ctx: AppContext) {
   const { input, state, fail, requestFrame, say, setupChoice, editor } = ctx
@@ -47,7 +48,7 @@ export function createMemory(ctx: AppContext) {
       workspaces: state.memoryWorkspaces,
       omitted: state.memoryOmitted,
       sharing: { status: state.sharingStatus, result: state.sharingResult, error: state.sharingError },
-      extraction: { jobs: state.extractionJobs, status: state.extractionStatus, configured: state.extractorConfigured, settings: state.settingsNow, maintenance: state.memoryMaintenanceReport },
+      extraction: { jobs: state.extractionJobs, status: state.extractionStatus, configured: state.extractorConfigured, settings: memorySettings(state.settingsNow, memoryDirectory()), maintenance: state.memoryMaintenanceReport },
       categories: state.memoryCategories,
       evolution: state.evolutionData,
       evolutionMode: state.settingsNow.evolution ?? "off",

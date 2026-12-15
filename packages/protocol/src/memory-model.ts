@@ -51,7 +51,7 @@ export const MemoryDetails = lazySchema(() => z.strictObject({
 export type MemoryDetails = z.infer<typeof MemoryDetails>
 
 export const MemoryModelInput = lazySchema(() => z.strictObject({
-  action: z.enum(["status", "categories", "list", "search", "context", "add", "update", "delete", "propose", "overview", "upsert_fact", "link", "validate"]),
+  action: z.enum(["status", "preview", "categories", "list", "search", "context", "add", "update", "delete", "propose", "overview", "upsert_fact", "link", "validate"]),
   scope: z.enum(["user", "global", "project", "workspace", "group-view"]).optional(),
   id: MemoryId.optional(),
   query: z.string().max(500).optional(),

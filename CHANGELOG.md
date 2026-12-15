@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The agent can read memory status and a preview of what the next prompt carries, from its shell (`mendcode memory status|preview`) or with the `memory` tool's `preview` action; editing, deleting and settings stay with you.
+- `mendcode docs memory`, the memory tool's status, the memory assistant and the Extraction tab now show the memory settings that really apply (tier defaults, caps), not the raw saved values.
 - The model now reaches for MendCode's own tools and plain system commands (grep, sed, awk, jq, find on macOS and Linux, PowerShell on Windows) before writing a Python script, and uses Python only when the project does, the task needs it or you ask.
 - A long answer that streams in one big list, table or code block no longer slows the terminal as it grows: lines already written are not styled or highlighted again at every new piece of text.
 - A comment on a passage that is still being typed is saved with the chat's draft, so switching chats, closing the terminal or restarting brings it back on the same passage together with the prompt it replaced; if the passage is gone it comes back as prompt text.

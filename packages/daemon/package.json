@@ -12,7 +12,8 @@
     "./http-launch": "./src/http-launch.ts",
     "./project-identity": "./src/project-identity.ts",
     "./light-worktree": "./src/light-worktree.ts",
-    "./sync-config": "./src/sync/config.ts"
+    "./sync-config": "./src/sync/config.ts",
+    "./memory-config": "./src/memory-config.ts"
   },
   "bin": {
     "mendd": "./src/main.ts"

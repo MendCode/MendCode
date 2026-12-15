@@ -45,6 +45,7 @@ import { createDebug } from "./debug"
 import { createTracing, validateOtlp, type OtlpExporter } from "./tracing"
 import { createMemoryModel, type MemoryOrigin } from "./memory-model"
 import { createMemoryControl } from "./memory-control"
+import { inspectRefusal } from "./memory-preview"
 import { consolidationCategories, fullMemoryTier, memorySettings } from "./memory-config"
 import { daemonLogs } from "./daemon-logs"
 import { consolidateMemory } from "./memory-consolidation"
@@ -2852,7 +2853,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const workspaceMemory = createMemoryWorkspaces({ store, profile: (directory) => areaOf(store.settings.get(), directory) })
   const sharingMemory = createMemorySharing({ dir: options.dir, store, profile: (directory) => areaOf(store.settings.get(), directory), id: () => ids("memory"), changed: (memoryId) => announceMemory(memoryId, "added") })
 
-  const modelMemory = createMemoryModel({ store, profile: (directory) => areaOf(store.settings.get(), directory), id: () => ids("memory"), categories: categoriesReport, changed: (memoryId, change, entry) => announceMemory(memoryId, change, entry), propose: proposeMemory,
+  const modelMemory = createMemoryModel({ store, profile: (directory) => areaOf(store.settings.get(), directory), now: () => clock.now(), id: () => ids("memory"), categories: categoriesReport, changed: (memoryId, change, entry) => announceMemory(memoryId, change, entry), propose: proposeMemory,
     control: {
       categoryPolicy: (category, policy) => {
         const policies = { ...store.settings.get().memoryPolicies }
@@ -5828,6 +5829,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "memory.control":
         try { return reply(connection, command.id, { ok: true, result: await cliMemory.run(command.directory, command.input) }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 500) }) }
+      case "memory.inspect": {
+        // A session's shell reads its own project's memory, the same set its prompt block draws from; another folder is refused.
+        const own = connection.agent?.sessionId && store.hasSession(connection.agent.sessionId as SessionId) ? store.sessionDirectory(connection.agent.sessionId as SessionId) : undefined
+        const refused = inspectRefusal(own, command.directory)
+        if (refused) return reply(connection, command.id, { ok: false, code: "forbidden", message: refused })
+        const { operation, query, mode, provider, model } = command.input
+        try { return reply(connection, command.id, { ok: true, result: await cliMemory.run(command.directory, { operation, ...(query !== undefined ? { query } : {}), ...(mode ? { mode } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) }) }) }
+        catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 500) }) }
+      }
       case "dream.control": {
         if (command.input.operation === "status") {
           const at = store.settings.get().dreamAt

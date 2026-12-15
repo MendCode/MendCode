@@ -210,10 +210,10 @@ function memoryResult(result: Record<string, unknown>, title: string) {
 export function createMemoryTool(port: MemoryModelPort) {
   return defineTool({
     name: "memory",
-    description: "Inspect and manage persistent memory: status, categories, list, search, context, add, update, delete, propose. Save only durable facts and standing preferences (remember, always, from now on), corrections for later work or project facts the repo lacks; never secrets, this request's content or format, or task status; when unsure, don't. Search/list before updating or deleting an id. global is user scope; workspace/group-view use this project. Writes require approval; propose follows the category policy.",
+    description: "Inspect and manage persistent memory: status, preview (what the next prompt would carry for a query), categories, list, search, context, add, update, delete, propose. Save only durable facts and standing preferences (remember, always, from now on), corrections for later work or project facts the repo lacks; never secrets, this request's content or format, or task status; when unsure, don't. Search/list before updating or deleting an id. global is user scope; workspace/group-view use this project. Writes require approval; propose follows the category policy.",
     permission: "write",
     permissionFor: (args) => ["add", "update", "delete", "propose"].includes(args.action) ? "write" : "read",
-    args: MemoryModelInput.extend({ action: z.enum(["status", "categories", "list", "search", "context", "add", "update", "delete", "propose"]) }),
+    args: MemoryModelInput.extend({ action: z.enum(["status", "preview", "categories", "list", "search", "context", "add", "update", "delete", "propose"]) }),
     async execute(args, context) {
       try {
         const result = port.request(context.cwd, args.action === "propose" ? { ...args, action: "add" } : args, context.sessionId)

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createIdFactory, type MemoryEntry, type Settings } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
-import { BALANCED_MEMORY_DEFAULTS, consolidationCategories, FULL_MEMORY_DEFAULTS, fullMemoryTier, memorySettings, reviewPolicy } from "../src/memory-config"
+import { BALANCED_MEMORY_DEFAULTS, consolidationCategories, effectiveMemoryFigures, effectiveMemoryLine, FULL_MEMORY_DEFAULTS, fullMemoryTier, memorySettings, reviewPolicy } from "../src/memory-config"
 import { createMemoryExtraction } from "../src/memory-extraction"
 import { consolidateMemory } from "../src/memory-consolidation"
 import { createResumeSource, resumeNote, RESUME_MAX_CHARS } from "../src/memory-resume"
@@ -175,5 +175,24 @@ describe("dream interruption and the resume note", () => {
     expect(store.listSessions({ limit: 50 }).length).toBe(sessions + 1)
     const running = add("/work/app", "Mid chat", "hello", true)
     expect(source(running, "/work/app")).toBe("")
+  })
+})
+
+describe("memory figures shown to the user", () => {
+  test("full tier shows use and generate on from the tier with the real caps, a set value says set, minimalist shows the built-in defaults", () => {
+    const full = effectiveMemoryFigures({ tier: "full", memoryRequireApproval: true } as Settings, "/repo")
+    expect(full.find((figure) => figure.key === "memoryUse")).toEqual({ key: "memoryUse", value: true, source: "tier" })
+    expect(full.find((figure) => figure.key === "memoryGenerate")).toEqual({ key: "memoryGenerate", value: true, source: "tier" })
+    expect(full.find((figure) => figure.key === "memoryMaxEntries")).toEqual({ key: "memoryMaxEntries", value: 100, source: "tier" })
+    expect(full.find((figure) => figure.key === "memoryProjectMaxEntries")).toMatchObject({ value: 20 })
+    expect(full.find((figure) => figure.key === "memoryRequireApproval")).toEqual({ key: "memoryRequireApproval", value: true, source: "set" })
+    expect(effectiveMemoryLine({ tier: "full" } as Settings, "/repo")).toContain("memoryUse true (tier full)")
+    const minimal = effectiveMemoryFigures({ tier: "minimalist" } as Settings)
+    expect(minimal.find((figure) => figure.key === "memoryUse")).toEqual({ key: "memoryUse", value: false, source: "default" })
+    expect(minimal.find((figure) => figure.key === "memoryMaxEntries")).toMatchObject({ value: 50 })
+  })
+  test("a project override wins over the tier in the figures", () => {
+    const figures = effectiveMemoryFigures({ tier: "full", memoryProjects: { "/repo": { memoryUse: false } } } as Settings, "/repo")
+    expect(figures.find((figure) => figure.key === "memoryUse")).toEqual({ key: "memoryUse", value: false, source: "set" })
   })
 })

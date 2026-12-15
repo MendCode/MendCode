@@ -3,10 +3,10 @@ import { lstat, open, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { MemoryConfigPatch, redactSecrets, type ExtractionJob, type MemoryControlInput, type MemoryEntry, type MemoryId } from "@mendcode/protocol"
-import { createMemorySelector } from "@mendcode/engine-native"
 import type { Store } from "@mendcode/store"
 import type { ExtractedMemory } from "./memory-extraction"
 import { memorySettings } from "./memory-config"
+import { memoryPreview } from "./memory-preview"
 
 const fingerprint = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim()
 
@@ -141,14 +141,7 @@ export function createMemoryControl(input: {
       const visible = entries(directory)
       return { ...safeFlags, configScope: args.project || args.operation === "status" && store.settings.get().memoryProjects?.[directory] ? "project" : "global", config: { enabled: config.memoryEnabled !== false, use: config.memoryUse === true, generate: config.memoryGenerate === true, maxPromptTokens: config.memoryMaxPromptTokens ?? 10_000, maxEntries: config.memoryMaxEntries ?? 50, projectMaxEntries: config.memoryProjectMaxEntries ?? 3, globalCompactionMaxEntries: config.memoryGlobalCompactionMaxEntries ?? 50, dreamConsolidationPolicy: config.dreamConsolidationPolicy ?? "auto-consolidate" }, counts: Object.fromEntries(["saved", "pending", "archived"].map((status) => [status, visible.filter((entry) => entry.status === status).length])) }
     }
-    if (args.operation === "preview") {
-      const mode = args.mode ?? "request"
-      const cap = mode === "after-compaction" ? settings.memoryGlobalCompactionMaxEntries ?? 50 : settings.memoryMaxEntries ?? 50
-      const visible = entries(directory).filter((entry) => entry.status === "saved" && !entry.details?.action)
-      const selector = createMemorySelector({ visible: () => { let count = 0; return visible.filter((entry) => entry.scope !== "user" || ++count <= cap) }, related: ({ prompt, limit }) => store.memories.related({ text: prompt, directory, profile: input.profile(directory), limit }), links: (ids) => store.memories.links(ids) }, { now: input.now, settings: () => ({ ...settings, ...(mode === "manual" ? { memoryProjectMaxEntries: settings.memoryMaxEntries ?? 50 } : {}) }) })
-      const request = { directory, prompt: args.query ?? "" }
-      return { ...safeFlags, query: request.prompt, mode, providerID: args.provider ?? "generic", modelID: args.model ?? "memory-preview", enabled: settings.memoryEnabled !== false, use: settings.memoryUse === true, entries: selector.select(request).memories.map((entry) => ({ ...entry, text: redactSecrets(entry.text).text })), promptBlock: redactSecrets(selector.block(request)).text }
-    }
+    if (args.operation === "preview") return { ...safeFlags, ...memoryPreview({ store, profile: input.profile, now: input.now }, directory, args) }
     if (args.operation === "index") return { ...safeFlags, indexed: store.memories.reindex() }
     if (args.operation === "import-codex") {
       const root = path.resolve(directory, args.from ?? path.join(homedir(), ".codex", "memories"))

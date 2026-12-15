@@ -19,6 +19,9 @@ describe("B19 memory and Dream contracts", () => {
     expect(MemoryConfigPatch.safeParse({ memoryProjectMaxEntries: 0 }).success).toBe(false)
     expect(MemoryConfigPatch.safeParse({ dreamConsolidationPolicy: "auto" }).success).toBe(false)
     expect(isReadOnlyCommand("memory.control")).toBe(false)
+    // The inspect command carries status and preview only: no write operation, no settings patch.
+    expect(Command.safeParse({ ...base, type: "memory.inspect", input: { operation: "preview", query: "deploy" } }).success).toBe(true)
+    for (const input of [{ operation: "delete", memoryId: ids("memory") }, { operation: "config", patch: { memoryUse: true } }, { operation: "status", patch: { memoryUse: true } }]) expect(Command.safeParse({ ...base, type: "memory.inspect", input }).success).toBe(false)
     expect(isReadOnlyCommand("dream.control")).toBe(false)
   })
   test("old Dream reports remain valid and consolidation has a bounded decision ledger", () => {

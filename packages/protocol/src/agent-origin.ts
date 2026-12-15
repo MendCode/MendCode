@@ -32,7 +32,7 @@ export const AGENT_OPEN_COMMANDS = [
   "mcp.resource.read", "mcp.prompts.list", "mcp.prompt.get", "formatter.status", "lsp.query",
   // memory, loops, workflows: reading
   "memory.list", "memory.search", "memory.graph", "memory.categories", "memory.workspaces", "memory.browse", "memory.sharing.status",
-  "memory.assistant.get", "memory.extraction.list", "evolution.list", "dream.list",
+  "memory.assistant.get", "memory.extraction.list", "memory.inspect", "evolution.list", "dream.list",
   "loop.list", "loop.templates", "loop.snapshot", "loop.events", "loop.artifacts", "loop.receipt", "loop.export",
   "workflow.list", "workflow.get", "workflow.preview", "workflow.definitions", "workflow.saved", "workflow.revision.get", "workflow.events", "workflow.artifacts",
   "workflow.receipt", "workflow.export",
