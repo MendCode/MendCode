@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The memory review reads every message you wrote since the last review, not only the first and the newest, so rules you state mid-conversation or show by correcting the agent are remembered, and kept for every project when they are about how you work. It no longer saves the progress of the task at hand.
 - A reply from the terminal that arrives in pieces while the terminal is busy no longer types stray text into the prompt or counts as Esc and cancels the answer that is streaming.
 - An answer that streams in many diagrams and tables no longer freezes the terminal: a diagram that is already closed is drawn once, not again at every new piece of text.
 - Dream's nightly run reads only the conversations that changed since its last completed run, instead of sending the same ones again every night; a run you start reads them all.

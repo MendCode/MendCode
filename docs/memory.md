@@ -130,7 +130,7 @@ MendCode does not call a model after every turn. It reviews a session's memory a
 | idle | the session has been quiet for `memoryReviewIdleMinutes` (default 10) with unreviewed turns |
 | compaction | just before the session's history is compacted |
 
-A review is one redacted digest (at most 64 000 characters, no tool or reasoning output) of the turns since the last review. Each session has one review slot: a review still waiting is replaced by a newer one that also covers its turns, and a checkpoint that arrives while a review runs is made again when it ends. Greetings and acknowledgements without a tool call are not substantive. With fewer than two substantive unreviewed turns nothing is sent.
+A review is one redacted digest (at most 3 000 characters, no tool or reasoning output) of the turns since the last review: every message you wrote in them, each shortened only as much as the budget needs (start and end kept), and the agent's answer of each turn in what is left. Notices MendCode writes on your side of the chat, sub-agent briefs and shell commands are left out. Each session has one review slot: a review still waiting is replaced by a newer one that also covers its turns, and a checkpoint that arrives while a review runs is made again when it ends. Greetings and acknowledgements without a tool call are not substantive. With fewer than two substantive unreviewed turns nothing is sent.
 
 These sessions are never reviewed: temporary folders, folders that no longer exist, linked git worktrees (lanes), the data directory, child and task sessions, loop, workflow and PR review sessions, and scripted runs. They use the same filter as Dream's scheduled runs.
 
@@ -204,7 +204,7 @@ Reviews do not depend on the engine: they read the daemon's stored events. They 
 |---|---|
 | minimalist | Exactly the switches you set. Nothing is injected, extracted or consolidated until you turn it on; no review runs and no hidden call is made |
 | balanced | `memory_auto` fills the switches you never set: facts reach prompts and a selective review per session proposes new ones into Pending (approval stays on). Caps are 10 project and 50 total entries; a review every 10 substantive turns, at most 12 extractor calls a day. Dream and consolidation are not changed |
-| full | `memory_auto` also keeps decisions, preferences and the state of the work (with scores), saves proposals without a per-item approval, Dream consolidates Pending every night and archives duplicates, and the caps are 20 project and 100 total entries; a review every 6 substantive turns, at most 30 calls a day. `resume_context` adds a note of at most 1 800 characters to the system prompt of a new chat |
+| full | `memory_auto` also keeps decisions and the rules your corrections and complaints show, never the state of the work (with scores), saves proposals without a per-item approval, Dream consolidates Pending every night and archives duplicates, and the caps are 20 project and 100 total entries; a review every 6 substantive turns, at most 30 calls a day. `resume_context` adds a note of at most 1 800 characters to the system prompt of a new chat |
 
 Changing tier never deletes, archives or edits a saved memory or a pending proposal; it only changes what is filled in for the switches you never set.
 
