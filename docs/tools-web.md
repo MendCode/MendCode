@@ -138,7 +138,7 @@ Subscription calls use MendCode's own ChatGPT login first, then the Codex CLI's.
   "image_generation": {
     "enabled": true,
     "adapter": "codex-oauth",
-    "model": "openai:gpt-image-2.5-flare",
+    "model": "openai:gpt-image-2.6-flare",
     "timeout_ms": 180000,
     "options": { "quality": "high", "size": "1536x1024" },
     "caption": { "enabled": true, "model": "chatgpt:vision-model", "required": false, "max_chars": 2000 }
@@ -148,7 +148,7 @@ Subscription calls use MendCode's own ChatGPT login first, then the Codex CLI's.
 
 ### Models and options
 
-`gpt-image-2.6-flare` is the faster variant; set it as `model`. A model you configure is never swapped. Model refs accept `provider:model` and v1 `provider/model`.
+`gpt-image-2.6-flare` is the faster variant and the ChatGPT login's default; `gpt-image-2.6-sunburst` is the detailed one. A model you configure is never swapped. Model refs accept `provider:model` and v1 `provider/model`.
 
 `options` go to the request as they are:
 
@@ -169,7 +169,7 @@ Subscription calls use MendCode's own ChatGPT login first, then the Codex CLI's.
 | Other providers | Require explicit `openai-compatible`. |
 | Explicit `codex-oauth` | Keep using the subscription even when API keys exist. |
 
-With no image model/key, enabled subscription generation defaults to `openai:gpt-image-2.5-flare`, the model every ChatGPT plan accepts; a plan refused another model (401 `no_matching_rule`) is retried once with it, and the working model is remembered for the session. Configured API providers retain their image model defaults.
+With no image model/key, enabled subscription generation defaults to `openai:gpt-image-2.6-flare`; a plan refused a model (401 `no_matching_rule`) is retried once with `gpt-image-2.5-flare`, the model every ChatGPT plan accepts, and the working model is remembered for the session. Configured API providers retain their image model defaults.
 
 ### Credentials and request boundaries
 

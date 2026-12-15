@@ -182,7 +182,7 @@ test("an explicitly configured model is never swapped for the fallback", async (
 test("transparent_background asks for a transparent PNG; options still win", async () => {
   const h = setup(cfg({ model: undefined, options: { quality: "high" } }))
   await h.run({ prompt: "Sticker of a fox", transparent_background: true })
-  expect(JSON.parse(String(h.calls[0]?.init.body)).tools[0]).toMatchObject({ background: "transparent", output_format: "png", quality: "high", model: "gpt-image-2.5-flare" })
+  expect(JSON.parse(String(h.calls[0]?.init.body)).tools[0]).toMatchObject({ background: "transparent", output_format: "png", quality: "high", model: "gpt-image-2.6-flare" })
 })
 
 test("the prompt argument carries the short prompting guide", () => {
@@ -226,7 +226,7 @@ test("a stream that fails says why, and a 401 on the route is not blamed on the 
   expect(denied).toMatchObject({ ok: false, message: expect.stringContaining("HTTP 401") })
 })
 
-test("a plan refused for a model is retried once with the default, and the working model is remembered", async () => {
+test("a plan refused for a model is retried once with the model every plan accepts, and the working model is remembered", async () => {
   const models: string[] = []
   const fetch: FetchLike = async (_url, init) => {
     const model = JSON.parse(String(init.body)).tools[0].model

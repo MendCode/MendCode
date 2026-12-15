@@ -200,6 +200,8 @@ Sync and the extension platform get most of this release. `mendcode move` takes 
 
 ### Changed
 
+- Image generation through the ChatGPT login now defaults to `gpt-image-2.6-flare`. A plan that refuses it is retried once with `gpt-image-2.5-flare`.
+
 - `/today` makes the day's Today chat in your home folder instead of the folder the terminal is in, so it no longer mixes into a project; `/today` from any folder reopens it, and `/sessions` lists every day's Today chat under its own `Today` group. Today chats made before stay where they were.
 - The ellipsis, the rule, `↑`, `●`, `◆`, `▶` and `✓` that views draw on their own come from the glyph mode (ASCII, Unicode, Nerd Font). The session accent colors, the pen of bot faces, the Mend robot's error shades and the chart fallback color follow the theme instead of fixed hex values.
 - Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
