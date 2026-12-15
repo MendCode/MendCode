@@ -120,7 +120,7 @@ import { graphIndexMode } from "./graph-gate"
 import { normalizeQuotaRefresh, type QuotaRefreshProvider } from "@mendcode/protocol/wire"
 import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, structuredValidator } from "@mendcode/engine-native"
 import { expiredPending, memoryMaintenance } from "./memory-maintenance"
-import { closestMemories, findDuplicate, findNearDuplicate, projectNamedIn } from "./memory-duplicates"
+import { closestMemories, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
 import { createChildTasks } from "./child-tasks"
 import { createTaskOwnerWake } from "./task-owner-wake"
@@ -2600,9 +2600,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             directory,
             ...(trigger !== "manual" && !dreamHasNewMaterial(directory) ? { skip: "Nothing new since the last run" } : {}),
             // Newest events of each session, and its last event number: an unchanged session reuses its cached digest without reading them.
-            sessions: (dir) =>
-              store.listSessions({ directory: dir, limit: 12 }).map((s) => ({ sessionId: s.sessionId, title: s.title, seq: s.lastSeq, events: () => visibleEvents(store.readAfter(s.sessionId, Math.max(0, s.lastSeq - 2_000), 2_000)) })),
-            memories: (dir) => store.memories.list({ directory: dir, profile: areaOf(store.settings.get(), dir) }),
+            // A run the user did not ask for reads only the sessions that changed since the project's last completed run: the model read the others then.
+            sessions: (dir) => {
+              const since = trigger === "manual" ? undefined : store.dreamRuns.lastRead(dir)
+              return store.listSessions({ directory: dir, limit: 12 }).filter((s) => since === undefined || s.updatedAt > since).map((s) => ({ sessionId: s.sessionId, title: s.title, seq: s.lastSeq, events: () => visibleEvents(store.readAfter(s.sessionId, Math.max(0, s.lastSeq - 2_000), 2_000)) }))
+            },
+            // Repeats first and together: Dream's window then holds them whatever their age, and it merges them.
+            memories: (dir) => similarFirst(store.memories.list({ directory: dir, profile: areaOf(store.settings.get(), dir) })),
             complete: async (prompt, signal) => {
               const model = resolveModel({ role: "dream", roles: rolesFor(store.settings.get(), directory), catalog })
               await budgets.guard({ model: model.model, signal })

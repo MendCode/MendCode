@@ -1243,6 +1243,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         const row = db.query<{ started_at: number; ended_at: number | null }, [string]>("SELECT started_at, ended_at FROM dream_runs WHERE directory = ? AND status IN ('done', 'skipped') ORDER BY id DESC LIMIT 1").get(directory)
         return row ? { startedAt: row.started_at, endedAt: row.ended_at ?? row.started_at } : undefined
       },
+      /** When the project's newest completed run (status done: the model read its conversations) started; undefined before the first one. */
+      lastRead(directory: string): number | undefined {
+        return db.query<{ started_at: number }, [string]>("SELECT started_at FROM dream_runs WHERE directory = ? AND status = 'done' ORDER BY id DESC LIMIT 1").get(directory)?.started_at
+      },
       /** One run with its report. */
       get(runId: number): DreamRun | undefined {
         const row = db.query<DreamRunRow, [number]>("SELECT * FROM dream_runs WHERE id = ?").get(runId)

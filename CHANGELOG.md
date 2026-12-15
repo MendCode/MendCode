@@ -11,6 +11,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 - A reply from the terminal that arrives in pieces while the terminal is busy no longer types stray text into the prompt or counts as Esc and cancels the answer that is streaming.
 - An answer that streams in many diagrams and tables no longer freezes the terminal: a diagram that is already closed is drawn once, not again at every new piece of text.
+- Dream's nightly run reads only the conversations that changed since its last completed run, instead of sending the same ones again every night; a run you start reads them all.
+- Dream merges saved memories that say the same thing, keeping the clearest one, even when they are old.
 - The agent can read memory status and a preview of what the next prompt carries, from its shell (`mendcode memory status|preview`) or with the `memory` tool's `preview` action; editing, deleting and settings stay with you.
 - `mendcode docs memory`, the memory tool's status, the memory assistant and the Extraction tab now show the memory settings that really apply (tier defaults, caps), not the raw saved values.
 - Memory review no longer saves the same rule again in other words: a new memory that says almost what a saved one says refreshes it instead, the reviewer is shown the closest saved rules so it does not repeat them, and a rule that names one of your projects is saved for that project instead of for every chat.

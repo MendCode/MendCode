@@ -82,3 +82,29 @@ export function projectNamedIn(text: string, directories: readonly string[]): st
   for (const [key, dirs] of owners) if (haystack.includes(` ${key} `) || key.length >= 6 && haystack.includes(` ${key}`)) for (const directory of dirs) found.add(directory)
   return found.size === 1 ? [...found][0] : undefined
 }
+
+/**
+ * Memories ordered for Dream's review: saved ones that say nearly the same thing come first, each group together (biggest group
+ * first), then the other saved ones in their order, then the rest. Dream shows the first saved ones that fit its budget, so repeats
+ * are reviewed together whatever their age. Similar: topic words with Jaccard of 0.4 or more, or a shorter one of three words or
+ * more whose words are 75 % in the other.
+ */
+export function similarFirst<T extends Pick<MemoryEntry, "text" | "status">>(entries: readonly T[]): T[] {
+  const saved = entries.filter((entry) => entry.status === "saved")
+  const stems = saved.map((entry) => memoryStems(entry.text))
+  const root = saved.map((_, index) => index)
+  const find = (index: number): number => (root[index] === index ? index : (root[index] = find(root[index]!)))
+  for (let i = 0; i < saved.length; i++) {
+    for (let j = i + 1; j < saved.length; j++) {
+      const [a, b] = [stems[i]!, stems[j]!]
+      if (a.size < 2 || b.size < 2) continue
+      const common = overlap(a, b)
+      if (common / (a.size + b.size - common) >= 0.4 || (Math.min(a.size, b.size) >= 3 && common / Math.min(a.size, b.size) >= 0.75)) root[find(i)] = find(j)
+    }
+  }
+  const groups = new Map<number, T[]>()
+  saved.forEach((entry, index) => groups.set(find(index), [...(groups.get(find(index)) ?? []), entry]))
+  const repeated = [...groups.values()].filter((group) => group.length > 1).sort((a, b) => b.length - a.length).flat()
+  const inGroups = new Set(repeated)
+  return [...repeated, ...saved.filter((entry) => !inGroups.has(entry)), ...entries.filter((entry) => entry.status !== "saved")]
+}
