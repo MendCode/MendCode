@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- `/profiles` manages profiles from the terminal: `i` installs (pick a folder with Tab, read what it adds, Enter), `u` updates from the profile's source showing old → new version, `v` and `d` remove several after one confirmation with `z` to undo, and `t` opens the Trash to restore. `/profiles install|update|remove|restore|trash` open the same steps.
 - Every archived memory now records a short reason, and replacing a memory (accepting a Dream update, or merging a duplicate) links the kept memory to the replaced one as `supersedes`.
 - Dream tries a model call up to three times when the provider cannot be reached, with growing waits, and never retries a login or request error. If it still fails, `memory status` shows the failure until a later run succeeds.
 - Packages and extensions can read the memory that applies to a task (`memory.recall`, `api.memory.recall`, `mendcode memory recall`) and propose a learning that always waits in Pending with its package, session and evidence (`memory.contribute`), at most 10 per session.

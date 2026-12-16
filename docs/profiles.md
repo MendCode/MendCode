@@ -109,6 +109,24 @@ One surface's look is one small file in `extensions/`. A view is a pure synchron
 | Error | Manifest does not match the schema; `compatibility` rules out this MendCode; forbidden `activate` key; missing view module; invalid JSON in a resource file; code uses an undeclared capability; profile exceeds 2,000 files or 20 MB |
 | Warning | Declared capability never used by code; environment variable read by code; unknown top-level entry |
 
+### Install from the terminal
+
+Press `i` on `/profiles`, or type `/profiles install [source]`. The source is what `mendcode profile install` takes: a folder, `npm:name@x.y.z`, `github:owner/repo#ref` or `git:URL`. While you type a folder, Tab completes it and the arrows pick a folder from the list.
+
+Enter checks a folder first and shows its name, version, description and what it adds, with any problem in plain words; npm and git sources are fetched only when you install, and the same checks run then. Enter again installs it for you (it turns on), and the list shows it. A profile with that name already installed is replaced only after you press Enter on the notice that says so; the old copy goes to the Trash for 30 days.
+
+### Update, remove and the Trash from the terminal
+
+| Key on `/profiles` | Does |
+| --- | --- |
+| `u` | Update the selected profile from its own source (a folder, npm or git); the preview shows `old → new` version, and Enter installs over it. The old copy goes to the Trash |
+| `v` | Mark the profile; marks let `d` remove several at once |
+| `d` | Remove the selected (or every marked) profile after one confirmation; it moves to the Trash for 30 days |
+| `z` | Undo the last removal: they come back from the Trash and turn on again if they were on |
+| `t` | Open the Trash: removed profiles with the days left; Enter restores one (it stays off until you turn it on) |
+
+The same steps open from the prompt: `/profiles update [name]`, `/profiles remove <name...>` (asks once), `/profiles restore [name]` and `/profiles trash`. `/profile` works like `/profiles`. The detail panel shows each profile's description and what it adds (skills, commands, themes...); `c` switches single resources on or off.
+
 ### Inspect overrides
 
 The `o` list groups overrides under Look, Home, Prompt, Sidebar & commands, Keys and Views. Each row names the setting, key or view, its previous value, and the profile's value.

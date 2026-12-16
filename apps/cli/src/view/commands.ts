@@ -144,7 +144,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "acp", group: "setup", aliases: [], summary: "Configure ACP agents" },
   { name: "mcps", group: "setup", feature: "mcp", aliases: ["mcp"], summary: "Manage MCP servers" },
   { name: "tools", group: "setup", aliases: [], summary: "Manage custom tools" },
-  { name: "profiles", group: "setup", feature: "profiles", aliases: [], hiddenAliases: ["packages", "pkg", "plugins", "plugin"], summary: "Manage profiles" },
+  { name: "profiles", group: "setup", feature: "profiles", aliases: [], hiddenAliases: ["profile", "packages", "pkg", "plugins", "plugin"], summary: "Manage profiles: install, update, restore" },
   { name: "footer", group: "look", aliases: [], summary: "Customize footer segments" },
   { name: "theme", group: "look", aliases: ["themes"], summary: "Pick a theme" },
   { name: "pet", group: "look", feature: "pets", aliases: [], summary: "Choose a pet" },
