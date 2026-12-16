@@ -21,6 +21,7 @@ import path from "node:path"
 import {
   DEFAULT_AREA,
   RENAMED_SETTINGS,
+  createIdFactory,
   currentSettingKeys,
   type MemoryLink,
   type MemoryLinkKind,
@@ -42,6 +43,7 @@ import {
   type ItemId,
   type MemoryEntry,
   type MemoryId,
+  type MemoryProfile,
   type MemoryStatus,
   type PermissionMode,
   type ClientId,
@@ -147,6 +149,31 @@ const MEMORY_SELECT = `SELECT ${memoryColumns()} FROM memories`
 export const MAX_MEMORY_LINKS = 16
 /** The stored profile of a memory: '' for personal, so rows from before profiles belong to personal. */
 const profileKey = (profile: string | undefined) => (profile === undefined ? null : profile === DEFAULT_AREA ? "" : profile)
+const MEMORY_PROFILE_KEY = "memory-profile:user:"
+/** A stored profile is at most this long (rules plus their source ids); Dream's own limits keep it well under. */
+const MEMORY_PROFILE_MAX_CHARS = 12_000
+
+/** A stored memory profile, or undefined when the row is not one (it is then ignored, never thrown). */
+function parseMemoryProfile(raw: string): MemoryProfile | undefined {
+  try {
+    const value = JSON.parse(raw) as { rules?: unknown; at?: unknown }
+    if (!Array.isArray(value.rules) || typeof value.at !== "number") return undefined
+    const rules = value.rules.flatMap((rule: { text?: unknown; sources?: unknown }) =>
+      typeof rule?.text === "string" && Array.isArray(rule.sources) ? [{ text: rule.text, sources: rule.sources.filter((id): id is string => typeof id === "string") }] : [])
+    return { rules, at: value.at }
+  } catch {
+    return undefined
+  }
+}
+
+/** Why a memory was archived: required, one short line. Rows archived before this stay without one. */
+export const MEMORY_ARCHIVE_REASON_MAX = 200
+function archiveReason(reason: string | undefined): string {
+  const text = reason?.replace(/\s+/g, " ").trim() ?? ""
+  if (!text) throw new TypeError("[STORE]: archiving a memory needs a reason")
+  return text.slice(0, MEMORY_ARCHIVE_REASON_MAX)
+}
+const archiveIds = createIdFactory()
 
 function toMemory(row: MemoryRow): MemoryEntry {
   return {
@@ -1050,6 +1077,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       },
       add(entry: Omit<MemoryEntry, "createdAt" | "updatedAt">) {
         const at = now()
+        if (entry.status === "archived") archiveReason(entry.reason)
         db.transaction(() => {
           db.query("INSERT INTO memories(id, scope, directory, text, category, status, source, created_at, updated_at, kind, target_id, reason, profile, session_id, pinned, model_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
             entry.memoryId,
@@ -1076,14 +1104,16 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           }
         })()
       },
-      update(memoryId: MemoryId, patch: { text?: string; category?: string; status?: MemoryStatus; pinned?: boolean; details?: MemoryEntry["details"] }) {
+      update(memoryId: MemoryId, patch: { text?: string; category?: string; status?: MemoryStatus; pinned?: boolean; details?: MemoryEntry["details"]; reason?: string }) {
         const current = db.query<MemoryRow, [string]>(`${MEMORY_SELECT} WHERE id = ?`).get(memoryId)
         if (!current) return false
+        // Archiving records why; the reason of a memory that is already archived stays as it was.
+        const reason = patch.status === "archived" && current.status !== "archived" ? archiveReason(patch.reason) : current.reason
         const next = { text: patch.text ?? current.text, category: patch.category ?? current.category, status: patch.status ?? current.status, pinned: patch.pinned === undefined ? current.pinned : patch.pinned ? 1 : 0 }
         // Only a saved memory stays pinned: archiving it or returning it to review unpins it.
         if (next.status !== "saved") next.pinned = 0
         db.transaction(() => {
-          db.query("UPDATE memories SET text = ?, category = ?, status = ?, pinned = ?, model_data = ?, updated_at = ? WHERE id = ?").run(next.text, next.category, next.status, next.pinned, patch.details ? JSON.stringify(patch.details) : current.model_data, now(), memoryId)
+          db.query("UPDATE memories SET text = ?, category = ?, status = ?, pinned = ?, reason = ?, model_data = ?, updated_at = ? WHERE id = ?").run(next.text, next.category, next.status, next.pinned, reason, patch.details ? JSON.stringify(patch.details) : current.model_data, now(), memoryId)
           db.query("UPDATE memories_fts SET text = ?, category = ? WHERE memory_id = ?").run(next.text, next.category, memoryId)
         })()
         return true
@@ -1165,10 +1195,19 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           if (!accept) return { result: "rejected" as const, targetId, kind }
           const target = db.query<MemoryRow, [string]>(`${MEMORY_SELECT} WHERE id = ?`).get(targetId)
           if (!target || target.status !== "saved" || (sharedRevision && sharedMemoryRevision(toMemory(target)) !== sharedRevision) || (baseRevision && sharedMemoryRevision(toMemory(target)) !== baseRevision)) return { result: "stale" as const, targetId, kind }
+          const why = archiveReason(proposal.reason || (kind === "update" ? "Replaced by an accepted update" : "Archive proposal accepted"))
           if (kind === "update") {
-            db.query("UPDATE memories SET text = ?, updated_at = ? WHERE id = ?").run(proposal.text, now(), targetId)
+            // The replaced text stays as an archived memory the kept one supersedes, so the change is traceable in the graph.
+            const at = now()
+            const replacedId = archiveIds("memory")
+            db.query("INSERT INTO memories(id, scope, directory, text, category, status, source, created_at, updated_at, kind, target_id, reason, profile, session_id, pinned, model_data) VALUES (?, ?, ?, ?, ?, 'archived', ?, ?, ?, 'new', NULL, ?, ?, ?, 0, NULL)")
+              .run(replacedId, target.scope, target.directory, target.text, target.category, target.source, target.created_at, at, why, target.profile, target.session_id)
+            db.query("INSERT INTO memories_fts(memory_id, text, category) VALUES (?, ?, ?)").run(replacedId, target.text, target.category)
+            if ((db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM memory_links WHERE from_id = ?1 OR to_id = ?1").get(targetId)?.n ?? 0) < MAX_MEMORY_LINKS)
+              db.query("INSERT INTO memory_links(from_id, to_id, kind, created_at) VALUES (?, ?, 'supersedes', ?)").run(targetId, replacedId, at)
+            db.query("UPDATE memories SET text = ?, updated_at = ? WHERE id = ?").run(proposal.text, at, targetId)
             db.query("UPDATE memories_fts SET text = ? WHERE memory_id = ?").run(proposal.text, targetId)
-          } else db.query("UPDATE memories SET status = 'archived', updated_at = ? WHERE id = ?").run(now(), targetId)
+          } else db.query("UPDATE memories SET status = 'archived', pinned = 0, reason = ?, updated_at = ? WHERE id = ?").run(why, now(), targetId)
           return { result: "applied" as const, targetId, kind }
         })()
       },
@@ -1274,6 +1313,21 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       /** Keys starting with `prefix`, at most `limit` of them (the key is the primary key, so this is an index range). */
       list(prefix: string, limit = 1_000): Array<{ key: string; value: string }> {
         return db.query<{ key: string; value: string }, [string, string, number]>("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").all(prefix, `${prefix}￿`, limit)
+      },
+    },
+    /**
+     * The consolidated user profile of each area (Dream writes it, the memory block carries it first): one `meta` row per area,
+     * key `memory-profile:user:<area>`, no table of its own. `read` returns undefined for a missing or malformed row.
+     */
+    memoryProfiles: {
+      read(area: string): MemoryProfile | undefined {
+        const raw = db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(`${MEMORY_PROFILE_KEY}${area}`)?.value
+        return raw ? parseMemoryProfile(raw) : undefined
+      },
+      write(area: string, profile: MemoryProfile) {
+        const value = JSON.stringify({ rules: profile.rules.map((rule) => ({ text: rule.text, sources: rule.sources })), at: profile.at })
+        if (value.length > MEMORY_PROFILE_MAX_CHARS) throw new RangeError(`[STORE]: a memory profile holds at most ${MEMORY_PROFILE_MAX_CHARS} characters`)
+        db.query("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`${MEMORY_PROFILE_KEY}${area}`, value)
       },
     },
     limitCheckpoints: createLimitCheckpoints(db, codec),

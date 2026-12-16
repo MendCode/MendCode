@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createIdFactory, type MemoryEntry, type MemoryLink } from "@mendcode/protocol"
-import { createMemorySelector, createRememberTool, selectMemories } from "../src"
+import { createMemorySelector, createRememberTool, memoryBlock, PROFILE_BLOCK_CHARS, PROFILED_BLOCK_CHARS, selectMemories } from "../src"
 
 const ids = createIdFactory()
 const DAY = 86_400_000
@@ -163,4 +163,50 @@ test("memory use and per-scope caps apply per call, including pinned entries and
 test("daemon prompt retrieval requires explicit use opt-in even when saved facts exist", () => {
   const selector = createMemorySelector({ visible: () => [saved("manual fact")], related: () => [], links: () => [] }, { settings: () => ({}) })
   expect(selector.block({ directory: "/repo", prompt: "manual" })).toBe("")
+})
+
+describe("the user profile in the memory block", () => {
+  const rule = (text: string) => saved(text, { scope: "user", category: "preferences" })
+  const spanish = rule("Responde siempre en español")
+  const spanishAgain = rule("Responder siempre en español")
+  const pinned = saved("Pinned rule that always enters", { scope: "user", category: "preferences", pinned: true })
+  const deploy = saved("Deploy with fly deploy --remote-only")
+  const profile = { rules: [{ text: "Answer in Spanish", sources: [spanish.memoryId, spanishAgain.memoryId, pinned.memoryId] }, { text: "Run focused tests only", sources: ["mem_archived_source"] }], at: NOW }
+  const entries = [spanish, spanishAgain, pinned, deploy]
+  const port = (withProfile: boolean) => ({
+    visible: () => entries,
+    related: (input: { prompt: string }) => entries.filter((m) => input.prompt.split(" ").some((w) => m.text.toLowerCase().includes(w))).map((m) => hit(m)),
+    links: () => [],
+    ...(withProfile ? { profile: () => profile } : {}),
+  })
+
+  test("the profile comes first, then the relevant memories; memories it folds are not injected twice (pinned ones still are)", () => {
+    const block = createMemorySelector(port(true), { now: () => NOW }).block({ directory: "/repo", sessionId: ids("session"), prompt: "español deploy" })
+    const lines = block.split("\n").filter((line) => line.startsWith("- "))
+    expect(lines.slice(0, 2)).toEqual(["- [user/profile] Answer in Spanish", "- [user/profile] Run focused tests only"])
+    expect(lines.slice(2)).toEqual([`- [user/preferences] ${pinned.text}`, `- [project/commands] ${deploy.text}`])
+    expect(block).not.toContain("Responde")
+  })
+
+  test("without a profile the block is what it was", () => {
+    const block = createMemorySelector(port(false), { now: () => NOW }).block({ directory: "/repo", sessionId: ids("session"), prompt: "español deploy" })
+    expect(block).toContain(spanish.text)
+    expect(block).not.toContain("[user/profile]")
+  })
+
+  test("the profile has its own cap of whole rules and its size comes out of the memories' budget", () => {
+    const long = { rules: Array.from({ length: 30 }, (_, i) => ({ text: `Standing rule ${i} ${"word ".repeat(15)}`, sources: [`mem_${i}`] })), at: NOW }
+    const shown = memoryBlock([], 6_000, { ordered: true, profile: long }).split("\n").filter((line) => line.startsWith("- [user/profile]"))
+    expect(shown.length).toBeLessThan(30)
+    expect(shown.reduce((total, line) => total + line.length + 1, 0)).toBeLessThanOrEqual(PROFILE_BLOCK_CHARS)
+    const filler = Array.from({ length: 150 }, (_, i) => saved(`deploy note number ${i} with a few more words`))
+    const port = { visible: () => filler, related: () => filler.map((m) => hit(m)), links: () => [] }
+    const head = 300
+    // Without a profile the memories fill the usual budget; with one the whole block keeps to the smaller profiled cap.
+    const settings = () => ({ memoryUse: true, memoryMaxEntries: 200, memoryProjectMaxEntries: 200 })
+    expect(createMemorySelector(port, { now: () => NOW, settings }).block({ directory: "/repo", prompt: "deploy" }).length).toBeGreaterThan(PROFILED_BLOCK_CHARS + head)
+    const block = createMemorySelector({ ...port, profile: () => long }, { now: () => NOW, settings }).block({ directory: "/repo", prompt: "deploy" })
+    expect(block.length).toBeLessThanOrEqual(PROFILED_BLOCK_CHARS + head)
+    expect(block).toContain("deploy note number 0")
+  })
 })

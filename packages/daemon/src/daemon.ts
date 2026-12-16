@@ -49,6 +49,7 @@ import { inspectRefusal } from "./memory-preview"
 import { consolidationCategories, fullMemoryTier, memorySettings } from "./memory-config"
 import { daemonLogs } from "./daemon-logs"
 import { consolidateMemory } from "./memory-consolidation"
+import { retryDreamCall } from "./dream-retry"
 import { createSemanticConsolidator } from "./memory-consolidator"
 import { createMemoryAssistant } from "./memory-assistant"
 import { createInteractions } from "./interactions"
@@ -650,6 +651,8 @@ export type MemoryAccess = {
   /** Those matching any distinctive word of `prompt`, best first; `rank` is bm25 (lower is better). */
   related(input: { directory: string; sessionId?: SessionId; prompt: string; limit: number }): Array<{ memory: MemoryEntry; rank: number }>
   links(memoryIds: MemoryId[]): MemoryLink[]
+  /** The consolidated user profile of the area `directory` belongs to, if Dream wrote one. */
+  profile(input: { directory: string }): import("@mendcode/protocol").MemoryProfile | undefined
   propose(entry: { scope: MemoryScope; directory?: string; sessionId?: SessionId; text: string; category: string }): { memoryId?: string; outcome: "pending" | "saved" | "dropped" }
   /** Saved memories visible from `directory` and their links. */
   graph(directory: string): MemoryGraphReport
@@ -1023,6 +1026,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       },
     }),
     dialogs: { ask: (request) => extensionDialogs.ask(request) },
+    memory: {
+      directory: (sessionId) => store.hasSession(sessionId as SessionId) ? store.sessionDirectory(sessionId as SessionId) : undefined,
+      recall: async (directory, input) => (await import("./memory-package-api")).recallMemory(packageMemory(), directory, input),
+      contribute: async (sessionId, input) => (await import("./memory-package-api")).contributeMemory({ ...packageMemory(), id: () => ids("memory"), changed: (memoryId, change) => announceMemory(memoryId, change) }, { sessionId: sessionId as SessionId, input }),
+    },
     flagValues: (sessionId) => sessionFlags(sessionId as SessionId),
     sessionExists: (sessionId) => store.hasSession(sessionId as SessionId),
     now: () => clock.now(),
@@ -1764,6 +1772,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       visible: ({ directory, sessionId }) => store.memories.list({ directory, status: "saved", profile: areaOf(store.settings.get(), directory), ...(sessionId ? { session: sessionId } : {}) }),
       related: ({ directory, sessionId, prompt, limit }) => store.memories.related({ text: prompt, directory, limit, profile: areaOf(store.settings.get(), directory), ...(sessionId ? { session: sessionId } : {}) }),
       links: (memoryIds) => store.memories.links(memoryIds),
+      profile: ({ directory }) => store.memoryProfiles.read(areaOf(store.settings.get(), directory)),
       propose: (entry) => proposeMemory(entry),
       graph: (directory) => graphFor(directory),
       link: (input) => linkMemories(input),
@@ -2143,13 +2152,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const settings = memorySettings(store.settings.get(), directory)
     const report = memoryMaintenance(store.memories.list({ ...(directory ? { directory } : {}), profile: areaOf(settings, directory) }), settings.memoryMaintenance)
     if (report.policy === "auto-consolidate" && settings.memoryEnabled !== false) for (const duplicate of report.duplicates) {
-      store.memories.update(duplicate.memoryId, { status: "archived" })
+      store.memories.update(duplicate.memoryId, { status: "archived", reason: "Duplicate of another memory" })
+      store.memories.link({ from: duplicate.canonicalId, to: duplicate.memoryId, kind: "supersedes" })
       globalSink.append({ type: "memory.changed", memoryId: duplicate.memoryId, change: "updated" })
     }
     // A proposal nobody decided in `memoryPendingDays` leaves Pending: restorable from Archived, never silently saved.
     if (settings.memoryEnabled !== false) for (const expired of expiredPending(store.memories.list({ ...(directory ? { directory } : {}), profile: areaOf(settings, directory) }), { now: clock.now(), days: settings.memoryPendingDays })) {
       if (expired.action === "delete") { const before = store.memories.get(expired.memoryId); store.memories.delete(expired.memoryId); announceMemory(expired.memoryId, "deleted", before) }
-      else { store.memories.update(expired.memoryId, { status: "archived" }); announceMemory(expired.memoryId, "updated") }
+      else { store.memories.update(expired.memoryId, { status: "archived", reason: "Proposal not decided in time" }); announceMemory(expired.memoryId, "updated") }
     }
     return report
   }
@@ -2595,10 +2605,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const consolidationPolicy = policy ?? settings.dreamConsolidationPolicy ?? "disabled"
         let closing: Parameters<typeof store.dreamRuns.finish>[1]
         try {
-          const { runDream } = await import("@mendcode/dream")
+          const { runDream, profileDue, profileMemories } = await import("@mendcode/dream")
+          // The area's user profile is rewritten in this run's one call only when its user memories changed since it was written.
+          const area = areaOf(store.settings.get(), directory)
+          const profileAt = clock.now()
+          const userMemories = store.memories.list({ directory, profile: area }).filter((memory) => memory.scope === "user")
+          const currentProfile = store.memoryProfiles.read(area)
+          const profile = profileDue(currentProfile, userMemories) ? { task: { ...(currentProfile ? { current: currentProfile } : {}), memories: profileMemories(userMemories) }, at: profileAt, save: (next: import("@mendcode/protocol").MemoryProfile) => store.memoryProfiles.write(area, next) } : undefined
           const result = await runDream({
             directory,
-            ...(trigger !== "manual" && !dreamHasNewMaterial(directory) ? { skip: "Nothing new since the last run" } : {}),
+            ...(trigger !== "manual" && !dreamHasNewMaterial(directory) && !profile ? { skip: "Nothing new since the last run" } : {}),
+            ...(profile ? { profile } : {}),
             // Newest events of each session, and its last event number: an unchanged session reuses its cached digest without reading them.
             // A run the user did not ask for reads only the sessions that changed since the project's last completed run: the model read the others then.
             sessions: (dir) => {
@@ -2613,7 +2630,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               let used: BudgetUsage | undefined
               let failedCall = false
               try {
-                const completion = await dream.complete(prompt, signal, model)
+                const completion = await retryDreamCall({ call: () => dream.complete(prompt, signal, model), signal })
                 const usage = typeof completion === "string" ? undefined : completion.usage
                 used = usage ? { provider: model.model.split(":")[0]!, ...usage, model: model.model } : undefined
                 budgets.record(used)
@@ -2650,7 +2667,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               let used: BudgetUsage | undefined
               let failedCall = false
               try {
-                const completion = await dream.complete(prompt, signal, usable)
+                const completion = await retryDreamCall({ call: () => dream.complete(prompt, signal, usable), signal })
                 const usage = typeof completion === "string" ? undefined : completion.usage
                 used = usage ? { provider: usable.model.split(":")[0]!, ...usage, model: usable.model } : undefined
                 budgets.record(used)
@@ -2660,7 +2677,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             } }) : undefined
             const { fallback, ...pass } = await consolidateMemory({ entries: () => store.memories.list({ directory, profile: areaOf(store.settings.get(), directory) }), policy: consolidationPolicy, limit: settings.memoryGlobalCompactionMaxEntries ?? 50, categories: consolidationCategories(store.settings.get()), holdForReview: trigger !== "manual" && fullMemoryTier(store.settings.get()),
               apply: async (memory) => { await cliMemory.run(directory, { operation: "apply", memoryId: memory.memoryId }) },
-              archive: (memory) => { store.memories.update(memory.memoryId, { status: "archived" }); globalSink.append({ type: "memory.changed", memoryId: memory.memoryId, change: "updated" }) },
+              archive: (memory, why) => { store.memories.update(memory.memoryId, { status: "archived", reason: why.reason }); if (why.canonicalId) store.memories.link({ from: why.canonicalId as MemoryId, to: memory.memoryId, kind: "supersedes" }); globalSink.append({ type: "memory.changed", memoryId: memory.memoryId, change: "updated" }) },
               ...(meter ? { semantic: createSemanticConsolidator({ call: meter.call }) } : {}),
             })
             const consolidation = { ...pass, ...(meter && usable && pass.mode === "semantic" ? { semantic: { model: usable.model.slice(0, 200), ...meter.snapshot().model, ...(fallback ? { fallback } : {}) } } : {}) }
@@ -2926,6 +2943,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** `memory.changed` with what changed (scope, status, text), so a client can say it. A deleted memory is passed in as it was. */
+  /** What the memory API for packages (`memory.recall`, `memory.contribute`, `api.memory`) reads: the store, the area's profile and the clock. */
+  function packageMemory() { return { store, profile: (directory: string) => areaOf(store.settings.get(), directory), now: () => clock.now() } }
   function announceMemory(memoryId: MemoryId, change: "added" | "updated" | "deleted" | "linked", before?: MemoryEntry) {
     const entry = change === "deleted" ? before : change === "linked" ? undefined : store.memories.get(memoryId)
     const described = entry && !entry.details?.action ? { scope: entry.scope, status: entry.status, text: entry.text.replace(/\s+/g, " ").trim().slice(0, 200) } : {}
@@ -3032,7 +3051,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (resolved.result === "applied") globalSink.append({ type: "memory.changed", memoryId: resolved.targetId, change: "updated" })
       return resolved.result === "stale" ? "stale" : "done"
     }
-    if (!store.memories.update(memoryId, { status: accept ? "saved" : "archived" })) return "missing"
+    if (!store.memories.update(memoryId, { status: accept ? "saved" : "archived", ...(accept ? {} : { reason: "Proposal rejected" }) })) return "missing"
     announceMemory(memoryId, "updated")
     return "done"
   }
@@ -3892,7 +3911,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const settings = store.settings.get()
     const shared = scope === "global" && (await sharingMemory.status("project", directory).catch(() => undefined))?.enabled === true
     const { reviewMemoryContext } = await import("./pr-review/review-memory")
-    return reviewMemoryContext({ reader: { memories: store.memories, projectShared: () => shared }, scope, profile: areaOf(settings, directory), directory, login, settings, query, budgetTokens, now: clock.now() })
+    return reviewMemoryContext({ reader: { memories: store.memories, projectShared: () => shared, profile: (area) => store.memoryProfiles.read(area) }, scope, profile: areaOf(settings, directory), directory, login, settings, query, budgetTokens, now: clock.now() })
   }
   /** The window of the model a review runs on (the watch session's model): the session's own, the model's setting, else the catalog's. */
   function reviewContextWindow(sessionId: string): number | undefined {
@@ -5850,6 +5869,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         try { return reply(connection, command.id, { ok: true, result: await cliMemory.run(command.directory, { operation, ...(query !== undefined ? { query } : {}), ...(mode ? { mode } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) }) }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 500) }) }
       }
+      case "memory.recall": {
+        const own = connection.agent?.sessionId && store.hasSession(connection.agent.sessionId as SessionId) ? store.sessionDirectory(connection.agent.sessionId as SessionId) : undefined
+        const refused = inspectRefusal(own, command.directory)
+        if (refused) return reply(connection, command.id, { ok: false, code: "forbidden", message: refused })
+        const { recallMemory } = await import("./memory-package-api")
+        return reply(connection, command.id, { ok: true, result: recallMemory(packageMemory(), command.directory, command.input) })
+      }
+      case "memory.contribute": {
+        if (!store.hasSession(command.sessionId)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        // A session's shell proposes for its own session (and so its own project) only; the gate above allows lower-authority sessions, which are other projects' work.
+        if (connection.agent?.sessionId && connection.agent.sessionId !== command.sessionId) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[MEMORY]: a session proposes memory for its own project only" })
+        const { contributeMemory } = await import("./memory-package-api")
+        return reply(connection, command.id, { ok: true, result: contributeMemory({ ...packageMemory(), id: () => ids("memory"), changed: (memoryId, change) => announceMemory(memoryId, change) }, { sessionId: command.sessionId, input: command.input }) })
+      }
       case "dream.control": {
         if (command.input.operation === "status") {
           const at = store.settings.get().dreamAt
@@ -6214,7 +6247,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         } else if (destination && pinnedAfter && (status ?? current.status) === "saved" && store.memories.pinnedIn(destination.place, current.memoryId) >= MAX_PINNED_MEMORIES)
           return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[DAEMON]: the pinned memory does not fit: at most ${MAX_PINNED_MEMORIES} memories can be pinned for a profile, project or session` })
         if (destination && !store.memories.move(command.memoryId, destination.place)) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "[DAEMON]: memory not found" })
-        if (!store.memories.update(command.memoryId, { ...(text ? { text: details ? redactSecrets(text).text : text } : {}), ...(category !== undefined ? { category } : {}), ...(status ? { status } : {}), ...(pinned !== undefined ? { pinned } : {}), ...(details ? { details } : {}) }))
+        if (!store.memories.update(command.memoryId, { ...(text ? { text: details ? redactSecrets(text).text : text } : {}), ...(category !== undefined ? { category } : {}), ...(status ? { status } : {}), ...(command.reason ? { reason: command.reason } : {}), ...(pinned !== undefined ? { pinned } : {}), ...(details ? { details } : {}) }))
           return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "[DAEMON]: memory not found" })
         announceMemory(command.memoryId, "updated")
         return reply(connection, command.id, { ok: true })
@@ -7467,11 +7500,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "bot.activity":
       case "bot.memory": {
         const service = await import("./bot-service")
+        // Only a session with a live actor in a turn is busy: found in memory, read from the store once per request, when the first external bot asks.
+        let busy: NonNullable<ReturnType<typeof sessionAutomation.detail>>[] | undefined
+        const busySessions = () => busy ??= [...actors.keys()].flatMap((id) => {
+          const foreground = foregroundOf(id)
+          const session = foreground && foreground !== "idle" && foreground !== "error" ? sessionAutomation.detail(id) : undefined
+          return session?.model ? [session] : []
+        })
         const context: import("./bot-service").BotContext = {
           dir: options.dir,
           agents: () => agents.report({ directory: options.dir }),
           sessions: (name) => sessionAutomation.list({ agent: name, roots: true, limit: 100 }),
           sessionsOfModel: (model) => sessionAutomation.list({ model, roots: true, limit: 100, hideEmpty: true }),
+          // A prefix, as `sessionsOfModel` matches in the store.
+          busySessionsOfModel: (model) => busySessions().filter((session) => session.model!.model.startsWith(model)),
           unusedChat: (sessionId) => store.emptySessions.has(sessionId as SessionId, { anyModel: true }),
           connectors: () => options.botConnectors ?? [],
           // Schedules are loops the bot owns; read only when loops already exist (nothing is loaded for this).

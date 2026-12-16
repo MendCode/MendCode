@@ -32,7 +32,7 @@ export const AGENT_OPEN_COMMANDS = [
   "mcp.resource.read", "mcp.prompts.list", "mcp.prompt.get", "formatter.status", "lsp.query",
   // memory, loops, workflows: reading
   "memory.list", "memory.search", "memory.graph", "memory.categories", "memory.workspaces", "memory.browse", "memory.sharing.status",
-  "memory.assistant.get", "memory.extraction.list", "memory.inspect", "evolution.list", "dream.list",
+  "memory.assistant.get", "memory.extraction.list", "memory.inspect", "memory.recall", "evolution.list", "dream.list",
   "loop.list", "loop.templates", "loop.snapshot", "loop.events", "loop.artifacts", "loop.receipt", "loop.export",
   "workflow.list", "workflow.get", "workflow.preview", "workflow.definitions", "workflow.saved", "workflow.revision.get", "workflow.events", "workflow.artifacts",
   "workflow.receipt", "workflow.export",
@@ -50,6 +50,8 @@ export const AGENT_CAPPED_COMMANDS = [
   "session.permission.set", "session.run.configure", "session.model.set", "session.agent.set",
   "attachment.add", "attachment.put", "attachment.paste", "attachment.upload", "attachment.stage",
   "session.delete", "session.archive", "session.rename",
+  // A learning proposed for the session's project: Pending only, rate-limited per session, and only for a session within the caller's authority.
+  "memory.contribute",
 ] as const satisfies readonly CommandType[]
 
 export type AgentCommandClass = "open" | "capped" | "owner"

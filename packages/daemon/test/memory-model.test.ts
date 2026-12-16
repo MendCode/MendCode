@@ -180,7 +180,7 @@ test("B63 draft edits apply reviewed text/categories; control drafts remain pend
   expect(saved[0]).toMatchObject({ text: "approved text", category: "constraints", details: { categoryIDs: ["constraints"] } })
   expect(await h.client.send({ type: "memory.update", memoryId: policy!, status: "saved" })).toMatchObject({ ok: false })
   expect(h.daemon.store.memories.get(policy!)?.status).toBe("pending")
-  expect(await h.client.send({ type: "memory.update", memoryId: policy!, status: "archived" })).toMatchObject({ ok: true })
+  expect(await h.client.send({ type: "memory.update", memoryId: policy!, status: "archived", reason: "test" })).toMatchObject({ ok: true })
   expect(h.daemon.store.memories.get(policy!)).toBeUndefined()
 })
 

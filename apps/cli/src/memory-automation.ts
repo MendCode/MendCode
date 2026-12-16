@@ -1,6 +1,6 @@
-import type { DreamControlInput, MemoryControlInput, MemoryConfigPatch } from "@mendcode/protocol"
+import type { DreamControlInput, MemoryContributeInput, MemoryControlInput, MemoryConfigPatch, MemoryRecallInput } from "@mendcode/protocol"
 
-export type MemoryAutomation = { kind: "memory.inspect"; input: Pick<MemoryControlInput, "operation" | "query" | "mode" | "provider" | "model"> & { operation: "status" | "preview" } } | { kind: "memory.control"; input: MemoryControlInput } | { kind: "dream.control"; input: DreamControlInput }
+export type MemoryAutomation = { kind: "memory.recall"; input: MemoryRecallInput } | { kind: "memory.contribute"; sessionId: string; input: MemoryContributeInput } | { kind: "memory.inspect"; input: Pick<MemoryControlInput, "operation" | "query" | "mode" | "provider" | "model"> & { operation: "status" | "preview" } } | { kind: "memory.control"; input: MemoryControlInput } | { kind: "dream.control"; input: DreamControlInput }
 
 export const MEMORY_USAGE = `memory [status]
   memory preview [query] [--mode request|after-compaction|manual] [--provider P] [--model M]
@@ -10,6 +10,8 @@ export const MEMORY_USAGE = `memory [status]
   memory propose --from-file PATH [--max-proposals N]
   memory import-codex [--from PATH] [--apply] [--max-proposals N]
   memory import-v1 --from PATH [--apply] [--max-proposals N]
+  memory recall [task] [--budget TOKENS]
+  memory contribute "text" --package NAME --session ID --evidence TEXT --confidence 0..1 [--scope global|project] [--category C]
   memory index
   memory config [--project] [--enable|--disable] [--use|--no-use] [--generate|--no-generate]
     [--max-prompt-tokens N] [--max-entries N] [--project-max-entries N] [--global-compaction-max-entries N]
@@ -21,6 +23,20 @@ export function parseMemoryAutomation(words: string[], flags: Map<string, string
   const [operation = "status", ...args] = words
   if (["add", "list", "search"].includes(operation)) return undefined
   const value = (key: string) => typeof flags.get(key) === "string" ? String(flags.get(key)) : undefined
+  if (operation === "recall") {
+    const budget = value("budget")
+    if (budget !== undefined && !(Number.isInteger(Number(budget)) && Number(budget) >= 1 && Number(budget) <= 8_000)) return { error: "--budget needs a whole number of tokens from 1 to 8000" }
+    const task = args.join(" ").trim()
+    return { kind: "memory.recall", input: { ...(task ? { task } : {}), ...(budget !== undefined ? { budgetTokens: Number(budget) } : {}) } }
+  }
+  if (operation === "contribute") {
+    const text = args.join(" ").trim()
+    const [name, sessionId, evidence, confidence, rawScope] = [value("package"), value("session"), value("evidence"), value("confidence"), value("scope")]
+    if (!text || !name || !sessionId || !evidence || confidence === undefined) return { error: 'memory contribute needs "text", --package, --session, --evidence and --confidence' }
+    if (confidence.trim() === "" || !(Number(confidence) >= 0 && Number(confidence) <= 1)) return { error: "--confidence needs a number from 0 to 1" }
+    if (rawScope && !["global", "user", "project"].includes(rawScope)) return { error: "--scope needs global|project|user" }
+    return { kind: "memory.contribute", sessionId, input: { package: name, text, evidence, confidence: Number(confidence), ...(rawScope ? { scope: rawScope === "project" ? "project" : "user" } : {}), ...(value("category") ? { category: value("category")! } : {}) } }
+  }
   if (operation === "dream") {
     const action = args[0] ?? "status"
     if (!["status", "tick", "run", "consolidate"].includes(action) || args.length > 1) return { error: "memory dream needs status|tick|run|consolidate" }

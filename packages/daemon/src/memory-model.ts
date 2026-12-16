@@ -4,6 +4,7 @@ import type { Store } from "@mendcode/store"
 import { memoryGraph } from "./memory-graph"
 import { effectiveMemoryFigures, memorySettings } from "./memory-config"
 import { memoryPreview } from "./memory-preview"
+import { dreamAlertField } from "./dream-retry"
 
 /** Where a memory came from (stored in its details): the session and the engine that ran it. */
 export type MemoryOrigin = { originSessionId?: string; originEngine?: string }
@@ -86,7 +87,7 @@ export function createMemoryModel(input: {
     if (args.action === "status") {
       const raw = store.settings.get()
       const settings = memorySettings(raw, directory)
-      return { enabled: settings.memoryEnabled !== false, use: settings.memoryUse === true, generate: settings.memoryGenerate === true, tier: raw.tier, maxEntries: settings.memoryMaxEntries ?? 50, projectMaxEntries: settings.memoryProjectMaxEntries ?? 3, effective: effectiveMemoryFigures(raw, directory), user: saved.filter((entry) => entry.scope === "user").length, project: saved.filter((entry) => entry.scope === "project").length, pending: visible.filter((entry) => entry.status === "pending").length }
+      return { enabled: settings.memoryEnabled !== false, use: settings.memoryUse === true, generate: settings.memoryGenerate === true, tier: raw.tier, maxEntries: settings.memoryMaxEntries ?? 50, projectMaxEntries: settings.memoryProjectMaxEntries ?? 3, effective: effectiveMemoryFigures(raw, directory), user: saved.filter((entry) => entry.scope === "user").length, project: saved.filter((entry) => entry.scope === "project").length, pending: visible.filter((entry) => entry.status === "pending").length, ...dreamAlertField(store.dreamRuns.list(directory)) }
     }
     if (args.action === "preview") return memoryPreview({ store, profile: input.profile, now: input.now ?? Date.now }, directory, { query: args.query })
     if (args.action === "categories") return { categories: input.categories() }

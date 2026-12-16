@@ -1,6 +1,6 @@
 import { MemoryModelInput } from "@mendcode/protocol"
 import type { MemoryModelInput as ModelInput } from "@mendcode/protocol"
-import { checkMemoryCategory, memoryCategoryId, type MemoryEntry, type MemoryId, type MemoryLink, type MemoryLinkKind, type MemoryGraphReport, type SessionId } from "@mendcode/protocol"
+import { checkMemoryCategory, memoryCategoryId, type MemoryEntry, type MemoryId, type MemoryLink, type MemoryLinkKind, type MemoryGraphReport, type MemoryProfile, type SessionId } from "@mendcode/protocol"
 import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
 import { memoryNoticeMeta, memoryNoticeText, type MemoryNoticeAction } from "./memory-notice"
@@ -15,16 +15,39 @@ function escape(text: string) {
 /** One entry as the block shows it. */
 const memoryLine = (entry: MemoryEntry) => `- [${entry.scope}${entry.category ? `/${entry.category}` : ""}] ${escape(entry.text.replace(/\s+/g, " ").trim())}`
 
+/** Characters (about 400 tokens) the user profile may take at the head of the block; rules past it are left out. */
+export const PROFILE_BLOCK_CHARS = 1_600
+/**
+ * With a profile the whole block (profile and memories) keeps to this many characters (about 900 tokens) instead of
+ * MEMORY_BLOCK_CHARS: the profile already carries the standing rules, so what follows is only what the prompt matched.
+ */
+export const PROFILED_BLOCK_CHARS = 3_600
+
+/** The profile's rules as block lines, whole rules only, within PROFILE_BLOCK_CHARS. */
+function profileLines(profile: MemoryProfile | undefined): string[] {
+  const lines: string[] = []
+  let used = 0
+  for (const rule of profile?.rules ?? []) {
+    const line = `- [user/profile] ${escape(rule.text.replace(/\s+/g, " ").trim())}`
+    if (used + line.length + 1 > PROFILE_BLOCK_CHARS) break
+    lines.push(line)
+    used += line.length + 1
+  }
+  return lines
+}
+
 /**
  * Memories as a bounded `<mendcode_memory>` block for the system prompt, cut at `maxChars` whole entries. Empty when
  * there is nothing. By default: session entries first, then project, then user, newest first (the caller's order within
  * each). With `ordered` the caller's order is kept as given (relevance order) and `total` says how many were saved,
  * so the block can tell how many it left out.
  */
-export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHARS, options: { ordered?: boolean; total?: number } = {}) {
+export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHARS, options: { ordered?: boolean; total?: number; profile?: MemoryProfile | undefined } = {}) {
   const ordered = options.ordered ? entries : [...entries.filter((e) => e.scope === "session"), ...entries.filter((e) => e.scope === "project"), ...entries.filter((e) => e.scope === "user")]
-  const lines: string[] = []
-  let used = 0
+  // The user's consolidated profile comes first, within its own cap; the entries follow in what is left.
+  const lines = profileLines(options.profile)
+  const profileCount = lines.length
+  let used = lines.reduce((total, line) => total + line.length + 1, 0)
   for (const entry of ordered) {
     const line = memoryLine(entry)
     if (used + line.length + 1 > maxChars) break
@@ -32,7 +55,7 @@ export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHAR
     used += line.length + 1
   }
   if (lines.length === 0) return ""
-  const omitted = (options.total ?? ordered.length) - lines.length
+  const omitted = (options.total ?? ordered.length) - (lines.length - profileCount)
   return [
     // The Responses adapter cuts the system prompt at this head (system-split.ts): keep them one constant.
     MEMORY_BLOCK_HEAD,
@@ -49,6 +72,8 @@ export type MemoryRetrievalPort = {
   /** Those matching any distinctive word of `prompt`, best first (`rank` is bm25: lower is better). */
   related(input: { directory: string; sessionId?: SessionId; prompt: string; limit: number }): Array<{ memory: MemoryEntry; rank: number }>
   links(memoryIds: MemoryId[]): MemoryLink[]
+  /** The consolidated user profile of the session's area, if Dream wrote one: it goes first and the memories it folds stay out. */
+  profile?(input: { directory: string }): MemoryProfile | undefined
 }
 
 /** Categories that state standing rules: they get a small lift so they are not crowded out by recency alone. */
@@ -140,17 +165,22 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
   const selector = {
     /** The `<mendcode_memory>` block for the prompt (empty when nothing is visible). Pinned entries may use up to 3× the budget, so the block's own cut is 3× too. */
     block(input: { directory: string; sessionId?: SessionId; prompt: string }): string {
-      const { memories, total } = selector.select(input)
+      const { memories, total, profile } = selector.select(input)
       const cap = options.settings?.(input.directory).memoryMaxPromptTokens ?? 10_000
-      const block = memoryBlock(memories, Math.min((options.maxChars ?? MEMORY_BLOCK_CHARS) * 3, cap === undefined ? Infinity : Math.max(0, cap * 4 - 256)), { ordered: true, total })
+      const block = memoryBlock(memories, Math.min((options.maxChars ?? MEMORY_BLOCK_CHARS) * 3, cap === undefined ? Infinity : Math.max(0, cap * 4 - 256)), { ordered: true, total, profile })
       return cap !== undefined && block.length > cap * 4 ? "" : block
     },
-    select(input: { directory: string; sessionId?: SessionId; prompt: string }): { memories: MemoryEntry[]; total: number } {
+    select(input: { directory: string; sessionId?: SessionId; prompt: string }): { memories: MemoryEntry[]; total: number; profile?: MemoryProfile } {
       const settings = options.settings?.(input.directory) ?? {}
       if (settings.memoryEnabled === false || (options.settings ? settings.memoryUse !== true : settings.memoryUse === false)) return { memories: [], total: 0 }
+      // The profile's rules stand for the memories they fold: those are not offered again on their own (pinned ones always are).
+      const profile = port.profile?.({ directory: input.directory })
+      const folded = new Set(profile?.rules.flatMap((rule) => rule.sources))
+      const profileChars = profileLines(profile).reduce((total, line) => total + line.length + 1, 0)
+      const withProfile = <T extends { memories: MemoryEntry[]; total: number }>(result: T) => (profileChars ? { ...result, profile: profile! } : result)
       let projectCount = 0
-      const entries = port.visible({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }).filter((memory) => memory.scope !== "project" || ++projectCount <= (settings.memoryProjectMaxEntries ?? 3)).slice(0, settings.memoryMaxEntries ?? 50)
-      if (entries.length === 0) return { memories: [], total: 0 }
+      const entries = port.visible({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }).filter((memory) => memory.pinned || !folded.has(memory.memoryId)).filter((memory) => memory.scope !== "project" || ++projectCount <= (settings.memoryProjectMaxEntries ?? 3)).slice(0, settings.memoryMaxEntries ?? 50)
+      if (entries.length === 0) return withProfile({ memories: [], total: 0 })
       const hits = input.prompt.trim() ? port.related({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}), prompt: input.prompt, limit: MAX_HITS }) : []
       const ids = new Set(entries.map((entry) => entry.memoryId as string))
       const state = input.sessionId ? shown.get(input.sessionId) : undefined
@@ -163,7 +193,7 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
         now: now(),
         ...(previous ? { previous } : {}),
         ambient: !input.prompt.trim(),
-        maxChars: Math.min(options.maxChars ?? MEMORY_BLOCK_CHARS, (settings.memoryMaxPromptTokens ?? 32_000) * 4),
+        maxChars: Math.max(0, Math.min(options.maxChars ?? MEMORY_BLOCK_CHARS, profileChars ? PROFILED_BLOCK_CHARS : Infinity, (settings.memoryMaxPromptTokens ?? 32_000) * 4) - profileChars),
       })
       // The block sits in the system prompt, ahead of the whole conversation: a different text re-reads every message after it
       // from scratch. Ranking decides which memories are in; the order stays the one they first appeared in, so a prompt that
@@ -182,7 +212,7 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
         shown.set(input.sessionId, { turn, seen })
         if (shown.size > SESSIONS_REMEMBERED) shown.delete(shown.keys().next().value!)
       }
-      return { memories, total: entries.length }
+      return withProfile({ memories, total: entries.length })
     },
   }
   return selector

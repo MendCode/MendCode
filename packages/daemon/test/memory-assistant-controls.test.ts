@@ -89,7 +89,7 @@ test("R4 a draft that cannot be applied stays pending and changes nothing; rejec
     expect(h.daemon.store.memories.get(id)?.status).toBe("pending")
   }
   expect(JSON.stringify(h.daemon.store.settings.get())).toBe(before)
-  expect(await h.client.send({ type: "memory.update", memoryId: reply.thread.proposals[0]!, status: "archived" })).toMatchObject({ ok: true })
+  expect(await h.client.send({ type: "memory.update", memoryId: reply.thread.proposals[0]!, status: "archived", reason: "test" })).toMatchObject({ ok: true })
   expect(h.daemon.store.memories.get(reply.thread.proposals[0]!)).toBeUndefined()
 })
 

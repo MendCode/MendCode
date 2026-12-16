@@ -18,6 +18,13 @@ test("a paraphrase of a kept rule is a near duplicate; a different rule that sha
   expect(findNearDuplicate(kept, "Responde siempre en español", "project")).toBeUndefined()
 })
 
+test("two notes that differ only in a number are different memories", () => {
+  const kept = [entry("The deploy script number 1 needs the staging flag", { scope: "project", category: "commands" }), entry("The api listens on port 3000 in development", { scope: "project", category: "commands" })]
+  expect(findNearDuplicate(kept, "The deploy script number 2 needs the staging flag", "project")).toBeUndefined()
+  expect(findNearDuplicate(kept, "The api listens on port 3001 in development", "project")).toBeUndefined()
+  expect(findNearDuplicate(kept, "The deploy script number 1 needs the staging flag set", "project")?.text).toBe("The deploy script number 1 needs the staging flag")
+})
+
 test("the extractor gets the closest saved rules, bounded, and the prompt says not to repeat them", () => {
   const rules = [entry("Responde siempre en español"), entry("Use bun for tests"), entry("Lunch is at noon"), ...Array.from({ length: 30 }, (_, i) => entry(`Regla de despliegue número ${i} con un texto muy largo sobre el servidor `.repeat(5)))]
   const lines = closestMemories(rules, "user: despliega el servidor y responde en español")

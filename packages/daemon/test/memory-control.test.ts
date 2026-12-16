@@ -276,7 +276,7 @@ describe("pending proposals expire", () => {
 describe("duplicate proposals", () => {
   test("a proposal repeating a saved, pending or archived memory (in any scope) proposes nothing", async () => {
     const h = await boot()
-    h.seed("Run the release checks first", { status: "archived" })
+    h.seed("Run the release checks first", { status: "archived", reason: "test" })
     h.seed("Prefers terse answers", { scope: "user", status: "saved" })
     const propose = async (text: string, scope: "project" | "user" = "project") => {
       const reply = await h.client.send({ type: "memory.model", directory: "/repo", input: { action: "propose", scope, text, category: "commands" } })
