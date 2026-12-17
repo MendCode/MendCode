@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A finished sub-agent you write to in its own view shows as working again in its header and in its parent's agents list, and its new answer reaches the parent like the first one, instead of staying marked done.
 - A chat can install a profile from a local folder, or update an installed one to a newer version, with one approval card. Big profiles with many scripts are no longer sent to the terminal: the card lists the first runnable files, says how many more there are, and is voided if anything changes after it.
 - Claude Code sessions no longer stop for about a minute when their context compacts: the summary is written in the background before the compaction point and swapped in when Claude Code compacts. `/compaction mode classic` keeps the old behavior.
 - `/profiles` manages profiles from the terminal: `i` installs (pick a folder with Tab, read what it adds, Enter), `u` updates from the profile's source showing old → new version, `v` and `d` remove several after one confirmation with `z` to undo, and `t` opens the Trash to restore. `/profiles install|update|remove|restore|trash` open the same steps.
