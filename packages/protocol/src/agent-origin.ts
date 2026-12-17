@@ -94,7 +94,7 @@ export function agentRefusal({ what, ask, instead }: { what: string; ask?: strin
  * Installed profiles (also called packages or plugins) are changed from a session with the `profiles` tool, which asks the user to
  * approve on a card; the shell command is refused. The refusal names that way so it is not a dead end.
  */
-export const PROFILES_INSTEAD = "To do it now, call the profiles tool (find it with tool_search; actions: list, enable, disable, remove, install): the user approves on a card and only their Approve applies it, in every permission mode. Enabling or disabling applies at once: no /reload and no restart. If the tool is not offered, tell the user to open /profiles."
-export const PROFILES_ASK = "approve the change on the profiles tool's card, or to run it from their own terminal or /profiles"
+export const PROFILES_INSTEAD = "Now call the profiles tool (find it with tool_search; actions: list, enable, disable, remove, install, which takes a folder path as sourceId, replace=true updates): the user approves on a card; only their Approve applies it, in any permission mode. It applies at once: no /reload and no restart. If it is not offered, tell the user to open /profiles."
+export const PROFILES_ASK = "approve the change on the profiles tool's card, or to make it in /profiles"
 /** The refusal text parts for a daemon command type: the profiles way for `profiles.*`, the default otherwise. */
 export const agentRefusalFor = (type: string): { ask?: string; instead?: string } => type.startsWith("profiles.") ? { ask: PROFILES_ASK, instead: PROFILES_INSTEAD } : {}

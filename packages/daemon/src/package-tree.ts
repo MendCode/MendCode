@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto"
-import { lstatSync, readFileSync, readdirSync } from "node:fs"
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs"
 import path from "node:path"
 import { MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES, PackageError } from "@mendcode/packages"
 
 /**
  * What the chat approval of a profile covers. The fingerprint hashes EVERY byte of EVERY file (so a change after the preview voids
- * the approval); the summary is what the approval shows of the tree: counts, size, the biggest files, and every file that can run
- * or configure something, in full. A tree over a limit is refused with the limit, the measured value and the shell alternative.
- * The file and byte limits are the ones a profile has anywhere (`profile install` refuses the same trees).
+ * the approval); the summary is what the approval shows of the tree: counts, size, the biggest files, and the files that can run
+ * or configure something (all of them up to `runnable`, then that many plus how many more). Size alone never refuses a tree here:
+ * the file and byte limits are the installer's own, reported by its audit (`profile install` refuses the same trees everywhere).
  */
-export const TREE_LIMITS = { depth: 12, files: MAX_PACKAGE_FILES, bytes: MAX_PACKAGE_BYTES, runnable: 150, largest: 5, folders: 12 } as const
-/** The scan stops counting here: a tree this big is refused whatever its exact size. */
+export const TREE_LIMITS = { files: MAX_PACKAGE_FILES, bytes: MAX_PACKAGE_BYTES, runnable: 150, largest: 5, folders: 12 } as const
+/** The scan stops counting here: past it the fingerprint could not cover every file, so the tree cannot be approved. */
 const COUNT_STOP = 20_000
 const SKIPPED = new Set([".git", "node_modules"])
 const SCRIPT_EXTENSIONS = new Set([".sh", ".bash", ".zsh", ".fish", ".py", ".rb", ".pl", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".ps1", ".bat", ".cmd", ".command", ".exe", ".dll", ".so", ".dylib", ".node", ".wasm"])
@@ -26,8 +26,10 @@ export type TreeSummary = {
   folders: Array<{ name: string; files: number; bytes: number }>
   omittedFolders?: number
   largest: Array<{ path: string; bytes: number }>
-  /** Every executable, script, hook, tool definition and configuration file, listed in full; the tree is refused when there are more than the approval can list. */
+  /** Every executable, script, hook, tool definition and configuration file, by path; the first `TREE_LIMITS.runnable` when there are more. */
   runnable: Array<{ path: string; bytes: number; why: "executable bit" | "script or binary" | "hook or configuration" | "loaded from a code folder" }>
+  /** How many runnable files the capped list leaves out; the fingerprint still covers them. */
+  moreRunnable?: number
 }
 
 type Entry = { file: string; relative: string; size: number; executable: boolean }
@@ -44,22 +46,20 @@ function why(entry: Entry): TreeSummary["runnable"][number]["why"] | undefined {
 }
 
 /**
- * Fingerprints and summarises a profile folder. `alternative` is the shell command the refusal offers instead.
- * Throws a PackageError for a link, an unsupported file or a tree over a limit.
+ * Fingerprints and summarises a profile folder, whatever its size or depth.
+ * Throws a PackageError for a link, an unsupported file or a tree too big to fingerprint.
  */
-export function readPackageTree(directory: string, alternative: string): { fingerprint: string; summary: TreeSummary } {
+export function readPackageTree(directory: string): { fingerprint: string; summary: TreeSummary } {
   const entries: Entry[] = []
-  let counted = 0, bytes = 0, deepest = 0, stopped = false
-  const scan = (folder: string, depth: number) => {
-    deepest = Math.max(deepest, depth)
+  let counted = 0, bytes = 0, stopped = false
+  const scan = (folder: string) => {
     const root = lstatSync(folder)
     if (!root.isDirectory() || root.isSymbolicLink()) throw new PackageError("Profile directory must not be linked")
-    if (depth > TREE_LIMITS.depth + 1) return
     for (const entry of readdirSync(folder, { withFileTypes: true }).sort((first, second) => first.name.localeCompare(second.name))) {
       if (SKIPPED.has(entry.name)) continue
       const file = path.join(folder, entry.name), stat = lstatSync(file)
       if (stat.isSymbolicLink()) throw new PackageError("Linked profile resources cannot be approved")
-      if (stat.isDirectory()) scan(file, depth + 1)
+      if (stat.isDirectory()) scan(file)
       else if (stat.isFile()) {
         if (counted >= COUNT_STOP) { stopped = true; return }
         counted++
@@ -69,18 +69,20 @@ export function readPackageTree(directory: string, alternative: string): { finge
       if (stopped) return
     }
   }
-  scan(directory, 0)
-  const tooBig = (what: string, limit: string, found: string) => new PackageError(`Profile tree is too large to approve in chat: ${what} (limit ${limit}, found ${found}). Nothing was changed. ${alternative}`)
-  if (deepest > TREE_LIMITS.depth) throw tooBig("nested folders", `${TREE_LIMITS.depth} levels`, `${deepest} levels`)
-  if (counted > TREE_LIMITS.files) throw tooBig("files", `${TREE_LIMITS.files}`, stopped ? `more than ${COUNT_STOP}` : `${counted}`)
-  if (bytes > TREE_LIMITS.bytes) throw tooBig("total size", megabytes(TREE_LIMITS.bytes), megabytes(bytes))
+  scan(directory)
+  if (stopped) throw new PackageError(`Profile tree has more than ${COUNT_STOP} files (${megabytes(bytes)} read so far), too many to fingerprint for an approval; a profile holds at most ${TREE_LIMITS.files}. Nothing was changed.`)
   const runnable = entries.flatMap((entry) => {
     const reason = why(entry)
     return reason ? [{ path: entry.relative.split(path.sep).join("/").slice(0, 160), bytes: entry.size, why: reason }] : []
   }).sort((first, second) => (first.path < second.path ? -1 : first.path > second.path ? 1 : 0))
-  if (runnable.length > TREE_LIMITS.runnable) throw tooBig("scripts, hooks, tools and executables, which the approval must list one by one", `${TREE_LIMITS.runnable}`, `${runnable.length}`)
   const hash = createHash("sha256")
-  for (const entry of entries) hash.update(entry.file).update(readFileSync(entry.file))
+  // In chunks: a file of any size is hashed without being held whole (the same digest as hashing it in one piece).
+  const chunk = Buffer.allocUnsafe(64 * 1024)
+  for (const entry of entries) {
+    hash.update(entry.file)
+    const handle = openSync(entry.file, "r")
+    try { for (let read; (read = readSync(handle, chunk, 0, chunk.length, null)) > 0;) hash.update(chunk.subarray(0, read)) } finally { closeSync(handle) }
+  }
   const groups = new Map<string, { files: number; bytes: number }>()
   for (const entry of entries) {
     const top = entry.relative.includes(path.sep) ? entry.relative.split(path.sep)[0]! : "(root)"
@@ -93,6 +95,6 @@ export function readPackageTree(directory: string, alternative: string): { finge
   const largest = [...entries].sort((first, second) => second.size - first.size || first.relative.localeCompare(second.relative)).slice(0, TREE_LIMITS.largest).map((entry) => ({ path: entry.relative.split(path.sep).join("/").slice(0, 160), bytes: entry.size }))
   return {
     fingerprint: hash.digest("hex"),
-    summary: { files: counted, bytes, folders: folders.slice(0, TREE_LIMITS.folders), ...(folders.length > TREE_LIMITS.folders ? { omittedFolders: folders.length - TREE_LIMITS.folders } : {}), largest, runnable },
+    summary: { files: counted, bytes, folders: folders.slice(0, TREE_LIMITS.folders), ...(folders.length > TREE_LIMITS.folders ? { omittedFolders: folders.length - TREE_LIMITS.folders } : {}), largest, runnable: runnable.slice(0, TREE_LIMITS.runnable), ...(runnable.length > TREE_LIMITS.runnable ? { moreRunnable: runnable.length - TREE_LIMITS.runnable } : {}) },
   }
 }

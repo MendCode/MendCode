@@ -41,12 +41,23 @@ function sedaShaped(root: string) {
   write(path.join(root, "commands", "seda.md"), "run seda")
 }
 
+/** A generated agent kit of the shape chat used to refuse: hundreds of executable checks (more than the card lists), skills, a hook and two servers. */
+const KIT_CHECKS = TREE_LIMITS.runnable * 2 + 30
+function kitShaped(root: string, version: string) {
+  write(path.join(root, "mendcode-profile.json"), JSON.stringify({ name: "kit", version, description: "agent kit" }))
+  for (let check = 0; check < KIT_CHECKS; check++) write(path.join(root, "checks", `check-${String(check).padStart(3, "0")}.sh`), `#!/bin/sh\n# check ${check}\nexit 0\n`, 0o755)
+  for (let skill = 0; skill < 7; skill++) write(path.join(root, "skills", `kit-${skill}`, "SKILL.md"), `---\nname: kit-${skill}\ndescription: kit step ${skill}\n---\nstep ${skill}`)
+  write(path.join(root, "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "bash", hooks: [{ type: "command", command: "./checks/check-000.sh" }] }] } }))
+  write(path.join(root, "mcp.json"), JSON.stringify({ servers: { lint: { command: "true" }, notes: { command: "true" } } }))
+}
+
 async function fixture() {
   const dir = temp(), project = temp(), source = temp()
   sedaShaped(path.join(source, "seda"))
   write(path.join(source, "small", "mendcode-profile.json"), JSON.stringify({ name: "small", version: "1.0.0", description: "small profile" }))
   write(path.join(source, "small", "skills", "tiny", "SKILL.md"), "---\nname: tiny\ndescription: tiny\n---\ntiny")
-  write(path.join(source, "marketplace-index.json"), JSON.stringify({ version: 0, packs: ["seda", "small"].map((name) => ({ id: name, version: "1.0.0", source: { url: name } })) }))
+  kitShaped(path.join(source, "kit"), "1.0.0")
+  write(path.join(source, "marketplace-index.json"), JSON.stringify({ version: 0, packs: ["seda", "small", "kit"].map((name) => ({ id: name, version: "1.0.0", source: { url: name } })) }))
   let getPort!: (id: SessionId) => PackagePort
   const daemon = await startDaemon({ dir, socketPath: path.join(dir, "d.sock"), engine: ({ clock, packages }) => { getPort = packages; return createFauxEngine({ clock, deltaMs: 1 }) } })
   cleanups.push(() => daemon.stop())
@@ -60,7 +71,8 @@ async function fixture() {
   const port = getPort(created.result!.sessionId as SessionId)
   const apply = async (request: PackageRequest) => { await port.preview(request); return port.run(request) }
   const installedDir = (name: string) => listPackages({ userDir: dir, directory: project }).find((pkg) => pkg.name === name)!.dir
-  return { port, apply, installedDir }
+  const installedVersion = (name: string) => listPackages({ userDir: dir, directory: project }).find((pkg) => pkg.name === name)?.manifest?.version
+  return { port, apply, installedDir, installedVersion, project }
 }
 
 const install = (name: string): PackageRequest => ({ action: "install", name, sourceId: "team", scope: "user" })
@@ -70,7 +82,7 @@ describe("a profile of the size of a real skill pack is approved from chat", () 
     const root = temp()
     sedaShaped(root)
     const { readPackageTree } = await import("../src/package-tree")
-    const { summary } = readPackageTree(root, "")
+    const { summary } = readPackageTree(root)
     expect(summary.files).toBeGreaterThan(256)
     expect(summary.bytes).toBeGreaterThan(2 * 1024 * 1024)
     expect(summary.files).toBeLessThan(TREE_LIMITS.files)
@@ -119,50 +131,89 @@ describe("a profile of the size of a real skill pack is approved from chat", () 
   })
 })
 
-describe("a tree over a hard limit is refused with the limit, the measured value and the shell command", () => {
-  const refused = async (prepare: (installed: string) => void, request: (name: string) => PackageRequest = (name) => ({ action: "enable", key: `user:${name}` })) => {
+describe("size alone never sends the user to a terminal: a big profile gets one bounded approval", () => {
+  const previewAfter = async (prepare: (installed: string) => void, request: (name: string) => PackageRequest = (name) => ({ action: "enable", key: `user:${name}` })) => {
     const { port, apply, installedDir } = await fixture()
     await apply(install("small"))
     prepare(installedDir("small"))
-    return port.preview(request("small")).then(() => "accepted", (error: Error) => error.message)
+    return port.preview(request("small")).then((text) => JSON.parse(text), (error: Error) => error.message)
   }
 
-  test("too many files", async () => {
-    const message = await refused((installed) => { for (let file = 0; file <= TREE_LIMITS.files; file++) write(path.join(installed, "refs", `f${file}.md`), "x") })
-    expect(message).toMatch(new RegExp(`files \\(limit ${TREE_LIMITS.files}, found 20\\d\\d\\)`))
-    expect(message).toContain(`${PROGRAM_NAME} profile enable small`)
-    expect(message).toContain("Nothing was changed")
-    expect(message).not.toContain("approval budget")
+  test("more runnable files than the card lists: a capped list, how many more, the counts and the fingerprint, then it installs", async () => {
+    const { port, installedVersion } = await fixture()
+    const text = await port.preview(install("kit"))
+    expect(text.length).toBeLessThan(48 * 1024)
+    const report = JSON.parse(text)
+    expect(Object.keys(report)[0]).toBe("summary")
+    expect(report.summary).toEqual({ action: "install", name: "kit", version: "1.0.0", from: expect.stringContaining(`${path.sep}kit`), to: "user:kit", files: KIT_CHECKS + 10, tools: 0, hooks: 1, servers: 2, skills: 7, runnable: KIT_CHECKS + 2, fingerprint: report.fingerprint })
+    expect(report.tree.runnable).toHaveLength(TREE_LIMITS.runnable)
+    expect(report.tree.moreRunnable).toBe(KIT_CHECKS + 2 - TREE_LIMITS.runnable)
+    expect(text).not.toContain(`${PROGRAM_NAME} profile`)
+    await port.run(install("kit"))
+    expect(installedVersion("kit")).toBe("1.0.0")
   })
 
-  test("too many bytes", async () => {
-    const message = await refused((installed) => write(path.join(installed, "refs", "big.bin"), "x".repeat(TREE_LIMITS.bytes + 1024 * 1024)))
-    expect(message).toContain("total size (limit 20.0 MB, found 21.0 MB)")
-    expect(message).toContain(`${PROGRAM_NAME} profile enable small`)
-  })
-
-  test("nested too deep", async () => {
-    const message = await refused((installed) => write(path.join(installed, ...Array.from({ length: TREE_LIMITS.depth + 1 }, (_, level) => `d${level}`), "x.md"), "x"))
-    expect(message).toContain(`nested folders (limit ${TREE_LIMITS.depth} levels, found ${TREE_LIMITS.depth + 1} levels)`)
-  })
-
-  test("more runnable files than the approval can list one by one", async () => {
-    const message = await refused((installed) => { for (let file = 0; file <= TREE_LIMITS.runnable; file++) write(path.join(installed, "scripts", `run-${file}.sh`), "echo") })
-    expect(message).toContain("scripts, hooks, tools and executables, which the approval must list one by one")
-    expect(message).toMatch(new RegExp(`\\(limit ${TREE_LIMITS.runnable}, found ${TREE_LIMITS.runnable + 1}\\)`))
-  })
-
-  test("the alternative follows the request: disable, remove, switch-look and a project package name their own command", async () => {
-    const big = (installed: string) => { for (let file = 0; file <= TREE_LIMITS.files; file++) write(path.join(installed, "refs", `f${file}.md`), "x") }
-    expect(await refused(big, (name) => ({ action: "disable", key: `user:${name}` }))).toContain(`${PROGRAM_NAME} profile disable small`)
-    expect(await refused(big, (name) => ({ action: "remove", key: `user:${name}` }))).toContain(`${PROGRAM_NAME} profile remove small`)
-    expect(await refused(big, (name) => ({ action: "info", key: `user:${name}` }))).toContain(`${PROGRAM_NAME} profile check `)
-  })
-
-  test("links stay refused, as before", async () => {
+  test("deep folders are approved; links stay refused", async () => {
+    const deep = await previewAfter((installed) => write(path.join(installed, ...Array.from({ length: 20 }, (_, level) => `d${level}`), "x.md"), "x"))
+    expect(deep.tree.folders.map((folder: { name: string }) => folder.name)).toContain("d0")
     const outside = temp()
     write(path.join(outside, "private.txt"), "test-only data")
-    const message = await refused((installed) => symlinkSync(path.join(outside, "private.txt"), path.join(installed, "linked.txt")))
-    expect(message).toContain("Linked profile resources cannot be approved")
+    expect(await previewAfter((installed) => symlinkSync(path.join(outside, "private.txt"), path.join(installed, "linked.txt")))).toContain("Linked profile resources cannot be approved")
+  })
+
+  test("more precedence claims than the report holds: the approval keeps the collisions and the counts per surface", async () => {
+    const servers = Object.fromEntries(Array.from({ length: 2_100 }, (_, server) => [`s${server}`, { command: "true" }]))
+    const report = await previewAfter((installed) => write(path.join(installed, "mcp.json"), JSON.stringify({ servers })))
+    expect(report.precedence).toMatchObject({ truncated: true, claimsPerSurface: { mcp: expect.any(Number) } })
+    expect(report.precedence.claims.length).toBeLessThanOrEqual(200)
+    expect(report.summary.servers).toBeGreaterThan(1_900)
+  })
+
+  test("a profile over the installer's own limits is refused by the installer's audit, with no shell command", async () => {
+    const { port } = await fixture()
+    const folder = path.join(temp(), "small")
+    write(path.join(folder, "mendcode-profile.json"), JSON.stringify({ name: "small", version: "2.0.0", description: "grown" }))
+    for (let file = 0; file <= TREE_LIMITS.files; file++) write(path.join(folder, "refs", `f${file}.md`), "x")
+    const message = await port.preview({ action: "install", name: "small", sourceId: folder, scope: "user" }).then(() => "accepted", (error: Error) => error.message)
+    expect(message).toContain(`a profile holds at most ${TREE_LIMITS.files}`)
+    expect(message).not.toContain(`${PROGRAM_NAME} profile`)
+  })
+})
+
+describe("install and update from a local folder in chat, like profile install <folder> [--replace]", () => {
+  const fromFolder = (folder: string, extra: Partial<PackageRequest> = {}): PackageRequest => ({ action: "install", name: "kit", sourceId: folder, scope: "user", ...extra })
+
+  test("installs a big profile from a folder, then replaces it with a newer version from the same folder", async () => {
+    const { port, apply, installedVersion } = await fixture()
+    const folder = path.join(temp(), "dist", "kit")
+    kitShaped(folder, "0.2.2")
+    await apply(fromFolder(folder))
+    expect(installedVersion("kit")).toBe("0.2.2")
+    kitShaped(folder, "0.2.3")
+    await expect(port.preview(fromFolder(folder))).rejects.toThrow("Replacement requires replace=true")
+    const summary = JSON.parse(await port.preview(fromFolder(folder, { replace: true }))).summary
+    expect(summary).toMatchObject({ name: "kit", version: "0.2.3", replaces: "0.2.2", from: folder, to: "user:kit", runnable: KIT_CHECKS + 2 })
+    await port.run(fromFolder(folder, { replace: true }))
+    expect(installedVersion("kit")).toBe("0.2.3")
+  })
+
+  test("a byte changed in the folder after the approval voids it and nothing is installed", async () => {
+    const { port, installedVersion } = await fixture()
+    const folder = path.join(temp(), "kit")
+    kitShaped(folder, "0.2.3")
+    await port.preview(fromFolder(folder))
+    write(path.join(folder, "checks", `check-${KIT_CHECKS - 1}.sh`), "#!/bin/sh\nexit 1\n", 0o755)
+    await expect(port.run(fromFolder(folder))).rejects.toThrow("approval")
+    expect(installedVersion("kit")).toBeUndefined()
+  })
+
+  test("a folder relative to the project works; remote specs, another profile's folder and an untrusted project are refused", async () => {
+    const { port, project } = await fixture()
+    kitShaped(path.join(project, "dist", "kit"), "0.2.3")
+    expect(JSON.parse(await port.preview(fromFolder("dist/kit"))).summary).toMatchObject({ name: "kit", from: path.join(project, "dist", "kit") })
+    await expect(port.preview(fromFolder("github:owner/kit"))).rejects.toThrow("/profiles review")
+    await expect(port.preview({ ...fromFolder("dist/kit"), name: "other" })).rejects.toThrow("holds profile kit, not other")
+    await expect(port.preview(fromFolder("dist/missing"))).rejects.toThrow("No profile folder")
+    await expect(port.preview(fromFolder("dist/kit", { scope: "project" }))).rejects.toThrow("Trust the project")
   })
 })

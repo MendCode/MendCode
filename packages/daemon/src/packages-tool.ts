@@ -6,13 +6,13 @@ export const packageMutation = (action: string) => !["list", "info", "search", "
 export const packagesTool = defineTool({
   name: "profiles",
   tier: "balanced",
-  description: "Manage MendCode profiles (also called packages or plugins; this is how a session turns one on or off, the shell command is refused to it): list, info (contents, capabilities, precedence and overlays), search configured sources, install, enable, disable, switch-look, remove to Trash, new scaffold, check. Local only. Use exact installed key or configured sourceId/name. Mutations always need approval; project mutations require trust. Skill profiles coexist; switch-look explicitly replaces the scope's look. Enable and disable apply at once: no /reload or restart.",
+  description: "Manage MendCode profiles (also packages or plugins; a session's shell is refused these, this tool does them): list, info (contents, capabilities, precedence, overlays), search configured sources, install or update (replace) by name from a configured sourceId or a local folder path, enable, disable, switch-look, remove to Trash, new scaffold, check. Local only. Use exact key or name. Mutations need one approval card at any size; project ones need trust. Skill profiles coexist; switch-look replaces the scope's look. Enable and disable apply at once, no /reload.",
   permission: "write",
   args: z.strictObject({
     action: z.enum(["list", "info", "search", "install", "enable", "disable", "switch-look", "remove", "new", "check"]),
     name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/).optional(),
     key: z.string().regex(/^(user|project):[a-z0-9][a-z0-9._-]{0,63}$/).optional(),
-    sourceId: z.string().min(1).max(80).optional(),
+    sourceId: z.string().min(1).max(4096).optional(),
     scope: z.enum(["user", "project"]).optional(),
     query: z.string().max(500).optional(),
     replace: z.boolean().optional(),

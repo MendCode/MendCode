@@ -17,7 +17,6 @@ import { readContracts, readWorkflowPlans, readWorkflowScripts } from "./workflo
  * cannot disagree with a loader. The ranking comes from the layer order the daemon itself uses. Names only; nothing is run and no file is shown.
  */
 const MAX_CLAIMS = 2000
-export const MAX_PRECEDENCE_CLAIMS = MAX_CLAIMS
 
 export async function fileClaims(input: { layers: readonly ExtensionLayer[]; directory: string; userDir: string; projectTrusted: boolean }): Promise<PrecedenceFacts> {
   const claims: PrecedenceClaim[] = []
