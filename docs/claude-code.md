@@ -507,7 +507,9 @@ A quiet turn is not cut while it may be working. Claude Code times out and retri
 
 A `claude` that stopped making progress is ended and the turn resumes in a fresh process of the same session, as after a dropped connection. It is checked every 30 s once it has been silent for 2 minutes, and only while the Anthropic API answers: then a process with no internet connection open (it is waiting on nothing), or one silent for 20 minutes (twice Claude Code's own request timeout), is taken for hung. While the network is down it is left alone and the API is probed again at each check, so the turn moves on within about half a minute of the network coming back.
 
-A turn that failed because the network was down is resumed for as long as the outage lasts (a night, a closed lid), with the native engine's backoff (up to 30 s between attempts, cut short as soon as the API answers). Provider errors (5xx, overloaded) stop after 20 attempts.
+A hung `claude` is restarted once, and so is one that drops the turn's message without answering it. The working row shows it as retrying, never as offline. If the restarted process is stuck again, the turn fails and says why. A sub-agent's parent is told, as it is for any failed sub-agent.
+
+A turn that failed because the network was down is resumed for as long as the outage lasts (a night, a closed lid), with the native engine's backoff (up to 30 s between attempts, cut short as soon as the API answers). Network errors that go on for 5 minutes while the API answers MendCode's own probe are no outage: Claude Code is taken for stuck and restarted once, as above. Provider errors (5xx, overloaded) stop after 20 attempts.
 
 Esc stops it. The working row shows no `no response for` hint either.
 

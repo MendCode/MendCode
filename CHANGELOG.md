@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A Claude Code turn that stops making progress while the network works is no longer shown as offline and retried without end. It is restarted once, and if it is still stuck the turn fails with the reason, so a sub-agent's parent hears about it. A resumed turn is now really continued, and a turn sent right after you stop one is no longer left waiting.
 - A goal whose turn fails retries it on its own, twice with a short wait, instead of stopping until you write; sub-agents it started keep running and their results still reach it. If it keeps failing, the goal stops with the reason and `y` continues it.
 - A shell command that went back with `cd -` and silenced it (`cd - >/dev/null`), or that carried a long awk or grep pattern, no longer fails the whole turn when extensions are loaded; text that cannot be a file name is no longer taken for a path, and an extension check that fails now refuses only that one call. A grep in a skill folder whose path runs under a file or has a name too long no longer fails the turn in smart mode.
 - A finished sub-agent you write to in its own view shows as working again in its header and in its parent's agents list, and its new answer reaches the parent like the first one, instead of staying marked done.

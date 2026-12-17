@@ -73,8 +73,23 @@ export const STALL_CHECK_MS = 30_000
 export const STALL_SOCKETLESS_MS = 2 * 60_000
 /** Silence after which a process is taken for hung while the API is reachable, sockets or not: twice Claude Code's own 10-minute request timeout. */
 export const STALL_LIMIT_MS = 20 * 60_000
-/** The outcome of a turn whose process was ended as hung: resumed like a turn that lost its connection. */
+/** The outcome of a turn whose process was ended as hung: restarted once (`STUCK_RESTARTS`), then the turn fails. */
 const STALLED = "claude_stalled"
+/** The outcome of a turn whose message Claude Code reported done without ever starting it (`command_lifecycle`): sent again once. */
+const DROPPED = "claude_dropped"
+/** Restarts of one turn whose process was taken for stuck (hung, its message dropped, or failing on the network while the API answers); then it fails. */
+export const STUCK_RESTARTS = 1
+/** Network failures that go on this long while the API answers the probe are no outage: the process is taken for stuck. */
+export const OFFLINE_CEILING_MS = 5 * 60_000
+/**
+ * The uuid a resumed or re-sent message carries instead of its turn's (`messageUuid`): Claude Code drops, without a word, a message
+ * whose uuid the session it resumed already holds, so a resume under the turn's own uuid would never be answered.
+ */
+const RESEND_UUID = Symbol("claude.resendUuid")
+type ResentInput = TurnInput & { [RESEND_UUID]?: string }
+function turnMessageUuid(input: TurnInput): string {
+  return (input as ResentInput)[RESEND_UUID] ?? messageUuid(input.turnId)
+}
 const ANTHROPIC_HOST = "https://api.anthropic.com"
 /** Sent to Claude Code, in the same session, after the connection dropped mid-turn. */
 const NETWORK_RESUME_TEXT = "The connection to the API dropped while you were working. Continue exactly where you left off; do not restart or repeat finished work."
@@ -98,6 +113,10 @@ export type ClaudeModelChoice = { model?: string | undefined; effort?: Reasoning
 
 type ActiveTurn = {
   input: TurnInput
+  /** The uuid of the message this turn wrote (`turnMessageUuid`). */
+  uuid: string
+  /** Claude Code started the turn's message (`command_lifecycle` `started`). */
+  begun?: boolean
   mapper: ReturnType<typeof createTurnMapper>
   waitingUser: boolean
   interrupted: boolean
@@ -239,8 +258,13 @@ type Connection = {
   background: number
   /** Every background task this process reported running: a notice about any other one (orphaned by an earlier process) is not this process's to answer. */
   tasks: Set<string>
-  /** A turn ended here before Claude Code finished stopping it (`CANCEL_GRACE_MS`): its last records are dropped up to its `result`. */
+  /**
+   * A turn ended here before Claude Code finished stopping it (`CANCEL_GRACE_MS`): its last records are dropped up to its `result`,
+   * or until Claude Code starts the next turn's message, which comes after them.
+   */
   draining?: boolean
+  /** Messages Claude Code started and has not reported done (`command_lifecycle`): with none, a cancelled turn leaves nothing to drain. */
+  inFlight?: Set<string>
   /**
    * A turn Claude Code started on its own after a background task ended, with no MendCode turn open: its records wait here until the
    * notice the daemon was given for it becomes a turn, which then shows them instead of sending anything.
@@ -685,7 +709,21 @@ export function createClaudeEngine(options: {
     if (message.type === "command_lifecycle") {
       connection.lifecycle = true
       const steered = connection.turn
-      if (steered && message.command_uuid === messageUuid(steered.input.turnId)) steered.ownQueued = message.state === "queued"
+      if (typeof message.command_uuid === "string") {
+        if (message.state === "started") (connection.inFlight ??= new Set()).add(message.command_uuid)
+        else if (message.state === "completed") connection.inFlight?.delete(message.command_uuid)
+      }
+      if (steered && message.command_uuid === steered.uuid) {
+        steered.ownQueued = message.state === "queued"
+        // Claude Code started this turn's message: what it writes from now on is this turn's, not the tail of a cancelled one.
+        if (message.state === "started") { steered.begun = true; connection.draining = false }
+        // Done without ever being started: Claude Code dropped the message (it already held its uuid). Nothing will answer it.
+        else if (message.state === "completed" && !steered.begun && !steered.interrupted && !steered.input.text.startsWith("/")) {
+          steered.mapper.finish("interrupted")
+          steered.finish({ status: "error", code: DROPPED, message: "[CLAUDE]: Claude Code dropped this turn's message without answering it" })
+          return
+        }
+      }
       if (steered && typeof message.command_uuid === "string" && steered.steered.has(message.command_uuid) && message.state !== "queued") {
         steered.steered.delete(message.command_uuid)
         const read = steered.reads.get(message.command_uuid)
@@ -968,7 +1006,7 @@ export function createClaudeEngine(options: {
       if (await hung(connection, turn, silence) && current()) {
         const minutes = Math.max(1, Math.round(silence() / 60_000))
         turn.mapper.finish("interrupted")
-        turn.finish({ status: "error", code: STALLED, message: `[CLAUDE]: Claude Code made no progress for ${minutes} min with the API reachable; it was restarted` })
+        turn.finish({ status: "error", code: STALLED, message: `[CLAUDE]: Claude Code made no progress for ${minutes} min with the API reachable` })
         close(connection, "made no progress")
         return
       }
@@ -1281,6 +1319,7 @@ export function createClaudeEngine(options: {
         let sink: (event: EngineEvent) => void = input.emit
         const turn: ActiveTurn = {
           input,
+          uuid: turnMessageUuid(input),
           mapper: createTurnMapper({ newItemId: input.newItemId, emit: (event) => sink(event), model: connection.model.model ?? "claude", ownTools: options.ownTools, ...(options.storeImage ? { storeImage: (bytes: Uint8Array, mime: string) => options.storeImage!(bytes, mime, input.sessionId) } : {}), plan: connection.plan, compactAt: connection.compactAt, processMark: connection.spendMark, measuresContext: () => !compactions.has(input.turnId), resultMeta: (toolUseId) => { const identifiers = connection.hinted?.get(toolUseId); connection.hinted?.delete(toolUseId); return identifiers ? { graphHint: identifiers } : undefined }, onTool: (name, args, toolUseId) => { if (changesMcpServers(name, args)) connection.reload = true; if (toolUseId && args) rememberLaunch(connection, toolUseId, name, args) } }),
           waitingUser: false,
           interrupted: false,
@@ -1353,7 +1392,9 @@ export function createClaudeEngine(options: {
             // Claude Code stops when its running tool or stream lets it; the user is not kept waiting on that.
             const grace = clock.setTimer(CANCEL_GRACE_MS, () => {
               if (settled) return
-              connection.draining = true
+              // A Claude Code with no message started and not done (its message was dropped, or it already ended) sends nothing
+              // more for this turn: draining then would swallow the next turn's records up to that turn's own `result`.
+              connection.draining = !connection.lifecycle || (connection.inFlight?.size ?? 0) > 0
               // A `result` that never comes must not swallow the next turns.
               clock.setTimer(DRAIN_LIMIT_MS, () => { connection.draining = false })
               stopNow()
@@ -1363,7 +1404,7 @@ export function createClaudeEngine(options: {
           { once: true },
         )
         // Only MendCode's own `/compact` (synthetic) is a command for Claude Code; whatever the user typed is text.
-        if (!adopted) write(connection, userMessage(body, messageUuid(input.turnId), input.authority?.synthetic === true && /^\/compact(\s|$)/.test(input.text)))
+        if (!adopted) write(connection, userMessage(body, turn.uuid, input.authority?.synthetic === true && /^\/compact(\s|$)/.test(input.text)))
         // "Send now": the message goes into this turn as Claude Code's own send-now does (`interrupt` with `send_now`), which ends the
         // step at hand without stopping the background agents a plain interrupt stops. Claude Code closes this turn and answers the
         // message as its next one; those records wait as an unsolicited turn whose notice is the message, and its MendCode turn adopts them.
@@ -1481,24 +1522,47 @@ export function createClaudeEngine(options: {
   const retries = options.retries ?? DEFAULT_NETWORK_RETRIES
   const sleep = options.sleep ?? defaultSleep
   const networkRetries = options.networkRetries ?? Number.POSITIVE_INFINITY
+  // A layer that leaves the retries to its caller (a bridged turn's own engine) leaves the stuck restart to it too.
+  const stuckRestarts = networkRetries === 0 ? 0 : STUCK_RESTARTS
+  const plain = (message: string) => message.replace(/^\[CLAUDE\]:\s*/, "").slice(0, 300)
   port.runTurn = async (input) => {
     let current = input
     // Each kind of failure spends its own budget and backs off from its own count: an outage already waited out leaves the provider-failure retries whole.
-    const spent = { network: 0, transient: 0 }
+    const spent = { network: 0, transient: 0, stuck: 0 }
     let resumes = 0
+    /** When the current run of network failures began: past `OFFLINE_CEILING_MS` with the API answering, the process is stuck, not offline. */
+    let networkSince: number | undefined
+    // Every message after the first carries a uuid of its own (`RESEND_UUID`), or Claude Code drops it.
+    const resend = (text: string): TurnInput => ({ ...input, text, attachments: text === input.text ? input.attachments : [], ...(text === input.text ? {} : { authority: { sourceId: input.turnId, text, synthetic: true } }), [RESEND_UUID]: messageUuid(`${input.turnId}:resend:${resumes}`) } as ResentInput)
     for (;;) {
       const outcome = await runOnce(current)
-      if (outcome.status !== "error" || (outcome.code !== "claude_turn_failed" && outcome.code !== STALLED)) return outcome
+      if (outcome.status !== "error" || (outcome.code !== "claude_turn_failed" && outcome.code !== STALLED && outcome.code !== DROPPED)) return outcome
       // The process that reported the failure may hold a half-ended exchange: the next message starts a fresh one that resumes the session.
       const failed = connections.get(input.sessionId)
       if (failed && !failed.closed && !failed.turn && failed.background === 0 && !failed.unsolicited) close(failed, "turn failed")
-      // A hung process was already ended (`watchStall`): the turn resumes in a fresh one, like after a dropped connection.
-      const kind = outcome.code === STALLED ? "network" : transientFailure(outcome.message)
-      if (!kind || spent[kind] >= (kind === "network" ? networkRetries : retries) || input.signal.aborted) return outcome
+      if (input.signal.aborted) return outcome
+      let kind: "network" | "transient" | "stuck" | undefined = outcome.code === STALLED || outcome.code === DROPPED ? "stuck" : transientFailure(outcome.message)
+      if (kind === "network") {
+        networkSince ??= clock.now()
+        if (clock.now() - networkSince >= OFFLINE_CEILING_MS && (await probe().catch(() => false))) kind = "stuck"
+      } else networkSince = undefined
+      if (!kind) return outcome
+      if (kind === "stuck") {
+        // A hung process was already ended (`watchStall`); one that dropped its message or keeps failing while the API answers is
+        // ended above. The turn goes on in a fresh process once; a second time it fails, so whoever waits on it (a parent) is told.
+        if (spent.stuck >= stuckRestarts) {
+          return stuckRestarts === 0 ? outcome : { status: "error", code: STALLED, message: `[CLAUDE]: Claude Code was restarted once and is still stuck with the API reachable (${plain(outcome.message)}); the turn was ended` }
+        }
+        spent.stuck++
+        input.emit({ type: "retrying", attempt: ++resumes, delayMs: 0, message: `${plain(outcome.message)}; restarting Claude Code once` })
+        current = resend(outcome.code === DROPPED ? current.text : NETWORK_RESUME_TEXT)
+        continue
+      }
+      if (spent[kind] >= (kind === "network" ? networkRetries : retries)) return outcome
       const delayMs = backoffMs(spent[kind]++)
-      input.emit({ type: "retrying", attempt: ++resumes, delayMs, message: outcome.message.replace(/^\[CLAUDE\]:\s*/, "").slice(0, 300), ...(kind === "network" ? { offline: true } : {}) })
+      input.emit({ type: "retrying", attempt: ++resumes, delayMs, message: plain(outcome.message), ...(kind === "network" ? { offline: true } : {}) })
       if ((await waitToRetry({ delayMs, kind, signal: input.signal, sleep, probe })) === "cancelled") return { status: "ok" }
-      current = { ...input, text: NETWORK_RESUME_TEXT, attachments: [], authority: { sourceId: input.turnId, text: NETWORK_RESUME_TEXT, synthetic: true } }
+      current = resend(NETWORK_RESUME_TEXT)
     }
   }
   return port
