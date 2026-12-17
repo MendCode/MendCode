@@ -24,7 +24,10 @@ export type GoalCommand =
 
 export type GoalParse = { ok: true; command: GoalCommand } | { ok: false; error: string }
 
-export const GOAL_USAGE = "/goal <objective> · edit · pause · resume · clear · budget <tokens|off>"
+export const GOAL_USAGE = "/goal <objective> · edit · pause · resume · off · budget <tokens|off>"
+
+/** How to stop a goal, said where a goal starts: pause keeps it for later, off removes it. */
+export const GOAL_OFF_HINT = "/goal pause holds it · /goal off removes it"
 
 /** `50000`, `50k`, `1.5m`, `2b`: a whole number of tokens; undefined when the text is not one, null for `off`. */
 export function parseTokenCount(text: string): number | null | undefined {
@@ -38,13 +41,14 @@ export function parseTokenCount(text: string): number | null | undefined {
 }
 
 /**
- * The arguments of `/goal`. A bare word (`pause`, `resume`, `clear`, `edit`) or `budget <n>` is a subcommand; anything
- * else is the objective, so "pause the deploy after the tests" still sets a goal. `--budget <n>` may lead the objective.
+ * The arguments of `/goal`. A bare word (`pause`, `resume`, `clear` or `off`, `edit`) or `budget <n>` is a subcommand;
+ * anything else is the objective, so "pause the deploy after the tests" still sets a goal. `--budget <n>` may lead the objective.
  */
 export function parseGoalCommand(args: string): GoalParse {
   const text = args.trim()
   if (!text) return { ok: true, command: { kind: "summary" } }
   const lower = text.toLowerCase()
+  if (lower === "off") return { ok: true, command: { kind: "clear" } }
   if (lower === "pause" || lower === "resume" || lower === "clear" || lower === "edit") return { ok: true, command: { kind: lower } }
   const budget = /^budget(?:\s+(\S+))?$/i.exec(text)
   if (budget) {
@@ -171,6 +175,7 @@ export function goalCardRows(card: GoalCard, width: number): Line[] {
   const rows: Line[] = [titledRule(head.title, width, head.color), ...objectiveRows(card.goal.objective, width)]
   rows.push(...wrapSpans([{ text: goalFacts(card.goal, card.at), fg: "muted" }], width, [{ text: INDENT }]))
   if (why) rows.push(...wrapSpans([{ text: why, fg: head.color === "success" ? "muted" : "warning" }], width, [{ text: INDENT }]))
+  if (card.change === "created") rows.push(...wrapSpans([{ text: GOAL_OFF_HINT, fg: "muted" }], width, [{ text: INDENT }]))
   return rows
 }
 
@@ -193,7 +198,7 @@ export function goalSummaryHint(goal: Goal | undefined): string {
   if (!goal) return "esc closes"
   const next =
     goal.status === "active" ? (goal.stalled !== undefined ? "/goal resume" : "/goal pause") : goal.status === "complete" ? "/goal <objective> starts another" : goal.status === "budget_limited" ? "/goal budget <tokens> raises it" : "/goal resume"
-  return `${next} · /goal edit · /goal clear · esc closes`
+  return `${next} · /goal edit · /goal off · esc closes`
 }
 
 /** What the card over the transcript asks or shows: the summary, a replacement that needs a yes, or a resume that does. */

@@ -27,6 +27,9 @@ describe("/goal arguments", () => {
   test("no arguments ask for the summary; single words are subcommands", () => {
     expect(parseGoalCommand("")).toEqual({ ok: true, command: { kind: "summary" } })
     for (const word of ["edit", "pause", "resume", "clear"] as const) expect(parseGoalCommand(` ${word.toUpperCase()} `)).toEqual({ ok: true, command: { kind: word } })
+    // `off` is the obvious way to turn a goal off: the same as clear.
+    expect(parseGoalCommand("off")).toEqual({ ok: true, command: { kind: "clear" } })
+    expect(parseGoalCommand("off the record notes")).toMatchObject({ ok: true, command: { kind: "set" } })
   })
 
   test("anything else is the objective, even when it starts with a subcommand word", () => {
@@ -125,6 +128,9 @@ describe("goal cards", () => {
 
   test("created, complete, blocked and limited goals get a card; pause, resume and usage do not", () => {
     expect(card("created", {})[0]).toContain("Goal set")
+    // The chat says how to turn the goal off where it starts.
+    expect(card("created", {}).join("\n")).toContain("/goal pause holds it · /goal off removes it")
+    expect(card("status", { status: "complete" }).join("\n")).not.toContain("/goal off")
     expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("Goal complete")
     expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("all green")
     expect(card("status", { status: "blocked", note: "needs the API key" }).join("\n")).toContain("needs the API key")
@@ -141,7 +147,9 @@ describe("goal cards", () => {
     const rows = card("created", { objective: "line of the objective ".repeat(40), tokenBudget: 50_000 }, 40)
     expect(rows.every((row) => row.length <= 40)).toBe(true)
     expect(rows.join("\n")).toContain("more lines")
-    expect(rows.at(-1)).toBe("  active · 12k of 50k tokens · 3m")
+    expect(rows).toContain("  active · 12k of 50k tokens · 3m")
+    // The new goal's card ends with how to stop it, wrapped inside the width.
+    expect(rows.slice(-2).map((row) => row.trim()).join(" ")).toBe("/goal pause holds it · /goal off removes it")
   })
 })
 

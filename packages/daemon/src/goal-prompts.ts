@@ -75,9 +75,14 @@ export function createGoalPrompts(input: { layersFor(directory: string): Extensi
   }
 
   return {
-    /** The steering text for `goal` as a session in `directory` sends it. */
-    render(kind: GoalPromptKind, { directory, goal }: { directory: string; goal: Goal }): string {
-      return fillTemplate(templateFor(kind, directory), goalPromptValues(goal))
+    /**
+     * The steering text for `goal` as a session in `directory` sends it. `plan` (the goal plan block) goes where a template
+     * puts `{{plan}}`, or after the text, so a template overridden before plans existed still carries it.
+     */
+    render(kind: GoalPromptKind, { directory, goal, plan = "" }: { directory: string; goal: Goal; plan?: string }): string {
+      const template = templateFor(kind, directory)
+      const text = fillTemplate(template, { ...goalPromptValues(goal), plan })
+      return plan && !template.includes("{{plan}}") ? `${text}\n\n${plan}` : text
     },
   }
 }
