@@ -3,7 +3,7 @@ import { fstatSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import { StringDecoder } from "node:string_decoder"
 import { z } from "zod"
-import { agentProcesses, agentShellLaunch, ownerCommandRefusal } from "../agent-origin"
+import { agentProcesses, agentShellLaunch, ownerCommandRefusal, privilegeRefusal } from "../agent-origin"
 import { blastRadiusPreview } from "../blast-radius"
 import { discardFiles, followFile, open, temporary, WATCH_MS } from "../capture-output"
 import { defaultShell,killProcessTree, shellArgv, shellSpawnOptions } from "../platform-shell"
@@ -62,7 +62,8 @@ export default defineTool({
 
     // A session does not change the owner's configuration through this program, in any permission mode (docs/permissions.md).
     const owner = context.userInitiated === true
-    const refusal = owner ? undefined : ownerCommandRefusal({ command, cwd, environment: context.environment })
+    // Nor does it ask for an administrator's password: that goes through shell_admin's card and the system's own dialog.
+    const refusal = owner ? undefined : ownerCommandRefusal({ command, cwd, environment: context.environment }) ?? privilegeRefusal(command)
     if (refusal) return fail({ title, message: refusal })
     // The checks above waited on the disk: a cancel that came meanwhile means nothing starts.
     if (context.signal.aborted) return fail({ title, message: "cancelled" })

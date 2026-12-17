@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises"
 import { z } from "zod"
-import { ownerCommandRefusal } from "../agent-origin"
+import { ownerCommandRefusal, privilegeRefusal } from "../agent-origin"
 import { INTERACTIVE_LIMITS, type InteractiveInfo, type InteractivePort } from "../interactive"
 import { defineTool } from "../tool"
 import { displayPath, errorMessage, fail, resolvePath, truncateHeadTail } from "../util"
@@ -96,7 +96,7 @@ export default defineTool({
       } catch (error) {
         return fail({ title, message: `workdir ${displayPath({ cwd: context.cwd, path: cwd })}: ${errorMessage(error)}` })
       }
-      const refusal = ownerCommandRefusal({ command, cwd, environment: context.environment })
+      const refusal = ownerCommandRefusal({ command, cwd, environment: context.environment }) ?? privilegeRefusal(command)
       if (refusal) return fail({ title, message: refusal })
       const started = port.start({ command, cwd, ...(context.shell ? { shell: context.shell } : {}), ...(context.environment ? { environment: context.environment } : {}), ...(context.sandbox ? { sandbox: context.sandbox } : {}), ...(context.shellPolicy ? { policy: context.shellPolicy } : {}), ...(cols ?{ cols } : {}), ...(rows ? { rows } : {}) })
       if (!started.ok) return fail({ title, message: started.error })

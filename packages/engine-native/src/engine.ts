@@ -21,7 +21,7 @@ import { ReasoningError, type ReasoningPort } from "./reasoning"
 import { requestEstimates } from "./request-profile"
 import type { EngineEvent, EnginePort, EngineResolution, TurnInput, TurnOutcome, TaskPort } from "@mendcode/kernel"
 import { PLAN_APPLY_DEFAULT, PLAN_APPLY_LABELS, attachmentOrder, inlineTexts, layoutAttachments, pastedText, DEFAULT_COMPACT_AT_TOKENS, EARLY_TOOL_CHARS, INPUT_PROGRESS_CHARS, partialToolArgs, toolInputProgress, normalizeRenderSpec, parseRenderSpec, redactSecrets, type BlobRef, type ContextMessage, type ContextReport, type ContextSection, type ItemId, type ModelChoice, type ModelRole, type PermissionMode, type Settings, type PromptCacheMode, type SessionId } from "@mendcode/protocol"
-import { applyShellEnvironment, defaultShell, type ShellEnvironmentPolicy, type ShellPolicy, type WebPolicy } from "@mendcode/tools"
+import { ADMIN_SHELL_TOOL, applyShellEnvironment, defaultShell, type ShellEnvironmentPolicy, type ShellPolicy, type WebPolicy } from "@mendcode/tools"
 import type { BackgroundPort, InteractivePort, LoopPort, PeerPort, ThreadPort, ReviewPort, RecalledTurn, SessionRecallPort, QuestionPrompt, Tool, ToolResult, WorkflowPort, WorktreePort, ComputerPort } from "@mendcode/tools"
 import { cacheHash, cacheProject, passiveCache, selectCache } from "./cache-policy"
 import { z } from "zod"
@@ -279,6 +279,9 @@ const TITLE_ARG_KEYS = ["command", "path", "pattern", "url", "query", "descripti
 /** An image call's card names what is being drawn, as v1's did. */
 const TITLE_ARG_OVERRIDES: Readonly<Record<string, string>> = { tool_define: "name", image_gen: "prompt" }
 
+/** The main agent working on messages the user typed in their own local terminal: the only turn `shell_admin` serves (no sub-agent, notice or remote prompt). */
+const attendedTurn = (input: TurnInput, toolset: Toolset) => toolset.main && input.authority?.attended === true && input.authority.synthetic !== true
+
 /** `read()`, or `fallback` when it throws: a broken optional source never stops a turn. */
 function settle<T>(read: () => T, fallback: T): T {
   try {
@@ -368,6 +371,7 @@ function approvalTitle(tool: Tool, args?: unknown) {
   if (tool.name === "loop") return "Manage loops"
   if (tool.name === "worktree") return "Use a git worktree"
   if (tool.name === "shell_session") return "Run interactive command"
+  if (tool.name === ADMIN_SHELL_TOOL) return "Run as administrator (root)?"
   if (tool.name === "browser") return "Use browser"
   if (tool.name === "user_browser") return "Use your browser"
   if (tool.name === "tell") return "Message another session"
@@ -422,6 +426,7 @@ function approvalDetail(call: ToolCall, preview?: string) {
   if (call.name === "loop" && typeof args.action === "string") return `loop ${args.action}`
   if (call.name === "worktree" && typeof args.action === "string") return `worktree ${args.action}${typeof args.name === "string" ? ` ${args.name.slice(0, 60)}` : ""}${args.remove === true ? " (remove)" : ""}`
   if (call.name === "shell_session" && typeof args.command === "string") return `interactive (PTY, stays open for input): ${args.command}`
+  if (call.name === ADMIN_SHELL_TOOL && Array.isArray(args.argv)) return `as administrator (root): ${JSON.stringify(args.argv).slice(0, 1000)}`
   if (call.name === "browser" && typeof args.action === "string") return browserDetail(args)
   if (call.name === "user_browser" && typeof args.action === "string") return userBrowserDetail(args)
   if (call.name === "notebook_edit" && typeof args.path === "string") return `${args.action ?? "edit"} cell in ${args.path}`
@@ -819,7 +824,7 @@ export function createNativeEngine(options: {
   function withPolicy(base: Toolset): Toolset {
     const rules = rulesFor(base)
     const primaryOnly = policy().experimental?.primary_tools ?? []
-    const allowed = (name: string) => (name !== ADVISOR_TOOL.name || featureOn(policy(), "advisor")) && (name !== "session_meta" || !!options.sessionMeta && featureOn(policy(), "session_meta")) && (name !== SNIP_TOOL.name || policy().experimental?.snip === true) && (name !== "worktree" || policy().experimental?.worktree_tool === true) && (name !== "pr_watch" || !!options.prWatch && policy().experimental?.pr_watch === true) && (name !== "threads" || !!options.threads && (policy().experimental?.thread_tools === true || base.agent?.botTurn === true)) && (!name.startsWith("bot_") || !!options.bot && base.agent?.botTurn === true) && (name !== "today" || !!options.today && base.agent?.todayTurn === true) && (!SESSION_RECALL_TOOL_NAMES.has(name) || !!options.recall && policy().experimental?.session_recall === true) && (!name.startsWith("tool_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_tools === true) && (!name.startsWith("question_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_questions === true) && !toolDisabled(name, rules) && (base.main || !primaryOnly.some((pattern) => permissionMatch(name, pattern)))
+    const allowed = (name: string) => (name !== ADVISOR_TOOL.name || featureOn(policy(), "advisor")) && (name !== "session_meta" || !!options.sessionMeta && featureOn(policy(), "session_meta")) && (name !== SNIP_TOOL.name || policy().experimental?.snip === true) && (name !== "worktree" || policy().experimental?.worktree_tool === true) && (name !== "pr_watch" || !!options.prWatch && policy().experimental?.pr_watch === true) && (name !== "threads" || !!options.threads && (policy().experimental?.thread_tools === true || base.agent?.botTurn === true)) && (!name.startsWith("bot_") || !!options.bot && base.agent?.botTurn === true) && (name !== "today" || !!options.today && base.agent?.todayTurn === true) && (!SESSION_RECALL_TOOL_NAMES.has(name) || !!options.recall && policy().experimental?.session_recall === true) && (!name.startsWith("tool_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_tools === true) && (!name.startsWith("question_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_questions === true) && !toolDisabled(name, rules) && (base.main || !primaryOnly.some((pattern) => permissionMatch(name, pattern))) && (name !== ADMIN_SHELL_TOOL || base.main)
     // A tool that declares a tier (`Tool.tier`, docs/tiers.md) is offered only when the user's tier includes it.
     const tier = policy().tier
     const inTier = (name: string) => name === "session_meta" ? featureOn(policy(), "session_meta") : (name === "threads" || name.startsWith("bot_")) && base.agent?.botTurn === true || name === "today" && base.agent?.todayTurn === true || tier === undefined || tierIncludes(tier, base.tools.get(name)?.tier ?? "minimalist")
@@ -887,15 +892,17 @@ export function createNativeEngine(options: {
     const eligible = withPolicy(codeAllowed ? { ...base, specs: [...base.specs.filter((spec) => spec.name !== CODE_TOOL.name), toSpec(CODE_TOOL)], codeCatalog: base, codeActive: active } : base)
     const discovery = discoveryOn()
     const planDeferred = planToolsDeferred()
-    const behindSearch = (name: string) => name === "profiles" || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
+    // `profiles` and `shell_admin` are always behind the search: no request carries them until a session looks for them.
+    const behindSearch = (name: string) => name === "profiles" || name === ADMIN_SHELL_TOOL || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
     // A listed tool's companions are listed with it from the first call, so the list never grows when their situation arises.
     const companions = new Set(eligible.specs.flatMap((spec) => behindSearch(spec.name) ? [] : COMPANION_TOOLS[spec.name] ?? []))
     const deferred = (name: string) => !companions.has(name) && behindSearch(name)
     const allListed = (specs: ToolSpec[]): Toolset => ({ ...eligible, specs, catalog: { listed: specs.map((spec) => spec.name), deferred: [], ...(eligible.taskLimited ? { noTask: true as const } : {}) } })
-    if (!eligible.specs.some((spec) => deferred(spec.name))) return allListed(eligible.specs)
+    // `shell_admin` alone never brings `tool_search` in: a catalogue without discovery leaves it out instead.
+    if (!eligible.specs.some((spec) => spec.name !== ADMIN_SHELL_TOOL && deferred(spec.name))) return allListed(eligible.specs.filter((spec) => spec.name !== ADMIN_SHELL_TOOL))
     // Without permission to search, keep the allowed catalog usable directly.
     if (toolDisabled(TOOL_SEARCH_NAME, rulesFor(base)) || base.agent && !agentAllows(base.agent, TOOL_SEARCH_NAME)
-      || !base.main && policy().experimental?.primary_tools?.some((pattern) => permissionMatch(TOOL_SEARCH_NAME, pattern))) return allListed(eligible.specs.filter((spec) => spec.name !== "packages"))
+      || !base.main && policy().experimental?.primary_tools?.some((pattern) => permissionMatch(TOOL_SEARCH_NAME, pattern))) return allListed(eligible.specs.filter((spec) => spec.name !== "packages" && spec.name !== ADMIN_SHELL_TOOL))
     const search = createToolSearch(() => withPolicy(base).specs, active, primary, options.toolSearchHint)
     // Append-only: the always-listed tools keep the order of the catalogue, then `tool_search`, then the discovered tools in the order they were
     // discovered, so finding a tool leaves every earlier byte of the tool list as it was. It is still not free: providers put the tool list before
@@ -1612,7 +1619,7 @@ export function createNativeEngine(options: {
    */
   async function permit(input: TurnInput, tool: Tool, call: ToolCall, itemId: ItemId, toolset: Toolset, frozen: ReturnType<typeof freezeAction>, explicitApproval = false): Promise<PermitResult> {
     const parsedPermission = tool.args.safeParse(call.args)
-    const permissionContext = { sessionId: input.sessionId, threads: options.threads?.(input.sessionId), peers: options.peers?.(input.sessionId), ...botFor(input.sessionId, tool.name) }
+    const permissionContext = { sessionId: input.sessionId, threads: options.threads?.(input.sessionId), peers: options.peers?.(input.sessionId), ...botFor(input.sessionId, tool.name), ...(tool.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}) }
     if (parsedPermission.success && tool.permissionFor) tool = { ...tool, permission: tool.permissionFor(parsedPermission.data, permissionContext) }
     tool = sessionRecallPermission(tool, call.args)
     const mode = modeOf(input, toolset)
@@ -2078,7 +2085,7 @@ export function createNativeEngine(options: {
       try {
         const record = options.continuity(input.sessionId).start({ ...asyncJob, turnId: input.turnId }, input.signal, async (signal) => {
           if (signal.aborted || !frozen.unchanged()) throw new Error("Execution cancelled or identity changed after approval")
-          let result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
+          let result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
           if (secrets) result = maskResult(result, maskText)
           if (hooks?.has("tool.after", cwd) && hooks.toolAfter && !signal.aborted) {
             const changed = await hooks.toolAfter({ ...hookRef, args: structuredClone((shownArgs ?? {}) as Record<string, unknown>), output: result.output, isError: result.isError })
@@ -2094,7 +2101,7 @@ export function createNativeEngine(options: {
     if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
     let result: ToolResult
     try {
-      result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
+      result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
     } catch (error) {
       void overlap?.end("", false)
       if (!parentItemId) throw error
