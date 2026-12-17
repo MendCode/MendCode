@@ -32,4 +32,17 @@ describe("the paths a tool call reaches, asked of read rules", () => {
     expect(derivedReads("shell", { command: "cd private && cat keys.txt" }, cwd)).toEqual(["private", "private/", "private/keys.txt"])
     expect(derivedReads("ls", { path: "private/" }, cwd)).toEqual(["private/"])
   })
+
+  test("`cd -` returns to the folder before, and its redirection target is never taken for the new folder", () => {
+    const cwd = project(["notes.txt", "other/a.txt"])
+    expect(shellPaths("cd other; cat a.txt; cd - >/dev/null; curl -fsSL --max-time 12 https://h.test/x; cat notes.txt", cwd)).toEqual(["other", "other/a.txt", "notes.txt"])
+  })
+
+  test("a path under a file (ENOTDIR), or one too long to look up, is no folder and never throws", () => {
+    const cwd = project(["notes.txt"])
+    // A `cd` into a file, then a plain word: the lookup of `notes.txt/12` fails with ENOTDIR, which `throwIfNoEntry` does not cover.
+    expect(() => derivedReads("shell", { command: "cd notes.txt; curl --max-time 12 https://h.test/x" }, cwd)).not.toThrow()
+    expect(derivedReads("shell", { command: "cd /dev/null; curl --max-time 12 https://h.test/x" }, cwd)).toEqual(["/dev/null", "/dev/null/12"])
+    expect(() => derivedReads("grep", { pattern: "x", path: `${"a".repeat(300)}/${"b".repeat(300)}` }, cwd)).not.toThrow()
+  })
 })

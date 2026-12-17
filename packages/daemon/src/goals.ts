@@ -60,6 +60,12 @@ export const MAX_STALE_GOAL_TURNS = 3
  * a loop that changes its calls a little every time, so each one looks new. A long run continues with `/goal resume`.
  */
 export const MAX_UNATTENDED_GOAL_TURNS = 100
+/**
+ * The waits before each automatic retry of a goal whose turn failed (an engine exception, a provider error the engine's own
+ * retries did not cure): one failure must not leave the goal "active, not continuing" until the user acts. After the last one
+ * the goal stalls with the reason and waits for `/goal resume`. A usage limit is never retried here (it has its own resume).
+ */
+export const GOAL_FAILURE_RETRY_MS: readonly number[] = [5_000, 20_000]
 /** How long a goal that waits on background commands sleeps with no event before one turn checks on them. */
 export const DEFAULT_GOAL_WAIT_MS = 30 * 60_000
 /** The longest delay one timer takes (a signed 32-bit count of milliseconds); a longer wait is set in segments. */
@@ -104,6 +110,10 @@ type Runtime = {
   resumeOnOpen: boolean
   /** The safety heartbeat of a goal that waits on background commands: one timer, no polling. */
   waitTimer?: TimerHandle | undefined
+  /** Failed turns in a row: each one below the retry bound starts the goal again after its wait. */
+  failedStreak: number
+  /** The wait before the next retry of a failed turn; any turn that starts meanwhile replaces it. */
+  retryTimer?: TimerHandle | undefined
 }
 
 type End = { kind: "completed" } | { kind: "cancelled"; by: "user" | "promotion" } | { kind: "interrupted"; reason: string } | { kind: "failed"; code: string; message: string }
@@ -128,21 +138,44 @@ export function createGoals(options: GoalsOptions) {
 
   const runtime = (sessionId: SessionId): Runtime => {
     let entry = runtimes.get(sessionId)
-    if (!entry) runtimes.set(sessionId, (entry = { emptyStreak: 0, staleStreak: 0, unattended: 0, steering: false, resumeOnOpen: false }))
+    if (!entry) runtimes.set(sessionId, (entry = { emptyStreak: 0, staleStreak: 0, unattended: 0, steering: false, resumeOnOpen: false, failedStreak: 0 }))
     return entry
   }
 
-  /** The user (or a fresh goal) restarts the counts of turns that did nothing and of turns run without them. */
+  /** The user (or a fresh goal) restarts the counts of turns that did nothing, failed, or ran without them. */
   const resetStreaks = (sessionId: SessionId) => {
     const state = runtime(sessionId)
     state.emptyStreak = 0
     state.staleStreak = 0
     state.unattended = 0
+    state.failedStreak = 0
   }
 
   function stopWaiting(state: Runtime) {
     state.waitTimer?.cancel()
     state.waitTimer = undefined
+    state.retryTimer?.cancel()
+    state.retryTimer = undefined
+  }
+
+  /**
+   * A failed turn within the retry bound: after its wait the goal goes on as after any turn (or keeps waiting on background
+   * commands). The goal is never stalled meanwhile, so its sub-agents' results still start the next turn when they land.
+   */
+  function retryAfterFailure(sessionId: SessionId, stored: StoredGoal, message: string) {
+    const state = runtime(sessionId)
+    const attempt = state.failedStreak
+    const delay = GOAL_FAILURE_RETRY_MS[attempt - 1] ?? 0
+    options.log("warn", `[GOALS]: ${sessionId}: the last turn failed (${message}); retrying in ${Math.round(delay / 1000)} s (${attempt} of ${GOAL_FAILURE_RETRY_MS.length})`)
+    publish(stored.goal, "progress", "system", `the last turn failed: ${message}; retrying in ${Math.round(delay / 1000)} s (${attempt} of ${GOAL_FAILURE_RETRY_MS.length})`)
+    stopWaiting(state)
+    const timer: TimerHandle = clock.setTimer(Math.max(1, delay), () => {
+      if (state.retryTimer !== timer) return
+      state.retryTimer = undefined
+      continueOrWait(sessionId)
+    })
+    timer.unref?.()
+    state.retryTimer = timer
   }
 
   /**
@@ -378,10 +411,13 @@ export function createGoals(options: GoalsOptions) {
       return
     }
     if (end.kind === "failed") {
-      if (isUsageLimitFailure(end.code, end.message)) setStatus(stored, "usage_limited", { by: "system", reason: "the provider's usage limit was reached; resume with /goal resume once it resets" })
-      else stall(stored, `the last turn failed: ${clip(end.message.replace(/^\[[A-Z]+\]:\s*/, ""), 200)}`)
-      return
+      if (isUsageLimitFailure(end.code, end.message)) return void setStatus(stored, "usage_limited", { by: "system", reason: "the provider's usage limit was reached; resume with /goal resume once it resets" })
+      const message = clip(end.message.replace(/^\[[A-Z]+\]:\s*/, ""), 200)
+      state.failedStreak += 1
+      if (state.failedStreak <= GOAL_FAILURE_RETRY_MS.length) return retryAfterFailure(sessionId, stored, message)
+      return stall(stored, `the last turn failed: ${message} (also after ${GOAL_FAILURE_RETRY_MS.length} automatic retries); /goal resume goes on`)
     }
+    if (end.kind === "completed") state.failedStreak = 0
     if (end.kind === "cancelled") return stall(stored, "the last turn was cancelled")
     if (end.kind === "interrupted") return stall(stored, `the last turn was interrupted (${end.reason})`)
     if (state.emptyStreak >= MAX_EMPTY_GOAL_TURNS) return stall(stored, `the agent produced no output in ${MAX_EMPTY_GOAL_TURNS} goal turns in a row`)

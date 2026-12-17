@@ -82,12 +82,18 @@ The daemon reads that marker when the turn completes (`goals-signals.ts`). Conti
 |---|---|
 | `GOAL_STATUS` marker | Ends the goal |
 | Failed turn with a quota message | `usage_limited` |
-| Any other failure, a cancel or an interrupt | Stalls the goal |
+| Any other failure | Retried after 5 s, then after 20 s; a third failure in a row stalls the goal |
+| A cancel or an interrupt | Stalls the goal |
 | Two goal turns in a row with no output (no text, no tool call) | Stalls the goal |
 | Three goal turns in a row with no progress | Stalls the goal |
 | 100 goal turns in a row without the user | Stalls the goal |
 
 A stalled goal is still `active`; `stalled` says why, and no more automatic turns start.
+
+A retry is the goal's ordinary next step: with background commands running it waits for them as after any turn, and
+sub-agents keep running, so their results still start the next turn. Any turn that starts during the wait (a sub-agent's
+result, the user's message) replaces the retry, and a turn that completes resets the count. When the goal stalls after the
+retries, the terminal opens the resume card: `y` continues it.
 
 `onSteer` starts the turn only when no turn runs, **nothing is queued** (queued user messages always go first), and the session is not held by a user cancel or an interrupt. Otherwise it returns false and the next turn end tries again.
 
@@ -228,7 +234,7 @@ The terminal rebuilds its goal state and cards from them, so a reopened session 
 
 - The daemon, not the UI, continues the goal: closing the terminal does not stop it while the daemon runs, and every client sees the same state.
 - `usage_limited` and `budget_limited` are separate statuses with separate ways back (`/goal resume`, `/goal budget`).
-- Continuation never loops on failure: a failed, cancelled or interrupted turn, or two empty turns, stop it and say why.
+- Continuation never loops on failure: a failed turn is retried at most twice, and a third failure in a row, a cancelled or interrupted turn, or two empty turns stop it and say why.
 - `blocked` and `complete` are the agent's calls (the user cannot set them by command); the templates ask for a per-requirement audit before `complete` and three turns of the same blocker before `blocked`.
 - Goal turns are counted by tokens and wall time. Cache reads and writes are not tokens used.
 

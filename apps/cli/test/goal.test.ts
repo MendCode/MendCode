@@ -8,7 +8,7 @@ import { DEFAULT_FOOTER } from "@mendcode/protocol/wire"
 import { glyphs } from "../src/ui/theme"
 import { parseSlash } from "../src/view/commands"
 import { renderFooter, type FooterInput } from "../src/view/footer"
-import { goalCardRows, goalElapsedMs, goalResumeQuestion, goalSpans, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
+import { goalCardRows, goalElapsedMs, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
 import { createTranscript } from "../src/view/transcript"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, conversation, ids, NOW, plain, type HarnessOptions } from "./session-ui-harness"
@@ -106,6 +106,17 @@ describe("goal indicator", () => {
     expect(goalResumeQuestion(goalOf({ status: "budget_limited" }))).toMatchObject({ ok: false, reason: expect.stringContaining("/goal budget") })
     expect(goalResumeQuestion(goalOf({ status: "complete" }))).toMatchObject({ ok: false })
     expect(goalResumeQuestion(undefined)).toEqual({ ok: false, reason: "no goal in this session" })
+  })
+
+  test("a goal stalled by failing turns opens the one-key resume card; a cancel or any other change opens nothing", () => {
+    const failed = goalOf({ stalled: "the last turn failed: boom (also after 2 automatic retries); /goal resume goes on" })
+    expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: failed })).toEqual({ kind: "resume", question: "Continue the goal now?" })
+    expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: goalOf({ stalled: "the last turn was cancelled" }) })).toBeUndefined()
+    expect(goalPromptAfter({ type: "goal.changed", change: "progress", goal: failed })).toBeUndefined()
+    expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: goalOf() })).toBeUndefined()
+    expect(goalPromptAfter({ type: "turn.failed" })).toBeUndefined()
+    expect(goalSummaryHint(failed)).toStartWith("/goal resume")
+    expect(goalSummaryHint(goalOf())).toStartWith("/goal pause")
   })
 })
 

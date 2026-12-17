@@ -192,7 +192,7 @@ export function goalSummaryBody(goal: Goal | undefined, now: number): Array<{ te
 export function goalSummaryHint(goal: Goal | undefined): string {
   if (!goal) return "esc closes"
   const next =
-    goal.status === "active" ? "/goal pause" : goal.status === "complete" ? "/goal <objective> starts another" : goal.status === "budget_limited" ? "/goal budget <tokens> raises it" : "/goal resume"
+    goal.status === "active" ? (goal.stalled !== undefined ? "/goal resume" : "/goal pause") : goal.status === "complete" ? "/goal <objective> starts another" : goal.status === "budget_limited" ? "/goal budget <tokens> raises it" : "/goal resume"
   return `${next} · /goal edit · /goal clear · esc closes`
 }
 
@@ -216,6 +216,16 @@ export function goalResumeQuestion(goal: Goal | undefined): { ok: true; question
     case "complete":
       return { ok: false, reason: "the goal is complete: /goal <objective> starts another" }
   }
+}
+
+/**
+ * The card a live `goal.changed` opens by itself: a goal that stopped because its turns kept failing (after the daemon's own
+ * retries) asks to continue, so one `y` resumes it. A cancel, a pause or any other stop opens nothing.
+ */
+export function goalPromptAfter(event: { type: string; change?: GoalChange; goal?: Goal }): GoalPrompt | undefined {
+  if (event.type !== "goal.changed" || event.change !== "stalled" || !event.goal?.stalled?.startsWith("the last turn failed")) return undefined
+  const question = goalResumeQuestion(event.goal)
+  return question.ok ? { kind: "resume", question: question.question } : undefined
 }
 
 const clip = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit - 1)}…` : text)

@@ -48,7 +48,9 @@ export function shellCommands(command: string): string[][] {
   return commands.filter((words) => words.length)
 }
 
-const exists = (file: string) => statSync(file, { throwIfNoEntry: false }) !== undefined
+/** The entry at `file`, or undefined. `throwIfNoEntry` covers only ENOENT: a path under a file (ENOTDIR), one too long or one not readable throws. */
+const lookup = (file: string) => { try { return statSync(file, { throwIfNoEntry: false }) } catch { return undefined } }
+const exists = (file: string) => lookup(file) !== undefined
 
 /**
  * The paths a shell command line names, as the command would see them (relative words follow a `cd` earlier on the line):
@@ -58,6 +60,7 @@ const exists = (file: string) => statSync(file, { throwIfNoEntry: false }) !== u
 export function shellPaths(command: string, cwd: string): string[] {
   const found: string[] = []
   let base = ""
+  let previous = ""
   const add = (value: string, always = false) => {
     if (!value || value.includes("://") || found.length >= MAX_DERIVED_PATHS) return
     const named = base && !path.isAbsolute(value) && !value.startsWith("~") ? path.join(base, value) : value
@@ -66,8 +69,10 @@ export function shellPaths(command: string, cwd: string): string[] {
   for (const words of shellCommands(command)) {
     const [program, ...rest] = words
     if (program === "cd") {
+      // `cd -` goes back to the folder before; the words after it (`cd - >/dev/null`) are a redirection, not a folder.
+      if (rest[0] === "-") { [base, previous] = [previous, base]; continue }
       const target = rest.find((word) => !word.startsWith("-"))
-      if (target) { add(target, true); base = path.isAbsolute(target) ? target : path.join(base, target) }
+      if (target) { add(target, true); previous = base; base = path.isAbsolute(target) ? target : path.join(base, target) }
       continue
     }
     // The program is a path only when it is spelled as one (`./run.sh`); `cat` is never a file of the project.
@@ -108,7 +113,7 @@ function withDirectorySlash(paths: string[], cwd: string): string[] {
     if (!out.includes(named)) out.push(named)
     if (named.endsWith("/") || out.length >= MAX_DERIVED_PATHS) continue
     const resolved = path.resolve(cwd, named.startsWith("~/") ? path.join(homedir(), named.slice(2)) : named)
-    if (statSync(resolved, { throwIfNoEntry: false })?.isDirectory() && !out.includes(`${named}/`)) out.push(`${named}/`)
+    if (lookup(resolved)?.isDirectory() &&!out.includes(`${named}/`)) out.push(`${named}/`)
   }
   return out
 }
