@@ -45,4 +45,14 @@ describe("the paths a tool call reaches, asked of read rules", () => {
     expect(derivedReads("shell", { command: "cd /dev/null; curl --max-time 12 https://h.test/x" }, cwd)).toEqual(["/dev/null", "/dev/null/12"])
     expect(() => derivedReads("grep", { pattern: "x", path: `${"a".repeat(300)}/${"b".repeat(300)}` }, cwd)).not.toThrow()
   })
+
+  test("words no file can have (an awk program, a part over 255 bytes, a line break) are not paths, and the two commands that failed turns now pass", () => {
+    const cwd = project(["notes.txt"])
+    const program = `/SPDX|${Array.from({ length: 14 }, (_, i) => `SOME_LONG_FUNCTION_NAME_${i}`).join("|")}|LICENSE GRANT|RESTRICTIONS/ {print NR ":" $0}`
+    const awk = `for f in a b; do curl -fsSL "https://h.test/$f" | awk '${program}'; done`
+    expect(derivedReads("shell", { command: awk }, cwd)).toEqual([])
+    expect(derivedReads("shell", { command: "cd - >/dev/null; curl -fsSL --max-time 12 https://h.test/x | jq -c '.a'" }, cwd)).toEqual([])
+    expect(derivedReads("shell", { command: "cat 'a\nb' notes.txt" }, cwd)).toEqual(["notes.txt"])
+    expect(derivedReads("read", { paths: [{ path: `${"x".repeat(256)}/y` }, { path: "notes.txt" }] }, cwd)).toEqual(["notes.txt"])
+  })
 })

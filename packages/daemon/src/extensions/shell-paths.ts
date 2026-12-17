@@ -1,6 +1,6 @@
-import { statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import { statQuietly } from "@mendcode/tools"
 
 /** The most paths one call is asked about as reads, so a long command line costs a bounded number of hook runs. */
 export const MAX_DERIVED_PATHS = 16
@@ -48,9 +48,16 @@ export function shellCommands(command: string): string[][] {
   return commands.filter((words) => words.length)
 }
 
-/** The entry at `file`, or undefined. `throwIfNoEntry` covers only ENOENT: a path under a file (ENOTDIR), one too long or one not readable throws. */
-const lookup = (file: string) => { try { return statSync(file, { throwIfNoEntry: false }) } catch { return undefined } }
+const lookup = statQuietly
 const exists = (file: string) => lookup(file) !== undefined
+/** The longest name and path a file system takes (NAME_MAX, PATH_MAX on macOS). */
+const MAX_NAME_BYTES = 255
+const MAX_PATH_BYTES = 1024
+/** Whether a word could name a file at all: an awk or sed program, a line break or a part longer than any name is not a path. */
+export function couldBePath(word: string): boolean {
+  if (!word || /[\0\n\r]/.test(word) || Buffer.byteLength(word) > MAX_PATH_BYTES) return false
+  return word.split(/[\\/]/).every((part) => Buffer.byteLength(part) <= MAX_NAME_BYTES)
+}
 
 /**
  * The paths a shell command line names, as the command would see them (relative words follow a `cd` earlier on the line):
@@ -62,8 +69,9 @@ export function shellPaths(command: string, cwd: string): string[] {
   let base = ""
   let previous = ""
   const add = (value: string, always = false) => {
-    if (!value || value.includes("://") || found.length >= MAX_DERIVED_PATHS) return
+    if (!couldBePath(value) || value.includes("://") || found.length >= MAX_DERIVED_PATHS) return
     const named = base && !path.isAbsolute(value) && !value.startsWith("~") ? path.join(base, value) : value
+    if (!couldBePath(named)) return
     if (always || named.includes("/") || exists(path.resolve(cwd, named))) if (!found.includes(named)) found.push(named)
   }
   for (const words of shellCommands(command)) {
@@ -90,7 +98,7 @@ export function shellPaths(command: string, cwd: string): string[] {
  * stops `cat private/a` and `grep -r x private`.
  */
 export function derivedReads(tool: string, args: Record<string, unknown>, cwd: string): string[] {
-  return withDirectorySlash(namedPaths(tool, args, cwd), cwd)
+  return withDirectorySlash(namedPaths(tool, args, cwd).filter(couldBePath), cwd)
 }
 
 function namedPaths(tool: string, args: Record<string, unknown>, cwd: string): string[] {

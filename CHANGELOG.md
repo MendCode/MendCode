@@ -10,7 +10,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 - A goal whose turn fails retries it on its own, twice with a short wait, instead of stopping until you write; sub-agents it started keep running and their results still reach it. If it keeps failing, the goal stops with the reason and `y` continues it.
-- A shell command that went back with `cd -` and silenced it (`cd - >/dev/null`) no longer fails the whole turn when extensions are loaded; an extension check that fails now refuses only that one call.
+- A shell command that went back with `cd -` and silenced it (`cd - >/dev/null`), or that carried a long awk or grep pattern, no longer fails the whole turn when extensions are loaded; text that cannot be a file name is no longer taken for a path, and an extension check that fails now refuses only that one call. A grep in a skill folder whose path runs under a file or has a name too long no longer fails the turn in smart mode.
 - A finished sub-agent you write to in its own view shows as working again in its header and in its parent's agents list, and its new answer reaches the parent like the first one, instead of staying marked done.
 - A chat can install a profile from a local folder, or update an installed one to a newer version, with one approval card. Big profiles with many scripts are no longer sent to the terminal: the card lists the first runnable files, says how many more there are, and is voided if anything changes after it.
 - Claude Code sessions no longer stop for about a minute when their context compacts: the summary is written in the background before the compaction point and swapped in when Claude Code compacts. `/compaction mode classic` keeps the old behavior.
