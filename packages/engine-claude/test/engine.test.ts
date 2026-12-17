@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
 import { CANCEL_GRACE_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
@@ -753,6 +756,43 @@ describe("claude engine turns", () => {
     expect(spawned).toHaveLength(2)
     expect(second.events.find((event) => event.type === "usage")).toMatchObject({ compactAt: 475_000 })
     engine.stop()
+  })
+
+  test("compaction ahead: a process with a known window gets the hooks module and its points; classic mode or no window gets neither", async () => {
+    const answer = (api: FakeApi) => {
+      api.push({ type: "system", subtype: "init", session_id: "cc-ahead" })
+      streamText(api, 0, "ok")
+      api.push(result({ session_id: "cc-ahead" }))
+    }
+    const dir = mkdtempSync(path.join(tmpdir(), "mendcode-claude-ahead-engine-"))
+    try {
+      let mode: "ahead" | "classic" = "ahead"
+      let window: string | undefined = "272000"
+      const { engine, spawned } = engineWith([fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer })], {
+        env: () => (window ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window } : undefined),
+        ahead: { dir, config: () => ({ mode }), prompt: () => "## Goal" },
+      })
+      const sessions = [0, 1, 2].map(() => turnInput())
+      await engine.runTurn(sessions[0]!.input)
+      const first = spawned[0] as { args: string[]; env?: Record<string, string> }
+      const plugin = first.args[first.args.indexOf("--plugin-dir") + 1]!
+      expect(plugin.startsWith(dir)).toBe(true)
+      expect(await Bun.file(path.join(plugin, "hooks", "register.js")).exists()).toBe(true)
+      expect(first.env).toMatchObject({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "272000", MENDCODE_AHEAD_AT: String(Math.floor((272_000 - 33_000) * 0.8)), MENDCODE_AHEAD_POINT: "239000" })
+      expect(await Bun.file(first.env!.MENDCODE_AHEAD_PROMPT_FILE!).text()).toBe("## Goal")
+      mode = "classic"
+      await engine.runTurn(sessions[1]!.input)
+      mode = "ahead"
+      window = undefined
+      await engine.runTurn(sessions[2]!.input)
+      for (const later of spawned.slice(1) as Array<{ args: string[]; env?: Record<string, string> }>) {
+        expect(later.args).not.toContain("--plugin-dir")
+        expect(later.env?.MENDCODE_AHEAD_AT).toBeUndefined()
+      }
+      engine.stop()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("the process environment is asked for with the session and the model it starts on (the sub-agent model follows it)", async () => {

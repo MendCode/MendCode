@@ -64,6 +64,10 @@
       "items": "file:settings.json"
     },
     {
+      "reason": "the manifest of the compaction-ahead hooks module MendCode writes for Claude Code processes in its data folder and rewrites when it changes; no user edit path (docs/compaction.md#claude-code-sessions)",
+      "items": "file:plugin.json"
+    },
+    {
       "reason": "the user_browser tool is listed only when the user opted in (/tier browser_extension on) and its own description carries the usage; the files are written by the bridge in its own folder, not edited by the user (docs/browser.md)",
       "items": "tool:user_browser file:config.json file:installed.json file:manifest.json file:sites.json"
     },

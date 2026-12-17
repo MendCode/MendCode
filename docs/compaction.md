@@ -151,7 +151,7 @@ Typed clients expose
 | --- | --- |
 | `mode` | `ahead`; `classic` writes the summary at the compaction point, as before; `off` disables automatic checks and the compaction while idle, while `/compact` still works. See [Compaction ahead](#compaction-ahead) |
 | `auto` | `true`; `false` is the older spelling of `mode: off` and wins over `mode` |
-| `ahead_start` | `90`; percent of the compaction point where the background summary starts (50–99) |
+| `ahead_start` | `90` (`80` for Claude Code when unset); percent of the compaction point where the background summary starts (50–99) |
 | `ahead_swap` | `100`; percent of the compaction point where a ready summary replaces the history (51–100) |
 | `ahead_idle` | `true`; a ready summary is installed as soon as the session is idle; `false` waits for `ahead_swap` |
 | `ahead_max_turns` | `20`; turns after the summary started before an unused one is dropped (1–200) |
@@ -245,7 +245,8 @@ No model tool writes either.
 ## Compaction ahead
 
 With `compaction.mode` `ahead` (the default), the native engine writes the summary in the background before the compaction
-point, while the session keeps working, and swaps it in at the point with no wait. `classic` writes it at the point, and the
+point, while the session keeps working, and swaps it in at the point with no wait; Claude Code sessions do the same through a hooks
+module ([Claude Code sessions](#claude-code-sessions)). `classic` writes it at the point, and the
 turn waits for it; `off` compacts only on `/compact`.
 
 1. When a call leaves the context at `ahead_start` percent of the compaction point (90 by default), the engine takes the history
@@ -279,7 +280,35 @@ A summary installed while idle says "Summary written ahead, installed while idle
 Cost: when the summary is used, none beyond the classic compaction, and the turns after it start from a slightly longer
 history (the messages added after the start point stay verbatim). A dropped summary costs its request.
 
-Claude Code packs its own context: with Claude Code as the engine nothing changes, and its compaction stays classic.
+### Claude Code sessions
+
+Claude Code writes its own summary in the background only in its interactive terminal; under `claude -p`, as MendCode runs it,
+every automatic compaction stopped the turn while the summary was written (64 s at the median over 776 recorded compactions, and a
+compaction came every few minutes of a long turn). With `compaction.mode` `ahead`, each Claude Code process MendCode starts loads a
+small hooks module (Claude Code's [mods](https://code.claude.com/docs/en/plugins/mods/overview), which run in `claude -p`), passed
+with `--plugin-dir` from `claude-ahead/` in the data folder:
+
+1. When a main-thread request leaves the context at `ahead_start` percent of Claude Code's point (80 by default for Claude Code;
+   the point is its compaction window less the 33,000 tokens it keeps for the summary), the module asks for the summary with
+   `$.model.complete({ from: { upTo } })`: the conversation as its last request sent it, up to a known message, read from the
+   prompt cache, with the same compaction prompt as a native compaction (`COMPACTION.md` when present) and the session's language
+   line. Same model, signed in as the session is; the turn goes on.
+2. When Claude Code compacts (at its point, or on a `/compact` MendCode sends with no instructions of the user's, idle compaction
+   included), a ready summary answers at once: it replaces the messages it covers, and every later message stays verbatim. One still
+   being written is awaited: it started earlier than a new one would.
+3. Claude Code compacts on its own, as before, when the conversation no longer starts as the summary read it, for a sub-agent's
+   compaction, a `/compact` with instructions, a tail longer than half the point, a summary older than `ahead_max_turns` turns, or a
+   failed request. At most three summaries start between two compactions.
+
+The card reads as any Claude Code compaction, with a duration of a few milliseconds. Nothing is stored: a new process starts with no
+summary. Needs a known compaction window (`claude_compact` on, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set); `classic` or `off` starts
+Claude Code without the module.
+
+Replayed on the 776 recorded compactions (`bun benchmarks/claude-compaction-ahead.ts`; numbers only, in
+`benchmarks/fixtures/claude-compaction-shapes.json`): the turn's wait went from 64.5 s at the median (p90 86.9 s, none under 3 s)
+to 0 s at the median and 2.2 s at p90, 91 % under 3 s; with `ahead_start` 90, 76 % under 3 s. `bun benchmarks/claude-compaction-live.ts`
+runs the same conversation through the real `claude` with and without the module and reports each compaction's duration and which
+stated facts (task, decisions, files, pending work) the model still has after it (spends the account's usage).
 
 Settings: `/settings`, section Compaction (`mode`, `ahead start`, `ahead swap`, `ahead on idle`, `ahead turns`, `kept turns`
 for `tail_turns`, `on idle` for the `idle_compact` feature), `/compaction mode ahead|classic|off`, or:
