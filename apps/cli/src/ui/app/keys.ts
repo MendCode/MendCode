@@ -154,7 +154,7 @@ export function createKeys(ctx: AppContext, actions: {
     // A loopback address in a chat the hub runs is the hub's own: forward its port first (docs/sync.md, "Ports of a hub chat").
     if (loopbackPort(url) !== undefined && [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)) { void portsFor(ctx).then((ports) => ports.click(url)); return }
     void input.send({ type: "url.open", url }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message}`) })
-  }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }) })
+  }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }), openChild: (taskId) => void actions.openAgent(taskId).then(() => ctx.requestFrame()) })
   const vim = ctx.vim
   const optionKeys = createOptionKeys(ctx)
   /** A session row of the list opens its chat; a workflow's run opens on /workflows, where its tasks are. */

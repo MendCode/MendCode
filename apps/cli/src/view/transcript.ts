@@ -37,6 +37,7 @@ import { generatedImagePath, imageActionRow, shownImagePath } from "./image-acti
 import { carryMeta, copyOf, foldOf, gutterOf, markFold, pictureOf, softWrapOf, type CopyRegion } from "./line-meta"
 import { createUsageNotes, type CompactNoticeConfig, type UsageNote } from "./usage-notes"
 import { modelLabel } from "./model-label"
+import { childDoneRows, parseChildNotice } from "./child-done"
 import { compactionFacts, compactionStyle, legacyCompaction, type Compaction } from "./compaction-panel"
 
 /** Tools whose whole result is one line worth reading collapsed (a web search's queries), instead of a line count. */
@@ -170,7 +171,7 @@ const TURN_ENDS = new Set<string>(["turn.completed", "turn.cancelled", "turn.int
 const AGENT_ANSWER_CHARS = 8_000
 
 /** What the daemon says of a child session a background `task` call started: the card of the call follows it. */
-export type ChildTaskView = { state: "queued" | "running" | "needs_input" | "completed" | "failed" | "cancelled" | "interrupted"; result: string; calls?: number; endedAt?: number }
+export type ChildTaskView = { state: "queued" | "running" | "needs_input" | "completed" | "failed" | "cancelled" | "interrupted"; result: string; calls?: number; endedAt?: number; /** Its latest generation, what that ran on and for how long: the finished row of an older notice that does not say it. */ generation?: number; engine?: string; model?: string; ms?: number }
 const CHILD_ACTIVE: ReadonlySet<ChildTaskView["state"]> = new Set(["queued", "running", "needs_input"])
 const isTurnEnd = (event: SessionEvent): event is TurnEndEvent => TURN_ENDS.has(event.type)
 const bySeq = (a: SessionEvent, b: SessionEvent) => a.seq - b.seq
@@ -916,6 +917,9 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (block.kind === "reasoning" && !block.text.trim()) return []
     // A sub-agent's end that repeats its last text carries only its totals: no empty bullet for it.
     if (block.kind === "agent_message" && block.status !== "running" && !block.text.trim() && block.meta?.agentEnd === true) return []
+    // The daemon's notice that background children ended is for the model; the chat draws one finished row per child instead.
+    const ended = childNoticeOf(block)
+    if (ended) return childDoneRows({ entries: ended, width, glyphs: g, mode, modelLabel: shownModel, lookup: childRun })
     const role = block.kind === "user_message" && !block.notice ? "user" : block.kind === "agent_message" ? "assistant" : block.kind === "tool_call" ? "tool" : "meta"
     // A custom view of the block's slot comes first (docs/views.md); finished blocks are memoised on their whole input.
     const slot = slotOf(block)
@@ -991,7 +995,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : ""
     const key = `${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
     const thread = block.meta?.subagent === true ? threads.get(block.itemId) : undefined
-    const followedKey = followKey(block)
+    const followedKey = followKey(block) + childKey(block)
     return { hidden, key: thread ? `${key}:a${thread.tools}${thread.ended ? "e" : ""}${thread.last ?? ""}${followedKey}` : `${key}${followedKey}` }
   }
 
@@ -1071,26 +1075,39 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return { ...block, status, text: active ? "" : `${taskId ? `task_id: ${taskId}\n` : ""}state: ${child.state}\n${child.result}`, ...(child.endedAt !== undefined && !active ? { endAt: child.endedAt } : {}), ...(child.calls ? { meta: { ...block.meta, toolCalls: child.calls } } : {}) }
   }
 
+  /** The children a finished notice of the daemon names (`view/child-done.ts`), parsed once per text; undefined for any other block. */
+  const childNotices = new Map<ItemId, { text: string; entries: ReturnType<typeof parseChildNotice> }>()
+  function childNoticeOf(block: Block) {
+    if (block.kind !== "user_message" || block.notice !== true || block.status === "running") return undefined
+    const known = childNotices.get(block.itemId)
+    if (known?.text === block.text) return known.entries
+    const entries = parseChildNotice(block.text)
+    childNotices.set(block.itemId, { text: block.text, entries })
+    return entries
+  }
+
+  /** What the open chat knows of a child's latest generation: the finished row of an older notice, which does not say what it ran on. */
+  function childRun(taskId: string) {
+    const child = options.childTask?.({ taskId, description: "" })
+    if (!child || child.generation === undefined || CHILD_ACTIVE.has(child.state)) return undefined
+    return { generation: child.generation, ...(child.engine ? { engine: child.engine } : {}), ...(child.model ? { model: child.model } : {}), ...(child.ms !== undefined ? { ms: child.ms } : {}) }
+  }
+
+  /** What a child's finished row takes from the live list (an older notice only): its rows follow it once the list has landed. */
+  function childKey(block: Block): string {
+    const entries = childNoticeOf(block)
+    if (!entries?.some((entry) => entry.model === undefined)) return ""
+    return `:c${entries.map((entry) => { const run = entry.model === undefined ? childRun(entry.taskId) : undefined; return run ? `${run.generation}${run.model}${run.ms}` : "-" }).join(",")}`
+  }
+
   /**
    * The notice that a background sub-agent ended says what its card already shows (its result lands there), so the notice is not drawn
-   * a second time: the daemon's child-task notice when every child it names has a card here, and an engine's note when it names a
-   * background agent of this conversation whose thread ended. The model still reads it; only the chat leaves it out.
+   * a second time: an engine's note when it names a background agent of this conversation whose thread ended. The model still reads it;
+   * only the chat leaves it out. The daemon's own child-task notice is drawn as the children's finished rows (`childNoticeOf`).
    */
   function coveredNotice(block: Block): boolean {
     if (block.kind !== "user_message" || block.notice !== true) return false
-    if (block.text.startsWith("Internal child-task notification.")) {
-      const ids = [...block.text.matchAll(/^task_id: (\S+)/gm)].map((match) => match[1]!)
-      // Hidden only when the card shows this result: it is the latest call about the task and the child's end is known to the card.
-      return ids.length > 0 && ids.every((id) => {
-        // The card that follows the task now: the latest successful call about it (a resume starts another generation).
-        const latest = latestCallOf(id)
-        const card = blocks.find((entry) => entry.itemId === latest && entry.kind === "tool_call" && entry.args?.background === true && entry.status !== "error")
-        if (!card) return false
-        const description = /^task:\s*(.*)$/s.exec(card.title ?? "")?.[1]?.trim() ?? ""
-        const child = options.childTask?.({ taskId: id, description })
-        return child !== undefined && !CHILD_ACTIVE.has(child.state)
-      })
-    }
+    if (block.text.startsWith("Internal child-task notification.")) return false
     const head = block.text.split("\n")[0] ?? ""
     return blocks.some((entry) => {
       if (entry.kind !== "tool_call" || entry.meta?.subagent !== true || entry.meta.background !== true) return false

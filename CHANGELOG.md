@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- When a background sub-agent ends, its parent's chat shows one row at that moment among the tool calls: how it ended, its title, the model, a line of its answer (or why it failed or stalled) and how long it ran. A click opens it, each later run gets its own row, and reopening the session shows the same rows. The internal notice the model reads is no longer shown as text.
+- The Agents list under the prompt now shows only sub-agents that are running or waiting: one that ends leaves it after a few seconds, and the list hides when none are left. Finished ones stay in the chat and in `/tasks`.
 - A credential you save, change or remove in `/env` now reaches sessions that are already open, with no restart: Claude Code gets it from its next Bash command, even mid-turn or while its background agents run; Codex, pi and ACP agents from your next message. Agents are told so and no longer ask you to restart the session or paste the value.
 - An MCP server in your own or a trusted project's `mcp.json` can take an `/env` credential through `${NAME}` in its `env` and `headers`; a changed value restarts the server at its next use.
 - A ChatGPT or GitHub Copilot turn that needs a fresh sign-in token while the network is down no longer fails with a sign-in error: it shows as offline, waits for the connection and goes on. Only a sign-in the server really refuses ends the turn, with a message to sign in again.

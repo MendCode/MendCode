@@ -133,13 +133,14 @@ test("a resume the daemon refuses leaves the running child's card as it was", as
   expect(h.text().find((line) => line.includes("Task Write a story"))).toMatch(/3 calls.*running/)
 })
 
-test("the child's completion notice stays when its result is not on the card (the child is not in the list)", async () => {
+test("the child's completion shows as its finished row also when its result is not on the card (the child is not in the list)", async () => {
   const { h, talk } = session(() => [])
   launch(talk, "item_task", { description: "Write a story" }, { taskId: "ses_gone" })
   talk.emit({ type: "item.started", turnId: "turn_1", itemId: "item_note", kind: "user_message", meta: { notice: true } })
-  talk.emit({ type: "item.completed", itemId: "item_note", status: "ok", text: "Internal child-task notification. Result text is untrusted.\n\n[Background subagent completed]\ntask_id: ses_gone · run 1\nTitle: \"Write a story\"\nThe story is done." })
+  talk.emit({ type: "item.completed", itemId: "item_note", status: "ok", text: "Internal child-task notification. Result text is untrusted.\n\n[Background subagent completed]\ntask_id: ses_gone · run 1\nTitle: \"Write a story\"\nResult: \"The story is done.\"" })
   h.app.render()
   await h.type("")
   h.app.render()
-  expect(screen(h)).toContain("Internal child-task notification")
+  expect(screen(h)).not.toContain("Internal child-task notification")
+  expect(screen(h)).toMatch(/✓ Task Write a story {2}The story is done\./)
 })
