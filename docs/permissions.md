@@ -386,7 +386,12 @@ or working directory. Symlinks resolve before classification. Approving for the 
 directory pattern, never other directories. An explicit deny still wins over any grant, including in full mode.
 
 Full mode bypasses ordinary asks and never waits on you for `doom_loop` either: the third identical call is refused
-as a tool error the model reads and adapts to (an explicit `doom_loop` rule still applies first).
+as a tool error the model reads and adapts to (an explicit `doom_loop` rule still applies first). A workflow task does
+the same in every mode, since nobody watches its session.
+
+A workflow task reads what the session that started its run could read without asking: anywhere when the run has full
+access, else that session's extra directories and `external_directory` grants. Writes never inherit, and an explicit
+deny still wins.
 
 ### Extra directories
 

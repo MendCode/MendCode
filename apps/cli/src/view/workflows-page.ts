@@ -996,7 +996,12 @@ function stepDetail(task: WorkflowTaskSummary, input: { run: WorkflowSummary; wi
   }
   switch (task.state) {
     case "running": return task.latest ? [clip([...lead, { text: `${lit.activity} ${task.latest.replace(/\s+/g, " ")}`, fg: "body" }], width)] : []
-    case "needs_input": return task.kind === "human" ? rows(task.latest ?? "y approve · n reject", 2, "body") : [clip([...lead, { text: "needs your approval · enter opens the session", fg: "warning" }], width)]
+    case "needs_input": {
+      if (task.kind === "human") return rows(task.latest ?? "y approve · n reject", 2, "body")
+      // What the task's session waits on (tool, request, a short summary of its arguments), then how to answer it.
+      const asks = task.asking ? rows(`${task.asking.tool ? `${task.asking.tool} · ` : ""}${task.asking.title}${task.asking.detail ? `: ${task.asking.detail}` : ""}`, 2, "body") : []
+      return [...asks, clip([...lead, { text: "needs your approval · enter opens the session", fg: "warning" }], width)]
+    }
     case "failed": return rows(task.reason ?? "failed", FAILURE_ROWS, "error")
     case "pending": return task.reason?.startsWith("retrying") ? rows(task.reason, 1, "warning") : []
     default: return []
@@ -1101,7 +1106,7 @@ function timeline(run: WorkflowSummary, input: { state: WorkflowsPageState; widt
 function noticeRow(run: WorkflowSummary, view: RunView, width: number, glyphs: Glyphs): Line {
   const sep = ` ${glyphs.sep} `
   const row = (text: string, fg: ColorName): Line => [{ text: "  " }, { text: truncateEnd(text.replace(/\s+/g, " ").trim(), Math.max(1, width - 2)), fg }]
-  if (view.waiting) return row(view.waiting.kind === "human" ? `Waiting for you: ${stepLabel(view.waiting, run.subject)}${sep}y approve${sep}n reject` : `${stepLabel(view.waiting, run.subject)} needs your approval${sep}enter opens its session`, "warning")
+  if (view.waiting) return row(view.waiting.kind === "human" ? `Waiting for you: ${stepLabel(view.waiting, run.subject)}${sep}y approve${sep}n reject` : `${stepLabel(view.waiting, run.subject)} needs your approval${view.waiting.asking ? ` for ${view.waiting.asking.tool ? `${view.waiting.asking.tool} · ` : ""}${view.waiting.asking.title}` : ""}${sep}enter opens its session`, "warning")
   if (run.state === "failed" || run.state === "blocked") {
     const phase = view.failed ? view.phases.find((each) => each.steps.includes(view.failed!)) : undefined
     if (view.failed) return row(`Stopped${phase?.title ? ` in ${phase.title}` : ""}: ${stepLabel(view.failed, run.subject)} failed${sep}t retry`, "error")

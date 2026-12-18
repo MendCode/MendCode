@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Read-only workflow tasks no longer stop for approval on reads: a task reads outside the project when the chat that started the run could, and a repeated call is refused for the model to adapt instead of waiting. When a task does wait, `/workflows`, `workflow_status` and `workflow_events` say which tool asks and for what, and the starting chat can approve it with `workflow_control` after you confirm there.
 - When a background sub-agent ends, its parent's chat shows one row at that moment among the tool calls: how it ended, its title, the model, a line of its answer (or why it failed or stalled) and how long it ran. A click opens it, each later run gets its own row, and reopening the session shows the same rows. The internal notice the model reads is no longer shown as text.
 - The Agents list under the prompt now shows only sub-agents that are running or waiting: one that ends leaves it after a few seconds, and the list hides when none are left. Finished ones stay in the chat and in `/tasks`.
 - A finished compaction is now one divider in the transcript, like the goal's, instead of a large box: it says whether it was automatic or manual, how full the context was before and after, and `/compaction`. A click on it opens the compacted memory underneath.

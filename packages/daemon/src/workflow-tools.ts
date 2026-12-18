@@ -142,10 +142,13 @@ export const workflowSaveTool = defineTool({
 
 export const workflowControlTool = defineTool({
   name: "workflow_control",
-  description: "Pause, resume, stop, delete a finished workflow, or retry a failed/input-waiting task in this project. Resume and retry can execute tasks and checks; use only when requested. Read events and artifacts with workflow_events and workflow_artifacts.",
+  description: "Pause, resume, stop, delete a finished workflow, retry a failed/input-waiting task, or approve or deny the approval a waiting agent task asks for (workflow_status shows what it asks) in this project. Approving always asks the user in this chat first; a human step is answered only by the user in /workflows. Resume and retry can execute tasks and checks; use only when requested. Read events and artifacts with workflow_events and workflow_artifacts.",
   permission: "execute",
-  args: z.strictObject({ workflowId: z.string(), action: z.enum(["pause", "resume", "stop", "retry", "delete"]), taskId: WorkflowSlug.optional(), reason: z.string().min(1).max(500).optional() }).refine((v) => v.action !== "retry" || !!v.taskId, { message: "retry needs taskId" }),
-  async preview({ workflowId, action }, context) {
+  args: z.strictObject({ workflowId: z.string(), action: z.enum(["pause", "resume", "stop", "retry", "delete", "approve", "deny"]), taskId: WorkflowSlug.optional(), reason: z.string().min(1).max(500).optional() }).refine((v) => !["retry", "approve", "deny"].includes(v.action) || !!v.taskId, { message: "retry, approve and deny need taskId" }),
+  // An approval a task waits on belongs to the user: approving it from here shows them the request and waits for their answer, in every mode.
+  approvalFor: ({ action }) => action === "approve",
+  async preview({ workflowId, action, taskId }, context) {
+    if ((action === "approve" || action === "deny") && taskId && context.workflows?.previewAnswer) return context.workflows.previewAnswer(workflowId, taskId)
     if ((action === "resume" || action === "retry") && context.workflows?.previewControl) return context.workflows.previewControl(workflowId)
     return context.workflows?.status(workflowId)
   },
