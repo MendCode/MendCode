@@ -12,6 +12,8 @@ import { goalSpans } from "../../view/goal"
  * background sub-agents that ended (task-owner-wake.ts): results of the session's own work, counted in one line, never listed raw.
  */
 const BACKGROUND_NOTICE = /^(\[(background task|monitor) |Internal child-task notification\.)/
+/** Pages one Home reads back at most (200 events each); a longer chat lands on the oldest page read, and Home again goes on. */
+const START_PAGES = 400
 import { modelLabel, sessionModelId } from "../../view/model-label"
 import { renderHeaderSlot } from "../../view/topbar"
 import { agentContextLine, cuePlaceholder, tintFrame } from "../../view/agent-cue"
@@ -478,13 +480,15 @@ export function createChatRows(ctx: AppContext, actions: {
     }
     // Commented passages get a margin mark, the passage being written about a fill, and a kept selection its hint (docs/editor.md). Nothing runs without comments.
     if (!inlineBody && !home && !cleared) comments.decorate({ body, visible, padTop, top: topbar.length, width: tw })
-    // At the top of the laid-out window with older blocks waiting: scrolling up lays out the next slice of them.
+    // What is above the first row, in the same few words wherever it comes from: more history (the next scroll up lays it out or reads
+    // it), a page on its way, or the session's start. A Home walking back says it is loading for as long as it reads, wherever the rows
+    // it keeps in place sit.
     const topBefore = body[0]
-    if (!inlineBody && !home && state.transcript.olderBlocks > 0 && localState.offset >= farthest) body[0] = withRightLabel(body[0] ?? [], tw, `↑ ${state.transcript.olderBlocks} earlier · scroll up`)
+    if (!inlineBody && !home && state.transcript.olderBlocks > 0 && localState.offset >= farthest) body[0] = withRightLabel(body[0] ?? [], tw, `${g.up} earlier`)
     // A sub-agent's thread whose start is loaded has nothing earlier: the session's paging is not about it, and its label would
     // cover the right end of the thread's first row (the message the sub-agent was sent).
-    else if (!inlineBody && !home && state.paging && !(state.agentView !== undefined && state.agentRoot?.agentThreadLoaded(state.agentView)) && !localState.follow && total > bodyHeight && localState.offset >= farthest) {
-      const label = state.paging.loading ? "loading earlier…" : !state.paging.ready ? "history unavailable" : state.paging.more ? "↑ earlier · scroll up" : state.paging.loadedEarlier ? "start of session" : ""
+    else if (!inlineBody && !home && state.paging && !(state.agentView !== undefined && state.agentRoot?.agentThreadLoaded(state.agentView)) && !localState.follow && total > bodyHeight && (localState.offset >= farthest || walking)) {
+      const label = state.paging.loading || walking ? "loading earlier…" : !state.paging.ready ? "history unavailable" : state.paging.more ? `${g.up} earlier` : state.paging.loadedEarlier ? "start of session" : ""
       if (label) body[0] = withRightLabel(body[0] ?? [], tw, label)
     }
     // Rows that carry a label at their right edge: a picture reaching them would hide it.
@@ -1001,18 +1005,58 @@ export function createChatRows(ctx: AppContext, actions: {
     lingerTimer.unref?.()
   }
 
+  /** The Home walk under way: a scroll down, End or another session ends it where the reader is. */
+  let walking: { sessionId: string } | undefined
+
+  /** Every loaded block laid out and the reader on the first row. */
+  function toLoadedTop(sessionId: string) {
+    while (state.transcript.olderBlocks > 0) state.transcript.loadOlder()
+    view.jump(sessionId, maxScroll(), maxScroll())
+  }
+
+  /**
+   * Home (and `gg`, and any "to the top" request): the start of the chat, not of what happens to be loaded. The loaded part shows at
+   * once; then the session's earlier pages are read with the rows on screen kept in place (a sub-agent's thread: until its brief is
+   * there) and the reader lands on the first row. While it reads, the top says "loading earlier…".
+   */
+  async function goToStart() {
+    const sessionId = state.sessionId
+    const walk = { sessionId }
+    walking = walk
+    toLoadedTop(sessionId)
+    const current = () => walking === walk && state.sessionId === sessionId
+    try {
+      for (let page = 0; page < START_PAGES && current(); page++) {
+        const thread = state.agentView
+        const done = thread !== undefined ? state.agentRoot?.agentThreadLoaded(thread) !== false : !state.paging?.ready || !state.paging.more
+        if (done) break
+        const first = state.paging?.firstSeq
+        ctx.requestFrame()
+        await (thread !== undefined ? actions.loadThreadStart() : actions.loadEarlier())
+        if (state.paging?.firstSeq === first) break
+      }
+      if (current()) {
+        toLoadedTop(sessionId)
+        noteScrolled()
+      }
+    } finally {
+      if (walking === walk) walking = undefined
+      ctx.requestFrame()
+    }
+  }
+
   function scrollTranscript(lines: number) {
     noteScrolled()
     state.clearFrom = undefined
+    if (lines === Number.MAX_SAFE_INTEGER) return void goToStart()
+    // Down, or End, stops a Home on its way: the reader stays where they went.
+    if (lines < 0) walking = undefined
     // Within a screen of the top, what is above is made ready before the reader gets there (as Codex pages when one viewport from its
     // first row): the next slice of laid-out blocks, else the session's older page. Reaching the top then shows more history, not a
     // "loading" line over an empty top.
     const nearTop = lines > 0 && view.get(state.sessionId).offset + lines > maxScroll() - Math.max(1, state.lastBodyHeight)
-    // Up near the top of the laid-out window lays out the next slice of older blocks (all of them for Home).
-    if (lines > 0 && state.transcript.olderBlocks > 0) {
-      if (lines === Number.MAX_SAFE_INTEGER) while (state.transcript.olderBlocks > 0) state.transcript.loadOlder()
-      else if (nearTop) state.transcript.loadOlder()
-    }
+    // Up near the top of the laid-out window lays out the next slice of older blocks.
+    if (nearTop && state.transcript.olderBlocks > 0) state.transcript.loadOlder()
     view.scroll(state.sessionId, lines, maxScroll())
     // A sub-agent's thread pages the session back only until its own start is there; past that its top is the top.
     if (nearTop && state.transcript.olderBlocks === 0) void (state.agentView !== undefined ? actions.loadThreadStart() : actions.loadEarlier())

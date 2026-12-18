@@ -271,7 +271,7 @@ A left click in the prompt puts the cursor at that cell: before the character un
 
 The status never takes a cell the text needs. The cursor and text stay put; the status shrinks and leaves when the line fills. An empty prompt keeps its placeholder. See [customize.md](customize.md#activity-status).
 
-While the transcript is scrolled up, the `↓ latest · End` button sits on the row above the prompt's top rule. The `End` key follows the newest output only while the prompt is empty (with text, End moves the cursor), so the button names the key only then; clicking it works either way.
+While the transcript is scrolled up, the `↓ latest · End` button sits on the row above the prompt's top rule, or `↓ 3 new · End` when messages arrived below meanwhile. The `End` key follows the newest output only while the prompt is empty (with text, End moves the cursor), so the button names the key only then; clicking it works either way. `Home` with an empty prompt goes to the start of the chat, reading earlier history as it goes; in vim normal mode `gg` and `G` do the same as `Home` and `End` (see [layout.md](layout.md#load-earlier-history)).
 
 ## Prompt history and shell commands
 

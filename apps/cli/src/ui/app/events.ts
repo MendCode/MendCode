@@ -21,6 +21,7 @@ import { planModeNotice, planModelId } from "../../view/plan-mode-notice"
 import { goalPromptAfter } from "../../view/goal"
 import type { AppContext } from "./context"
 import { followPet } from "./pet-follow"
+import { newItems } from "../../view/transcript"
 import { refreshLiveTasks } from "./live-tasks"
 import { paced } from "./paced"
 import { configureKeyLabels } from "../key-labels"
@@ -115,6 +116,7 @@ export function createEvents(ctx: AppContext, actions: {
     // so for a follower it costs no layout here: the next frame lays out once whatever all the events before it changed.
     const measured = !following
     const before = measured ? state.transcript.totalLines(chatWidth()) : 0
+    const blocksBefore = measured ? state.transcript.visibleCount : 0
     const windowTop = state.transcript.olderBlocks
     state.turnState.apply(event)
     state.compactionFacts.apply(event)
@@ -176,7 +178,7 @@ export function createEvents(ctx: AppContext, actions: {
     if (event.type === "queue.added" && event.notice) say((childNoticeToast(event.text) ?? event.text.split("\n")[0]!).slice(0, 200), "info")
     // A /compact that did nothing says why; with no card in the transcript it would otherwise just vanish.
     if (event.type === "compaction.updated" && event.state === "skipped" && event.reason === "manual") say(event.note ?? "Nothing to compact", "info")
-    if (measured) view.onGrowth(state.sessionId, state.transcript.totalLines(chatWidth()) - before)
+    if (measured) view.onGrowth(state.sessionId, state.transcript.totalLines(chatWidth()) - before, newItems(state.transcript.blocks(), blocksBefore))
     // After the growth is counted: a release shortens the transcript above the reader, which is no growth to follow.
     if (following && (event.type === "turn.started" || event.type === "turn.completed" || event.type === "turn.cancelled" || event.type === "turn.interrupted" || event.type === "turn.failed")) actions.releaseFar()
     requestFrame()

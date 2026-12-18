@@ -3,7 +3,7 @@ import { createContinuity } from "./continuity"
 import type { createSecrets } from "./secrets"
 import type { AppContext } from "./context"
 import { followPet } from "./pet-follow"
-import { RELEASE_AT, RELEASE_KEEP } from "../../view/transcript"
+import { newItems, RELEASE_AT, RELEASE_KEEP } from "../../view/transcript"
 import { KEPT_CATCH_UP, type KeptScroll, type KeptSession } from "./session-cache"
 import type { RelaunchView } from "../../relaunch"
 
@@ -225,6 +225,7 @@ export function createPaging(ctx: AppContext, actions: {
       const scroll = kept.scroll
       const before = scroll.follow || !reply.window.events.length ? 0 : transcript.totalLines(width)
       const windowTop = transcript.olderBlocks
+      const blocksBefore = transcript.visibleCount
       for (const event of reply.window.events) {
         transcript.apply(event)
         state.turnState.apply(event)
@@ -243,7 +244,7 @@ export function createPaging(ctx: AppContext, actions: {
         const local = view.get(sessionId)
         local.offset = Math.max(0, offset)
         local.follow = local.offset === 0
-        local.unseen = local.follow ? 0 : scroll.unseen + Math.max(0, added)
+        local.unseen = local.follow ? 0 : scroll.unseen + newItems(transcript.blocks(), blocksBefore)
       }
       paging.ready = true
     } catch {
@@ -286,8 +287,20 @@ export function createPaging(ctx: AppContext, actions: {
   }
 
   let lastPageStarts: string[] = []
+  /** The page on its way and the transcript it is for: a second ask meanwhile (a Home during a scroll's read ahead) waits for it. */
+  let inflight: { transcript: typeof state.transcript; read: Promise<void> } | undefined
 
-  async function loadEarlier() {
+  function loadEarlier(): Promise<void> {
+    const transcript = state.agentRoot ?? state.transcript
+    if (inflight?.transcript === transcript) return inflight.read
+    const read = readEarlier()
+    const entry = { transcript, read }
+    inflight = entry
+    void read.finally(() => { if (inflight === entry) inflight = undefined })
+    return read
+  }
+
+  async function readEarlier() {
     const paging = state.paging
     if (!input.events || !paging?.ready || paging.loading || !paging.more) return
     const sessionId = state.sessionId

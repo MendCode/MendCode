@@ -2702,9 +2702,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
 }
 export type Transcript = ReturnType<typeof createTranscript>
 
+/** Messages and tool calls among the blocks past the first `from`: what the jump pill counts as new (a turn's closing line is not). */
+export function newItems(blocks: readonly Block[], from: number): number {
+  let count = 0
+  for (let at = Math.max(0, from); at < blocks.length; at++) if (blocks[at]!.kind !== "status") count++
+  return count
+}
+
 /** Per-session view state kept outside any mounted component, so navigation never loses it (FC-04, I8). */
 export function createViewState() {
-  /** `unseen` counts the rows that arrived below the viewport since the reader left the bottom; it is zero while following. */
+  /** `unseen` counts the messages and tool calls that arrived below the viewport since the reader left the bottom; zero while following. */
   const sessions = new Map<string, { offset: number; follow: boolean; draft: string; unseen: number }>()
   const get = (sessionId: string) => {
     let state = sessions.get(sessionId)
@@ -2728,13 +2735,13 @@ export function createViewState() {
       state.offset = Math.min(Math.max(0, offset), Math.max(0, maxOffset))
       settle(state)
     },
-    /** New content keeps a reader's position steady unless they are following the bottom. */
-    onGrowth(sessionId: string, addedLines: number) {
+    /** New content keeps a reader's position steady unless they are following the bottom; `addedItems` new messages and calls are counted. */
+    onGrowth(sessionId: string, addedLines: number, addedItems = 0) {
       const state = get(sessionId)
       // An undo removes lines: the offset follows them down, never below the bottom.
       if (!state.follow) {
         state.offset = Math.max(0, state.offset + addedLines)
-        if (addedLines > 0) state.unseen += addedLines
+        if (addedItems > 0) state.unseen += addedItems
         settle(state)
       }
     },
