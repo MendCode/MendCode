@@ -363,6 +363,26 @@ function overlapFiles(tool: string, args: unknown): string[] {
   return tool === "notebook_edit" && typeof record.path === "string" ? [record.path] : writtenPaths(tool, args)
 }
 
+let syntaxChecker: Promise<typeof import("@mendcode/tools/syntax-check")> | undefined
+/**
+ * Syntax errors the call's write left (docs/syntax-check.md), or undefined: off, a failed call, no file written, every file clean.
+ * The checker module loads on the first write while the feature is on; a broken check never fails or delays the call beyond its budget.
+ */
+async function syntaxNote({ enabled, tool, args, cwd, signal, failed, reported }: { enabled: (() => boolean) | undefined; tool: string; args: unknown; cwd: string; signal: AbortSignal; failed: boolean; reported: string | undefined }): Promise<string | undefined> {
+  if (failed || signal.aborted || !enabled) return undefined
+  try {
+    if (!enabled()) return undefined
+    const paths = overlapFiles(tool, args)
+    if (!paths.length) return undefined
+    const { syntaxNotes } = await (syntaxChecker ??= import("@mendcode/tools/syntax-check"))
+    // A language server's `file:line:col` lines already name the file's errors; a formatter's warning alone does not.
+    const located = reported?.split("\n") ?? []
+    return await syntaxNotes({ cwd, paths, signal, skip: (shown: string) => located.some((line) => line.startsWith(`${shown}:`) && /^\d/.test(line.slice(shown.length + 1))) })
+  } catch {
+    return undefined
+  }
+}
+
 function approvalTitle(tool: Tool, args?: unknown) {
   if (["memory", "memory_graph", "remember"].includes(tool.name)) return "Save to memory?"
   const mcp = mcpParts(tool.name)
@@ -640,6 +660,11 @@ export function createNativeEngine(options: {
    * session and appended to that call's output; the implementation hands each note out once.
    */
   lateWriteNotes?(sessionId: SessionId): string | undefined
+  /**
+   * Feature `syntax_check` (docs/syntax-check.md), read per call: after a successful edit, write, apply_patch or notebook_edit,
+   * the written files are parsed and only errors are appended. The checker loads with the first write while it is on.
+   */
+  syntaxCheck?(): boolean
   /**
    * One tree (docs/one-tree.md): told what each call wrote, and given its output; returns a line to append when the result
    * names files another session is changing in the same checkout. Synchronous and in memory.
@@ -2114,7 +2139,10 @@ export function createNativeEngine(options: {
     const overlapped = overlap ? await overlap.end(result.output, !result.isError).catch(() => undefined) : undefined
     if (call.name === "read" && !result.isError) options.overlap?.read({ sessionId: input.sessionId, cwd, files: readPaths((shownArgs ?? {}) as { path?: unknown; paths?: unknown }) })
     const paths = !result.isError && options.afterWrite && !input.signal.aborted ? writtenPaths(call.name, shownArgs) : []
-    const extra = paths.length ? await options.afterWrite!({ cwd, paths, signal: input.signal, sessionId: input.sessionId }).catch(() => undefined) : undefined
+    const formatted = paths.length ? await options.afterWrite!({ cwd, paths, signal: input.signal, sessionId: input.sessionId }).catch(() => undefined) : undefined
+    // After formatting, so the file checked is the file left on disk; a file the language server already reported is not repeated.
+    const syntax = await syntaxNote({ enabled: options.syntaxCheck, tool: call.name, args: shownArgs, cwd, signal: input.signal, failed: result.isError, reported: formatted })
+    const extra = formatted || syntax ? (formatted ?? "") + (syntax ?? "") : undefined
     // Errors a language server reported after an earlier write's result reach the model with the next result, whatever the tool.
     let late: string | undefined
     try { late = input.signal.aborted ? undefined : options.lateWriteNotes?.(input.sessionId) } catch { late = undefined }
