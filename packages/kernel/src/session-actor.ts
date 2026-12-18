@@ -617,7 +617,17 @@ export function createSessionActor(options: SessionActorOptions) {
       return
     }
     if (event.type !== "item.completed" || !agentItems.delete(event.itemId)) return
-    emit({ type: "item.completed", sessionId, itemId: event.itemId, status: event.status, ...(event.text !== undefined ? { text: event.text } : {}), ...(event.meta ? { meta: displayMeta(event.meta) } : {}) })
+    // The same result as a sub-agent of a running turn: a write's content and a read picture's card come too.
+    emit({
+      type: "item.completed",
+      sessionId,
+      itemId: event.itemId,
+      status: event.status,
+      ...(event.text !== undefined ? { text: event.text } : {}),
+      ...(event.toolInput !== undefined ? { toolInput: event.toolInput.slice(0, 4000) } : {}),
+      ...(event.attachments?.length ? { attachments: event.attachments } : {}),
+      ...(event.meta ? { meta: displayMeta(event.meta) } : {}),
+    })
   }
 
   function onEngineRequest(turnId: TurnId, request: EngineRequest, resolve: (resolution: EngineResolution) => void) {
