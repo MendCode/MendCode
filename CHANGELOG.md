@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- A credential you save, change or remove in `/env` now reaches sessions that are already open, with no restart: Claude Code gets it from its next Bash command, even mid-turn or while its background agents run; Codex, pi and ACP agents from your next message. Agents are told so and no longer ask you to restart the session or paste the value.
+- An MCP server in your own or a trusted project's `mcp.json` can take an `/env` credential through `${NAME}` in its `env` and `headers`; a changed value restarts the server at its next use.
 - A ChatGPT or GitHub Copilot turn that needs a fresh sign-in token while the network is down no longer fails with a sign-in error: it shows as offline, waits for the connection and goes on. Only a sign-in the server really refuses ends the turn, with a message to sign in again.
 - A Claude Code turn that stops making progress while the network works is no longer shown as offline and retried without end. It is restarted once, and if it is still stuck the turn fails with the reason, so a sub-agent's parent hears about it. A resumed turn is now really continued, and a turn sent right after you stop one is no longer left waiting.
 - A goal keeps one plan from start to finish: each automatic turn carries the plan's steps, every message you sent since the goal started and how the last turn ended, so the agent goes on with the next step instead of writing a new list, and what you ask mid-goal comes before the original objective. Turns that drift into side checks are sent back to the plan.

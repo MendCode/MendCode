@@ -90,7 +90,9 @@ key = os.environ["MY_API_KEY"]
 
 The daemon registers configured values with its existing secret masker before tool execution. Exact values and their JSON-escaped forms, including streaming chunks, become `‹env:NAME›` in results. These markers are output masks, not substitution tokens.
 
-Already-running processes keep their original environment; replacement/removal applies to new processes. Recently used values remain masked while their session is cached.
+Each shell call is a new process, so a credential saved, replaced or removed in `/env` applies from the next command of every open session, without restarting anything. Only a process that was already running when you saved (a background command, an open `shell_session`) keeps the environment it started with. Recently used values remain masked while their session is cached.
+
+`shell_admin` (an elevated command) never receives `/env` credentials: they stay out of the elevated process.
 
 ### Use credentials in other engines
 
@@ -103,7 +105,19 @@ Already-running processes keep their original environment; replacement/removal a
 
 Codex normally drops inherited variables named like a key, secret or token. MendCode turns that filter off for credentials while still excluding the daemon's own such variables by name.
 
-A credential added or changed later starts a new process at the next turn. Claude Code waits for that while one of its background agents runs, because a new process would stop the agent.
+A credential added, changed or removed while a session is open reaches it without a restart:
+
+| Engine | When it sees the change |
+|---|---|
+| Claude Code | its next Bash command, even in the middle of a turn or while its background agents run |
+| Codex | the next turn (each turn starts its process) |
+| pi and ACP | the next turn (a new process starts between turns) |
+
+For Claude Code, MendCode sets `CLAUDE_ENV_FILE`, which Claude Code runs before each Bash command. After a save, the session's current credentials go to a file private to you (mode 0600 in a 0700 folder in your temporary folder) that it reads. The file exists only while the running process differs from the vault, and is removed when the process ends or the next daemon starts. A `CLAUDE_ENV_FILE` of your own keeps working: it runs first. Between turns, once no background agent runs, Claude Code is still restarted so its model is told the new names.
+
+### Use credentials in MCP servers
+
+In the `env` and `headers` of a server in your own `mcp.json` or a trusted project's, `${NAME}` also takes a `/env` credential of global or project scope. It is read when the server starts. A save drops the read configuration, so a server whose value changed restarts at its next use. A profile's servers never get credentials, and command lines and URLs are not filled from `/env` because they are shown in status.
 
 These engines print through their own tools, so MendCode **cannot mask** a value they print as `‹env:NAME›`; their models are told never to print them. To keep credentials native-only, set `engineEnvironment` to `false` (`settings.set { patch: { engineEnvironment: false } }` or the daemon's settings file; local clients only).
 
