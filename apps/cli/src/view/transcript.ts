@@ -298,6 +298,60 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   /** Expanded or collapsed `<details>` blocks of a message, one entry per block (`itemId#ordinal`); absent means the block's own default. */
   const detailsState = new Map<string, boolean>()
   const compactionUpdates = new Map<TurnId, Extract<SessionEvent, { type: "compaction.updated" }>>()
+  /** The context a compaction replaced and the context of the first model call after it packed (`packedAt` is that event's seq): its divider's size. */
+  const compactionSizes = new Map<TurnId, { before?: number; limit?: number; packedAt?: number; after?: number }>()
+  const compactionShift = (turnId: TurnId) => {
+    const size = compactionSizes.get(turnId)
+    return size?.before !== undefined && size.after !== undefined ? { before: size.before, after: size.after, ...(size.limit ? { limit: size.limit } : {}) } : undefined
+  }
+  /** A compaction's rows follow its size: rows laid out before the size was known are not reused once it is. */
+  const sizeKey = (turnId: TurnId) => {
+    const shift = compactionShift(turnId)
+    return shift ? `:s${shift.before},${shift.after},${shift.limit ?? ""}` : ""
+  }
+  const sizeBefore = (usage: typeof lastUsage) => (usage?.contextTokens ? { before: usage.contextTokens, ...((usage.compactAt ?? usage.contextWindow) ? { limit: usage.compactAt ?? usage.contextWindow } : {}) } : {})
+  /**
+   * The sizes a page cut split, once an older page joined without a replay. A loaded compaction that came before every loaded model
+   * call did not know the context it replaced: the page's last call (`pageUsage`, before any loaded event is applied again) is that
+   * context. A compaction of the page that packed after the page's last call takes its size afterwards from the first loaded call.
+   */
+  function sizesAcrossCut(pageUsage: typeof lastUsage, loadedFrom: number | undefined) {
+    if (loadedFrom === undefined) return
+    let firstCall: Extract<SessionEvent, { type: "usage.recorded" }> | undefined
+    let first: Extract<SessionEvent, { type: "compaction.updated" }> | undefined
+    for (const event of history.values()) {
+      if (event.seq < loadedFrom) continue
+      if (event.type === "usage.recorded") {
+        const writing = compactionSizes.get(event.turnId)
+        if (!(writing?.packedAt !== undefined && event.seq < writing.packedAt) && (!firstCall || event.seq < firstCall.seq)) firstCall = event
+      } else if (event.type === "compaction.updated" && event.state === "writing" && (!first || event.seq < first.seq)) first = event
+    }
+    const redraw = (turnId: TurnId) => {
+      for (const block of blocks) if (block.kind === "compaction" && block.turnId === turnId) cache.delete(block.itemId)
+    }
+    const loadedSize = first && first.seq < (firstCall?.seq ?? Infinity) ? compactionSizes.get(first.turnId) : undefined
+    if (loadedSize && loadedSize.before === undefined && pageUsage?.contextTokens) {
+      Object.assign(loadedSize, sizeBefore(pageUsage))
+      redraw(first!.turnId)
+    }
+    const after = firstCall ? usageContext(firstCall) : undefined
+    if (after === undefined) return
+    for (const [turnId, size] of compactionSizes) {
+      if (size.packedAt === undefined || size.packedAt >= loadedFrom || size.after !== undefined) continue
+      size.after = after
+      redraw(turnId)
+    }
+  }
+  /** The first model call after a compaction packed gives its size afterwards; a call that writes the memory does not count. */
+  function sizeAfterCompaction(event: Extract<SessionEvent, { type: "usage.recorded" }>) {
+    const context = usageContext(event)
+    if (context === undefined || compactionUpdates.get(event.turnId)?.state === "writing") return
+    for (const [turnId, size] of compactionSizes) {
+      if (size.packedAt === undefined || size.after !== undefined || event.seq <= size.packedAt) continue
+      size.after = context
+      for (const block of blocks) if (block.kind === "compaction" && block.turnId === turnId) cache.delete(block.itemId)
+    }
+  }
   /** What the transcript shows: the log's blocks without undone turns, with one marker line where a run of them was. */
   const blocks: Block[] = []
   /** Every block of the log in order, undone turns included (their events stay in the log; `turn.restored` brings them back). */
@@ -833,6 +887,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         ...(data.followUpQueueId ? { followUpQueueId: data.followUpQueueId } : {}), ...(data.idle ? { idle: true as const } : {}),
         ...(data.method !== undefined ? { method: data.method } : {}), ...(data.tailTurns !== undefined ? { tailTurns: data.tailTurns } : {}), ...(data.tailTokens !== undefined ? { tailTokens: data.tailTokens } : {}), ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}), ...(data.cachedPrefix ? { cachedPrefix: true as const } : {}), ...(data.ahead ? { ahead: true as const } : {}),
         style: compactionStyle({ ...appearance, presentation }), presentation, progress: appearance.compactionProgress, scratchpad: appearance.compactionScratchpad, expanded,
+        ...(compactionShift(block.turnId) ? { shift: compactionShift(block.turnId)! } : {}),
       }
       const prepare = (shown: CompactionCardModel): CompactionCardModel => ({ ...shown, summaryRows: shown.expanded ? renderMarkdown(shown.summary, Math.max(1, width - 4)) : [] })
       return { slot, model, prepare }
@@ -960,8 +1015,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       case "agent_message":
       case "reasoning":
         return builtinRows(block, width)
-      case "compaction":
-        return slotOf(block) ? builtinRows(block, width) : []
+      case "compaction": {
+        if (!slotOf(block)) return []
+        const rows = builtinRows(block, width)
+        // The divider of a settled compaction opens and folds its memory on a click, like a card.
+        if (rows[0] && block.status !== "running" && compactionUpdates.get(block.turnId)?.state !== "writing" && compactionStyle(appearance) !== "quiet") markFold(rows[0], FOLD_CARD)
+        return rows
+      }
       case "status":
         return slotOf(block) ? builtinRows(block, width) : []
       case "artifact":
@@ -992,8 +1052,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     // A tool card's rows also follow how much of it shows and its page.
     const tool = block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true ? `:${levelOf(block)}${isOrientation(block) && mapOpen(block) ? "m" : ""}${toolPage.get(block.itemId) ?? 0}${block.kind === "tool_call" ? densityPlan().get(block.itemId)?.[0] ?? "" : ""}` : ""
     // The latest turn's closing line also follows what still runs.
-    const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : ""
-    const key = `${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
+    const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : block.kind === "compaction" ? sizeKey(block.turnId) : ""
+    const key =`${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
     const thread = block.meta?.subagent === true ? threads.get(block.itemId) : undefined
     const followedKey = followKey(block) + childKey(block)
     return { hidden, key: thread ? `${key}:a${thread.tools}${thread.ended ? "e" : ""}${thread.last ?? ""}${followedKey}` : `${key}${followedKey}` }
@@ -1423,6 +1483,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (["turn.started", "turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"].includes(event.type)) usageNotes.apply(event)
     switch (event.type) {
       case "compaction.updated":
+        if (event.state === "writing" && !compactionSizes.has(event.turnId)) compactionSizes.set(event.turnId, sizeBefore(lastUsage))
         compactionUpdates.set(event.turnId, event)
         addNotes(event, usageNotes.apply(event))
         for (const block of blocks) if (block.kind === "compaction" && block.turnId === event.turnId) cache.delete(block.itemId)
@@ -1434,6 +1495,10 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
           const packedTokens = packedTo === undefined ? undefined : Number(packedTo)
           const { contextApprox: _approx, ...kept } = lastUsage
           lastUsage = packedTokens !== undefined && Number.isFinite(packedTokens) && packedTokens > 0 ? { ...kept, contextTokens: packedTokens, contextApprox: true } : { ...kept, contextTokens: undefined }
+        }
+        if (event.state === "packed") {
+          const size = compactionSizes.get(event.turnId)
+          if (size) Object.assign(size, { packedAt: event.seq }, lastUsage?.contextTokens !== undefined ? { after: lastUsage.contextTokens } : {})
         }
         invalidateCounts()
         break
@@ -1556,7 +1621,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         invalidateCounts()
         break
       case "usage.recorded": {
-        lastUsage = { provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
+        sizeAfterCompaction(event)
+        lastUsage ={ provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
         countTurnUsage(event)
         addNotes(event, usageNotes.apply(event, compactionUpdates.get(event.turnId)?.state === "writing"))
         break
@@ -1821,9 +1887,11 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     rebuiltAt = undefined
     replayed = new Map()
     let handed: Map<ThreadState, SessionEvent[]>
+    let pageUsage: typeof lastUsage
     try {
       for (const event of older) apply(event)
     } finally {
+      pageUsage = lastUsage
       handed = replayed
       replayed = undefined
     }
@@ -1970,6 +2038,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (seen.permission) permissionMode = loaded.permissionMode
     lastStop = seen.end ? loaded.lastStop : olderStop
     lastStopBy = seen.end ? loaded.lastStopBy : olderStopBy
+    sizesAcrossCut(pageUsage, loaded.firstSeq)
     if (seen.usage) lastUsage = loaded.lastUsage
     if (seen.goal) goal = loaded.goal
     if (seen.limit) usageLimit = loaded.usageLimit
@@ -2023,6 +2092,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     turns.clear()
     seededTurns.clear()
     compactionUpdates.clear()
+    compactionSizes.clear()
     const laidOut = new Map(cache)
     history.clear()
     deltaSeqs.clear()
@@ -2149,6 +2219,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     for (const turnId of turns.keys()) if (!keptTurns.has(turnId)) turns.delete(turnId)
     for (const turnId of seededTurns) if (!keptTurns.has(turnId)) seededTurns.delete(turnId)
     for (const turnId of compactionUpdates.keys()) if (!keptTurns.has(turnId)) compactionUpdates.delete(turnId)
+    for (const turnId of compactionSizes.keys()) if (!keptTurns.has(turnId)) compactionSizes.delete(turnId)
     for (const turnId of undoneTurns) if (!keptTurns.has(turnId)) undoneTurns.delete(turnId)
     firstSeq = cutSeq
     // The kept blocks keep their rows; the undone runs keep the markers they had (the log lost its first `drop` blocks).
@@ -2459,6 +2530,11 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const block = byItem.get(itemId)
       if (!block) return
       if (block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true) return toggleTool(block, ordinal ?? FOLD_CARD)
+      if (block.kind === "compaction") {
+        if (!openItems.delete(itemId)) openItems.add(itemId)
+        cache.delete(itemId)
+        return invalidateCounts()
+      }
       const defaults = detailsDefaults(block.text)
       const targets = ordinal === undefined ? defaults.map((_, n) => n) : ordinal >= 0 && ordinal < defaults.length ? [ordinal] : []
       const key = (n: number) => `${itemId}#${n}`
