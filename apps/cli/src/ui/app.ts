@@ -90,6 +90,8 @@ import type { CommandReply } from "@mendcode/client"
 import { createToasts } from "./toasts"
 /** A command's own report stays long enough to read a status line, then goes. */
 const NOTICE_MS = 8_000
+/** The longest the first frame waits for the chat's history (a daemon slow to answer still gets a frame). */
+export const FIRST_FRAME_HOLD_MS = 400
 import type { ToastVariant } from "../view/toast"
 import { exitSummary } from "../view/exit-summary"
 import { DEFAULT_BINDINGS, type BindingAction, type LeaderState } from "./keymap"
@@ -177,6 +179,9 @@ export function createApp(input: AppInput) {
   input = { ...input, send: (command) => sendRaw(withHubChat(command, openHubChat())) }
   const now = input.now ?? Date.now
   const schedule = input.schedule ?? pacedFrames()
+  /** Until when the first frame waits for the chat's history (`firstFrameHeld`); 0 once it is drawn. */
+  let firstFrameHeldUntil = 0
+  let heldFrame: ReturnType<typeof setTimeout> | undefined
   // One glyph object for the whole app, changed in place when the `glyphs` setting resolves to another set (glyph-mode.ts).
   const g = { ...(input.glyphs ?? defaultGlyphs()) }
   // In ASCII mode every frame is transliterated on its way out, so no view (built-in or an extension's) can put a non-ASCII byte on screen.
@@ -1365,11 +1370,32 @@ export function createApp(input: AppInput) {
   input.exit = () => { void tuiControl.stop().finally(exitWithAudio) }
 
   function requestFrame() {
+    // The held first frame goes out as soon as the history is on the transcript, not a frame's wait later.
+    if (firstFrameHeldUntil && appState.paging?.ready === true) return render()
     tickFrame()
   }
 
   const trace = createTrace(ctx)
+  /**
+   * Until the chat's opening window is on the transcript (at most FIRST_FRAME_HOLD_MS), nothing is drawn: a frame asked for
+   * earlier (an extension's redraw, the sidebar's cards) would show the chrome around an empty chat, and after `/restart` it
+   * would replace the previous process's frame with that. The held frame goes out once the history is there.
+   */
+  function firstFrameHeld() {
+    if (!firstFrameHeldUntil) return false
+    const left = firstFrameHeldUntil - performance.now()
+    if (left > 0 && appState.page === "chat" && appState.paging?.loading === true) {
+      appState.frameScheduled = false
+      heldFrame ??= setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
+      return true
+    }
+    firstFrameHeldUntil = 0
+    if (heldFrame) clearTimeout(heldFrame)
+    heldFrame = undefined
+    return false
+  }
   function render() {
+    if (firstFrameHeld()) return
     trace.frame(renderFrame)
   }
 
@@ -1423,6 +1449,7 @@ export function createApp(input: AppInput) {
       if (startNotice) appState.notice = startNotice
       // The sidebar's cards (the daemon's answer) and the image layer (the terminal's) fill in when they come: neither holds
       // the first frame or the chat, which opens at once and asks for its own frame. Unanswered, the sidebar keeps the profile's cards.
+      firstFrameHeldUntil = performance.now() + FIRST_FRAME_HOLD_MS
       const filling = Promise.allSettled([rightBar.loadSpec(), images.syncImages()])
       await openTranscript()
       await applyStartup()

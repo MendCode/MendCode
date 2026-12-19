@@ -520,6 +520,8 @@ const processMode = launchProfile
   ? resolveProcessMode({ flag: globalOptions.processMode, env: process.env.MENDCODE_PROCESS, profile: launchProfile.processMode })
   : "daemon"
 let soloPending = startsSolo({ mode: processMode, interactive: startup?.kind === "tui", remote: remoteAttach, explicitSocket: Boolean(transportFlags.socketPath), printLogs: globalOptions.printLogs })
+/** The JIT options this terminal started with, dropped from its environment: `/restart` passes them on so the new process needs no restart of its own. */
+let startedLean: Record<string, string> = {}
 // A compiled interactive terminal restarts itself once, in place (`execve`: same pid, same terminal), with fewer JIT tiers: they are
 // read from the environment before any code runs (launcher.ts `LEAN_JIT`). Nothing has been drawn or connected yet.
 if (startup?.kind === "tui" && /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main)) {
@@ -533,7 +535,7 @@ if (startup?.kind === "tui" && /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun
   const next = inherited.length ? withoutHostSessionEnv(lean ?? process.env, { pane: false }) : lean
   if (inherited.length) log("INFO", droppedEnvLog(inherited)!)
   if (next) (await (await import("./relaunch")).selfExec())?.(process.execPath, process.argv.slice(2), next)
-  forgetLeanJit()
+  startedLean = forgetLeanJit()
 }
 /**
  * The terminal's own modules (the app, the screen and every view they draw, about 240 modules) load only for the TUI and only
@@ -698,9 +700,9 @@ async function reopenTerminal(exec: (file: string, args: readonly string[], env:
   await Promise.all([draftsSaved(), extensionsStopped()])
   await stopDaemon()
   client.close()
-  exec(process.execPath, args, { ...process.env, [RELAUNCHED_ENV]: reason })
+  exec(process.execPath, args, { ...process.env, ...startedLean, [RELAUNCHED_ENV]: reason })
   // Only reached when the system refused to start the binary; the alternate screen was kept for the new process.
-  if (altScreen) process.stdout.write("\x1b[?25h\x1b[?1049l")
+  if (altScreen) process.stdout.write(`${process.env.MENDCODE_TERMINAL_TITLE === "0" ? "" : "\x1b[23;0t"}\x1b[?25h\x1b[?1049l`)
   process.stderr.write(`mendcode: could not restart · reopen with: mendcode --session ${sessionId}\n`)
   process.exit(1)
 }
@@ -900,6 +902,10 @@ try {
   process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`)
   await finish(1)
 }
+
+/** The chat's opening window, asked for as soon as the session is known: the daemon reads it while this process builds the app (taken once, by the first open). */
+let openingWindow = startup?.kind === "tui" ? client.loadWindow(sessionId!) : undefined
+openingWindow?.catch(() => undefined)
 
 /** `--ephemeral`: the session is removed once the turn is over (a turn that just ended can still report busy for a moment). */
 async function deleteSession(target: SessionId) {
@@ -1132,7 +1138,11 @@ app = createApp({
   send: (c) => client.send(c),
   subscribe: (id, afterSeq) => client.subscribe(id, afterSeq),
   events: {
-    loadWindow: (id) => client.loadWindow(id),
+    loadWindow: (id) => {
+      const early = openingWindow
+      openingWindow = undefined
+      return early && id === sessionId ? early : client.loadWindow(id)
+    },
     loadBefore: (id, firstSeq) => client.loadBefore(id, firstSeq),
     loadAfter: (id, seq, limit) => client.loadAfter(id, seq, limit, { includeReverted: true }),
   },

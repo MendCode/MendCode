@@ -444,6 +444,42 @@ Nothing before the first frame is waiting on work that could move behind it with
 
 Left as it is.
 
+### Fixed, `/restart` (2026-12-07)
+
+Measured end to end in a pseudo-terminal of 200 by 55 against a daemon of its own: a session of 400 turns (reasoning, three shell
+calls with output and a markdown answer each), the session list and the right panel on, five footer and panel extensions; three
+restarts per run, five alternating runs per build (`dist/probe/restart-probe.ts`, not committed). Medians, base → change:
+
+| | base | change |
+|---|---:|---:|
+| Enter to the screen painted with the history (long session, extensions) | 220 ms | 146 ms |
+| Enter to a typed key shown (long session, extensions) | 256 ms | 208 ms |
+| Enter to the screen painted (600 plain messages, default profile) | 179 ms | 124 ms |
+| Enter to a typed key shown (600 plain messages) | 201 ms | 154 ms |
+| Terminal CPU for the restart (long session) | 315 ms | 263 ms |
+
+Where the time went, and what changed:
+
+- The new process restarted itself a second time. `forgetLeanJit` drops the lean JIT options from the environment, so the
+  process `/restart` started found none and ran the lean `execve` again (about 70 ms: a second runtime start). The options are
+  now kept and passed with the restart (`startedLean`, apps/cli/src/main.ts).
+- Enter on a slash command built the slash menu again at each read: the key's handler, the menu's own keys and the frame ask for
+  it at different sizes, and one build sorts and matches the whole catalog (about 17 ms each without the DFG tier). The menu of a
+  bare command word is now built once while nothing it reads changes (`apps/cli/src/ui/app/slash-menu.ts`); Enter to the old
+  process handing over went from 41 to 20 ms (median, long session).
+- The chat's opening window is asked for as soon as the session is known (main.ts `openingWindow`), so the daemon reads it while
+  the app is built instead of after.
+- The first frame waits for that window (at most `FIRST_FRAME_HOLD_MS`, 400 ms): a redraw asked for earlier (an extension
+  loading, the sidebar's cards) could draw the chrome around an empty chat over the previous process's frame, a blank flash
+  that depended on which answer came first. Once the window is applied the frame goes out at once, not a frame's wait later.
+- The window title stays through the handover: the old process no longer pops it (the shell's title showed in the tab for the
+  length of the restart) and the new one does not push another.
+- Two `Intl.DateTimeFormat` objects made at load (view/time.ts, view/usage-limit.ts) set up ICU's date data at every start, a few
+  ms before the first frame; the clock and the day are written by hand, with the same text.
+
+Left: the runtime start itself (about 50 ms) and the terminal's modules (about 40 ms) are the floor of any `execve`; the first
+frame lays out the window's 400 blocks (about 20 ms without the DFG tier), which the scrollbar needs.
+
 ### Fixed, solo terminal
 
 start-up garbage. A fresh prompt held 41 MB of JS heap of which 24 survived a full collection, and nothing collected it, because the daemon's idle collection only followed a finished turn and the screen's every eighth frame.

@@ -86,11 +86,17 @@ export const LEAN_JIT = {
 
 /**
  * JSC reads its options once, at start: a process started lean drops them from its environment right away, so what it starts in
- * turn (a daemon, the user's commands in an agent shell, an editor) gets the environment the user had.
+ * turn (a daemon, the user's commands in an agent shell, an editor) gets the environment the user had. Returns what it dropped, so
+ * `/restart` starts the same process again in one `execve` instead of two (main.ts `reopenTerminal`).
  */
-export function forgetLeanJit(env: NodeJS.ProcessEnv = process.env) {
-  if (env.MENDCODE_V2_LEAN_JIT !== "1") return
-  for (const key of ["BUN_JSC_useDFGJIT", "BUN_JSC_useFTLJIT", "BUN_JSC_thresholdForJITAfterWarmUp", "BUN_JSC_thresholdForJITSoon", "MENDCODE_V2_LEAN_JIT"]) delete env[key]
+export function forgetLeanJit(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const dropped: Record<string, string> = {}
+  if (env.MENDCODE_V2_LEAN_JIT !== "1") return dropped
+  for (const key of ["BUN_JSC_useDFGJIT", "BUN_JSC_useFTLJIT", "BUN_JSC_thresholdForJITAfterWarmUp", "BUN_JSC_thresholdForJITSoon", "MENDCODE_V2_LEAN_JIT"]) {
+    if (env[key] !== undefined) dropped[key] = env[key]!
+    delete env[key]
+  }
+  return dropped
 }
 
 /** The environment a terminal restarts itself under to run with fewer JIT tiers; undefined when it already does or should not. */

@@ -14,6 +14,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - The pet on the start screen stays drawn while a picker or card is open (the model picker, for one); only a picture the card actually covers is hidden, and it is back when the card closes.
 - The browser extension can now organize all your open tabs (groups, order, pins, duplicates, bookmarks) after you approve a plan, with undo; it is off until you turn on "Let MendCode organize my tabs" in the extension popup, and the updated extension asks for the bookmarks and sessions permissions.
 - An open terminal no longer restarts by itself when a new build is installed: it says so above the prompt and switches only when you type `/restart`.
+- `/restart` is quicker and smoother: the chat comes back in one frame with its history, sidebar and panel in place, the window title no longer flickers, and slash commands answer Enter sooner.
 
 ## v0.0.22 - 2026-12-06
 
