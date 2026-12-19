@@ -71,3 +71,14 @@ test("the host waits for a busy session's turn to end, and tries again when the 
   expect(started).toHaveLength(2)
   expect(host.snapshot()).toEqual([])
 })
+
+test("a summary that is ready after the mode went to off or classic starts no compaction", async () => {
+  for (const mode of ["off", "classic"] as const) {
+    const started: SessionId[] = []
+    const host = createAheadHost({ now: () => 0, settings: () => ({ compaction: { mode } }), idle: () => true, compact: async (id) => (started.push(id), true), announce: () => {} })
+    host.changed("ses_01" as SessionId, "ready")
+    host.observe({ type: "turn.completed", sessionId: "ses_01" } as SessionEvent)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(started).toEqual([])
+  }
+})

@@ -323,7 +323,12 @@ const subscriptionLogin = () => providerAuth.chatgpt.status().source === "v2" ||
  */
 const planRoute = () => providerAuth.chatgpt.route() === "plan"
 const subscriptionBackend = () => (planRoute() ? codexCliLogin() : subscriptionLogin())
-const backendHeaders = async () => (planRoute() ? codexSubscriptionHeaders()() : subscriptionHeaders())
+const backendHeaders = async () => {
+  if (!planRoute()) return subscriptionHeaders()
+  // Asked at every request: `ownLogins` may have been turned on since the tool was made.
+  if (ownLoginsOnly()) throw new Error("[AUTH]: search and images need MendCode's own ChatGPT login with /connect chatgpt or an API key: a Sign in with ChatGPT login does not reach them (MendCode does not use the Codex CLI's login)")
+  return codexSubscriptionHeaders()()
+}
 /** The models the ChatGPT account can use, asked of the subscription backend with that same login and kept in `<dir>/chatgpt-models.json` (docs/connect.md#where-each-list-comes-from). */
 const chatgptModels = createChatgptModelCatalog({ dir, headers: subscriptionHeaders, signedIn: subscriptionLogin, planAccount: () => providerAuth.chatgpt.planAccount(), latestClientVersion: () => latestCodexRelease(), log: (message) => logLine(`[MODELS]: ${message}`) })
 const codexModels = () => chatgptModels.list()

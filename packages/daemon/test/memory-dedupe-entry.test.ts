@@ -25,6 +25,15 @@ test("two notes that differ only in a number are different memories", () => {
   expect(findNearDuplicate(kept, "The deploy script number 1 needs the staging flag set", "project")?.text).toBe("The deploy script number 1 needs the staging flag")
 })
 
+test("a correction that turns a kept rule around is a memory of its own, whatever the kept one's status", () => {
+  for (const status of ["saved", "archived"] as const) {
+    const kept = [entry("Always run the full test suite before a commit", { status }), entry("Usa siempre punto y coma en TypeScript", { status }), entry("Never use semicolons in TypeScript files", { status })]
+    for (const turned of ["Never run the full test suite before a commit", "Do not run the full test suite before a commit", "Don't run the full test suite before a commit", "Nunca usar punto y coma en TypeScript", "Always use semicolons in TypeScript files"])
+      expect(findNearDuplicate(kept, turned, "user")).toBeUndefined()
+    expect(findNearDuplicate(kept, "Do not use semicolons in TypeScript files", "user")?.text).toBe("Never use semicolons in TypeScript files")
+  }
+})
+
 test("the extractor gets the closest saved rules, bounded, and the prompt says not to repeat them", () => {
   const rules = [entry("Responde siempre en español"), entry("Use bun for tests"), entry("Lunch is at noon"), ...Array.from({ length: 30 }, (_, i) => entry(`Regla de despliegue número ${i} con un texto muy largo sobre el servidor `.repeat(5)))]
   const lines = closestMemories(rules, "user: despliega el servidor y responde en español")

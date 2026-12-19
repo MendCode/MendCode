@@ -61,12 +61,16 @@ export async function previewSource(input: { source: string; scope: Scope; direc
   }
 }
 
+let installRuns = 0
+
 /** The install step's two actions: the check (a preview) and the install itself, which is also the update. */
 async function runInstall(ctx: AppContext, action: Extract<Action, { type: "install-check" | "install" }>): Promise<void> {
   const { state, input } = ctx
   const directory = input.directory ?? ""
   const local = !input.remote && !!input.dataDir
-  const current = (): PackagesInstallState | undefined => state.page === "packages" && state.packagesState.install?.text.trim() === action.source ? state.packagesState.install : undefined
+  const run = ++installRuns
+  if (state.packagesState.install) state.packagesState = { ...state.packagesState, install: { ...state.packagesState.install, run } }
+  const current = (): PackagesInstallState | undefined => state.page === "packages" && state.packagesState.install?.run === run && state.packagesState.install.text.trim() === action.source ? state.packagesState.install : undefined
   const update = (patch: Partial<PackagesInstallState>) => {
     const install = current()
     if (install) state.packagesState = { ...state.packagesState, install: { ...install, ...patch } }
@@ -87,11 +91,13 @@ async function runInstall(ctx: AppContext, action: Extract<Action, { type: "inst
   const name = preview?.name ?? current()?.updating?.name
   const now = report.packages.find((pkg) => pkg.name === name && pkg.source === action.scope)
   if (state.page === "packages") {
-    const { install: _done, ...rest } = state.packagesState
+    // Closed with Escape and another step open since: that one stays, and so does the place in the list.
+    const { install: open, ...rest } = state.packagesState
+    const other = open && !current() ? open : undefined
     const at = name ? report.packages.findIndex((pkg) => pkg.name === name && pkg.source === action.scope) : -1
     state.packagesReport = report
     state.packagesError = ""
-    state.packagesState = { ...rest, ...(at >= 0 ? { selected: at, scroll: 0 } : {}) }
+    state.packagesState = { ...rest, ...(other ? { install: other } : at >= 0 ? { selected: at, scroll: 0 } : {}) }
   }
   const after = now?.manifest?.version
   ctx.say(action.replace && before && after ? `${name} ${before === after ? `reinstalled ${after}` : `updated ${before} → ${after}`} (the old copy is in the Trash for 30 days)` : `${name ?? "profile"} installed and on`, "success")
@@ -107,16 +113,17 @@ async function removeProfiles(ctx: AppContext, targets: Array<{ name: string; sc
   const before = state.packagesReport?.packages ?? []
   const removed: RemovedProfile[] = []
   let report: PackagesReport | undefined
+  let failed = ""
   for (const target of targets) {
     const reply = await input.send({ type: "profiles.remove", directory, name: target.name, scope: target.scope })
-    if (!reply.ok) { state.packagesError = plainError(reply.error.message); break }
+    if (!reply.ok) { failed = `${target.scope}:${target.name} was not removed: ${plainError(reply.error.message)}`; break }
     report = reply.result as PackagesReport
     removed.push({ name: target.name, scope: target.scope, key: `${target.scope}:${target.name}`, wasOn: before.find((pkg) => pkg.name === target.name && pkg.source === target.scope)?.enabled ?? false })
   }
+  state.packagesError = failed
   if (report) {
     const { marked: _gone, ...rest } = state.packagesState
     state.packagesReport = report
-    state.packagesError = ""
     state.packagesState = { ...rest, undo: removed, selected: Math.min(rest.selected, Math.max(0, report.packages.length - 1)) }
     ctx.say(`removed ${removed.length === 1 ? removed[0]!.key : plural(removed.length, "profile")} · ${REMOVED}`, "success")
   }
@@ -130,21 +137,26 @@ async function undoRemoval(ctx: AppContext): Promise<void> {
   const undo = state.packagesState.undo ?? []
   let report: PackagesReport | undefined
   const stayedOff: string[] = []
+  const back: RemovedProfile[] = []
+  const left: RemovedProfile[] = []
+  let failed = ""
   for (const item of undo) {
     const restored = await input.send({ type: "profiles.restore", directory, name: item.name, scope: item.scope })
-    if (!restored.ok) { state.packagesError = plainError(restored.error.message); break }
+    // One that cannot come back (its name is taken again) holds no other back, and `z` tries it again.
+    if (!restored.ok) { left.push(item); failed ||= `${item.key} is still in the Trash: ${plainError(restored.error.message)}`; continue }
     report = restored.result as PackagesReport
+    back.push(item)
     if (!item.wasOn) continue
     const enabled = await input.send({ type: "profiles.enable", directory, key: item.key, enabled: true })
     if (enabled.ok) report = enabled.result as PackagesReport
     else stayedOff.push(item.key)
   }
+  state.packagesError = failed
   if (report) {
     const { undo: _used, ...rest } = state.packagesState
     state.packagesReport = report
-    state.packagesError = ""
-    state.packagesState = rest
-    ctx.say(`${undo.length === 1 ? undo[0]!.key : plural(undo.length, "profile")} back from the Trash${stayedOff.length ? ` · ${stayedOff.join(", ")} stays off: turn it on with space` : ""}`, "success")
+    state.packagesState = { ...rest, ...(left.length ? { undo: left } : {}) }
+    ctx.say(`${back.length === 1 ? back[0]!.key : plural(back.length, "profile")} back from the Trash${stayedOff.length ? ` · ${stayedOff.join(", ")} stays off: turn it on with space` : ""}`, "success")
   }
   ctx.requestFrame()
 }
@@ -187,9 +199,9 @@ async function openTrash(ctx: AppContext): Promise<void> {
   ctx.requestFrame()
 }
 
-async function restoreProfile(ctx: AppContext, target: { name: string; scope: Scope }): Promise<void> {
+async function restoreProfile(ctx: AppContext, target: { name: string; scope: Scope; removedAt?: number | undefined }): Promise<void> {
   const { state, input } = ctx
-  const reply = await input.send({ type: "profiles.restore", directory: input.directory ?? "", name: target.name, scope: target.scope })
+  const reply = await input.send({ type: "profiles.restore", directory: input.directory ?? "", name: target.name, scope: target.scope, ...(target.removedAt !== undefined ? { removedAt: target.removedAt } : {}) })
   if (!reply.ok) { state.packagesError = plainError(reply.error.message); ctx.requestFrame(); return }
   state.packagesReport = reply.result as PackagesReport
   state.packagesError = ""

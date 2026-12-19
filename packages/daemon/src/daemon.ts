@@ -498,7 +498,7 @@ export type DaemonOptions = RemoteListenerOptions & {
    * here. On for the real daemon; off by default so a host that starts its own clients (tests, embeddings) is not refused.
    * Clients that come from a session's shell are recognised either way.
    */
-  agentOrigin?: { descendants?: boolean }
+  agentOrigin?: { descendants?: boolean; /** Stands in for the terminal check of an admin approval, where a test's client has no terminal. */ atTerminal?: () => boolean }
   /** Experimental bots: apps whose bots `bot.list` shows in `external` (bot-service.ts). None ships yet. */
   botConnectors?: readonly import("./bot-service").BotConnector[]
   /**
@@ -909,7 +909,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         releaseLook({ userDir: options.dir, directory, key: packageKey(command.scope, command.name) })
       }
       if (command.type === "profiles.restore") {
-        restorePackage({ name: command.name, scope: command.scope, userDir: options.dir, directory })
+        restorePackage({ name: command.name, scope: command.scope, userDir: options.dir, directory, removedAt: command.removedAt })
         // Back from the Trash it stays off until the user enables it (which checks it again).
         setDisabled([...new Set([...(store.settings.get().disabledProfiles ?? []), packageKey(command.scope, command.name)])])
       }
@@ -3482,7 +3482,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // From the starting chat, after the user approved there: only a tool approval, never an answer, and never a command that runs as admin (a terminal of the machine only).
     answerRequest: async ({ sessionId, requestId, decision }) => {
       const open = store.pendingRequestsOf(sessionId).filter((request) => !request.async)
-      const request = open.find((entry) => entry.requestId === requestId) ?? open[0]
+      const request = requestId ? open.find((entry) => entry.requestId === requestId) : decision.kind === "deny" ? open[0] : undefined
       if (!request) return { ok: false, message: "the task no longer waits for an approval" }
       if (request.kind !== "approval" || request.planReview) return { ok: false, message: "the task asks a question or a plan review: the user answers it in its session (/workflows, enter on the task)" }
       if (decision.kind === "approve" && request.tool === ADMIN_SHELL_TOOL) return { ok: false, message: "a command that runs as admin is approved only in a terminal on the machine that runs MendCode" }
@@ -4579,6 +4579,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   const peerOrigin = createPeerOrigin({ descendants: options.agentOrigin?.descendants === true })
+  /** The user at their own terminal now: what `hello` declared, and what the process on the socket shows. Only admin commands ask for both. */
+  const atOwnTerminal = (connection: Connection) => isHumanTerminal(connection) && (options.agentOrigin?.atTerminal?.() ?? peerOrigin.atTerminal((connection.socket as { fd?: number }).fd))
   const agentGate = createAgentGate({ modeOf: (sessionId) => (store.hasSession(sessionId) ? livePermission(sessionId) : undefined), launchers: store.launchers })
   // A sub-agent running in the background is "launched" by its parent: nobody watches it, so its approvals reach the parent and the user like a shell-started child's.
   launcherOf = (child) => agentGate.launcherOf(child) ?? (tasks.get(child)?.background ? tasks.get(child)!.parentId : undefined)
@@ -5452,7 +5454,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // What the user typed or pasted becomes markers before anything sees it: the queue, the log, history, extensions, the model.
         let safe: typeof command = command
         // A command that runs as admin is approved only in the user's own terminal on this machine: never remote, a peer, a bot channel or a script.
-        if (command.type === "request.resolve" && command.decision.kind !== "deny" && !isHumanTerminal(connection) && interactions.get(command.requestId)?.tool === ADMIN_SHELL_TOOL) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: a command that runs as admin is approved only in a terminal on the machine that runs MendCode" })
+        if (command.type === "request.resolve" && command.decision.kind !== "deny" && interactions.get(command.requestId)?.tool === ADMIN_SHELL_TOOL && !atOwnTerminal(connection)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: a command that runs as admin is approved only in a terminal on the machine that runs MendCode" })
         if (command.type === "request.resolve" && command.decision.kind === "approve" && (command.decision.memoryText !== undefined || command.decision.memoryAlways !== undefined)) {
           const pending = interactions.get(command.requestId)
           if (connection.remoteAddress || connection.peer || pending?.sessionId !== command.sessionId || pending.title !== "Save to memory?" || !["memory", "memory_graph", "remember"].includes(pending.tool ?? "")) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: memory decisions require a local memory approval" })
@@ -5637,14 +5639,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // An extension may add text of its own (a file, an environment value): secrets in that are markers too.
           const rewritten = captured(safe.sessionId, routed.text)
           if ("ok" in rewritten) return reply(connection, command.id, rewritten)
-          const result = await actor.handle(rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, connectionOrigin(connection), isHumanTerminal(connection))
+          const result = await actor.handle(rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, connectionOrigin(connection), atOwnTerminal(connection))
           if (result.ok && safe.type === "user.submit") keepBotModel(safe)
           const answer = result.ok && routed.notice ? { ok: true as const, result: { ...result.result, notice: routed.notice } } : result
           if (requestKey && answer.ok) rememberRequest(requestKey, answer)
           return reply(connection, command.id, answer)
         }
         // `attended`: typed in the user's own local terminal; only such a turn may ask to run a command as admin (shell_admin).
-        const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), safe.type === "user.submit" && isHumanTerminal(connection))
+        const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), safe.type === "user.submit" && atOwnTerminal(connection))
         if (requestKey && result.ok) rememberRequest(requestKey, result)
         if (result.ok && safe.type === "user.submit") keepBotModel(safe)
         if (result.ok && remembered) {

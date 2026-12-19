@@ -32,6 +32,22 @@ describe("recorded sessions of real ACP agents", () => {
   }
 })
 
+test("a replay reports another answer or another mode than the recorded one, not only another call", () => {
+  const mismatches: string[] = []
+  const line = (message: object) => JSON.stringify({ jsonrpc: "2.0", ...message })
+  const replay = replayTransport([
+    { dir: "out", line: line({ id: 0, result: { outcome: { outcome: "selected", optionId: "reject" } } }) },
+    { dir: "out", line: line({ id: 5, method: "session/set_mode", params: { sessionId: "s", modeId: "read-only" } }) },
+    { dir: "out", line: line({ id: 6, method: "session/set_mode", params: { sessionId: "s", modeId: "plan" } }) },
+  ], mismatches)
+  replay.write(line({ id: 0, result: { outcome: { outcome: "selected", optionId: "once" } } }))
+  replay.write(line({ id: 5, method: "session/set_mode", params: { sessionId: "s", modeId: "agent-full-access" } }))
+  replay.write(line({ id: 6, method: "session/set_mode", params: { modeId: "plan", sessionId: "s" } }))
+  expect(mismatches).toHaveLength(2)
+  expect(mismatches[0]).toContain("once")
+  expect(mismatches[1]).toContain("agent-full-access")
+})
+
 /** The model the live run switched to, read back from its `session/set_config_option` or `session/set_model`, so the replay asks for it too. */
 function modelOf(processes: Recording["processes"]): string | undefined {
   for (const { dir, line } of processes.flat()) {

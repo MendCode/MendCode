@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
-import { createIdFactory } from "@mendcode/protocol"
+import { SYNC_CHANGES_PAGE, createIdFactory } from "@mendcode/protocol"
 import type { EnginePort } from "@mendcode/kernel"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
@@ -757,12 +757,12 @@ test("a device's notice cannot start a hub chat on an engine remote clients may 
 })
 
 /** A device whose local engine records every turn it runs: a hub chat's turn must never reach it. */
-async function deviceCountingTurns(hubDir: string, port: number, here: string, hubFolder: string, dir?: string) {
+async function deviceCountingTurns(hubDir: string, port: number, here: string, hubFolder: string, dir?: string, roundRequests?: number) {
   const ran: string[] = []
   let threadsPort: ((sessionId: SessionId) => { message(request: { sessionId: string; text: string; elsewhere?: boolean }): Promise<{ ok: boolean; message?: string }> }) | undefined
   const counting = () => ({ ...echo(), async runTurn(input: Parameters<ReturnType<typeof echo>["runTurn"]>[0]) { ran.push((input as { text: string }).text); return echo().runTurn(input) } }) as unknown as EnginePort
   const node = await boot(dir ?? pairDevice(hubDir, port, "laptop", undefined, { run: true, pathMap: [{ from: here, to: hubFolder }] }).dir, {
-    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 },
+    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000, ...(roundRequests ? { roundRequests } : {}) },
     engine: ((context: { threads: typeof threadsPort }) => ((threadsPort = context.threads), counting())) as never,
   })
   return { ...node, ran, threads: (sessionId: SessionId) => threadsPort!(sessionId) }
@@ -1550,8 +1550,8 @@ test("switching the mode while an approval waits changes the mode for the next c
   await until(() => texts(events(hub.daemon, seed)).includes("re: ask remote (approve)"), "the remote approval ran after the mode change")
 }, 30_000)
 
-for (const cursorPassed of [false, true]) {
-  test(`a copy that shows a turn the hub never ended goes when the hub no longer has the chat${cursorPassed ? " (its deletion was read before)" : ""}`, async () => {
+for (const { cursorPassed, longHistory, why } of [{ why: "" }, { cursorPassed: true, why: " (its deletion was read before)" }, { cursorPassed: true, longHistory: true, why: " (and the hub's history takes several rounds)" }] as Array<{ cursorPassed?: true; longHistory?: true; why: string }>) {
+  test(`a copy that shows a turn the hub never ended goes when the hub no longer has the chat${why}`, async () => {
     const hubFolder = path.join(tempDir("hubroot"), "app")
     mkdirSync(hubFolder, { recursive: true })
     const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS } })
@@ -1567,14 +1567,20 @@ for (const cursorPassed of [false, true]) {
     offline.sessionSink.append({ type: "turn.started", sessionId: seed, turnId: ids("turn"), queueId: ids("queue") })
     expect(offline.sessionsWithActiveTurn().map((entry) => entry.sessionId)).toEqual([seed])
     offline.close()
+    if (longHistory) {
+      const db = new Database(path.join(hub.dir, "mendd.db"))
+      const gone = db.query("INSERT INTO sync_changes(kind, id, cseq, deleted, at) SELECT 'session', ?, max(cseq) + 1, 1, 0 FROM sync_changes")
+      db.transaction(() => { for (let i = 0; i < SYNC_CHANGES_PAGE * 12; i++) gone.run(`ses_gone${i}`) })()
+      db.close()
+    }
     expect(await hub.client.send({ type: "session.delete", sessionId: seed } as never)).toMatchObject({ ok: true })
     if (cursorPassed) {
       const db = new Database(path.join(first.dir, "mendd.db"))
       db.query("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('session-cursor', '1000000')").run()
       db.close()
     }
-    const device = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder, first.dir)
-    await syncNow(device.client)
+    const device = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder, first.dir, longHistory ? 8 : undefined)
+    for (let round = 0; round < (longHistory ? 8 : 1) && device.daemon.store.hasSession(seed); round++) await syncNow(device.client)
     expect(device.daemon.store.hasSession(seed)).toBe(false)
     expect(device.daemon.store.sessionsWithActiveTurn()).toEqual([])
   }, 30_000)

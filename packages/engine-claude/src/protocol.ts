@@ -65,11 +65,12 @@ export function processSpend(result: ClaudeMessage): ClaudeModelSpend | undefine
   return spend
 }
 
-/** What `now` holds past `before`, by model; a field never goes below zero. */
+/** What `now` holds past `before`, by model (a stream may have named it without its context suffix); a field never goes below zero. */
 export function spendSince(now: ClaudeModelSpend, before: ClaudeModelSpend): ClaudeModelSpend {
   const gap: ClaudeModelSpend = {}
   for (const [model, spend] of Object.entries(now)) {
-    const was = before[model]
+    const key = modelKey(model, Object.keys(before))
+    const was = key === model || !now[key] ? before[key] : undefined
     const delta = emptySpend()
     for (const field of SPEND_FIELDS) delta[field] = Math.max(0, spend[field] - (was?.[field] ?? 0))
     gap[model] = delta

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createIdFactory, type QueueId, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
-import type { WorkflowPort } from "@mendcode/tools"
+import type { ToolContext, WorkflowPort } from "@mendcode/tools"
 import { workflowControlTool } from "../src/workflow-tools"
 import { createWorkflowsHost } from "../src/workflows"
 
@@ -79,10 +79,34 @@ describe("a workflow task waiting on an approval says what it asks for and how t
     expect(events).toContain("task.needs_input [audit] — Audit: waits for approval: read · external directory access")
     expect(events).toContain("workflow_control action approve or deny")
 
-    expect(await h.port.previewAnswer(workflowId, "audit")).toContain("read · external directory access: external_directory: /srv/rules/*")
-    const approved = await h.port.control(workflowId, "approve", { taskId: "audit" })
+    // Nothing is approved that this call did not show the user.
+    expect(await h.port.control(workflowId, "approve", { taskId: "audit", callId: "call_0" })).toMatchObject({ ok: false, message: expect.stringContaining("something else") })
+    expect(await h.port.previewAnswer(workflowId, "audit", "call_1")).toContain("read · external directory access: external_directory: /srv/rules/*")
+    const approved = await h.port.control(workflowId, "approve", { taskId: "audit", callId: "call_1" })
     expect(approved).toMatchObject({ ok: true, output: "Approved for audit: read · external directory access" })
     expect(h.answered).toEqual([{ sessionId, requestId, decision: { kind: "approve", scope: "once" } }])
+  })
+
+  test("a request answered elsewhere while the card was open is not swapped for the next one the task asks", async () => {
+    const h = host()
+    const started = await h.workflows.handle({ type: "workflow.start", directory: h.dir, plan, originSessionId: h.origin })
+    await until(() => h.submitted.length > 0)
+    const { sessionId, queueId } = h.submitted[0]!
+    const turnId = h.ids("turn"), [first, second] = [h.ids("request"), h.ids("request")]
+    const ask = (requestId: string, detail: string) => h.play(sessionId, { type: "server.request", turnId, requestId, kind: "approval", title: "run", detail, tool: "shell", permission: "execute" })
+    const asking = () => h.store.workflows.all().flatMap((run) => run.tasks).find((task) => task.asking)?.asking?.requestId
+    h.play(sessionId, { type: "turn.started", turnId, queueId })
+    ask(first, "git status")
+    const workflowId = started.ok ? (started.result!.workflow as { workflowId: string }).workflowId : ""
+    await until(() => asking() === first)
+    const call = { cwd: h.dir, callId: "call_1", signal: new AbortController().signal, workflows: h.port } as unknown as ToolContext
+    const args = { workflowId, action: "approve" as const, taskId: "audit" }
+    expect(await workflowControlTool.preview!(args, call)).toContain("git status")
+    h.play(sessionId, { type: "server.request.resolved", turnId, requestId: first, decision: { kind: "approve", scope: "once" } })
+    ask(second, "rm -rf build")
+    await until(() => asking() === second)
+    expect(await workflowControlTool.execute(args, call)).toMatchObject({ isError: true })
+    expect(h.answered).toEqual([])
   })
 
   test("a human step and a task that does not wait are never answered from the chat", async () => {

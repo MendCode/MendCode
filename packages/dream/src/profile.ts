@@ -1,4 +1,4 @@
-import type { MemoryEntry, MemoryProfile } from "@mendcode/protocol"
+import { MEMORY_PROFILE_REASON, type MemoryEntry, type MemoryProfile } from "@mendcode/protocol"
 
 /**
  * The user profile Dream keeps: at most `rules` standing rules of `ruleChars` each and `chars` in all (about 400 tokens in the block),
@@ -6,7 +6,7 @@ import type { MemoryEntry, MemoryProfile } from "@mendcode/protocol"
  */
 export const PROFILE_LIMITS = { rules: 16, ruleChars: 240, chars: 1_300, inputChars: 16_000, sources: 150, minMemories: 6 } as const
 /** Why a memory folded into the profile is archived (its archive waits for review like any Dream revision). */
-export const PROFILE_REASON = "consolidated into profile"
+export const PROFILE_REASON = MEMORY_PROFILE_REASON
 
 /** What one Dream run gives the model to (re)write the profile: the current profile, if any, and the user memories it is built from. */
 export type ProfileTask = { current?: MemoryProfile; memories: MemoryEntry[] }

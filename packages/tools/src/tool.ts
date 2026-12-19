@@ -19,6 +19,8 @@ export type ToolContext = {
   cwd: string
   /** The session whose turn runs this call, for tools that record where their result came from (memory). */
   sessionId?: string | undefined
+  /** This call: the same in its `preview` and its `execute`, so a tool can hold what it runs to what the user was shown. */
+  callId?: string | undefined
   /** Frozen by the engine before permission review; never persisted or sent to clients. */
   environment?: Readonly<NodeJS.ProcessEnv>
   shell?: string | undefined
@@ -314,11 +316,11 @@ export type WorkflowPort = {
   status(workflowId?: string): Promise<string>
   previewControl?(workflowId: string): Promise<string>
   /** What a waiting task asks for, as the user sees it before approving it from the starting chat. */
-  previewAnswer?(workflowId: string, taskId: string): Promise<string>
+  previewAnswer?(workflowId: string, taskId: string, callId?: string): Promise<string>
   /** A bounded, redacted page of one run's event or artifact ledger (same project only); `before` pages backwards. */
   ledger?(workflowId: string, kind: "events" | "artifacts", query?: { before?: number | undefined; limit?: number | undefined }): Promise<string>
   save?(plan: unknown, extra?: { definitionId?: string | undefined; name?: string | undefined; description?: string | undefined; source?: import("@mendcode/protocol").WorkflowDefinition["source"] | undefined }): Promise<{ ok: true; receipt: import("@mendcode/protocol").WorkflowRevisionReceipt } | { ok: false; message: string }>
-  control?(workflowId: string, action: "pause" | "resume" | "stop" | "retry" | "delete" | "approve" | "deny", extra?: { taskId?: string | undefined; reason?: string | undefined }): Promise<{ ok: true; output: string } | { ok: false; message: string }>
+  control?(workflowId: string, action: "pause" | "resume" | "stop" | "retry" | "delete" | "approve" | "deny", extra?: { taskId?: string | undefined; reason?: string | undefined; /** The call whose `previewAnswer` the user approved: only the request shown there is approved. */ callId?: string | undefined }): Promise<{ ok: true; output: string } | { ok: false; message: string }>
 }
 
 export type ToolResult = {

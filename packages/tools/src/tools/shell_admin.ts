@@ -7,11 +7,11 @@ import { errorMessage, fail, resolvePath } from "../util"
 export const ADMIN_SHELL_TOOL = "shell_admin"
 const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_TIMEOUT_MS = 600_000
-/** What each card showed, by call: the run binds again and must match it exactly. Bounded; an entry is used once. */
+/** What each card showed, by call (its id, so the same command asked twice has two): the run binds again and must match it exactly. Bounded; an entry is used once. */
 const shown = new Map<string, ElevatedBinding>()
 const SHOWN_MAX = 32
 
-const keyOf = (argv: readonly string[], cwd: string, reason: string, timeoutMs: number) => JSON.stringify([argv, cwd, reason, timeoutMs])
+const keyOf = (callId: string | undefined, argv: readonly string[], cwd: string, reason: string, timeoutMs: number) => JSON.stringify([callId ?? null, argv, cwd, reason, timeoutMs])
 const refusedHere = "only the main agent of a turn the user typed in their own terminal on this machine can ask for admin rights: not a sub-agent, a loop, a goal's own turn, a notice, a remote device, a peer or a bot channel. Say in your reply which command needs admin rights and why; the user can ask for it here, in a message typed in MendCode on this machine"
 
 export default defineTool({
@@ -41,7 +41,7 @@ export default defineTool({
     const limit = timeoutMs ?? DEFAULT_TIMEOUT_MS
     const bound = await bindElevated({ argv, cwd })
     if (!bound.ok) return `Refused: ${bound.error}. Approving runs nothing.`
-    shown.set(keyOf(argv, cwd, reason, limit), bound.binding)
+    shown.set(keyOf(context.callId, argv, cwd, reason, limit), bound.binding)
     if (shown.size > SHOWN_MAX) shown.delete(shown.keys().next().value!)
     return describeBinding({ binding: bound.binding, reason, timeoutMs: limit, dialog })
   },
@@ -51,7 +51,7 @@ export default defineTool({
     if (context.attended !== true) return fail({ title, message: `refused: ${refusedHere}` })
     const cwd = workdir ? resolvePath({ cwd: context.cwd, path: workdir }) : context.cwd
     const limit = timeoutMs ?? DEFAULT_TIMEOUT_MS
-    const key = keyOf(argv, cwd, reason, limit)
+    const key = keyOf(context.callId, argv, cwd, reason, limit)
     const approved = shown.get(key)
     shown.delete(key)
     if (!approved) return fail({ title, message: "refused: this call was not shown on an approval card; call shell_admin again" })

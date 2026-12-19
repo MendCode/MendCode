@@ -25,7 +25,9 @@ describe("a shell_admin card is answered only in the user's own terminal on this
     const project = temp("mcev-admin-project-")
     const turns: Array<{ attended: boolean | undefined; answer?: EngineResolution }> = []
     // An engine whose every turn asks for the shell_admin card, the way the native engine does for that tool.
+    let atTerminal = true
     const daemon = await startDaemon({
+      agentOrigin: { atTerminal: () => atTerminal },
       dir, socketPath: path.join(dir, "mendd.sock"), defaultDirectory: project, buildId: computeBuildId(),
       engine: ({ clock }) => {
         const faux = createFauxEngine({ clock, deltaMs: 1 })
@@ -63,6 +65,10 @@ describe("a shell_admin card is answered only in the user's own terminal on this
     const refused = await script.send(approve)
     expect(refused.ok).toBe(false)
     if (!refused.ok) expect(refused.error.message).toContain("approved only in a terminal on the machine that runs MendCode")
+    // A program that only says it is a terminal is told apart by its process.
+    atTerminal = false
+    expect((await terminal.send(approve)).ok).toBe(false)
+    atTerminal = true
     expect((await terminal.send(approve)).ok).toBe(true)
     await until(() => turns[0]!.answer)
     expect(turns[0]!.answer).toMatchObject({ kind: "approve" })

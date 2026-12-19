@@ -42,8 +42,9 @@ const MESSAGE_CHARS = 500
 const clip = (text: string) => (text.length > MESSAGE_CHARS ? `${text.slice(0, MESSAGE_CHARS - 1)}…` : text)
 const cleaned = (message: string) => clip(redactSecrets(message).text.replace(/^\[[A-Z]+\]:\s*/, "").replace(/\s+/g, " ").trim())
 
+const spent = (window: QuotaSnapshot["windows"][number]) => window.usedPercent >= 99.5
 /** A reading that still reports a limit: the provider refuses, or a window is spent (the same 99.5% `exhaustedReset` counts as spent). */
-const stillLimited = (snapshot: QuotaSnapshot) => snapshot.status === "rejected" || snapshot.windows.some((window) => window.usedPercent >= 99.5)
+const stillLimited = (snapshot: QuotaSnapshot) => snapshot.status === "rejected" || snapshot.windows.some(spent)
 /** The quota provider a session's provider reads from: a ChatGPT-login turn records `chatgpt`, its windows arrive as `codex`. */
 const quotaProvider = (name: string) => (name.toLowerCase() === "chatgpt" ? "codex" : name.toLowerCase())
 
@@ -184,17 +185,28 @@ export function createUsageLimit(options: UsageLimitOptions) {
     await resume(pause, "system")
   }
 
+  /** The windows each provider last reported as spent, with their reset time. */
+  const spentWindows = new Map<string, Map<string, number | undefined>>()
   /**
    * A new quota reading (`previous` is the provider's reading it replaced). When it shows the provider reset a window early, or
    * a window that was spent has room again, the pauses on that provider's limit do not wait for their reset time. Only a fresh
-   * reading taken after the pause opened, with windows and none of them still spent, counts; another provider's never does.
+   * reading taken after the pause opened, with windows and none of them still spent, counts; another provider's never does. A reading
+   * may name only some windows: one that was spent stays spent until a reading names it with room, or its reset time passes.
    */
   function quotaChanged(previous: QuotaSnapshot | undefined, next: QuotaSnapshot) {
-    if (disposed || !quotaFresh(next.fetchedAt, clock.now()) || !next.windows.length || stillLimited(next)) return
-    const resetEarly = earlyResets(previous, next).length > 0
-    const roomAgain = previous !== undefined && previous.fetchedAt <= next.fetchedAt && stillLimited(previous)
-    if (!resetEarly && !roomAgain) return
+    if (disposed || !quotaFresh(next.fetchedAt, clock.now())) return
     const provider = quotaProvider(next.provider)
+    const before = previous && previous.fetchedAt <= next.fetchedAt ? previous : undefined
+    const waiting = spentWindows.get(provider) ?? new Map<string, number | undefined>()
+    for (const window of before?.windows ?? []) if (spent(window)) waiting.set(window.id, window.resetsAt)
+    const wasLimited = before !== undefined && (stillLimited(before) || waiting.size > 0)
+    for (const window of next.windows) if (spent(window)) waiting.set(window.id, window.resetsAt); else waiting.delete(window.id)
+    for (const [id, resetsAt] of waiting) if (resetsAt !== undefined && resetsAt <= clock.now()) waiting.delete(id)
+    if (waiting.size) spentWindows.set(provider, waiting)
+    else spentWindows.delete(provider)
+    if (!next.windows.length || stillLimited(next) || waiting.size) return
+    const resetEarly = earlyResets(previous, next).length > 0
+    if (!resetEarly && !wasLimited) return
     for (const pause of store.usagePauses.all()) {
       if (!pause.provider || quotaProvider(pause.provider) !== provider || next.fetchedAt <= pause.createdAt) continue
       if (pause.state === "ready" || resuming.has(pause.sessionId)) continue

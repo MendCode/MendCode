@@ -477,14 +477,15 @@ export function createComputerSessions(os: ComputerAccessibility, now: () => num
               captures.delete(input.bootstrapCaptureID!); consumed(input.bootstrapCaptureID!)
             } else {
               const approved = selected
-              await inputLease(signal, async () => {
-                await os.indicator(signal, async () => {
-                  available(sessionId, signal)
-                  selected = await os.activate!(approved, signal)
-                  if (selected.bundleID !== approved.bundleID || approved.pid > 0 && selected.pid !== approved.pid) throw new Error("Approved application identity changed")
-                  available(sessionId, signal)
-                })
-              })
+              const bind = async () => {
+                available(sessionId, signal)
+                selected = await os.activate!(approved, signal)
+                if (selected.bundleID !== approved.bundleID || approved.pid > 0 && selected.pid !== approved.pid) throw new Error("Approved application identity changed")
+                available(sessionId, signal)
+              }
+              // Only looking at an app that already runs sends nothing: no input to hold and no indicator, which a Wayland session cannot show.
+              if (input.mode === "observe" && approved.pid > 0) await bind()
+              else await inputLease(signal, () => os.indicator(signal, bind))
             }
             const at = now(), id = randomUUID()
             const state: State = { id, sessionId, sourceId: activation.sourceId, target: selected, mode: input.mode, createdAt: at, expiresAt: at + 600000, lastActiveAt: at, revision: 0, stopped: false, busy: false, program: false, abort: new AbortController(), audit: [] }

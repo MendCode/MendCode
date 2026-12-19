@@ -45,9 +45,9 @@ export function pruneTrash({ base, now = Date.now(), keepMs = TRASH_RETENTION_MS
   return pruned
 }
 
-/** Moves the newest Trash entry of `label` to `target` (which must not exist); returns it, or undefined when there is none. */
-export function restoreFromTrash({ base, label, target, rename = renameSync }: { base: string; label: string; target: string; rename?: (from: string, to: string) => void }): TrashEntry | undefined {
-  const entry = listTrash({ base, label })[0]
+/** Moves the newest Trash entry of `label` (or the one moved there at `at`) to `target` (which must not exist); returns it, or undefined when there is none. */
+export function restoreFromTrash({ base, label, target, at, rename = renameSync }: { base: string; label: string; target: string; at?: number | undefined; rename?: (from: string, to: string) => void }): TrashEntry | undefined {
+  const entry = listTrash({ base, label }).find((item) => at === undefined || item.at === at)
   if (!entry) return undefined
   if (existsSync(target)) throw new Error(`${path.basename(target)} already exists; remove it first`)
   mkdirSync(path.dirname(target), { recursive: true })

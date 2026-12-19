@@ -42,16 +42,31 @@ async function readText($, file) {
   try { return (await $.fs.read(file)).trim() } catch { return "" }
 }
 
-/** What identifies a message across reads: its role, the start and length of its text and its tool call ids. */
-export function fingerprint(message) {
-  if (!message) return ""
-  return JSON.stringify([
-    message.role,
-    message.text.length,
-    message.text.slice(0, 200),
-    (message.toolUses ?? []).map((use) => use.tool_use_id),
-    (message.toolResults ?? []).map((result) => result.tool_use_id),
-  ])
+/**
+ * What identifies a stretch of the conversation across reads: a 53-bit digest of every message's role, whole text and tool call ids. A
+ * call's id is its own for ever, so its input and its result need no reading (and Claude Code may clear an old result in between).
+ */
+export function fingerprint(messages) {
+  let [a, b] = [0xdeadbeef, 0x41c6ce57]
+  const add = (text) => {
+    // The length first, so no two ways of cutting the same characters into messages are alike.
+    for (const part of [`${text.length}:`, text]) {
+      for (let index = 0; index < part.length; index++) {
+        const code = part.charCodeAt(index)
+        a = Math.imul(a ^ code, 2654435761)
+        b = Math.imul(b ^ code, 1597334677)
+      }
+    }
+  }
+  for (const message of messages) {
+    add(message.role)
+    add(message.text)
+    for (const use of message.toolUses ?? []) add(`use ${use.tool_use_id}`)
+    for (const result of message.toolResults ?? []) add(`result ${result.tool_use_id}`)
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return `${messages.length}-${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`
 }
 
 /** A rough token count of messages (4 characters a token), enough to tell a short tail from a long one. */
@@ -112,7 +127,7 @@ async function maybeStart($, usage) {
   const [prompt, language] = await Promise.all([readText($, promptFile), readText($, languageFile)])
   if (!prompt) return
   starts++
-  const mine = { state: "writing", first: fingerprint(rows[0]), turns: 0 }
+  const mine = { state: "writing", turns: 0 }
   entry = mine
   const request = summaryRequest(prompt, language, hasSummary(rows[0]))
   mine.done = (async () => {
@@ -129,7 +144,7 @@ async function maybeStart($, usage) {
       const text = reply?.isAnswered ? reply.text.trim() : ""
       if (!text || TOOL_CALL_TEXT.test(text)) return drop(mine)
       mine.covered = index + 1
-      mine.last = fingerprint(rows[index])
+      mine.prefix = fingerprint(rows.slice(0, index + 1))
       mine.text = text
       mine.state = "ready"
       return
@@ -141,7 +156,7 @@ async function maybeStart($, usage) {
 /** The conversation after an ahead compaction, or undefined when the summary no longer fits it. */
 export function aheadMessages(mine, messages, point) {
   if (mine.state !== "ready" || messages.length < mine.covered) return undefined
-  if (fingerprint(messages[0]) !== mine.first || fingerprint(messages[mine.covered - 1]) !== mine.last) return undefined
+  if (fingerprint(messages.slice(0, mine.covered)) !== mine.prefix) return undefined
   const tail = messages.slice(mine.covered)
   if (point > 0 && estimateTokens(tail) > point * MAX_TAIL_SHARE) return undefined
   return [{ role: "user", text: `${SUMMARY_PREFIX}\n\n${mine.text}\n\n${RESUME}`, toolUses: [] }, ...tail]

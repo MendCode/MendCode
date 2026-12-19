@@ -29,18 +29,34 @@ const overlap = (a: ReadonlySet<string>, b: ReadonlySet<string>) => { let common
 /** The numbers a memory names ("script 2", "port 3001", "v1.4"): two texts that differ in them are about different things. */
 const numbersOf = (text: string) => normalizeMemoryText(text).split(" ").filter((word) => /\d/.test(word)).sort().join(" ")
 
+/** Words that turn a rule around. "t" is what "don't" and the like leave once their apostrophe is gone. */
+const NEGATIONS = new Set(["never", "not", "no", "t", "cannot", "avoid", "without", "nunca", "jamas", "evita", "evitar", "sin"])
+
+/** What a rule forbids: the topic word after each negation. Two texts on one topic that differ here contradict each other. */
+function forbidden(text: string): string {
+  const words = normalizeMemoryText(text).split(" ")
+  const out = new Set<string>()
+  for (const [index, word] of words.entries()) {
+    if (!NEGATIONS.has(word)) continue
+    const next = words.slice(index + 1).find((other) => other.length >= 3 && !FILLER.has(other) && !NEGATIONS.has(other))
+    if (next) out.add(next.slice(0, 6))
+  }
+  return [...out].sort().join(" ")
+}
+
 /**
  * A saved, pending or archived memory of the same scope that says almost the same as `text` (topic words with Jaccard of 0.6 or more,
- * or a longer one that contains a shorter one of three words or more) and names the same numbers. Too short a memory is never judged near: one shared word is not a repeat.
+ * or a longer one that contains a shorter one of three words or more), forbids the same and names the same numbers: "never run X" is
+ * a correction of "always run X", not a repeat. Too short a memory is never judged near: one shared word is not a repeat.
  */
 export function findNearDuplicate(entries: readonly MemoryEntry[], text: string, scope: string): MemoryEntry | undefined {
   const words = memoryStems(text)
   if (words.size < 2) return undefined
-  const numbers = numbersOf(text)
+  const numbers = numbersOf(text), denied = forbidden(text)
   let best: { entry: MemoryEntry; score: number } | undefined
   for (const entry of entries) {
     if (entry.scope !== scope || entry.kind === "update" || entry.kind === "archive" || entry.details?.action) continue
-    if (numbersOf(entry.text) !== numbers) continue
+    if (numbersOf(entry.text) !== numbers || forbidden(entry.text) !== denied) continue
     const other = memoryStems(entry.text)
     if (other.size < 2) continue
     const common = overlap(words, other)

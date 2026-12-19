@@ -1157,12 +1157,13 @@ func dispatch(_ request: Object) throws -> Any {
         return ["pid": 0, "bundleID": bundle, "appName": clipped(installed.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? installed.object(forInfoDictionaryKey: "CFBundleName") as? String ?? bundle)]
     case "activate":
         try trusted()
-        guard badge?.isVisible == true, lease >= 0 else { try fail("Application activation requires an input lease and visible indicator") }
         guard let bundle = target["bundleID"] as? String else { try fail("Missing bundle ID") }
         // Never brings the app to the front: a running app is only identified, and a missing one is launched in the background (open -g).
         var launched: NSRunningApplication?, fresh = false
+        // Identifying changes nothing, so an observe-only session of a running app needs no indicator.
         if (target["pid"] as? Int ?? 0) > 0 { launched = try running(target, foreground: false) }
         else {
+            guard badge?.isVisible == true, lease >= 0 else { try fail("Application activation requires an input lease and visible indicator") }
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { try fail("Application is not installed") }
             let configuration = NSWorkspace.OpenConfiguration(); configuration.activates = false
             var finished = false, launchError: Error?

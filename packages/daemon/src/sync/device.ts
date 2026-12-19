@@ -1099,21 +1099,21 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return true
   }
 
-  let ghostsLooked = false
+  /** The copies still looked for and how far the hub's changes were read for them: a round that runs out of requests goes on from there. */
+  let ghostScan: { ghosts: Set<string>; after: number } | undefined
   /**
    * Once per start: copies that still show a turn although the hub has no such chat (its deletion was read while the copy looked busy)
    * are found in the hub's own tombstones and go. Nothing is asked when no copy looks busy.
    */
   async function dropGhosts() {
-    if (ghostsLooked) return
-    const ghosts = new Set([...rows.values()].filter((row) => row.role === "mirror" && !busyOnHub.has(row.sessionId) && ports.busy(row.sessionId)).map((row) => row.sessionId as string))
-    for (let after = 0; ghosts.size;) {
-      const page = await call({ op: "changes", after }) as { changes: Summary[]; cursor: number; hasMore: boolean }
-      for (const change of page.changes) if (change.deleted && ghosts.has(change.sessionId)) dropGone(change.sessionId)
-      if (!page.hasMore) break
-      after = page.cursor
+    ghostScan ??= { after: 0, ghosts: new Set([...rows.values()].filter((row) => row.role === "mirror" && !busyOnHub.has(row.sessionId) && ports.busy(row.sessionId)).map((row) => row.sessionId as string)) }
+    const { ghosts } = ghostScan
+    while (ghosts.size) {
+      const page = await call({ op: "changes", after: ghostScan.after }) as { changes: Summary[]; cursor: number; hasMore: boolean }
+      for (const change of page.changes) if (change.deleted && ghosts.delete(change.sessionId)) dropGone(change.sessionId)
+      if (!page.hasMore) ghosts.clear()
+      ghostScan.after = page.cursor
     }
-    ghostsLooked = true
   }
 
   async function pullChanges() {
@@ -1230,7 +1230,6 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await step("syncOwned", () => syncOwned(full))
       if (hubNews) await step("pullChanges", pullChanges)
       await step("backfillHubDirs", backfillHubDirs)
-      await step("dropGhosts", dropGhosts)
       await step("pushLocalMeta", () => pushLocalMeta(full))
       await step("resendReplies", resendReplies)
       await step("pushRoster", () => pushRoster(full))
@@ -1241,6 +1240,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       if (preferences) preferencesAt = ports.now()
       if (config.settings && preferences) await step("syncSettings", syncSettings)
       if (config.look.length && preferences) await step("syncLook", syncLook)
+      // Last: a long change history takes several rounds and must not hold back the steps above.
+      await step("dropGhosts", dropGhosts)
       delay = live.size ? liveTick() : quietTick()
     } catch (error) {
       if (!(error instanceof RoundDone)) throw error

@@ -98,11 +98,11 @@ export function createInput(ctx: AppContext, actions: {
       const here = state.sessionId === entry.sessionId
       // Back into the prompt it left when that is empty, its files and images included; otherwise one ↑ away in the prompt history.
       const empty = here && editor.isEmpty() && state.attachments.length === 0 && !ctx.comments.composing()
-      if (here) entry.unsent?.()
-      if (empty) { if (entry.restore) entry.restore(); else editor.replaceAll(entry.typed ?? entry.text); requestFrame() }
+      const back = here && (entry.unsent?.() ?? true)
+      if (empty && back) { if (entry.restore) entry.restore(); else editor.replaceAll(entry.typed ?? entry.text); requestFrame() }
       else {
-        // Its comments cannot come back to a chat that is not open: there the whole message is kept.
-        const text = (here ? undefined : entry.whole) ?? entry.typed ?? entry.text
+        // Its comments cannot come back to a chat that is not open, or beside too many newer ones: there the whole message is kept.
+        const text = (back ? undefined : entry.whole) ?? entry.typed ?? entry.text
         if (text.trim()) void input.send({ type: "prompt.record", sessionId: entry.sessionId as SessionId, text, kind: "draft" }).catch(() => undefined)
       }
     },
@@ -444,7 +444,7 @@ export function createInput(ctx: AppContext, actions: {
       outbox.hold({
         sessionId: submissionSession, command: sentCommand, text: shownText.slice(0, 200), typed: text, ...(attached ? { whole: attached.message } : {}), ...(inChat ? { inChat } : {}),
         restore: putBack,
-        unsent: () => { if (attached && stillHere) ctx.comments.unsent(attached.comments); ide.unmark?.() },
+        unsent: () => { ide.unmark?.(); return attached && stillHere ? ctx.comments.unsent(attached.comments) : true },
       }, forHub)
       if (inChat) inChat.transcript.sending.waiting(inChat.key, forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE)
       else say(forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE, "info")

@@ -103,6 +103,20 @@ test("semantic code uses data selection, host revisions and a visible indicator;
   expect(f.ax.actions).toHaveLength(2)
 })
 
+test("looking at a running app needs no indicator, as on Wayland where there is none; controlling it, or opening one, still does", async () => {
+  const f = fixture()
+  f.ax.state.indicator = false
+  f.ax.os.resolve = async (bundleID) => ({ ...f.ax.state.target, bundleID })
+  f.ax.os.activate = async (target) => ({ ...target })
+  const start = (mode: "observe" | "control") => f.port.session!({ action: "start", mode, bundleID: f.ax.state.target.bundleID }, signal(), activation)
+  const observer = data<{ computerSessionID: string }>(await start("observe"))
+  expect((await f.observe(observer.computerSessionID)).nodeCount).toBeGreaterThan(0)
+  expect(f.ax.calls).not.toContain("indicator")
+  expect((await start("control")).output).toContain("indicator")
+  f.ax.os.resolve = async (bundleID) => ({ ...f.ax.state.target, bundleID, pid: 0 })
+  expect((await start("observe")).output).toContain("indicator")
+})
+
 test("observe-only sessions, missing indicators and overlapping actions never mutate a node", async () => {
   const f = fixture(), observer = await f.start()
   const first = await f.observe(observer.computerSessionID)

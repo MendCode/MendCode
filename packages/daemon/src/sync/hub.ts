@@ -216,9 +216,13 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     ;(feedTimer as { unref?(): void }).unref?.()
   }
   let closed = false
-  /** The hub is turned off: every wait ends and no timer is left, so nothing reads the sync tables after they are dropped. */
-  function close() {
+  /**
+   * Every wait ends and no timer is left, so nothing reads the sync tables after they are dropped. `turnedOff` (not the daemon's own
+   * stop) tells the chats that wait for a device's answer that none will come.
+   */
+  function close(turnedOff = false) {
     closed = true
+    if (turnedOff) for (const [requestId, entry] of [...pending]) settle(requestId, undefined, "refused", `sync was turned off on this hub before ${deviceName(entry.holder)} answered; the message may have reached it`)
     for (const entry of [...tails.values()]) entry.end()
     feeds.clear()
     clearTimeout(feedTimer)

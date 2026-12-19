@@ -194,6 +194,25 @@ describe("the user profile in the memory block", () => {
     expect(block).not.toContain("[user/profile]")
   })
 
+  test("a budget too small for the whole profile keeps the rules that fit, and the memories of the others on their own", () => {
+    const long = rule("Write every commit message with its scope")
+    const wide = { rules: [{ text: "Answer in Spanish", sources: [spanish.memoryId] }, { text: "word ".repeat(200), sources: [long.memoryId] }], at: NOW }
+    const entries = [spanish, long]
+    const selector = createMemorySelector({ ...port(true), visible: () => entries, related: () => entries.map((m) => hit(m)), profile: () => wide }, { now: () => NOW, settings: () => ({ memoryUse: true, memoryMaxPromptTokens: 200 }) })
+    const block = selector.block({ directory: "/repo", prompt: "commit" })
+    expect(block).toContain("- [user/profile] Answer in Spanish")
+    expect(block).toContain(long.text)
+    expect(block).not.toContain(spanish.text)
+    expect(block.length).toBeLessThanOrEqual(800)
+  })
+
+  test("without a prompt a global constraint is chosen once", () => {
+    const constraint = saved("Never commit secrets", { scope: "user", category: "constraints" })
+    const chosen = selectMemories({ entries: [constraint, deploy], hits: [], links: [], now: NOW, ambient: true })
+    expect(chosen.filter((memory) => memory === constraint)).toHaveLength(1)
+    expect(chosen).toContain(deploy)
+  })
+
   test("the profile has its own cap of whole rules and its size comes out of the memories' budget", () => {
     const long = { rules: Array.from({ length: 30 }, (_, i) => ({ text: `Standing rule ${i} ${"word ".repeat(15)}`, sources: [`mem_${i}`] })), at: NOW }
     const shown = memoryBlock([], 6_000, { ordered: true, profile: long }).split("\n").filter((line) => line.startsWith("- [user/profile]"))

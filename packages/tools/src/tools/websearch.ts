@@ -207,6 +207,8 @@ const SUBSCRIPTION_MAX_OUTPUT_TOKENS = 10_000
 
 async function subscriptionSearch({ query, count, recency, fetch, signal, subscription }: Pick<SearchInput, "query" | "count" | "recency" | "fetch" | "signal"> & { subscription: SubscriptionSearch }): Promise<SearchOutcome> {
   let headers: Record<string, string>
+  // Asked again here: the login that was there when the tool was made may be gone, or no longer allowed.
+  if (!subscription.available()) return { ok: false, message: "no ChatGPT login it may use: sign in with /connect chatgpt or set a search API key" }
   try { headers = await subscription.headers() } catch (error) { return { ok: false, message: error instanceof Error ? error.message.replace(/^\[[A-Z]+\]: /, "") : "no ChatGPT login" } }
   const response = await requestJson({
     fetch,

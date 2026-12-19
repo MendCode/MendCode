@@ -70,6 +70,17 @@ describe("memory.recall", () => {
     expect(answer.memories.some((entry) => entry.scope === "user")).toBe(true)
   })
 
+  test("starts with the rules of the user's profile and leaves out the memories they stand for", async () => {
+    const h = await boot()
+    const spanish = h.seed("Responde siempre en español", { scope: "user", directory: undefined, category: "preferences" })
+    h.seed("Deploy to staging with pnpm run deploy")
+    h.daemon.store.memoryProfiles.write("personal", { rules: [{ text: "Answer in Spanish", sources: [spanish] }], at: Date.now() + 1_000 })
+    const answer = await h.recall({ task: "deploy to staging" })
+    expect(answer.memories.map((entry) => entry.text)).toEqual(["Answer in Spanish", "Deploy to staging with pnpm run deploy"])
+    expect(answer.memories[0]).toMatchObject({ scope: "user", reason: "standing rule of the user's profile (1 memory)" })
+    expect(answer.omitted).toBe(0)
+  })
+
   test("is refused input outside its schema and never writes", async () => {
     const h = await boot()
     h.seed("Deploy to staging with pnpm")

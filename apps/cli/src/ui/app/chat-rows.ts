@@ -1025,10 +1025,11 @@ export function createChatRows(ctx: AppContext, actions: {
     const walk = { sessionId }
     walking = walk
     toLoadedTop(sessionId)
-    const current = () => walking === walk && state.sessionId === sessionId
+    // Another sub-agent's thread opened or closed meanwhile is another place to be: the walk was not about it.
+    const thread = state.agentView
+    const current = () => walking === walk && state.sessionId === sessionId && state.agentView === thread
     try {
       for (let page = 0; page < START_PAGES && current(); page++) {
-        const thread = state.agentView
         const done = thread !== undefined ? state.agentRoot?.agentThreadLoaded(thread) !== false : !state.paging?.ready || !state.paging.more
         if (done) break
         const first = state.paging?.firstSeq
