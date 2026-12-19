@@ -49,11 +49,16 @@ describe("a streamed reply", () => {
     expect(layouts() - before).toBeGreaterThanOrEqual(20)
   })
 
-  test("events other than deltas are measured for a follower too", () => {
-    const { emit, layouts } = harness()
+  test("no event costs a follower a layout of its own: the next frame draws what all of them changed", () => {
+    const { app, emit, layouts, text } = harness()
     emit({ type: "turn.started", turnId: "turn_o", queueId: "queue_o" })
     const before = layouts()
     emit({ type: "item.started", turnId: "turn_o", itemId: "item_o", kind: "agent_message" })
-    expect(layouts() - before).toBeGreaterThanOrEqual(2)
+    emit({ type: "item.completed", itemId: "item_o", status: "ok", text: "the whole answer" })
+    emit({ type: "item.started", turnId: "turn_o", itemId: "item_t", kind: "tool_call", meta: { tool: "read /work/a.ts" } })
+    expect(layouts()).toBe(before)
+    app.render()
+    expect(text()).toContain("the whole answer")
+    expect(text()).toContain("a.ts")
   })
 })

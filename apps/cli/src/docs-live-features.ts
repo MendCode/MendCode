@@ -1,6 +1,8 @@
 import { existsSync, readdirSync } from "node:fs"
 import path from "node:path"
 import { FEATURES, effectiveSettings, featureState, type FeatureId, type TierSettings } from "@mendcode/protocol/wire"
+import type { Settings } from "@mendcode/protocol"
+import { effectiveMemoryLine } from "@mendcode/protocol/memory-config"
 import type { LiveContext } from "./docs-live"
 
 /**
@@ -84,7 +86,7 @@ export const FEATURE_PROVIDERS: Record<string, Provider> = {
   pet: aboutFeatures(["pets", "pet_generator"]),
   tools: aboutFeatures(["lean_tools", "tool_discovery", "code_mode", "output_filters"]),
   profiles: aboutFeatures(["profiles", "profile_tools", "profile_capabilities", "official_profiles"]),
-  memory: aboutFeatures(["memory_ux"], { memoryEnabled: true, memoryUse: false, memoryGenerate: false, memoryRequireApproval: true, memoryMaxEntries: 50, memoryMaxPromptTokens: 10_000, dreamAt: "off" }),
+  memory: aboutFeatures(["memory_ux", "memory_auto"], {}, (context, settings) => [`effective here: ${effectiveMemoryLine(settings as Settings, context.cwd)}`]),
   goals: aboutFeatures(["plan_tools"]),
   threads: aboutFeatures(["threads", "handoff"]),
   compaction: aboutFeatures(["snip", "limit_checkpoint"]),

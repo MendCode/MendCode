@@ -184,11 +184,11 @@ describe("scrolling up in the app over a long session", () => {
     let labelled = false
     for (let page = 0; page < 200 && older() === 900 - WINDOW_BLOCKS; page++) {
       await h.app.onKey("\x1b[5~")
-      labelled ||= h.text().some((row) => row.includes("earlier · scroll up"))
+      labelled ||= h.text().some((row) => row.includes("↑ earlier"))
     }
     expect(older()).toBe(900 - WINDOW_BLOCKS - WINDOW_STEP)
     expect(labelled).toBe(false)
-    expect(h.text().join("\n")).not.toContain("earlier · scroll up")
+    expect(h.text().join("\n")).not.toContain("↑ earlier")
     await h.app.onKey("\x1b[H")
     expect(older()).toBe(0)
     expect(h.text().join("\n")).toContain("question 1\n".trim())

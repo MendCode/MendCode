@@ -21,7 +21,7 @@ const home = "\x1b[H"
 const end = "\x1b[F"
 const pageUp = "\x1b[5~"
 const settle = () => Bun.sleep(2)
-const labels = /\s*(?:↑ \d+ earlier · scroll up|↑ earlier · scroll up|loading earlier…|start of session|↓ (?:latest|\d+ new)(?: · End)?).*$/
+const labels = /\s*(?:↑ earlier|loading earlier…|start of session|↓ (?:latest|\d+ new)(?: · End)?).*$/
 
 /** The app over a daemon that answers every page at once; `hold` makes the next page wait until it is resolved. */
 function paged(count = 450) {
@@ -194,13 +194,14 @@ describe("older history let go back at the bottom", () => {
     // Read once more from the cut, and hold the page that comes after the first.
     await h.app.onKey(end)
     const kept = h.app.transcript.visibleCount
-    for (let press = 0; press < 40 && h.app.transcript.visibleCount < RELEASE_AT + WINDOW_STEP; press++) {
-      await h.app.onKey(home)
+    // Page by page (Home would read on to the start): up until the kept history is past the release mark with a page more to read.
+    for (let press = 0; press < 400 && h.app.transcript.visibleCount < RELEASE_AT + WINDOW_STEP; press++) {
+      await h.app.onKey(pageUp)
       await settle()
     }
     h.holdNext()
     const asked = h.cursors.length
-    for (let press = 0; press < 5 && h.cursors.length === asked; press++) await h.app.onKey(home)
+    for (let press = 0; press < 50 && h.cursors.length === asked; press++) await h.app.onKey(pageUp)
     expect(h.cursors.length).toBe(asked + 1)
     const loaded = h.app.transcript.visibleCount
     await h.app.onKey(end)

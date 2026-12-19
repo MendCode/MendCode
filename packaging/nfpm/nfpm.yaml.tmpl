@@ -1,0 +1,26 @@
+# Generated for {{TAG}} ({{TARGET}}) by scripts/packaging/generate.ts; `nfpm package` turns it into the .deb and the .rpm.
+name: mendcode
+arch: {{ARCH}}
+platform: linux
+version: {{BASE_VERSION}}
+prerelease: "{{PRERELEASE}}"
+release: 1
+section: devel
+priority: optional
+maintainer: "{{MAINTAINER}}"
+description: "{{SUMMARY}}"
+vendor: MendCode
+homepage: {{HOMEPAGE}}
+license: {{LICENSE}}
+disable_globbing: true
+contents:
+  - src: {{BINARY}}
+    dst: /usr/bin/mendcode
+    file_info:
+      mode: 0755
+deb:
+  fields:
+    Bugs: {{HOMEPAGE}}/issues
+rpm:
+  group: Development/Tools
+  compression: zstd
