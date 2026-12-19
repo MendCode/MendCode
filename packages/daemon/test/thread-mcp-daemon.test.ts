@@ -9,6 +9,7 @@ import { createAcpEngine } from "@mendcode/engine-acp"
 import { startDaemon } from "../src"
 import { PROGRESS_LIMITS } from "../src/agent-progress"
 import { remoteTokens } from "../src/remote"
+import { LOCAL_KEY_FILE, LOCAL_KEY_HEADER } from "../src/http"
 import { until } from "./native-harness"
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -374,6 +375,56 @@ test("peer commands cannot enable a bridge, submit a bridge turn or delegate thr
   await until(() => refused)
   expect(h.daemon.store.tasks.list()).toHaveLength(0)
 })
+
+test("a Claude Code sub-agent starts from the owner's own prompts (terminal, the app on loopback with the local key) and their continuations; a remote prompt and its continuations are refused with the reason", async () => {
+  const h = await boot(false, { http: { enabled: true, port: 0 }, httpListen: true })
+  await h.client.send({ type: "settings.set", patch: { tier: "full" } })
+  const native = await h.create("configured-native")
+  const localKey = readFileSync(path.join(path.dirname(h.daemon.socketPath), LOCAL_KEY_FILE), "utf8").trim()
+  const token = remoteTokens(path.dirname(h.daemon.socketPath)).create({ name: "desktop" }).token
+  const ids = createIdFactory()
+  const http = (headers: Record<string, string>) => fetch(new URL("/command", h.daemon.httpUrl!), {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
+    body: JSON.stringify({ id: ids("command"), clientId: ids("client"), type: "user.submit", sessionId: native, text: "bridge", attachments: [] }),
+  }).then((response) => response.json() as Promise<any>)
+  const delegate = async () => {
+    try { await h.tasks().run(native, { description: "opus", prompt: "check", engine: "claude", model: "claude-sonnet", background: false }, AbortSignal.timeout(5000)); return "ok" }
+    catch (error) { return (error as Error).message }
+  }
+  // Each prompt starts a background native child; its completion wakes the parent with a synthetic continuation.
+  const outcomes: string[] = []
+  h.run(async (turn) => {
+    outcomes.push(await delegate())
+    await h.tasks().run(native, { description: "wake", prompt: "check", model: "configured-native", background: true }, turn.signal)
+    return { status: "ok" }
+  })
+  const sendAndWake = async (send: () => Promise<unknown>) => {
+    const synthetic = h.seen.filter((turn) => turn.sessionId === native && turn.authority?.synthetic).length
+    await send()
+    await until(() => h.seen.filter((turn) => turn.sessionId === native && turn.authority?.synthetic).length > synthetic && h.daemon.store.turns.list(native).at(-1)?.status === "completed")
+    return { flag: h.daemon.store.meta.get(`session.local-tools.restricted:${native}`), continuation: h.seen.filter((turn) => turn.sessionId === native && turn.authority?.synthetic).at(-1)!, after: await delegate() }
+  }
+
+  // The terminal.
+  const terminal = await sendAndWake(() => h.client.send({ type: "user.submit", sessionId: native, text: "bridge", attachments: [] }))
+  expect(outcomes.at(-1)).toBe("ok")
+  expect(terminal).toMatchObject({ flag: "false", after: "ok" })
+  expect(terminal.continuation.turnOptions?.excludeTools ?? []).not.toContain("threads")
+
+  // A client on the network (no local key): its own turn and the continuation it leaves are limited, with a reason the model can act on.
+  const remote = await sendAndWake(() => http({}))
+  expect(outcomes.at(-1)).toContain("cross-engine sub-agents are local only: the latest prompt in this chat came from a remote client")
+  expect(outcomes.at(-1)).toContain("The chat itself is still local")
+  expect(remote.flag).toBe("true")
+  expect(remote.continuation.turnOptions?.excludeTools).toContain("threads")
+  expect(remote.after).toContain("Use a model on MendCode's own engine")
+
+  // The owner's desktop or web app on the loopback port with this daemon's local key: like the terminal, and it lifts the mark.
+  const app = await sendAndWake(() => http({ [LOCAL_KEY_HEADER]: localKey }))
+  expect(outcomes.at(-1)).toBe("ok")
+  expect(app).toMatchObject({ flag: "false", after: "ok" })
+  expect(app.continuation.turnOptions?.excludeTools ?? []).not.toContain("threads")
+}, 20_000)
 
 test("an external peer turn without the bridge retains its local-data restriction for future synthetic wakes", async () => {
   const h = await boot()

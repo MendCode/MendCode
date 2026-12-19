@@ -20,7 +20,7 @@ const NAMED: Record<Exclude<LookGroup, "layout">, readonly string[]> = {
 
 /** Never synced: what depends on the terminal or the machine, or is remembered per machine. */
 export const LOOK_MACHINE_KEYS: ReadonlySet<string> = new Set([
-  "themeLock", "glyphs", "logoFont", "keyProtocol", "optionKeys", "scrollbarGlyphs", "wheelLines", "hyperlinks", "pasteBurst", "images", "transcriptImages", "terminalTitle", "titleTemplate", "titleActivity",
+  "themeLock", "glyphs", "logoFont", "keyProtocol", "optionKeys", "scrollbarGlyphs", "wheelLines", "hyperlinks", "pasteBurst", "images", "transcriptImages", "imagePreview", "terminalTitle", "titleTemplate", "titleActivity",
   "notifyWhen", "activitySound", "sidebarHiddenProjects", "todayLastVisit", "tutorialDone", "slashCommands", "slashGroups", "quotaRefresh", "vimMode", "multiline", "escBacktrack", "escRetract", "queueRestore",
   "commentKey", "commentReplyKeys", "sidebarWidgets", "rightSidebar", "sidebarWidth",
 ])

@@ -92,6 +92,23 @@ describe("the hub gets a moved chat's code ready", () => {
     expect(second).toEqual({ state: "ready", directory: path.join(`${clone}-${sha.slice(0, 7)}`, "packages/b") })
   })
 
+  test("two folders of one repository asked for at once share the one worktree: neither fails creating it twice", async () => {
+    const { origin, sha } = remoteWithWork()
+    const home = scratch()
+    const clone = path.join(home, "projects", "app")
+    mkdirSync(path.dirname(clone), { recursive: true })
+    git(home, "clone", "-q", origin, clone)
+    const code = createHubCode({ find: async () => clone, codeRoots: () => [path.join(home, "Code")] })
+    const base = { url: origin, branch: "mend/wip-main-1", sha }
+    const a = { ...base, project: { id: "example.com/org/app", rel: "packages/a" } }
+    const b = { ...base, project: { id: "example.com/org/app", rel: "packages/b" } }
+    expect(code.start(a)).toEqual({ state: "working" })
+    expect(code.start(b)).toEqual({ state: "working" })
+    const worktree = `${clone}-${sha.slice(0, 7)}`
+    expect(await ready(code, a)).toEqual({ state: "ready", directory: path.join(worktree, "packages/a") })
+    expect(await ready(code, b)).toEqual({ state: "ready", directory: path.join(worktree, "packages/b") })
+  })
+
   test("a failure is answered once with what failed, and asking again tries again", async () => {
     const home = scratch()
     const code = createHubCode({ find: async () => undefined, codeRoots: () => [path.join(home, "Code")] })

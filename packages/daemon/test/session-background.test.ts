@@ -31,6 +31,29 @@ test("completed background child wakes the idle owner once and exposes the real 
   expect(listed.ok && listed.sessions).toMatchObject([{ sessionId: task.taskId, state: "completed", summary: "Found the native entry point", session: { parentId: parent, agent: "general" } }])
 })
 
+test("a finished child the user messages works again as its next generation, and its new answer reaches the owner", async () => {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const h = await start({ steps: [stop("First child answer"), stop("Owner read the first answer"), async () => { await held; return stop("Follow-up child answer") }, stop("Owner read the follow-up")] })
+  const parent = await openSession(h)
+  const task = await child(h, parent)
+  await until(() => h.requests.length === 2 && h.store.turns.list(parent)[0]?.status === "completed")
+  expect(h.store.tasks.get(task.taskId)).toMatchObject({ state: "completed", generation: 1, result: "First child answer" })
+  // The user types into the finished child's own view: a turn on its session, not a `task.run` of its parent.
+  await h.client.send({ type: "user.submit", sessionId: task.taskId, text: "Look at this map too", attachments: [] })
+  await until(() => h.requests.length === 3)
+  expect(h.store.tasks.get(task.taskId)).toMatchObject({ state: "running", generation: 2, background: true })
+  // What the parent's Agents list and the sub-agent header read.
+  const listed = await h.client.send({ type: "task.list", sessionId: parent })
+  expect(listed.ok && listed.result?.tasks).toMatchObject([{ taskId: task.taskId, state: "running", generation: 2 }])
+  release()
+  await until(() => h.store.tasks.get(task.taskId)?.state === "completed" && h.requests.length === 4)
+  expect(h.store.tasks.get(task.taskId)).toMatchObject({ generation: 2, result: "Follow-up child answer" })
+  expect(notices(h, parent)).toHaveLength(2)
+  expect(h.requests[3]!.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("Follow-up child answer") })
+  expect(h.store.sessionBackground.wakes.pending()).toHaveLength(0)
+})
+
 test("owner wake off persists and foreground completion does not enqueue a notice", async () => {
   const h = await start({ steps: [stop("background done"), stop("foreground done")] })
   const parent = await openSession(h)

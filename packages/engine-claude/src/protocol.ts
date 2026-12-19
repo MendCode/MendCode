@@ -1,6 +1,8 @@
 import { EARLY_TOOL_CHARS, INPUT_PROGRESS_CHARS, partialToolArgs, todoListCard, toolInputProgress as inputProgress, type BlobRef, type ItemId, type PermissionMode, type ReasoningEffort } from "@mendcode/protocol"
 import { CLAUDE_PLAN_TOOLS, createClaudePlan, todoWriteItems, type ClaudePlan } from "./plan"
 import type { EngineEvent, GlobalEventDraft } from "@mendcode/kernel"
+import { claudeEditCall, claudeInputPatch, readEditedFile, type ClaudeEditCall } from "./edit-diff"
+import { claudeEffort } from "./effort"
 
 /**
  * The Claude Code CLI's stream-json protocol, as the official Agent SDK speaks it (captured live from 2.1.285):
@@ -14,27 +16,84 @@ const WEEK_MINUTES = 7 * 24 * 60
 export type QuotaDraft = Extract<GlobalEventDraft, { type: "quota.snapshot" }>
 export type ClaudeMessage = Record<string, any>
 
-/** Token figures summed over a Claude Code process: its `result.modelUsage` is cumulative, `result.usage` is the turn's. */
-export type ClaudeSpend = { input: number; output: number; cacheRead: number; cacheWrite: number }
+/** One model's token figures; `reasoning` is part of `output`, never added to it. */
+export type ClaudeSpend = { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number }
+/** A Claude Code process's spend by model, as its `result.modelUsage` keys them. */
+export type ClaudeModelSpend = Record<string, ClaudeSpend>
+/**
+ * What of a process's running total is already counted, by model. A new process starts at `{}` (nothing spent); a resumed one has no
+ * mark (`spend` undefined) until its first `result`, because Claude Code's running total then starts from what the session spent before.
+ */
+export type ClaudeSpendMark = { spend?: ClaudeModelSpend | undefined }
 
+const SPEND_FIELDS = ["input", "output", "reasoning", "cacheRead", "cacheWrite"] as const
 const spendCount = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
+const emptySpend = (): ClaudeSpend => ({ input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
+const spendTotal = (spend: ClaudeSpend) => spend.input + spend.output + spend.cacheRead + spend.cacheWrite
 
-/** The process's spend so far, from a `result`'s `modelUsage` (every model it called), or undefined when the result has none. */
-export function processSpend(result: ClaudeMessage): ClaudeSpend | undefined {
+/** A model id without Claude Code's context suffix (`claude-opus-4-7[1m]`), so a call's model and a `modelUsage` key compare. */
+export const claudeBaseModel = (model: string) => model.replace(/\[[^\]]*\]$/, "")
+
+/** The key in `keys` that names `model` (exactly, or by base id), or `model` itself. */
+function modelKey(model: string, keys: Iterable<string>) {
+  const base = claudeBaseModel(model)
+  let found: string | undefined
+  for (const key of keys) {
+    if (key === model) return key
+    if (found === undefined && claudeBaseModel(key) === base) found = key
+  }
+  return found ?? model
+}
+
+/**
+ * The process's running total by model, from a `result`'s `modelUsage`: every call it made, the main thread's, every sub-agent's
+ * (foreground and background) and its compactions'. Undefined when the result has none.
+ */
+export function processSpend(result: ClaudeMessage): ClaudeModelSpend | undefined {
   const models = result.modelUsage
   if (!models || typeof models !== "object") return undefined
-  const spend = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-  for (const entry of Object.values(models) as Array<Record<string, unknown>>) {
-    spend.input += spendCount(entry?.inputTokens)
-    spend.output += spendCount(entry?.outputTokens)
-    spend.cacheRead += spendCount(entry?.cacheReadInputTokens)
-    spend.cacheWrite += spendCount(entry?.cacheCreationInputTokens)
+  const spend: ClaudeModelSpend = {}
+  for (const [model, entry] of Object.entries(models as Record<string, Record<string, unknown> | undefined>)) {
+    spend[model] = {
+      input: spendCount(entry?.inputTokens),
+      output: spendCount(entry?.outputTokens),
+      reasoning: spendCount(entry?.thinkingTokens),
+      cacheRead: spendCount(entry?.cacheReadInputTokens),
+      cacheWrite: spendCount(entry?.cacheCreationInputTokens),
+    }
   }
   return spend
 }
 
-/** Moves a process's spend mark to a `result` no turn counts (drained, queued, unsolicited), so the next turn's gap is its own. */
-export function markProcessSpend(mark: { spend?: ClaudeSpend | undefined }, result: ClaudeMessage) {
+/** What `now` holds past `before`, by model (a stream may have named it without its context suffix); a field never goes below zero. */
+export function spendSince(now: ClaudeModelSpend, before: ClaudeModelSpend): ClaudeModelSpend {
+  const gap: ClaudeModelSpend = {}
+  for (const [model, spend] of Object.entries(now)) {
+    const key = modelKey(model, Object.keys(before))
+    const was = key === model || !now[key] ? before[key] : undefined
+    const delta = emptySpend()
+    for (const field of SPEND_FIELDS) delta[field] = Math.max(0, spend[field] - (was?.[field] ?? 0))
+    gap[model] = delta
+  }
+  return gap
+}
+
+/** Adds counted figures to a known mark, under the keys the mark already uses for those models. */
+function addToMark(mark: ClaudeSpendMark, counted: ClaudeModelSpend) {
+  if (!mark.spend) return
+  for (const [model, spend] of Object.entries(counted)) {
+    const key = modelKey(model, Object.keys(mark.spend))
+    const total = (mark.spend[key] ??= emptySpend())
+    for (const field of SPEND_FIELDS) total[field] += spend[field]
+  }
+}
+
+/**
+ * A `result` no turn counts (drained after esc, a run queued before the turn's own, one between turns): a known mark stays where it is,
+ * so that run's spend counts once, with the process's next counted `result`. An unknown mark (a resumed process) is set from it.
+ */
+export function markProcessSpend(mark: ClaudeSpendMark, result: ClaudeMessage) {
+  if (mark.spend) return
   const spend = processSpend(result)
   if (spend) mark.spend = spend
 }
@@ -48,11 +107,7 @@ export function claudePermissionMode(mode: PermissionMode): ClaudePermissionMode
   return PERMISSION[mode]
 }
 
-/** Claude Code takes low…max; MendCode's `minimal` maps to its lowest level. */
-export function claudeEffort(effort: ReasoningEffort | undefined): string | undefined {
-  if (!effort) return undefined
-  return effort === "minimal" ? "low" : effort
-}
+export { claudeEffort }
 
 export function clip(text: string) {
   return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n…[truncated]` : text
@@ -349,7 +404,7 @@ function isTaskNotice(message: ClaudeMessage): boolean {
   return message.type === "system" && (message.subtype === "task_started" || message.subtype === "task_notification")
 }
 
-export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: EngineEvent): void; model: string; /** Keeps an image a tool result carried; its ref goes on the call's card. */ storeImage?(bytes: Uint8Array, mime: string): BlobRef | undefined; /** Tools the daemon runs and draws itself: no item here. */ ownTools?: string | undefined; /** Every tool call of the main agent, with its arguments. */ onTool?(name: string, args: Record<string, any> | undefined, toolUseId?: string): void; /** The session's task list, kept across its turns (TaskCreate and TaskUpdate change one task each). */ plan?: ClaudePlan; /** Where the Claude Code process compacts (its `CLAUDE_CODE_AUTO_COMPACT_WINDOW`); stated with every usage so the meter measures against it. */ compactAt?: number | undefined; /** The process's spend when its last `result` came, kept across turns: a compaction's calls show only there. */ processMark?: { spend?: ClaudeSpend | undefined }; /** Facts about one tool call learned outside the stream (a hook: `graphHint`), added to its result's `meta`; asked once per result. */ resultMeta?(toolUseId: string): Record<string, number> | undefined; /** False for a `/compact` turn: its last call read the whole history it replaced, so it says nothing about the context that remains. */ measuresContext?(): boolean }) {
+export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: EngineEvent): void; model: string; /** Keeps an image a tool result carried; its ref goes on the call's card. */ storeImage?(bytes: Uint8Array, mime: string): BlobRef | undefined; /** Tools the daemon runs and draws itself: no item here. */ ownTools?: string | undefined; /** Every tool call of the main agent, with its arguments. */ onTool?(name: string, args: Record<string, any> | undefined, toolUseId?: string): void; /** The session's task list, kept across its turns (TaskCreate and TaskUpdate change one task each). */ plan?: ClaudePlan; /** Where the Claude Code process compacts (its `CLAUDE_CODE_AUTO_COMPACT_WINDOW`); stated with every usage so the meter measures against it. */ compactAt?: number | undefined; /** What of the process's running total is already counted, kept across turns: sub-agents and compactions show only in that total. */ processMark?: ClaudeSpendMark; /** Facts about one tool call learned outside the stream (a hook: `graphHint`), added to its result's `meta`; asked once per result. */ resultMeta?(toolUseId: string): Record<string, number> | undefined; /** False for a `/compact` turn: its last call read the whole history it replaced, so it says nothing about the context that remains. */ measuresContext?(): boolean; /** An edited file's text after its edit, to place an edit's diff when its result has none (`readEditedFile`). */ editedFile?(path: string): string | undefined }) {
   /** True until the turn draws its first item: a turn that ends so says why, instead of an empty "took 2s". */
   let silent = true
   const input = { ...rawInput, emit: (event: EngineEvent) => { if (event.type === "item.started") silent = false; rawInput.emit(event) } }
@@ -366,6 +421,17 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
   const planCalls = new Map<string, { name: string; args: Record<string, any> | undefined }>()
   /** A Write's input by call id: its card shows what the call put in the file, as the native `write` card does. */
   const writeInputs = new Map<string, string>()
+  /** An Edit or MultiEdit call by call id (the main agent's and its sub-agents'): its diff when its result carries none. */
+  const editCalls = new Map<string, ClaudeEditCall>()
+  const editedFile = input.editedFile ?? readEditedFile
+  /** The diff of a successful edit call from its input; undefined for any other call. */
+  const inputPatch = (toolUseId: string) => {
+    const call = editCalls.get(toolUseId)
+    editCalls.delete(toolUseId)
+    return call ? claudeInputPatch(call, editedFile(call.path)) : undefined
+  }
+  /** A Write's input as the card keeps it (`toolInput`): the path and the start of the content. */
+  const writeInput = (args: Record<string, any> | undefined) => (typeof args?.content === "string" ? JSON.stringify({ file_path: args.file_path, content: args.content }).slice(0, 4000) : undefined)
   /** A sub-agent's TodoWrite checklist by tool-use id: its own list, shown in its thread and never pinned. */
   const agentTodos = new Map<string, string>()
   const blocks = new Map<number, OpenBlock>()
@@ -396,9 +462,7 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
   /** The last text each sub-agent wrote, by its call's item: the report it ends with repeats it, and is then not drawn twice. */
   const agentLastText = new Map<ItemId, string>()
   let model = input.model
-  /** Whether Claude Code compacted in this turn (`compact_boundary`): its `result.usage` leaves that call out. */
-  let compacted = false
-  /** The latest main-thread model call: Claude Code's `result` sums every call and sub-agent, so only this one says how full the context is. */
+  /** The latest main-thread model call: a turn's usage sums every call and sub-agent, so only this one says how full the context is. */
   let lastCall: { id: string; prompt: number; output: number } | undefined
 
   /**
@@ -556,7 +620,10 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
           args = undefined
         }
         input.onTool?.(open.name ?? "tool", args, open.toolUseId)
-        if (open.toolUseId && open.name === "Write" && typeof args?.content === "string") writeInputs.set(open.toolUseId, JSON.stringify({ file_path: args.file_path, content: args.content }).slice(0, 4000))
+        const written = open.name === "Write" ? writeInput(args) : undefined
+        if (open.toolUseId && written) writeInputs.set(open.toolUseId, written)
+        const edit = claudeEditCall(open.name, args)
+        if (open.toolUseId && edit) editCalls.set(open.toolUseId, edit)
         if (open.toolUseId && CLAUDE_PLAN_TOOLS.has(open.name ?? "")) planCalls.set(open.toolUseId, { name: open.name!, args })
         if (open.itemId) input.emit({ type: "item.delta", itemId: open.itemId, text: "", input: { ...inputProgress(open.json), done: true } })
         const itemId = open.itemId ?? input.newItemId()
@@ -594,7 +661,10 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
       if (launchedAs) agentIds.set(launchedAs, itemId)
       const late = agentLate && backgroundAgents.has(String(part.tool_use_id)) ? { ...agentLate, background: true } : agentLate
       // A background agent's result is Claude Code's note to its model (ids and how to message it), not something to show.
-      const text = !part.is_error && backgroundAgents.has(String(part.tool_use_id)) ? "running in the background" : !part.is_error && patch ? patch : toolResultText(part.content)
+      // An edit shows its diff: Claude Code's own (real line numbers) when its result carries one, else one made from the call.
+      const ownPatch = !part.is_error && patch
+      const edited = ownPatch || part.is_error ? (editCalls.delete(String(part.tool_use_id)), ownPatch || undefined) : inputPatch(String(part.tool_use_id))
+      const text = !part.is_error && backgroundAgents.has(String(part.tool_use_id)) ? "running in the background" : edited ?? toolResultText(part.content)
       // A plan tool's result says only that the list changed: the card is the whole list, named `todo d/n` like the native tool's.
       const call = planCalls.get(String(part.tool_use_id))
       planCalls.delete(String(part.tool_use_id))
@@ -635,6 +705,11 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
         const itemId = input.newItemId()
         agentTools.set(part.id, itemId)
         if (part.name === "TodoWrite") agentTodos.set(part.id, todoListCard(todoWriteItems(part.input && typeof part.input === "object" ? part.input : undefined)).text)
+        const args = part.input && typeof part.input === "object" ? (part.input as Record<string, any>) : undefined
+        const written = part.name === "Write" ? writeInput(args) : undefined
+        if (written) writeInputs.set(part.id, written)
+        const edit = claudeEditCall(String(part.name), args)
+        if (edit) editCalls.set(part.id, edit)
         input.emit({ type: "item.started", itemId, kind: "tool_call", meta: { tool: claudeToolTitle(String(part.name ?? "tool"), part.input && typeof part.input === "object" ? part.input : undefined).slice(0, 200), agentParent: parent, ...agentModel } })
       } else if (message.type === "user" && part?.type === "tool_result") {
         const itemId = agentTools.get(String(part.tool_use_id))
@@ -642,8 +717,13 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
         agentTools.delete(String(part.tool_use_id))
         const todos = agentTodos.get(String(part.tool_use_id))
         agentTodos.delete(String(part.tool_use_id))
+        // Claude Code sends a sub-agent's results without `tool_use_result`: an edit's diff comes from its call, a write's content from its input.
+        const id = String(part.tool_use_id)
+        const edited = part.is_error ? void editCalls.delete(id) : inputPatch(id)
+        const written = writeInputs.get(id)
+        writeInputs.delete(id)
         const pictures = resultPictures(part)
-        input.emit({ type: "item.completed", itemId, status: part.is_error ? "error" : "ok", text: clip(todos !== undefined && !part.is_error ? todos : toolResultText(part.content)), ...(pictures.length ? { attachments: pictures } : {}), meta: { agentParent: parent, ...input.resultMeta?.(String(part.tool_use_id)) } })
+        input.emit({ type: "item.completed", itemId, status: part.is_error ? "error" : "ok", text: clip(todos !== undefined && !part.is_error ? todos : edited ?? toolResultText(part.content)), ...(written && !part.is_error ? { toolInput: written } : {}), ...(pictures.length ? { attachments: pictures } : {}), meta: { agentParent: parent, ...input.resultMeta?.(id) } })
       }
     }
   }
@@ -689,8 +769,10 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
   /**
    * Ends the background agents still running: an interrupt from the SDK stops them all, and Claude Code then refuses to resume
    * them, so each ends here, `cancelled` and marked `stoppedBy: "user"`, for clients to keep it in sight with a way to start it again.
+   * With `engine` the process they ran in is gone (it exited, was killed, or its bridge closed): each ends `interrupted`, marked
+   * `stoppedBy: "engine"` with the reason, so no agent is left counted as running after nothing runs it.
    */
-  function stopBackground() {
+  function stopBackground(engine?: { reason: string }) {
     for (const toolUseId of backgroundAgents) {
       const parent = agents.get(toolUseId)
       if (!parent || stopped.has(parent)) continue
@@ -698,56 +780,85 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
       agentLastText.delete(parent)
       const itemId = input.newItemId()
       input.emit({ type: "item.started", itemId, kind: "agent_message", meta: { agentParent: parent } })
-      input.emit({ type: "item.completed", itemId, status: "cancelled", text: "", meta: { agentParent: parent, agentEnd: true, stoppedBy: "user" } })
+      input.emit({ type: "item.completed", itemId, status: engine ? "interrupted" : "cancelled", text: "", meta: { agentParent: parent, agentEnd: true, ...(engine ? { stoppedBy: "engine", endReason: engine.reason.slice(0, 120) } : { stoppedBy: "user" }) } })
     }
     backgroundAgents.clear()
   }
 
+  /** The calls this turn's stream showed (main thread and sub-agents), summed by model under the names `keys` uses. */
+  function spentByModel(keys: Iterable<string>): ClaudeModelSpend {
+    const known = [...keys]
+    const byModel: ClaudeModelSpend = {}
+    for (const call of spent.values()) {
+      const key = modelKey(call.model ?? model ?? "claude", known)
+      const total = (byModel[key] ??= emptySpend())
+      total.input += call.input
+      total.output += call.output
+      total.cacheRead += call.cacheRead
+      total.cacheWrite += call.cacheWrite
+    }
+    return byModel
+  }
+
+  /** The key the main thread's model goes by: its own id when listed, else the model that spent most (Claude Code named it differently). */
+  function mainModelKey(counted: ClaudeModelSpend, keys: string[]) {
+    const listed = keys.length ? keys : Object.keys(counted)
+    const named = model ? modelKey(model, listed) : undefined
+    if (named && (listed.includes(named) || !listed.length)) return named
+    return listed.reduce<string | undefined>((best, key) => (best === undefined || spendTotal(counted[key] ?? emptySpend()) > spendTotal(counted[best] ?? emptySpend()) ? key : best), undefined) ?? named ?? "claude"
+  }
+
   /**
-   * Usage of the whole turn from the `result` message (sums over every call and sub-agent, so the counts are true
-   * totals; the subscription has no per-token charge, so no cost). `context` is not one of those sums: it is the last
-   * main-thread call's prompt plus its answer, clamped to the window Claude Code reports and marked when it had to be.
+   * The turn's usage, one event per model it called (the subscription has no per-token charge, so no cost). Claude Code's `result.usage`
+   * covers only the main thread's calls; its `modelUsage` is the process's running total by model, sub-agents (foreground and background)
+   * and compactions included, so a turn is that total's growth since what was last counted (`processMark`). A resumed process's total
+   * starts from what the session spent before, so its first `result` counts the calls the stream showed instead (a compaction's calls are
+   * not in the stream: that one turn stays short of them) and sets the mark. The main model's event comes last and alone carries
+   * `context`: the last main-thread call's prompt plus its answer, clamped to the window Claude Code reports and marked when it had to be.
    */
-  function usage(result: ClaudeMessage): EngineEvent | undefined {
+  function usage(result: ClaudeMessage): EngineEvent[] {
     const raw = result.usage
-    if (!raw || typeof raw !== "object") return undefined
+    if (!raw || typeof raw !== "object") return []
     notesHourCache(raw)
-    const modelName = Object.keys(result.modelUsage ?? {})[0] ?? model
-    const reported = result.modelUsage?.[modelName]?.contextWindow
+    const now = processSpend(result)
+    const before = input.processMark?.spend
+    const keys = Object.keys(now ?? {})
+    const counted: ClaudeModelSpend = now && before ? spendSince(now, before) : spentByModel(keys)
+    if (input.processMark && now) input.processMark.spend = now
+    const mainKey = mainModelKey(counted, keys)
+    // The main thread's own figures are a floor: a `modelUsage` without counts (older Claude Code) still records the turn.
+    const main = (counted[mainKey] ??= emptySpend())
+    main.input = Math.max(main.input, spendCount(raw.input_tokens))
+    main.output = Math.max(main.output, spendCount(raw.output_tokens))
+    main.reasoning = Math.max(main.reasoning, spendCount(raw.output_tokens_details?.thinking_tokens))
+    main.cacheRead = Math.max(main.cacheRead, spendCount(raw.cache_read_input_tokens))
+    main.cacheWrite = Math.max(main.cacheWrite, spendCount(raw.cache_creation_input_tokens))
+    const reported = result.modelUsage?.[mainKey]?.contextWindow
     const contextWindow = typeof reported === "number" && Number.isFinite(reported) && reported > 0 ? Math.floor(reported) : undefined
     const measured = lastCall && input.measuresContext?.() !== false ? lastCall.prompt + lastCall.output : undefined
     const clamped = measured !== undefined && contextWindow !== undefined && measured > contextWindow
-    const turn = { input: Number(raw.input_tokens ?? 0), output: Number(raw.output_tokens ?? 0), cacheRead: Number(raw.cache_read_input_tokens ?? 0), cacheWrite: Number(raw.cache_creation_input_tokens ?? 0) }
-    // A compaction's calls are missing from `result.usage`; the gap in the process's running total since the last result holds them.
-    const now = processSpend(result)
-    // A new process starts its mark at zero, so a compaction in its first turn counts too. A resumed one has no mark until its first
-    // result: its running total starts from what the session spent before (a compacted turn once recorded 3.1M output tokens), so nothing is added.
-    const before = input.processMark?.spend
-    if (input.processMark && now) input.processMark.spend = now
-    const extra = (field: keyof ClaudeSpend) => (compacted && now && before ? Math.max(0, now[field] - before[field] - turn[field]) : 0)
-    return {
-      type: "usage",
-      provider: "claude",
-      model: modelName,
-      input: turn.input + extra("input"),
-      output: turn.output + extra("output"),
-      reasoning: Number(raw.output_tokens_details?.thinking_tokens ?? 0),
-      cacheRead: turn.cacheRead + extra("cacheRead"),
-      cacheWrite: turn.cacheWrite + extra("cacheWrite"),
+    const event = (name: string, spend: ClaudeSpend): EngineEvent => ({ type: "usage", provider: "claude", model: name, input: spend.input, output: spend.output, reasoning: Math.min(spend.reasoning, spend.output), cacheRead: spend.cacheRead, cacheWrite: spend.cacheWrite, ...cacheTtl() })
+    const others = Object.entries(counted).filter(([name, spend]) => name !== mainKey && spendTotal(spend) > 0).map(([name, spend]) => event(name, spend))
+    return [...others, {
+      ...event(mainKey, main),
       ...(measured !== undefined ? { context: clamped ? contextWindow! : Math.round(measured) } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(input.compactAt ? { compactAt: input.compactAt } : {}),
       ...(clamped ? { contextApprox: true as const } : {}),
-      ...cacheTtl(),
-    }
+    } as EngineEvent]
   }
 
-  /** What the turn's calls reported, summed, for a turn that ends without `result`; `partial` marks it as counted from the calls. */
-  function spentUsage(): EngineEvent | undefined {
-    if (reported || !spent.size) return undefined
-    const calls = [...spent.values()]
-    const total = (field: "input" | "output" | "cacheRead" | "cacheWrite") => calls.reduce((sum, call) => sum + call[field], 0)
-    return { type: "usage", provider: "claude", model: model ?? calls.find((call) => call.model)?.model ?? "claude", input: total("input"), output: total("output"), reasoning: 0, cacheRead: total("cacheRead"), cacheWrite: total("cacheWrite"), ...cacheTtl(), partial: true }
+  /**
+   * What the turn's calls reported, summed by model, for a turn that ends without `result`; `partial` marks it as counted from the calls.
+   * A known process mark moves past it, so the process's next `result` does not count those calls again.
+   */
+  function spentUsage(): EngineEvent[] {
+    if (reported || !spent.size) return []
+    const byModel = spentByModel(Object.keys(input.processMark?.spend ?? {}))
+    if (input.processMark) addToMark(input.processMark, byModel)
+    const mainKey = modelKey(model ?? "claude", Object.keys(byModel))
+    const ordered = Object.entries(byModel).sort(([a], [b]) => Number(a === mainKey) - Number(b === mainKey))
+    return ordered.map(([name, spend]) => ({ type: "usage", provider: "claude", model: name, input: spend.input, output: spend.output, reasoning: 0, cacheRead: spend.cacheRead, cacheWrite: spend.cacheWrite, ...cacheTtl(), partial: true }) as EngineEvent)
   }
 
   /** Closes what the turn left open: tool calls without a result end interrupted (or error), streamed text ends ok. */
@@ -759,7 +870,8 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
     for (const itemId of agentTools.values()) input.emit({ type: "item.completed", itemId, status: status === "error" ? "error" : "interrupted" })
     agentTools.clear()
     const partial = spentUsage()
-    if (partial) { reported = true; input.emit(partial) }
+    if (partial.length) reported = true
+    for (const event of partial) input.emit(event)
   }
 
   return {
@@ -817,17 +929,18 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
       }
       if (message.type === "stream_event") onStreamEvent(message.event)
       else if (message.type === "system" && message.subtype === "thinking_tokens") onThinkingTokens(message)
-      else if (message.type === "system" && message.subtype === "compact_boundary") compacted = true
       else if (message.type === "assistant") {
-        noteCall(message.message?.id, message.message?.usage, message.message?.model)
+        // A synthetic message (an API error, Claude Code's answer to its own command) is no model call: it says nothing of the context.
+        if (message.message?.model !== "<synthetic>") noteCall(message.message?.id, message.message?.usage, message.message?.model)
         // Claude Code answers its own commands (`/reload-plugins`) with a whole synthetic message and no stream.
-        if (message.message?.model === "<synthetic>" && Array.isArray(message.message.content)) {
+        else if (Array.isArray(message.message.content)) {
           for (const part of message.message.content) if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) say(part.text)
         }
       } else if (message.type === "user") onToolResults(message.message?.content, message.tool_use_result)
       else if (message.type === "result") {
-        const event = usage(message)
-        if (event) { reported = true; input.emit(event) }
+        const events = usage(message)
+        if (events.length) reported = true
+        for (const event of events) input.emit(event)
         if (silent && resultOutcome(message).status === "ok" && message.terminal_reason !== "aborted_streaming" && message.terminal_reason !== "aborted_tools") {
           const reason = (typeof message.result === "string" ? message.result.trim() : "") || (typeof message.terminal_reason === "string" ? message.terminal_reason : "")
           say(`Claude Code ended the turn without an answer${reason ? `: ${reason}` : "."}`)

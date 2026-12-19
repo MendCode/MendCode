@@ -5,6 +5,7 @@ import { existsSync } from "node:fs"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { createBlobStaging } from "../sync-blobs"
 import { blobRefs, canonical, parseSyncEvents, settledPrefix, startsInsideTurn, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
+import { createHubHealth } from "./health"
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex, homeCodeRoots } from "./projects"
 import type { SyncPorts } from "./index"
@@ -13,6 +14,9 @@ import type { SyncPorts } from "./index"
 const MAX_HELD_SESSIONS = 4
 const MAX_HELD_EVENTS = 20_000
 const MAX_HELD_BYTES = 16 * 1024 * 1024
+/** How far back a chat's text is read for a port it names: the newest events, in a few pages. */
+const MENTION_EVENTS = 800
+const MENTION_PAGES = 12
 type HeldPart = { holder: string; base: number; events: SessionEvent[]; bytes: number }
 
 /**
@@ -26,6 +30,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   const leases = new Map<string, SyncLease>(state.leases.list().map((lease) => [lease.sessionId, lease]))
   const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: [], now: ports.now, codeRoots: () => ports.codeRoots?.() ?? homeCodeRoots() })
   const staging = createBlobStaging(ports.store)
+  /** This hub's own disks (its data folder and its temp folder): devices are told when one is nearly full, with the feed. */
+  const health = createHubHealth({ dataDir: ports.dir, now: ports.now, ...(ports.diskFree ? { free: ports.diskFree } : {}) })
   /** The opening pages of long turns devices are handing over (see `holdPart`). */
   const heldParts = new Map<SessionId, HeldPart>()
   let uploads: ReturnType<typeof import("./uploads").createUploads> | undefined
@@ -190,7 +196,49 @@ export function createHub(ports: SyncPorts, state: SyncState) {
    * events by `wake`.
    */
   const tails = new Map<string, { ids: ReadonlySet<string>; push: boolean; wake(): void; end(): void }>()
-  ports.observe((event) => { if (tails.size) for (const entry of tails.values()) if (entry.ids.has(event.sessionId)) entry.wake() })
+  ports.observe((event) => {
+    if (tails.size) for (const entry of tails.values()) if (entry.ids.has(event.sessionId)) entry.wake()
+    if (feeds.size) feedChanged()
+  })
+  /**
+   * Pushed tails that asked for the change feed (`feed` on a `tail`): each tells its device when the change cursors move, so devices
+   * do not ask `changes` and `memories` every few seconds. An event or a write through this hub checks soon (coalesced); a change
+   * nothing announces (a memory saved on the hub) is found by one cheap check every `FEED_PROBE_MS` while any device listens.
+   */
+  const feeds = new Set<() => void>()
+  const FEED_COALESCE_MS = 25
+  const FEED_PROBE_MS = 2_000
+  let feedTimer: ReturnType<typeof setTimeout> | undefined
+  let feedProbe: ReturnType<typeof setInterval> | undefined
+  function feedChanged() {
+    if (feedTimer || !feeds.size) return
+    feedTimer = setTimeout(() => { feedTimer = undefined; for (const check of [...feeds]) check() }, FEED_COALESCE_MS)
+    ;(feedTimer as { unref?(): void }).unref?.()
+  }
+  let closed = false
+  /**
+   * Every wait ends and no timer is left, so nothing reads the sync tables after they are dropped. `turnedOff` (not the daemon's own
+   * stop) tells the chats that wait for a device's answer that none will come.
+   */
+  function close(turnedOff = false) {
+    closed = true
+    if (turnedOff) for (const [requestId, entry] of [...pending]) settle(requestId, undefined, "refused", `sync was turned off on this hub before ${deviceName(entry.holder)} answered; the message may have reached it`)
+    for (const entry of [...tails.values()]) entry.end()
+    feeds.clear()
+    clearTimeout(feedTimer)
+    clearInterval(feedProbe)
+    feedTimer = undefined
+    feedProbe = undefined
+    for (const entry of pending.values()) clearTimeout(entry.timer)
+    pending.clear()
+    hubPorts?.stop()
+  }
+  function listenFeed(check: () => void) {
+    if (closed) return () => {}
+    feeds.add(check)
+    if (!feedProbe) { feedProbe = setInterval(feedChanged, FEED_PROBE_MS); (feedProbe as { unref?(): void }).unref?.() }
+    return () => { feeds.delete(check); if (!feeds.size) { clearInterval(feedProbe); feedProbe = undefined } }
+  }
 
   /**
    * Sessions of the connected devices (`roster`, by the device's token name) and the messages hub sessions write to them. Memory only: a
@@ -199,6 +247,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   const roster = new Map<string, Array<Extract<SyncPeerInput, { op: "roster" }>["sessions"][number]>>()
   /** When each device's pushed wait last ended or its list last arrived: a device between two waits still counts as connected for this long. */
   const seen = new Map<string, number>()
+  /** The hub's chats a connected device has open on a screen (`attend`, by the device's token name). Memory only, sent again after any reconnect. */
+  const attending = new Map<string, ReadonlySet<string>>()
   const inbox = new Map<string, Array<{ requestId: string; from: string; title: string; permission: string; to: string; text: string; mode?: "queue" | "steer" }>>()
   const pending = new Map<string, { holder: string; from: SessionId; to: string; title: string; timer: ReturnType<typeof setTimeout> }>()
   const PENDING_MS = 10 * 60_000
@@ -259,6 +309,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     /** `oneReply`: the pages share one answer frame, so a page that would take it past the frame's room waits for the next ask (a pushed tail sends a frame per page). */
     const collect = (oneReply = true) => {
       const out: Array<{ sessionId: SessionId; from: number; events: SessionEvent[]; hasMore: boolean; lastSeq: number }> = []
+      if (closed) return out
       let bytes = 0
       for (const [sessionId, after] of cursors) {
         const head = state.sessionHead(sessionId)
@@ -298,9 +349,24 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         }
       }
       flush()
+      // The newest change cursors go out at once (a device learns the hub has the feed from this first frame) and whenever either moves.
+      let sentFeed = ""
+      const sendFeed = () => {
+        const session = state.latestChange("session")
+        const memory = state.latestChange("memory")
+        const disks = health.note()
+        const key = `${session}:${memory}:${disks}`
+        if (key === sentFeed) return
+        sentFeed = key
+        frame({ type: "sync.feed", session, memory, ...(disks ? { health: disks } : {}) })
+      }
+      const unlisten = input.feed ? listenFeed(sendFeed) : undefined
+      if (input.feed) sendFeed()
       let flushTimer: ReturnType<typeof setTimeout> | undefined
       let sentAt = 0
-      await wait(() => { flushTimer ??= setTimeout(() => { flushTimer = undefined; sentAt = ports.now(); flush() }, Math.max(PUSH_COALESCE_MS, sentAt + PUSH_GAP_MS - ports.now())) })
+      try {
+        await wait(() => { flushTimer ??= setTimeout(() => { flushTimer = undefined; sentAt = ports.now(); flush() }, Math.max(PUSH_COALESCE_MS, sentAt + PUSH_GAP_MS - ports.now())) })
+      } finally { unlisten?.() }
       clearTimeout(flushTimer)
       flush()
       return { sessions: [], pushed: true }
@@ -314,8 +380,47 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     return { sessions: sessions.map(({ from: _from, ...page }) => page) }
   }
 
+  /** Whether the chat's own text names `port` in a loopback address (what an agent says when it starts a dev server): the newest events are read, bounded. */
+  async function chatNamesPort(sessionId: SessionId, port: number): Promise<boolean> {
+    const { loopbackMentions } = await import("@mendcode/protocol/loopback")
+    let after = Math.max(0, (state.sessionHead(sessionId)?.last_seq ?? 0) - MENTION_EVENTS)
+    for (let pages = 0; pages < MENTION_PAGES; pages++) {
+      const page = store.projectSync.sessionHistory(sessionId, after)
+      if (!page || !page.events.length) return false
+      if (page.events.some((event) => loopbackMentions(JSON.stringify(event), port))) return true
+      if (!page.hasMore) return false
+      after = page.events.at(-1)!.seq
+    }
+    return false
+  }
+  /** Port forwarding (docs/sync.md, "Ports of a hub chat"): the hub's streams to its own loopback, for a run token's connection only; loaded by the first use. */
+  let hubPorts: ReturnType<typeof import("./hub-ports").createHubPorts> | undefined
+  async function portOp(holder: string, input: Extract<SyncPeerInput, { op: "port-open" | "port-write" | "port-read" | "port-close" }>, runScope: boolean, gone: AbortSignal | undefined): Promise<Record<string, unknown>> {
+    if (!runScope) throw new SyncRefusal("forbidden", "forwarding a port needs a token made with `remote token create --sync --run`")
+    if (input.op === "port-open") {
+      // Only a chat a device may follow (a root chat no device holds), and only a port its own text names.
+      const head = state.sessionHead(input.sessionId)
+      if (!head || head.parent_id || live(leases.get(input.sessionId))) throw new SyncRefusal("invalid", "no such chat on this machine")
+      if (ports.refusePort?.(input.port)) throw new SyncRefusal("forbidden", "that port belongs to this machine's own MendCode and is never forwarded")
+      if (!(await chatNamesPort(input.sessionId, input.port))) throw new SyncRefusal("forbidden", `the chat names no address on port ${input.port} of this machine's loopback, so it is not forwarded`)
+    }
+    const { createHubPorts } = await import("./hub-ports")
+    hubPorts ??= createHubPorts({ now: ports.now })
+    switch (input.op) {
+      case "port-open": return hubPorts.open(holder, input)
+      case "port-write": return hubPorts.write(holder, input)
+      case "port-read": return hubPorts.read(holder, input, gone)
+      case "port-close": return hubPorts.close(holder, input)
+    }
+  }
   /** `frame` sends a frame of its own to the asking device's connection (a pushed `tail`). */
   async function handle(holder: string, input: SyncPeerInput, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void, runScope = false): Promise<Record<string, unknown>> {
+    try { return await dispatch(holder, input, gone, frame, runScope) } finally {
+      // What a device wrote may be news for the other devices' feeds (a push is not an event of this hub's own sessions).
+      if (feeds.size && (input.op === "push" || input.op === "meta" || input.op === "memories-put" || input.op === "lease")) feedChanged()
+    }
+  }
+  async function dispatch(holder: string, input: SyncPeerInput, gone: AbortSignal | undefined, frame: ((body: Record<string, unknown>) => void) | undefined, runScope: boolean): Promise<Record<string, unknown>> {
     switch (input.op) {
       case "hello": return { hub: true, leaseMs, now: ports.now() }
       case "changes": {
@@ -400,7 +505,15 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         else roster.delete(holder)
         return { listed: mine.length }
       }
+      case "attend": {
+        seen.set(holder, ports.now())
+        // Only a device that may answer the chat's approvals (a run token) counts as someone watching it.
+        if (runScope && input.sessions.length) attending.set(holder, new Set(input.sessions))
+        else attending.delete(holder)
+        return { attending: attending.get(holder)?.size ?? 0 }
+      }
       case "inbox-reply": return { settled: settle(input.requestId, holder, input.ended, input.answer) }
+      case "port-open": case "port-write": case "port-read": case "port-close": return portOp(holder, input, runScope, gone)
       case "look": {
         const { readLook, pickLook, lookKeys } = await import("./look")
         const profile = readLook(ports.dir)
@@ -413,6 +526,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       }
     }
   }
-  return { guard, handle, remote, leases: () => [...leases.values()].filter(live) }
+  /** Whether a device that is connected now has the chat open: it answers the chat's approvals, so the chat is not unattended. */
+  const attended = (sessionId: SessionId) => { for (const [holder, ids] of attending) if (ids.has(sessionId) && connected(holder)) return true; return false }
+  return { guard, handle, remote, attended, close, leases: () => [...leases.values()].filter(live), health: () => health.note() }
 }
 export type Hub = ReturnType<typeof createHub>
