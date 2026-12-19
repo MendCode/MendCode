@@ -233,6 +233,45 @@ Claude Code saw the graph lookups and `remember` from the start instead of behin
 
 Measured read-only on a private monorepo (worktrees and vendored copies inside it), revision `92a18292`: the old walk counted 77,669 files and `auto` refused the project as too large; the new walk counts 4,255 real source files (no worktrees, second clones or vendored folders) and `auto` indexes them in 1.3 s. Method: the index gate's verdict and `walkProject` run from a script on that folder, nothing written to it.
 
+### Daemon start on a large data directory (2026-12-11)
+
+A copy of a long-used data directory (a 1 GB database with 3,000 sessions, 9,350 attachment files, a 10 MB PR reviewer ledger, a sync device configured) took seconds to answer after a start, so `/restart` into a new build sat on "switching to the new build…". The daemon ran on the copy in a macOS sandbox with no network and no write access outside the copy; phases were timed with markers in a source run and a 20 ms loop-lag probe.
+
+| Phase (before) | Cost | Now |
+|---|---|---|
+| Header check of every attachment file (open, read 8 bytes) at store open | 0.3 s warm, 1.8–3.6 s on a busy disk | after listening, one shard folder per loop turn; `privacy.get` runs it first |
+| Recovery reads at start: open permission reviews, unfinished agent commands, live sub-agent tasks (parsing all of them), open turns, running dream runs | 0.1–1.4 s each with a cold cache | partial indexes hold only the open rows (none, normally) |
+| Automation ledger seed: every workflow payload read and parsed | 0.7 s cold | only the ids are read; a payload only for a workflow the ledger lacks |
+| PR reviewer ledger parsed and validated whole, between listening and the first answer | about 0.1 s | after listening; `daemon.status` loads it when asked first |
+| A stop with a sync hub out of reach: the live tail's back-off or a connection still opening | 5.7 s (up to the 35 s connect timeout) | the stop ends those waits at once |
+
+Compiled binaries, same copy (each side its own copy of the database after one start), alternating rounds, medians, load 15–30 from other work on the machine:
+
+| | Base | Candidate |
+|---|---|---|
+| Daemon spawn to socket / to `hello` answered (5 rounds) | 2,102 / 2,221 ms | 312 / 357 ms |
+| `daemon.shutdown` to exit, hub unreachable (5 rounds) | 5,731 ms | 49 ms |
+| A terminal of the new build opening a 6,000-event chat over an older daemon, to the first frame of the chat (5 rounds) | 849 ms | 527 ms |
+| Daemon at rest 30 s after start: footprint / RSS / CPU (3 rounds) | 112–115 / 265–272 MB / 1.08–1.37 s | 104 / 252–256 MB / 0.99–1.29 s |
+| Binary | 73,603,808 B | 73,603,808 B |
+
+Ten seconds after start the candidate's footprint is 8–12 MB above the base's: the deferred work (the PR reviewer's ledger, the header check) runs at 2 s instead of during start; by 30 s it is below. The partial indexes cost one database page each (five pages per data directory) and add nothing per session. With the database file's pages not cached (a fresh copy, 2 rounds), spawn to `hello` was 1,159–1,173 ms on the base and 546–558 ms on the candidate.
+
+### Empty-chat cleanup at daemon start (2026-12-12)
+
+At start the daemon removes the empty chats earlier runs left (`packages/store/src/empty-sessions.ts`). The query asked every untitled root chat about each of the 54 tables with a `session_id` column, in creation order. Its plan showed why it read so much: the root step scanned all of `sessions`, the child check scanned `sessions` again per chat (no index on `parent_id`), and 10 tables (the usage tables, keyed by day first) were scanned whole per chat. On a long-used data directory most untitled chats are kept by a Dream digest, the 9th table asked, and one by a sync record, the 52nd, so every start probed them again.
+
+Now the check runs in two steps. The first starts from a partial index of untitled root chats (`sessions_blank`) and asks the tables a session's key reaches, the ones keyed by the session alone (drafts, digests, sync records) first. Only the chats still empty after that are compared with the child sessions and the day-keyed usage tables, each read once into a set. The result is the same set of chats: on the copy, `list`, `has` and `hideEmpty` agreed with the old query for every option, every one of 836 directories and every session (9,374 checks), with and without the chat the start removes. `has` for one chat keeps the per-chat form.
+
+A read-only `.backup` of the 1 GB database (3,013 sessions, 27 untitled root chats), the query alone, each round on an APFS clone so the first run reads from disk (cold) and a second process on the same clone finds the file cached (warm); 7 alternating rounds, medians:
+
+| | Base cold | Candidate cold | Base warm | Candidate warm | Pages read (base / candidate) |
+|---|---|---|---|---|---|
+| One empty chat to remove | 126.8 ms | 101.4 ms | 9.8 ms | 5.8 ms | 859 / 757 |
+| Nothing to remove (the next start) | 116.1 ms | 22.4 ms | 8.8 ms | 1.9 ms | 830 / 144 |
+
+With a chat to remove, most of the remaining reads are the usage tables and `sessions` read whole to prove that chat has nothing there; an index on those would remove them but costs bytes on every usage row and child session, so it is not added. The new index holds untitled root chats only: one page per data directory, nothing for a titled chat (the real-session disk test: 2,480 / 2,525 B per session before, 2,479–2,483 / 2,523–2,533 B after, within its run-to-run spread).
+
 ### Chat switches on a large data directory (2026-11-22)
 
 A copy of a long-used data directory (hundreds of sessions, a few hundred sub-agent tasks, a dozen projects with code-graph caches) stalled the daemon on every chat switch. What held the loop, measured with a 20 ms lag probe and CPU profiles of the daemon on the copy (fake engines, private HOME):

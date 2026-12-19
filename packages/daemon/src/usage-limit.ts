@@ -1,8 +1,11 @@
 import type { Clock, SessionEventDraft } from "@mendcode/kernel"
 import { redactSecrets, type Command, type ErrorCode, type GlobalEvent, type SessionEvent, type SessionId, type UsageLimitState } from "@mendcode/protocol"
 import type { Store, UsagePause } from "@mendcode/store"
+import { earlyResets, quotaFresh } from "@mendcode/protocol/wire"
 import { isUsageLimitFailure } from "./goals-signals"
 import { exhaustedReset, parseResetTime } from "./usage-limit-reset"
+
+type QuotaSnapshot = Extract<GlobalEvent, { type: "quota.snapshot" }>
 
 export type UsageLimitCommand = Extract<Command, { type: "usage.limit" }>
 export type UsageLimitReply = { ok: true; result: Record<string, unknown> } | { ok: false; code: ErrorCode; message: string }
@@ -38,6 +41,11 @@ const MAX_CHAINED = 3
 const MESSAGE_CHARS = 500
 const clip = (text: string) => (text.length > MESSAGE_CHARS ? `${text.slice(0, MESSAGE_CHARS - 1)}…` : text)
 const cleaned = (message: string) => clip(redactSecrets(message).text.replace(/^\[[A-Z]+\]:\s*/, "").replace(/\s+/g, " ").trim())
+
+/** A reading that still reports a limit: the provider refuses, or a window is spent (the same 99.5% `exhaustedReset` counts as spent). */
+const stillLimited = (snapshot: QuotaSnapshot) => snapshot.status === "rejected" || snapshot.windows.some((window) => window.usedPercent >= 99.5)
+/** The quota provider a session's provider reads from: a ChatGPT-login turn records `chatgpt`, its windows arrive as `codex`. */
+const quotaProvider = (name: string) => (name.toLowerCase() === "chatgpt" ? "codex" : name.toLowerCase())
 
 /** What a user-typed message looks like among a session's user items: not a notice, a `!command` or one of the daemon's own steerings. */
 const typedByUser = (meta: Record<string, unknown> | undefined) => !meta || (meta.notice !== true && meta.shell !== true && meta.goal === undefined && meta.usageLimit === undefined)
@@ -157,16 +165,41 @@ export function createUsageLimit(options: UsageLimitOptions) {
         save({ ...pause, resetsAt: later }, "scheduled", "system")
         return
       }
-      const reason = reasonToAsk(pause)
-      if (reason) {
-        ask(pause, "ready", reason)
-        return
-      }
-      options.log("info", `[USAGE-LIMIT]: the window reset; resuming ${sessionId}`)
-      await resume(pause, "system")
+    }
+    await lifted(pause, "the window reset")
+  }
+
+  /** The limit is gone: an armed pause resumes through the same safeguards as at its reset; any other open one becomes `ready`. */
+  async function lifted(pause: UsagePause, why: string) {
+    if (pause.state !== "scheduled") {
+      if (pause.state !== "ready") save(pause, "ready", "system")
       return
     }
-    if (pause.state !== "ready") save(pause, "ready", "system")
+    const reason = reasonToAsk(pause)
+    if (reason) {
+      ask(pause, "ready", reason)
+      return
+    }
+    options.log("info", `[USAGE-LIMIT]: ${why}; resuming ${pause.sessionId}`)
+    await resume(pause, "system")
+  }
+
+  /**
+   * A new quota reading (`previous` is the provider's reading it replaced). When it shows the provider reset a window early, or
+   * a window that was spent has room again, the pauses on that provider's limit do not wait for their reset time. Only a fresh
+   * reading taken after the pause opened, with windows and none of them still spent, counts; another provider's never does.
+   */
+  function quotaChanged(previous: QuotaSnapshot | undefined, next: QuotaSnapshot) {
+    if (disposed || !quotaFresh(next.fetchedAt, clock.now()) || !next.windows.length || stillLimited(next)) return
+    const resetEarly = earlyResets(previous, next).length > 0
+    const roomAgain = previous !== undefined && previous.fetchedAt <= next.fetchedAt && stillLimited(previous)
+    if (!resetEarly && !roomAgain) return
+    const provider = quotaProvider(next.provider)
+    for (const pause of store.usagePauses.all()) {
+      if (!pause.provider || quotaProvider(pause.provider) !== provider || next.fetchedAt <= pause.createdAt) continue
+      if (pause.state === "ready" || resuming.has(pause.sessionId)) continue
+      void lifted(pause, resetEarly ? `${provider} reset its window early` : `${provider} has room again`)
+    }
   }
 
   /** A failed turn that says the quota is spent opens a pause; any earlier one of the session is replaced. */
@@ -240,6 +273,8 @@ export function createUsageLimit(options: UsageLimitOptions) {
     handle,
     /** Sessions with an automatic resume waiting for their usage window to reset: a daemon has to be there at that time. */
     scheduled: () => timers.size,
+    /** Every quota reading the daemon records, with the provider's previous one: an early reset ends the wait at once. */
+    quotaChanged,
     /** Every session event, as the store appended it. */
     observe(event: SessionEvent) {
       if (disposed) return
