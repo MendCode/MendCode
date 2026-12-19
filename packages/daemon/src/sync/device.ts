@@ -39,7 +39,7 @@ const TOO_LARGE_NOTE = "one of its turns is too large to copy"
 type Summary = { sessionId: SessionId; cseq: number; deleted?: true; title?: string; directory?: string; project?: SyncProjectRef; lastSeq?: number; createdAt?: number; updatedAt?: number; archived?: boolean; pinned?: boolean; busy?: boolean; lease?: { holder: string; epoch: number; until: number } }
 /** Commands of a chat the hub owns that run there: the prompt, the cancel, an approval, and the queue's actions (send now, steer, drop, edit, move). */
 const FOLDER_READS: ReadonlySet<string> = new Set(FOLDER_READS_LIST)
-export const HUB_COMMANDS: ReadonlySet<string> = new Set(["user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder"])
+export const HUB_COMMANDS: ReadonlySet<string> = new Set(["user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.compact"])
 /** What the hub's `tail` answers: new events per session. */
 type TailPage = { sessionId: SessionId; events: SessionEvent[]; hasMore: boolean; lastSeq: number }
 /** Commands a device could not send because the hub was not reachable wait (bounded, for a limited time) and go out when it is back. */
@@ -987,7 +987,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
     // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
     if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
-    const what = command.type === "session.create" ? "a new chat" : command.type === "user.submit" ? "this prompt" : command.type === "turn.cancel" ? "a cancel" : command.type === "session.cd" ? "a directory change" : command.type === "session.dirs" ? "the folder list" : command.type === "session.model.set" ? "a model change" : command.type === "request.resolve" ? "an answer" : "this change to the queue"
+    const what = command.type === "session.create" ? "a new chat" : command.type === "user.submit" ? "this prompt" : command.type === "session.compact" ? "the compaction" : command.type === "turn.cancel" ? "a cancel" : command.type === "session.cd" ? "a directory change" : command.type === "session.dirs" ? "the folder list" : command.type === "session.model.set" ? "a model change" : command.type === "request.resolve" ? "an answer" : "this change to the queue"
     return inOrder(async () => {
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
       // The model of a hub chat is the hub's: the one this device picked is not sent, and the hub refuses a prompt that names one.

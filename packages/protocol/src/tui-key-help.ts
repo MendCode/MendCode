@@ -176,6 +176,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   sidebarButtons: "the list's top row of buttons in order: newChat, active, ext:<id> or any key action; each may end in |icon|label; none hides the row",
   sidebarActiveOnly: "the Active button's state: true lists only the sessions working or waiting, until switched back",
   sidebarNewChat: "the sidebar's New chat: button (filled in the theme's colors, lit while it has focus) or row (plain text)",
+  sidebarStyle: "the left list's look: quiet (bold projects, one muted age column, + on the selected row, open chat filled, idle projects folded) or classic",
   sidebarProjects: "sessions the sidebar lists: auto (all projects with bots on, else the opened one), folder (the opened one) or all",
   sidebarPreviewCount: "sessions each project and bot of the all-projects (or bots) sidebar shows before its '+ N more' row (1..50, default 3)",
   sidebarProjectsFrom: "projects the all-projects sidebar lists: you (where you typed, or work is running) or all; the rest sit behind '+ N more projects'",

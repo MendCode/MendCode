@@ -37,7 +37,8 @@ function chatApp({ bots = true, profile = {}, width = 120, height = 24, extra, c
     problems: [],
   }
   const dataDir = tempDir()
-  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...profile })
+  // These cases read the classic look's rows (every group open, a `+` on each); the quiet look has its own (sidebar-quiet-app.test.ts).
+  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, sidebarStyle: "classic", ...profile })
   const h = appHarness({ width, height, mode: "balanced", inspectProject: inspect ?? (async () => ({ git: true })), now: () => clock.at, sessionId: current, dataDir, directory: "/work/app", reply: (command) => {
     const extraReply = extra?.(command)
     if (extraReply) return extraReply

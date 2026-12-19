@@ -44,6 +44,13 @@ export type SidebarProjects = (typeof SIDEBAR_PROJECTS)[number]
 export const SIDEBAR_PROJECTS_FROM = ["you", "all"] as const
 export const SIDEBAR_NEW_CHATS = ["button", "row"] as const
 export type SidebarNewChat = (typeof SIDEBAR_NEW_CHATS)[number]
+/**
+ * How the left list draws (view/sidebar-quiet.ts): `quiet` gives the eye an anchor (project names strong, sessions readable, ages
+ * and counts muted in one right column, `+` only on the selected row, the open session filled, projects not used lately folded);
+ * `classic` is the look it had before.
+ */
+export const SIDEBAR_STYLES = ["quiet", "classic"] as const
+export type SidebarStyle = (typeof SIDEBAR_STYLES)[number]
 export type { SidebarProjectsFrom } from "./sidebar-projects"
 import type { SidebarProjectsFrom } from "./sidebar-projects"
 export const MAX_HIDDEN_PROJECTS = 200
@@ -432,6 +439,8 @@ export type TuiProfile = {
   sidebarNewChat: SidebarNewChat
   /** The words on that button or row; empty keeps `New chat`. */
   sidebarNewChatLabel: string
+  /** How the left list draws: `quiet` (clear hierarchy, quiet projects folded) or the `classic` look. */
+  sidebarStyle: SidebarStyle
   /** The running sub-agents and background commands listed over the prompt; off leaves them to /tasks and ctrl+t. */
   showTasks: boolean
   /** Opt-in Jobs panel in the balanced/full dock; minimal draws no dock. */
@@ -710,6 +719,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarActiveOnly: false,
   sidebarNewChat: "button",
   sidebarNewChatLabel: "",
+  sidebarStyle: "quiet",
   showTasks: true,
   dockJobs: false,
   usageClock: true,
@@ -1106,6 +1116,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     sidebarActiveOnly: bool("sidebarActiveOnly"),
     sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
     sidebarNewChatLabel: oneLine(source.sidebarNewChatLabel, 24),
+    sidebarStyle: oneOf(SIDEBAR_STYLES, source.sidebarStyle) ?? DEFAULT_TUI_PROFILE.sidebarStyle,
     showTasks: bool("showTasks"),
     dockJobs: bool("dockJobs"),
     usageClock: bool("usageClock"),
