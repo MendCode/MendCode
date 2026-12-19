@@ -15,6 +15,7 @@ import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import { moveLongPastes } from "./paste-upload"
+import { createOutbox, heldForHub, linkDown, notSent, OUTBOX_HUB_NOTICE, OUTBOX_NOTICE } from "./outbox"
 
 /** Plain text split over several terminal reads still counts as one paste while the reads follow each other this closely. */
 export const PASTE_BURST_MS = 40
@@ -28,7 +29,8 @@ export function createInput(ctx: AppContext, actions: {
   findPaste(text: string): boolean
   connectAction(action: import("../../view/connect-page").ConnectAction): Promise<void>
   composer: ReturnType<typeof import("./composer-recovery").createComposerRecovery>
-  prepareIdeContext(): Promise<{ text: string; markSent(): void }>
+  /** `unmark`: the message did not go after all, so the selection goes with the next one. */
+  prepareIdeContext(): Promise<{ text: string; markSent(): void; unmark?(): void }>
   attachPasted: ReturnType<typeof createPrompt>["attachPasted"]
   insertPasted: ReturnType<typeof createPrompt>["insertPasted"]
   expandedPrompt: ReturnType<typeof createPrompt>["expandedPrompt"]
@@ -73,6 +75,38 @@ export function createInput(ctx: AppContext, actions: {
   const { input, state, now, editor, fail, report, requestFrame, say } = ctx
   const { attachPasted, syncMentions, syncDraft, saveScratch, saveGoalEdit, loadMemories, submitPlanDraft, remember, recordCommand, runExtensionCommand, runSlash, expandCustom, endScratchEdit, endGoalEdit } = actions
   const tokenize = createKeyTokenizer()
+  // Messages the link could not carry: shown as waiting in the queue, sent again when the connection returns (outbox.ts).
+  const outbox = createOutbox({
+    send: (command) => input.send(command),
+    connected: () => state.connection === "connected",
+    changed: (entries) => {
+      // A message the chat already shows as sent says it waits under itself, not in a row of its own.
+      state.optimisticQueue = [...(state.optimisticQueue ?? []).filter((entry) => !entry.offline), ...entries.filter((entry) => !entry.inChat).map((entry) => ({ sessionId: entry.sessionId, preview: entry.text, offline: true as const }))]
+      requestFrame()
+    },
+    sent: (entry, reply) => {
+      if (entry.inChat) {
+        // Answered without a turn (an `@agent` handed on): no item of its own follows, so the message leaves; otherwise it stays as sent until it arrives.
+        if (reply.ok && (reply.result?.handled === true || reply.result?.task)) entry.inChat.transcript.sending.drop(entry.inChat.key)
+        else entry.inChat.transcript.sending.sent(entry.inChat.key, reply.ok ? reply.result?.queueId : undefined)
+      } else if (state.sessionId === entry.sessionId) say("sent", "info")
+      requestFrame()
+    },
+    refused: (entry, message) => {
+      entry.inChat?.transcript.sending.failed(entry.inChat.key, notSent(message))
+      fail(message)
+      const here = state.sessionId === entry.sessionId
+      // Back into the prompt it left when that is empty, its files and images included; otherwise one ↑ away in the prompt history.
+      const empty = here && editor.isEmpty() && state.attachments.length === 0 && !ctx.comments.composing()
+      const back = here && (entry.unsent?.() ?? true)
+      if (empty && back) { if (entry.restore) entry.restore(); else editor.replaceAll(entry.typed ?? entry.text); requestFrame() }
+      else {
+        // Its comments cannot come back to a chat that is not open, or beside too many newer ones: there the whole message is kept.
+        const text = (back ? undefined : entry.whole) ?? entry.typed ?? entry.text
+        if (text.trim()) void input.send({ type: "prompt.record", sessionId: entry.sessionId as SessionId, text, kind: "draft" }).catch(() => undefined)
+      }
+    },
+  })
 
   /**
    * A terminal without bracketed paste delivers a paste as plain text and newlines in one read, and each newline would send
@@ -317,7 +351,7 @@ export function createInput(ctx: AppContext, actions: {
     // The comments and the typed text become one message; one that cannot be sent (too long) stays in the prompt, comments included.
     const attached = !state.transcript.pendingRequests.length && !(expanded !== undefined && typeof expanded !== "string") ? ctx.comments.attach(typeof expanded === "string" ? expanded : text) : undefined
     if (attached && "error" in attached) return (fail(attached.error), requestFrame())
-    const ide =state.transcript.pendingRequests.length ? { text: "", markSent() {} } : await actions.prepareIdeContext()
+    const ide =state.transcript.pendingRequests.length ? { text: "", markSent() {}, unmark() {} } : await actions.prepareIdeContext()
     if (state.sessionId !== submissionSession || input.directory !== submissionDirectory || editor.text.trim() !== text) return
     // What still belongs to the prompt: a deleted token took its attachment with it.
     const live = liveAttachments(state.attachments, editor.text)
@@ -378,20 +412,53 @@ export function createInput(ctx: AppContext, actions: {
     // What the message was made of (its pastes, its images and files) is kept for this run, so it comes back into the prompt as it was composed.
     if (!executable) actions.rememberComposed({ texts: [text, composed.text], pastes: livePastes(typed.pastes, typed.text), attachments: sending })
     state.clearPending = stillHere && state.tuiProfile.submitScroll === "clear"
+    const shownText = typeof expanded === "string" || ide.text ? text : composed.text
+    const clientRequestId = crypto.randomUUID()
     // Sent while a turn runs, it is queued: the row shows now, and the daemon's own queue (or the reply) takes its place.
-    const optimistic = !executable && stillHere && state.transcript.foreground !== "idle" ? { sessionId: submissionSession as string, preview: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), delivery } : undefined
+    const optimistic = !executable && stillHere && state.transcript.foreground !== "idle" ? { sessionId: submissionSession as string, preview: shownText.slice(0, 200), delivery } : undefined
     if (optimistic) { (state.optimisticQueue ??= []).push(optimistic); requestFrame() }
+    // Sent to an idle chat another machine runs, it shows in the chat as sent now, as in a chat this machine runs: that machine's copy of
+    // the message takes its place when it arrives, and meanwhile nothing calls it queued.
+    const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
+    const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
+    if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
+    const putBack = () => { state.attachments = sending; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
+    /** What went with the message does not go with the next one. Another chat opened meanwhile has its own comments: those are not touched. */
+    const spend = () => { if (attached && state.sessionId === submissionSession) ctx.comments.sent(attached.comments); ide.markSent() }
     let reply: Awaited<ReturnType<typeof input.send>>
+    let sentCommand: Parameters<typeof input.send>[0] | undefined
     try {
-      reply = await input.send(executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
     }
+    // The link was down (no reply, a closed connection): the daemon may or may not have the message. It is kept once, with its
+    // request id, and sent again when the connection is back; the daemon answers a repeated id with the first answer.
+    // The daemon holds it because the machine that runs the chat is out of reach: it stays a waiting row, asked about until it went
+    // out (the row goes and the chat shows it) or was given up (it comes back to the prompt with the reason).
+    const forHub = sentCommand?.type === "user.submit" && heldForHub(reply)
+    if (sentCommand?.type === "user.submit" && (forHub || !reply.ok && linkDown(reply.error.message))) {
+      state.clearPending = false
+      // It is on its way: the next message must not carry the same comments or selection. Refused later, they come back with it.
+      spend()
+      outbox.hold({
+        sessionId: submissionSession, command: sentCommand, text: shownText.slice(0, 200), typed: text, ...(attached ? { whole: attached.message } : {}), ...(inChat ? { inChat } : {}),
+        restore: putBack,
+        unsent: () => { ide.unmark?.(); return attached && stillHere ? ctx.comments.unsent(attached.comments) : true },
+      }, forHub)
+      if (inChat) inChat.transcript.sending.waiting(inChat.key, forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE)
+      else say(forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE, "info")
+      return requestFrame()
+    }
+    // Refused (the hub said no, or could not be reached): the message shown as sent says it was not, and why.
+    if (inChat && !reply.ok) inChat.transcript.sending.failed(inChat.key, notSent(reply.error.message))
+    // Answered without a turn (an `@agent` handed on, a hook that stopped it): no item of its own follows, so the message leaves.
+    if (inChat && reply.ok) { if (reply.result?.handled === true || reply.result?.task) inChat.transcript.sending.drop(inChat.key); else inChat.transcript.sending.sent(inChat.key, reply.result?.queueId) }
     // A message that could not go comes back to the prompt it left, unless something newer is there now (another session,
     // text typed while it was sent): that stays, and the message is one ↑ away in the prompt history.
     const restorable = state.sessionId === submissionSession && editor.isEmpty() && state.attachments.length === 0
     if (!reply.ok) state.clearPending = false
-    if (!reply.ok && restorable) { state.attachments = sending; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
+    if (!reply.ok && restorable) putBack()
     if (reply.ok) {
       // The left list orders sessions by the last message a person typed: this one moves up now, without waiting for the next list.
       const typedAt = now()
@@ -399,8 +466,7 @@ export function createInput(ctx: AppContext, actions: {
       // Sent from a sub-agent's thread: it goes to the session, and while queued it is that thread's to see and edit.
       const queueId = reply.result?.queueId
       if (state.agentView && state.sessionId === submissionSession && typeof queueId === "string") state.agentViews?.get(state.agentView)?.queued.set(queueId, false)
-      if (attached) ctx.comments.sent()
-      ide.markSent()
+      spend()
       if (expanded !== undefined && !parseSlash(text)) actions.recordSlash?.(/^\/([a-z0-9][a-z0-9:_-]*)/i.exec(text)?.[1]?.toLowerCase() ?? "")
     }
     if (reply.ok && delivery === "steer") say(reply.result?.steered ? "steering: joins after the next tool result" : "queued: this turn cannot take it sooner", "info")
@@ -546,5 +612,5 @@ export function createInput(ctx: AppContext, actions: {
     requestFrame()
   }
 
-  return { onInput, submit, onEscape }
+  return { onInput, submit, onEscape, reconnected: outbox.reconnected }
 }

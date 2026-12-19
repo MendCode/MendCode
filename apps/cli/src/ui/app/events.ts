@@ -9,24 +9,26 @@ import type { createAgents } from "./agents"
 import { loadReviewActivity, preload } from "../lazy-pages"
 import { sidebarVisible } from "../../view/sidebar"
 import { withPushedDraft } from "../../view/session-label"
-import { createActivityMemory, mergeActivity } from "../../view/session-activity"
+import { activityState, createActivityMemory, mergeActivity } from "../../view/session-activity"
 import { normalizeTuiProfile, panelStarted } from "../../view/tui-profile"
 import { resolvePanel } from "../../view/sidebar-spec"
 import { profilePanel } from "./session-look"
-import type { FooterSegment } from "@mendcode/protocol/wire"
+import { earlyResets, type FooterSegment } from "@mendcode/protocol/wire"
 import { createThresholds } from "../../view/threshold-notices"
 import { memoryToast } from "../../view/memory-notice"
 import type { Settings, GlobalEvent, PermissionMode } from "@mendcode/protocol"
 import { planModeNotice, planModelId } from "../../view/plan-mode-notice"
+import { goalPromptAfter } from "../../view/goal"
 import type { AppContext } from "./context"
+import { noteAgentParent } from "./agent-parents"
 import { followPet } from "./pet-follow"
+import { newItems } from "../../view/transcript"
 import { refreshLiveTasks } from "./live-tasks"
 import { paced } from "./paced"
 import { configureKeyLabels } from "../key-labels"
 import { keyboardWanted } from "../keyboard-protocol"
+import { childNoticeToast } from "../../view/child-done"
 
-/** Sub-agent parents remembered from `task.changed`, newest kept. */
-const AGENT_PARENTS_KEPT = 256
 /** Sessions the list keeps from activity pushes; a long-running terminal does not hold every session other terminals made. */
 const PUSHED_SESSIONS_MAX = 500
 
@@ -83,6 +85,8 @@ export function createEvents(ctx: AppContext, actions: {
   const { chatWidth, noteSecretMarkers, loadPage, ringTurnBell, footerSegments, loadBranch, loadDiffTotals, loadSidebarMcp, noteActivity, loadAgentShells, loadMcps, loadMemories, loadMemoryGraph, noteLoop, noteWorkflow, loadMemoryCategories, applySettings, loadDreamReport, loadEvolution } = actions
 
   const thresholds = createThresholds()
+  /** The new-model notices this terminal already showed. */
+  const modelNotices = new Set<string>()
   /** Sub-agents at work change their lists many times a second: the strip and the jobs count are asked again at a bounded pace. */
   const askLiveTasks = paced(() => void refreshLiveTasks(ctx))
   const askAgentShells = paced(() => void loadAgentShells().then(requestFrame))
@@ -106,19 +110,23 @@ export function createEvents(ctx: AppContext, actions: {
     // Until the opening window lands, live events wait: applied first they would raise the transcript's cursor past the window and drop it.
     if (state.paging && !state.paging.ready && state.paging.loading) { state.paging.held.push(event); return }
     state.lastEventAt = ctx.now()
-    const width = chatWidth()
     const following = view.get(state.sessionId).follow
-    // The growth only matters to a reader who left the bottom (`onGrowth` ignores it otherwise). A streamed delta cannot make the reader follow or
-    // leave, so for a follower it costs no layout here: the next frame lays the growing block out once for all the deltas it covers.
-    const measured = !following || event.type !== "item.delta"
-    const before = measured ? state.transcript.totalLines(width) : 0
+    // The growth only matters to a reader who left the bottom (`onGrowth` ignores it otherwise), and no event leaves the bottom for the reader,
+    // so for a follower it costs no layout here: the next frame lays out once whatever all the events before it changed.
+    const measured = !following
+    const before = measured ? state.transcript.totalLines(chatWidth()) : 0
+    const blocksBefore = measured ? state.transcript.visibleCount : 0
     const windowTop = state.transcript.olderBlocks
     state.turnState.apply(event)
     state.compactionFacts.apply(event)
     const permissionBefore = state.transcript.permissionMode
     state.transcript.apply(event)
     state.transcript.replan()
-    if (event.type === "session.permission") announcePlanMode(permissionBefore, event.mode)
+    if (event.type === "session.permission") {
+      announcePlanMode(permissionBefore, event.mode)
+      // The mode shown is the one the chat's host reports back, so a change made here, on another terminal or by the host is said once it took effect.
+      if (event.mode !== permissionBefore && (event.mode === "plan") === (permissionBefore === "plan")) say(`permission: ${event.mode}`, "info")
+    }
     if (event.type === "item.completed" && event.meta?.memorySaved === true && event.meta.memoryId === shownMemoryToast?.memoryId && ctx.toasts.current === shownMemoryToast?.toast) ctx.toasts.dismiss()
     if (event.type === "session.workspace.changed") {
       input.directory = event.directory
@@ -139,6 +147,7 @@ export function createEvents(ctx: AppContext, actions: {
     // Extensions listening to the stats hear about a call or a compaction when it lands, with no surface needing to draw it.
     if ((event.type === "usage.recorded" || event.type === "compaction.updated") && ctx.stats.listeners > 0) ctx.stats.read()
     if (event.type === "turn.started") state.rewindCard = undefined
+    if (event.type === "goal.changed" && !state.goalPrompt) state.goalPrompt = goalPromptAfter(event)
     if (event.type === "item.completed" && event.status === "ok" && typeof event.meta?.openSession === "string" && event.meta.openSession.startsWith("ses_")) openAfterTurn = { from: event.sessionId, to: event.meta.openSession as import("@mendcode/protocol").SessionId }
     if (["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"].includes(event.type)) {
       state.mflowWait = undefined
@@ -164,17 +173,42 @@ export function createEvents(ctx: AppContext, actions: {
       if (state.sidebarMcpAsked) void loadSidebarMcp()
     }
     // A finished background task arrives as a system notice message: say so in a toast, like v1.
-    if (event.type === "queue.added" && event.notice) say(event.text.split("\n")[0]!.slice(0, 200), "info")
+    // A sub-agent's end is said by who ended and how: the daemon's notice is written for the model.
+    if (event.type === "queue.added" && event.notice) say((childNoticeToast(event.text) ?? event.text.split("\n")[0]!).slice(0, 200), "info")
     // A /compact that did nothing says why; with no card in the transcript it would otherwise just vanish.
     if (event.type === "compaction.updated" && event.state === "skipped" && event.reason === "manual") say(event.note ?? "Nothing to compact", "info")
-    if (measured) view.onGrowth(state.sessionId, state.transcript.totalLines(chatWidth()) - before)
+    if (measured) view.onGrowth(state.sessionId, state.transcript.totalLines(chatWidth()) - before, newItems(state.transcript.blocks(), blocksBefore))
     // After the growth is counted: a release shortens the transcript above the reader, which is no growth to follow.
     if (following && (event.type === "turn.started" || event.type === "turn.completed" || event.type === "turn.cancelled" || event.type === "turn.interrupted" || event.type === "turn.failed")) actions.releaseFar()
     requestFrame()
   }
 
+  /** The open session's ancestors as `task.changed` named them (and its own parent), the session itself first. */
+  function openLineage(): Set<string> {
+    const lineage = new Set<string>([state.sessionId])
+    let at = state.sessionParentId ?? state.agentParents.get(state.sessionId)
+    while (at && !lineage.has(at)) {
+      lineage.add(at)
+      at = state.agentParents.get(at)
+    }
+    return lineage
+  }
+
+  /** Whether a sub-agent of `parentId` belongs to the open session's tree: its parent is the open session, one of its ancestors, or below one. */
+  function inOpenTree(parentId: string): boolean {
+    const lineage = openLineage()
+    const seen = new Set<string>()
+    for (let at: string | undefined = parentId; at && !seen.has(at); at = state.agentParents.get(at)) {
+      if (lineage.has(at)) return true
+      seen.add(at)
+    }
+    return false
+  }
+
   /** What each session's last activity push showed, so a push that moved only its clock draws nothing. */
   const activityMemory = createActivityMemory()
+  /** Each session's last pushed state, so the list of background work is asked again only when one starts, rests or pauses. */
+  const stateMemory = createActivityMemory(500, activityState)
 
   function onGlobal(event: GlobalEvent) {
     if (event.type === "mflow.waiting") {
@@ -198,6 +232,12 @@ export function createEvents(ctx: AppContext, actions: {
       requestFrame()
       return
     }
+    // A summary written ahead: the context figure of that session's footer and status line says it is being written or ready.
+    if (event.type === "compaction.ahead") {
+      if (event.state === "none") state.aheadStates.delete(event.sessionId)
+      else state.aheadStates.set(event.sessionId, event.state)
+      return requestFrame()
+    }
     // `api.toast` from a daemon extension: the toast line only. The prompt, its focus and the transcript are untouched, and nothing reaches the model.
     if (event.type === "children.waiting") {
       const before = state.childWaiting.get(event.launcher)
@@ -212,6 +252,11 @@ export function createEvents(ctx: AppContext, actions: {
       return requestFrame()
     }
     if (event.type === "extension.feedback") {
+      // The daemon says a new model when it finds it and again when a terminal next lists the models: a terminal that heard it once stays quiet.
+      if (event.extension === "models") {
+        if (modelNotices.has(event.text)) return
+        modelNotices.add(event.text)
+      }
       const command = event.action?.command
       return say(`${event.extension}: ${event.text}`, event.level, command ? { action: { label: event.action!.label, run: () => actions.runNotice(command) } } : {})
     }
@@ -280,16 +325,15 @@ export function createEvents(ctx: AppContext, actions: {
     }
     if (event.type === "agent-commands.changed") return actions.peerCommandsChanged(event.sourceSessionId, event.targetSessionId)
     if (event.type === "task.changed") {
-      state.agentParents.delete(event.sessionId)
-      state.agentParents.set(event.sessionId, event.parentId)
-      if (state.agentParents.size > AGENT_PARENTS_KEPT) state.agentParents.delete(state.agentParents.keys().next().value!)
+      noteAgentParent(state, event.sessionId, event.parentId)
       followPet(state)
       if (state.page === "tasks" && event.parentId === state.sessionId) void actions.loadTasks()
       if (event.parentId === state.sessionId || event.parentId === state.sessionParentId) askLiveTasks()
       if (state.page === "agents") void actions.loadBackgroundSessions()
-      // The agents card and /tree draw the sub-agents' state and model: ask again.
-      state.sidebarTreeRev++
       if (state.page === "tree") void actions.reloadTree()
+      // The agents card draws the open session's tree: a sub-agent of another session's work asks for nothing and draws nothing.
+      if (inOpenTree(event.parentId)) state.sidebarTreeRev++
+      else if (state.page !== "tree" && state.page !== "agents" && state.page !== "tasks") return
       requestFrame()
       return
     }
@@ -315,14 +359,16 @@ export function createEvents(ctx: AppContext, actions: {
     if (event.type === "session.activity") {
       // Most pushes of a working session move only its clock and current tool: no frame and no request of their own.
       const shows = activityMemory.changed(event)
+      const moved = stateMemory.changed(event)
       noteActivity(event)
       // A background sub-agent's card in the chat counts its tool calls as it works: the list is asked again, at the bounded pace, while it does.
       if (event.sessionId !== state.sessionId && state.liveTasks?.some((task) => task.taskId === event.sessionId && task.background && task.parentId === state.sessionId && task.state === "running")) askLiveTasks()
       // A sub-agent of the open session started or stopped working: the pet's `agents` state follows it.
       if (event.sessionId !== state.sessionId) followPet(state)
-      // Background work starts and ends with a change of state: the list of it is asked again then, not on every push of every session.
+      // Background work starts and ends with a change of state: the list of it is asked again then, not on every tool of every session
+      // (its own changes arrive as `session.background.changed`).
       if ((shows || state.page === "agents") && (state.statusLoaded || state.page === "agents" || (state.page === "chat" && (state.dockOpen || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.some((widget) => widget.type === "jobs"))))) {
-        void loadAgentShells()
+        if (moved || state.page === "agents") void loadAgentShells()
         requestFrame()
       }
       const { sessionId: id, title } = event
@@ -331,6 +377,8 @@ export function createEvents(ctx: AppContext, actions: {
       state.homeBots?.onActivity(event)
       // Sessions pushed by other terminals join at the top; past the cap the oldest go (the open one stays), and /sessions reads the rest again.
       state.sessions = mergeActivity(state.sessions, event, { cap: PUSHED_SESSIONS_MAX, keep: state.sessionId })
+      // The open chat's hub went away while `/restart` or `/reload` waited for its turn: that turn is stale, so the wait ends.
+      if (id === state.sessionId && event.hubAway !== undefined && state.waitingFor) actions.noteTurnEnded()
       state.paletteSessions = state.paletteSessions.map((session) => (session.sessionId === id ? withPushedDraft({ ...session, title }, event.draft) : session))
       if (state.page === "sessions" || state.page === "chat" && shows && (state.sidebarBots?.live() === true || sidebarVisible({ mode: state.tuiProfile.sidebar, width: input.screen.size.width, minimal: state.mode === "minimal" }))) requestFrame()
       return
@@ -412,7 +460,12 @@ export function createEvents(ctx: AppContext, actions: {
       return requestFrame()
     }
     if (event.type !== "quota.snapshot") return
-    quotas.set(event.provider, event)
+    // A window the provider reset before its time (a bonus or "reset now" it granted) is said at once, and marked for a few minutes.
+    const previous = quotas.get(event.provider)
+    const reset = earlyResets(previous, event)
+    const resetAt = reset.length ? ctx.now() : previous?.earlyResetAt
+    quotas.set(event.provider, resetAt !== undefined ? { ...event, earlyResetAt: resetAt } : event)
+    if (reset.length) say(`${event.provider} quota reset early (${reset.join(", ")}): usage starts over`, "success")
     // A reached limit explains why the next turn fails, so it is said even with the notices off; the percentages are not.
     for (const notice of thresholds.quota(event, ctx.now())) if (state.tuiProfile.usageNotices || notice.tone === "error") say(notice.text, notice.tone)
     if (state.usageReport) state.usageReport = { ...state.usageReport, quotas: [...quotas.values()] }

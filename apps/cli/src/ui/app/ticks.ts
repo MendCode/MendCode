@@ -4,7 +4,7 @@ import { topbarAnimates } from "../../view/topbar"
 import { PROMPT_MARGIN } from "../../view/prompt-chrome"
 import type { AppContext } from "./context"
 import { BUSY } from "./constants"
-import { stripTasks } from "../../view/agents-strip"
+import { stripActive } from "../../view/agents-strip"
 import { sessionDisplayTitle } from "./display-title"
 import { sidebarListsAll } from "../../view/tui-profile"
 import { restingWorkflow } from "../../view/sidebar"
@@ -27,8 +27,9 @@ export function createTicks(ctx: AppContext, actions: {
     const busy =BUSY.has(state.transcript.foreground) || state.transcript.foreground === "waiting_approval" || state.turnState.retry !== undefined
     const preview = state.page === "settings" && state.settingsPageState.row < 5
     // The appearance sample uses the same bounded pulse as a busy turn.
-    // Sub-agents under an idle session keep the strip's spinner and clocks moving, until the last one that just ended has left it.
-    const agents = state.page === "chat" && state.liveTasks !== undefined && stripTasks(state.liveTasks, Date.now()).length > 0
+    // Sub-agents under an idle session keep the strip's clocks moving while one works. A row that only lingers after its end is still:
+    // the chat draws one frame when it leaves (`stripSettlesAt`), not a pulse for it.
+    const agents = state.page === "chat" && state.liveTasks !== undefined && stripActive(state.liveTasks)
     // The home's Agent View: its spinners and clocks move while a session of this project works elsewhere.
     const home = state.page === "chat" && state.transcript.blocks().length === 0 && [...state.agentSessions.values()].some((s) => HOME_WORKING.has(s.state) && inProject(s.directory, ctx.input.directory))
     // A sub-agent's thread open in the chat's place: its own working row moves while that agent runs.
@@ -37,12 +38,25 @@ export function createTicks(ctx: AppContext, actions: {
     // `/reviews` with a review running turns the same spinner on its running rows.
     const reviewing = state.page === "chat" && state.reviewActivity.some((job) => job.sessionId === state.sessionId) || state.page === "reviews" && state.reviewActivity.length > 0 || state.page === "workflows" && workflowsMoving(state.workflows)
     // The sessions sidebar shows another session of this project running or waiting for approval: its row's symbol moves on this same tick.
-    // The all-projects and bots list keeps the other folders' sessions and the bots' chats itself, so it says whether one of its rows moves.
-    const listed = state.page === "chat" && (state.sidebarBots?.moving() || (state.sessions ?? []).some((s) => !restingWorkflow(s) && (BUSY.has(s.state) || s.state === "waiting_approval" || (s.agents ?? 0) > 0) && (s.directory === (ctx.input.directory ?? "") || sidebarListsAll(state.tuiProfile.sidebarProjects, state.settingsNow.experimental?.bots === true)))) && sidebarShown(ctx.input.screen.size.width)
+    // The all-projects and bots list keeps the other folders' sessions and the bots' chats itself, so it says whether one of its rows moves,
+    // and which folders it draws at all: a busy session in a folder it never lists has no row to turn.
+    const listed = state.page === "chat" && (state.sidebarBots?.moving() || (state.sessions ?? []).some((s) => !restingWorkflow(s) && (BUSY.has(s.state) || s.state === "waiting_approval" || (s.agents ?? 0) > 0) && (s.directory === (ctx.input.directory ?? "") || (sidebarListsAll(state.tuiProfile.sidebarProjects, state.settingsNow.experimental?.bots === true) && (state.sidebarBots?.lists(s) ?? true))))) && sidebarShown(ctx.input.screen.size.width)
     // A compaction game that has the keys and is moving keeps the frames coming, also once its compaction has ended
     // (it stays until closed); none while it waits for a first move, is paused or over, or once it is closed or left.
     const live = state.compactionLive
     const arcade = state.page === "chat" && live?.focused === true && live.session?.definition.ticks === true && live.session.instance.moving
+    // A ball game steps faster than the pulse: it gets frames of its own at its step, so each small step is drawn.
+    const arcadeMs = arcade && !state.reducedMotion ? live!.session!.definition.stepMs : undefined
+    const wantedArcadeMs = arcadeMs !== undefined && arcadeMs < PULSE_MS ? arcadeMs : 0
+    if (arcadeFrames && arcadeFramesMs !== wantedArcadeMs) {
+      clearInterval(arcadeFrames)
+      arcadeFrames = undefined
+      arcadeFramesMs = 0
+    }
+    if (wantedArcadeMs && !arcadeFrames) {
+      arcadeFramesMs = wantedArcadeMs
+      arcadeFrames = setInterval(requestFrame, wantedArcadeMs)
+    }
     const near = busy || preview || agents || thread || reviewing || arcade
     const wanted = (near || home || listed) && !state.reducedMotion
     // Only other sessions working (the list's rows, the home's Agent View): their symbols turn at a quarter of the speed. Each tick
@@ -66,6 +80,9 @@ export function createTicks(ctx: AppContext, actions: {
     }
   }
   let pulseMs = 0
+  /** The frames of a ball game that steps faster than the pulse; alive only while it moves with the keys. */
+  let arcadeFrames: ReturnType<typeof setInterval> | undefined
+  let arcadeFramesMs = 0
 
   /** The top bar title scrolls one cell per 350 ms; the timer lives only while a title overflows its box. */
   function syncTopbarTick() {

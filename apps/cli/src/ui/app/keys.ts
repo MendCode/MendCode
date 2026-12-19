@@ -31,11 +31,13 @@ import { PERMISSION_MODES, MOUSE_SGR } from "./constants"
 import { rightBarCells } from "../../view/right-bar"
 import { rightClick } from "../selection"
 import { createMouseSelection } from "./mouse-selection"
+import { loopbackPort } from "@mendcode/protocol/loopback"
+import { portsFor } from "./ports-lazy"
 import { createDetails } from "./details"
 import { createOptionKeys } from "./option-keys"
 import { createBlockCopy } from "./block-copy"
 import { footerShowsModel } from "../../view/tui-profile"
-import { fileInSlot, panelWanted } from "./file-slot"
+import { fileInSlot, panelWanted, sideChatWide } from "./file-slot"
 import { HANDED_OVER, queuePolicy, takeableQueue, userQueue } from "./queue-policy"
 import { fastStep, wheelStep } from "./page-wheel"
 
@@ -70,6 +72,7 @@ export function createKeys(ctx: AppContext, actions: {
   endScratchEdit: ReturnType<typeof createScratch>["endScratchEdit"]
   endGoalEdit: ReturnType<typeof createGoal>["endGoalEdit"]
   syncMentions: ReturnType<typeof createPrompt>["syncMentions"]
+  convertShortcode: ReturnType<typeof createPrompt>["convertShortcode"]
   paletteInput: (key: string) => Promise<void>
   openPalette: () => Promise<void>
   scrollTranscript: (lines: number) => void
@@ -147,7 +150,11 @@ export function createKeys(ctx: AppContext, actions: {
   const { input, state, now, editor, say, fail, requestFrame, drafts, random, leader } = ctx
   const details = createDetails(ctx, { chatWidth: () => actions.transcriptWidth() })
   const blockCopy = createBlockCopy(ctx, { chatWidth: () => actions.transcriptWidth() })
-  const mouseSelection = createMouseSelection(ctx, { by: (rows) => actions.scrollTranscript(rows), width: () => actions.transcriptWidth(), offset: () => ctx.view.get(state.sessionId).offset, fold: details.click, card: (itemId) => actions.openAgentCard(itemId), openPath: (text, at) => actions.fileOpen.clickPath(text, at), openUrl: (url) => void input.send({ type: "url.open", url }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message}`) }), openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }) })
+  const mouseSelection = createMouseSelection(ctx, { by: (rows) => actions.scrollTranscript(rows), width: () => actions.transcriptWidth(), offset: () => ctx.view.get(state.sessionId).offset, fold: details.click, card: (itemId) => actions.openAgentCard(itemId), openPath: (text, at) => actions.fileOpen.clickPath(text, at), openUrl: (url) => {
+    // A loopback address in a chat the hub runs is the hub's own: forward its port first (docs/sync.md, "Ports of a hub chat").
+    if (loopbackPort(url) !== undefined && [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)) { void portsFor(ctx).then((ports) => ports.click(url)); return }
+    void input.send({ type: "url.open", url }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message}`) })
+  }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }), openChild: (taskId) => void actions.openAgent(taskId).then(() => ctx.requestFrame()) })
   const vim = ctx.vim
   const optionKeys = createOptionKeys(ctx)
   /** A session row of the list opens its chat; a workflow's run opens on /workflows, where its tasks are. */
@@ -169,7 +176,7 @@ export function createKeys(ctx: AppContext, actions: {
   const vimLive = () => vimOn() && !actions.pendingPanelRequest()
   /** Enter inserts a newline while `/multiline` is on, except for a slash command (one line), shell mode and an answer to a pending request. */
   const multilineOn = () => state.tuiProfile.multiline && !state.shellMode && !actions.pendingPanelRequest() && !state.editingScratch && !state.editingGoal && !state.editingMemory && !state.planDraft && !(editor.lines().length === 1 && editor.text.startsWith("/"))
-  const { endScratchEdit, endGoalEdit, syncMentions, paletteInput, openPalette, scrollTranscript, pageKey, suggestionPool, runSlash, chatWidth, pickApproval, pickQuestion, pasteClipboardImage, pendingPanelRequest, tuiActions, rewind, confirmGoalPrompt, scrollAside, recallOlder, recallNewer, onEscape, scrollApproval, resolveRequest, toggleApprovalExplain, submit, loadCustomCommands, runExtensionCommand, openExtensionPage, loadAgentShells, editScratch, undoEdit, stashPrompt, restoreStash, editInExternalEditor, copyAnswer, setPermission, takeModels, changeModelPrefs } = actions
+  const { endScratchEdit, endGoalEdit, syncMentions, convertShortcode, paletteInput, openPalette, scrollTranscript, pageKey, suggestionPool, runSlash, chatWidth, pickApproval, pickQuestion, pasteClipboardImage, pendingPanelRequest, tuiActions, rewind, confirmGoalPrompt, scrollAside, recallOlder, recallNewer, onEscape, scrollApproval, resolveRequest, toggleApprovalExplain, submit, loadCustomCommands, runExtensionCommand, openExtensionPage, loadAgentShells, editScratch, undoEdit, stashPrompt, restoreStash, editInExternalEditor, copyAnswer, setPermission, takeModels, changeModelPrefs } = actions
 
   /** A left-button press as a 0-based screen position; undefined for any other key or mouse report. */
   function clickOf(key: string): { row: number; col: number } | undefined {
@@ -197,7 +204,7 @@ export function createKeys(ctx: AppContext, actions: {
   function sidebarGeometry() {
     const { width } = input.screen.size
     const rightWanted = panelWanted(state) || fileInSlot(state)
-    const rightCells = rightWanted ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed }).cells : 0
+    const rightCells = rightWanted ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) }).cells : 0
     const rightWidth = rightCells ? rightCells + 1 : 0
     // On a page the list is beside it and nothing else is: the right panel is the chat's.
     const sideWidth = state.page === "chat" ? width - chatWidth() - rightWidth : actions.sidebarShown(width) ? actions.sidebarCells(width) + SIDEBAR_GAP : 0
@@ -458,7 +465,7 @@ export function createKeys(ctx: AppContext, actions: {
     const completeMention = (index: number) => {
       const entry = state.mentionResults[index]
       if (!entry || !state.mentionToken) return closeMentions()
-      editor.replaceCurrentLine(state.mentionToken.start, editor.cursor.col, `${state.mentionToken.slash ? "/" : "@"}${entry.path} `)
+      editor.replaceCurrentLine(state.mentionToken.start, editor.cursor.col, state.mentionToken.emoji ? (entry.glyph ? `${entry.glyph} ` : `:${entry.path}: `) : `${state.mentionToken.slash ? "/" : "@"}${entry.path} `)
       return closeMentions()
     }
     const mouse = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(key)
@@ -477,6 +484,7 @@ export function createKeys(ctx: AppContext, actions: {
         requestFrame()
       }
       mouseSelection.hover(row, col)
+      state.imagePreview?.hover(row, col)
       const homeHover = state.homeArea?.hits.find((hit) => row === state.homeArea!.top + hit.row && col >= hit.from && col < hit.to)?.sessionId
       if (state.homeHover !== homeHover) {
         state.homeHover = homeHover
@@ -827,6 +835,11 @@ export function createKeys(ctx: AppContext, actions: {
       const option = approvalChoicesOf(pendingPanelRequest())[state.approvalChoice]
       if (option) await resolveRequest(option.choice, option.label)
     }
+    else if (vimLive() && vim.mode === "normal" && editor.isEmpty() && !pendingPanelRequest() && (key === "G" && vim.pending === "" || key === "g" && vim.pending === "g")) {
+      // Normal mode on an empty prompt: `gg` and `G` have no line to move to, so they take the transcript to its start and its latest, as Home and End do.
+      vim.key(key)
+      scrollTranscript(key === "g" ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER)
+    }
     else if (vimLive() && vim.key(key) === "handled") {
       // Consumed by normal or visual mode (or recorded in insert mode, which passes the key on).
       syncMentions()
@@ -839,6 +852,8 @@ export function createKeys(ctx: AppContext, actions: {
     else {
       state.suggestion = 0
       if (editor.text.startsWith("/")) void loadCustomCommands(editor.text === "/")
+      // A closing `:` may complete `:name:`; the emoji data loads here, the first time one is typed.
+      if (key === ":") await convertShortcode()
       syncMentions()
     }
     requestFrame()

@@ -1,7 +1,7 @@
 import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
 import type { PickRequest } from "./new-chat-picker"
 import { ACTIVE_PREVIEW, isActiveSession, botChatsName, botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, isBotChatsId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold } from "../../view/sidebar-multi"
-import { createProjectProbe, eligibleDirectory, FRESH_MS, type ProjectInspection } from "../../view/sidebar-projects"
+import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, type ProjectInspection } from "../../view/sidebar-projects"
 import { markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
 import { mergeActivity, type ActivityEvent } from "../../view/session-activity"
@@ -19,7 +19,7 @@ import type { ImagePlacement } from "../image-layer"
 import { activeTheme, colorDepth, type Line } from "../theme"
 import { askBotList } from "./bot-list-ask"
 import type { AppContext } from "./context"
-import { botsShown } from "./bots-gate"
+import { botsShown, pageKeepsList } from "./bots-gate"
 import { startNewChatPanel } from "./session-look"
 
 /**
@@ -111,6 +111,8 @@ export function createSidebarBots(ctx: AppContext) {
   let botsGood = false
   let othersGood = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  /** When the list first showed: the first load is due `KEYS_REST_MS` after it at the latest. */
+  let firstPumpAt: number | undefined
   let iconsNow = false
   /** How many projects past the cap the `+ N more projects` row has revealed, a page per press; kept in memory only. */
   let projectsRevealed = 0
@@ -275,8 +277,8 @@ export function createSidebarBots(ctx: AppContext) {
     }).catch(() => undefined)
   }
 
-  /** Whether the list is on screen now: in the chat, in a size that draws it. Hidden, nothing below does any work. */
-  const shown = () => state.page === "chat" && sidebarKind({ mode: state.tuiProfile.sidebar, width: input.screen.size.width, minimal: state.mode === "minimal", bots: botsOn(), iconsOnly: botsOn() && state.tuiProfile.sidebarLayout === "icons-only" }) !== "none"
+  /** Whether the list is on screen now: in the chat or beside a page, in a size that draws it. Hidden, nothing below does any work. */
+  const shown = () => pageKeepsList(state) && sidebarKind({ mode: state.tuiProfile.sidebar, width: input.screen.size.width, minimal: state.mode === "minimal", bots: botsOn(), iconsOnly: botsOn() && state.tuiProfile.sidebarLayout === "icons-only" }) !== "none"
 
   /** Asks for the bot list soon: once per window however many pushes want it, a random while after so terminals spread out. */
   function wantBots(jitter = true) {
@@ -290,8 +292,11 @@ export function createSidebarBots(ctx: AppContext) {
     if (!live() || !shown()) return stopTimer()
     const at = now()
     // Asking for every folder's sessions and the bots is tens of milliseconds of the daemon's time on a large store, the same thread
-    // when the terminal hosts it: while keys arrive, the refresh waits for them to rest.
-    const rest = (state.keyAt ?? Number.NEGATIVE_INFINITY) + KEYS_REST_MS - at
+    // when the terminal hosts it: while keys arrive, the refresh waits for them to rest. A moving mouse counts as keys, so the first load,
+    // with nothing listed yet, waits that long once and no more.
+    firstPumpAt ??= at
+    const first = (botsOn() && !botsLoaded) || (allProjects() && !othersLoaded)
+    const rest = Math.min((state.keyAt ?? Number.NEGATIVE_INFINITY) + KEYS_REST_MS, first ? firstPumpAt + KEYS_REST_MS : Number.POSITIVE_INFINITY) - at
     if (rest > 0) {
       stopTimer()
       timer = setTimeout(() => { timer = undefined; pump() }, rest)
@@ -373,10 +378,18 @@ export function createSidebarBots(ctx: AppContext) {
   function moving(): boolean {
     if (!live() || !shown()) return false
     const works = (session: SessionSummary) => !restingWorkflow(session) && markAnimates(sessionMark(session as never, false))
-    if (allProjects() && others.some(works)) return true
+    if (allProjects() && others.some((session) => works(session) && lists(session))) return true
     if (!botsOn() || !report) return false
     const chatWorks = (bot: { projects?: BotListReport["bots"][number]["projects"] | undefined }) => bot.projects?.some((project) => project.sessions.some((chat) => chat.status === "running" || chat.status === "waiting_approval" || chat.status === "waiting_for_input")) === true
     return report.bots.some(chatWorks) || report.external.some(chatWorks)
+  }
+
+  /**
+   * Whether the projects list draws this session's folder (view/sidebar-projects.ts `projectListsSession`): one it never lists (a dot
+   * folder, a temp root, a hidden project) has no row, so its session does not keep the activity tick running.
+   */
+  function lists(session: SessionSummary): boolean {
+    return projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt }, opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })
   }
 
   /** The folder whose group starts open: the open session's, else the one this terminal was started in. */
@@ -452,6 +465,7 @@ export function createSidebarBots(ctx: AppContext) {
       ...(state.sidebarFocus && state.sidebarSelected ? { selected: state.sidebarSelected } : {}),
       focused: state.sidebarFocus === true,
       newChat: state.tuiProfile.sidebarNewChat,
+      style: state.tuiProfile.sidebarStyle,
       newChatLabel: state.tuiProfile.sidebarNewChatLabel,
       working: state.tuiProfile.sidebarWorking,
       buttons: state.tuiProfile.sidebarButtons,
@@ -897,5 +911,5 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, releaseChat, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, newChatAnywhere: (deps: SidebarDeps) => pickFolder(undefined, deps), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, botNames, releaseChat, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, newChatAnywhere: (deps: SidebarDeps) => pickFolder(undefined, deps), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

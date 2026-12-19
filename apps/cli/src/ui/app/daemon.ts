@@ -1,4 +1,5 @@
 import type { AppContext } from "./context"
+import { hubAwayOf } from "../../view/hub-away"
 
 export const DAEMON_LEGACY_NOTICE = "daemon is an older build · restart it with --restart-daemon"
 export const DAEMON_PENDING_NOTICE = "daemon restarts on the new build when its running work ends"
@@ -68,7 +69,7 @@ export function createDaemon(ctx: AppContext, deps: { reloadTerminal: () => Prom
   /** `/restart`: this terminal starts again on the same session; the daemon and the other terminals keep running. Only a refusal comes back here. */
   async function restartTerminal() {
     if (!input.daemon?.restartTerminal) return say("restart is for a local daemon", "warning")
-    say("restarting…")
+    say(state.updateReady ? "switching to the new build…" : "restarting…")
     const result = await input.daemon.restartTerminal()
     say(result.message, "warning")
   }
@@ -89,7 +90,10 @@ export function createDaemon(ctx: AppContext, deps: { reloadTerminal: () => Prom
 
   /** Run now when this session is idle; while its response runs, wait for it to end (one standing line, esc cancels). */
   async function whenIdle(action: SessionAction) {
-    if (!state.transcript.activeTurn) return RUN[action]()
+    // A hub chat whose hub is out of reach has a turn that cannot end from here: it is the hub's last word, not a response to wait for.
+    if (!state.transcript.activeTurn || hubAwayOf(state.sessions, state.sessionId)) return RUN[action]()
+    // The response runs in a daemon outside this terminal: the new process opens the chat with it still streaming, so `/restart` goes at once.
+    if (action === "restart" && input.daemon?.hostsDaemon && !input.daemon.hostsDaemon()) return RUN[action]()
     state.waitingFor = action
     requestFrame()
   }
@@ -97,7 +101,7 @@ export function createDaemon(ctx: AppContext, deps: { reloadTerminal: () => Prom
   /** The session's turn ended: a waiting `/reload` or `/restart` runs now. */
   function noteTurnEnded() {
     const action = state.waitingFor
-    if (!action || state.transcript.activeTurn) return
+    if (!action || (state.transcript.activeTurn && !hubAwayOf(state.sessions, state.sessionId))) return
     state.waitingFor = undefined
     void RUN[action]()
   }

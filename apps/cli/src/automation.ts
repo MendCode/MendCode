@@ -7,7 +7,7 @@ import path from "node:path"
 import { MEMORY_USAGE, parseMemoryAutomation, type MemoryAutomation } from "./memory-automation"
 import type { Client } from "@mendcode/client"
 import type { GlobalEvent, Loop, MemoryEntry, PackageInfo, Area, RecipesReport, Settings, SessionEvent, SessionId, SessionSummary, StorageCleanResult, StorageReport, StorageWorktreesReport, UsageReport, UsageWasteReport, WorkflowRun, WorkflowSummary } from "@mendcode/protocol"
-import { AGENT_SHELL_ENV, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
+import { AGENT_SHELL_ENV, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, usageTokens, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
 import { createHeadlessRun, EXIT as RUN_EXIT } from "./run"
 import { COMPAT, compatEnvelope } from "./compat"
 import { isScriptFile, parseRunArguments } from "./view/workflow-script"
@@ -43,6 +43,7 @@ import { worktreeText } from "./worktree-output"
 import { UNINSTALL_USAGE } from "@mendcode/upgrade/uninstall-args"
 import { versionLine } from "@mendcode/upgrade/releases"
 import { CACHE_USAGE, parseCache, type CacheAutomation } from "./cache-args"
+import { COMPACTION_USAGE, parseCompaction, type CompactionAutomation } from "./compaction-args"
 import { WORKTREES_USAGE, parseWorktrees, type WorktreesAutomation } from "./worktrees-args"
 import { APPLY_USAGE, parseApply, type ApplyAutomation } from "./apply-args"
 import { packageArguments, packageCatalogText, type PackageAutomation } from "./package-args"
@@ -62,7 +63,7 @@ export const NAMES = ["backlog", "session", "memory", "loop", "workflow", "usage
 const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "contract", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code", "hub"])
 /** `workflow list` shows the newest this many runs unless `--limit` says otherwise. */
 const WORKFLOW_LIST_LIMIT = 50
-const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir", "look"])
+const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "budget", "package", "evidence", "confidence", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir", "look"])
 /** Flags that may be given several times; their values are collected in order. */
 const REPEAT_FLAGS = new Set(["check", "file", "glob", "include", "exclude", "path-map", "allow-flagged", "with"])
 const DEFAULT_LIST_LIMIT = 50
@@ -140,7 +141,7 @@ export type Automation = Common &
     | LoopAutomation
     | ProjectAutomation
     | WorktreeAutomation
-    | CacheAutomation | ApplyAutomation | WorktreesAutomation
+    | CacheAutomation | CompactionAutomation | ApplyAutomation | WorktreesAutomation
     | PackageAutomation
     | { kind: "plugin.install"; spec: string; global: boolean; force: boolean }
     | { kind: "plugin.auth"; provider?: string; method: number }
@@ -226,6 +227,11 @@ export const USAGE: Record<string, string> = {
     "  preview [query]         what a prompt would include:",
     "                          --mode request|after-compaction|manual",
     "                          --provider P --model M",
+    "  recall [task]           memories that apply to a task, with why:",
+    "                          --budget TOKENS",
+    '  contribute "text"       propose a learning (always Pending):',
+    "                          --package NAME --session ID --evidence TEXT",
+    "                          --confidence 0..1 --scope global|project --category C",
     "  index                   rebuild the memory index",
     "  import-codex            --from PATH --apply --max-proposals N",
     "  import-v1 --from PATH   --apply --max-proposals N",
@@ -312,6 +318,8 @@ export const USAGE: Record<string, string> = {
     "  status                  same as list",
     "  install <source>        folder, npm:name@x.y.z[#sha512-...], github:owner/repo#ref",
     "                          or git:URL; --replace. npm and a full git commit are pinned",
+    "                          (in the terminal: /profiles, or /profiles install [source];",
+    "                          also /profiles update|remove|restore|trash)",
     "  use|install <name> [source]   by catalog name, from a catalog source",
     "  enable|disable <name>   --switch: its look replaces the one in force",
     "  deselect <name>         stop using it",
@@ -356,6 +364,7 @@ export const USAGE: Record<string, string> = {
   mflow: MFLOW_USAGE,
   uninstall: UNINSTALL_USAGE,
   cache: CACHE_USAGE,
+  compaction: COMPACTION_USAGE,
   apply: APPLY_USAGE,
   "ai-config": AI_CONFIG_USAGE,
   daemon: DAEMON_USAGE.trimEnd(),
@@ -452,6 +461,8 @@ export function parseAutomation(argv: string[]): ParseResult {
   if (argv[0] === "workflows") argv = ["workflow", ...(argv.length === 1 ? ["list"] : argv.slice(1))]
   const cache = parseCache(argv)
   if (cache) return cache
+  const compaction = parseCompaction(argv)
+  if (compaction) return compaction
   const apply = parseApply(argv)
   if (apply) return apply
   const aiConfig = parseAIConfig(argv)
@@ -1217,12 +1228,13 @@ function estimateLines(estimate: unknown): string[] {
 }
 
 export function usageText(report: UsageReport, days: number) {
-  const sum = report.days.reduce((a, d) => ({ tokens: a.tokens + d.input + d.output, cached: a.cached + d.cacheRead + d.cacheWrite, reasoning: a.reasoning + d.reasoning, calls: a.calls + d.calls, cost: a.cost + d.costMicros, unknown: a.unknown + d.costUnknownCalls }), { tokens: 0, cached: 0, reasoning: 0, calls: 0, cost: 0, unknown: 0 })
-  // The headline counts what the model rows count (input + output), so the rows add up to it; cached and reasoning tokens are named apart.
-  const apart = [sum.cached ? `+${compact(sum.cached)} cached` : "", sum.reasoning ? `+${compact(sum.reasoning)} reasoning` : ""].filter(Boolean).join(", ")
+  const sum = report.days.reduce((a, d) => ({ tokens: a.tokens + usageTokens(d), cacheRead: a.cacheRead + d.cacheRead, cacheWrite: a.cacheWrite + d.cacheWrite, reasoning: a.reasoning + d.reasoning, calls: a.calls + d.calls, cost: a.cost + d.costMicros, unknown: a.unknown + d.costUnknownCalls }), { tokens: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 0, cost: 0, unknown: 0 })
+  // Tokens are input + output + cache read + cache write, as on the usage page; the cache part and the reasoning inside output are named, never added.
+  const within = [sum.cacheRead ? `${compact(sum.cacheRead)} cache read` : "", sum.cacheWrite ? `${compact(sum.cacheWrite)} cache write` : "", sum.reasoning ? `${compact(sum.reasoning)} of output was reasoning` : ""].filter(Boolean).join(", ")
   const cost = sum.cost > 0 ? `$${(sum.cost / 1e6).toFixed(2)}${sum.unknown ? ` (+${sum.unknown} unpriced)` : ""}` : sum.unknown ? "n/a" : "$0.00"
-  const lines = [`last ${days} days: ${compact(sum.tokens)} tokens${apart ? ` (${apart})` : ""} · ${compact(sum.calls)} calls${report.sessions === undefined ? "" : ` · ${report.sessions} sessions`} · cost ${cost}`]
-  for (const model of [...report.models].sort((a, b) => b.input + b.output - (a.input + a.output))) lines.push(`  ${`${model.provider}/${model.model}`.padEnd(36)} ${compact(model.input + model.output).padStart(8)} tokens  ${compact(model.calls).padStart(6)} calls`)
+  const lines = [`last ${days} days: ${compact(sum.tokens)} tokens${within ? ` (${within})` : ""} · ${compact(sum.calls)} calls${report.sessions === undefined ? "" : ` · ${report.sessions} sessions`} · cost ${cost}`]
+  const modelTokens = (model: UsageReport["models"][number]) => usageTokens({ input: model.input, output: model.output, cacheRead: model.cacheRead ?? 0, cacheWrite: model.cacheWrite ?? 0 })
+  for (const model of [...report.models].sort((a, b) => modelTokens(b) - modelTokens(a))) lines.push(`  ${`${model.provider}/${model.model}`.padEnd(36)} ${compact(modelTokens(model)).padStart(8)} tokens  ${compact(model.calls).padStart(6)} calls`)
   // Calls outside turns are counted apart: the headline above is the turns' own.
   const auxiliary = report.auxiliary ?? []
   if (auxiliary.length) {
@@ -1243,7 +1255,7 @@ export function usageText(report: UsageReport, days: number) {
     for (const entry of harnesses) {
       // A sub-agent is its own session: `sessions` counts the sub-agents, `calls` their model calls.
       const subagents = entry.subagents?.sessions ? ` · ${compact(entry.subagents.sessions)} sub-agent${entry.subagents.sessions === 1 ? "" : "s"} (${callCount(entry.subagents.calls, compact)}, ${compact(entry.subagents.tokens)} tokens)` : ""
-      lines.push(`  ${entry.harness.padEnd(14)} ${compact(entry.input + entry.output).padStart(8)} tokens (+${compact(entry.cacheRead + entry.cacheWrite)} cached) · ${callCount(entry.calls, compact)}${subagents}`)
+      lines.push(`  ${entry.harness.padEnd(14)} ${compact(usageTokens(entry)).padStart(8)} tokens (${compact(entry.cacheRead + entry.cacheWrite)} cache) · ${callCount(entry.calls, compact)}${subagents}`)
     }
   }
   return `${lines.join("\n")}\n`
@@ -1331,7 +1343,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
   const dir = command.projectDir ? path.resolve(deps.cwd, command.projectDir) : deps.cwd
   const line = (value: Parameters<typeof compatEnvelope>[0]) => out.write(`${JSON.stringify(command.compat ? compatEnvelope(value, deps.now()) : { schema: SCHEMA, ...value })}\n`)
   const result = (data: Record<string, unknown>, human: string) => {
-    if (command.json) line({ kind: "result", command: command.kind === "memory.control" ? `memory.${command.input.operation}` : command.kind === "dream.control" ? `memory.dream.${command.input.operation}` : command.kind, data })
+    if (command.json) line({ kind: "result", command: command.kind === "memory.control" || command.kind === "memory.inspect" ? `memory.${command.input.operation}` : command.kind === "dream.control" ? `memory.dream.${command.input.operation}` : command.kind, data })
     else out.write(human)
     return EXIT.ok
   }
@@ -1399,6 +1411,10 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       const { createCacheAutomation } = await import("./cache-automation")
       return createCacheAutomation({ client, directory: dir, result, fail })(command)
     }
+    case "compaction": {
+      const { createCompactionAutomation } = await import("./compaction-automation")
+      return createCompactionAutomation({ client, result, fail })(command)
+    }
     case "debug":
     case "debug.wait":
     case "db": {
@@ -1409,9 +1425,12 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       const { createConsoleAutomation } = await import("./console-automation")
       return createConsoleAutomation({ ...deps, request: daemon, result, fail })(command)
     }
+    case "memory.recall":
+    case "memory.contribute":
+    case "memory.inspect":
     case "memory.control":
     case "dream.control": {
-      const reply = await daemon({ type: command.kind, directory: dir, input: command.input } as Parameters<typeof client.send>[0])
+      const reply = await daemon((command.kind === "memory.contribute" ? { type: command.kind, sessionId: command.sessionId, input: command.input } : { type: command.kind, directory: dir, input: command.input }) as Parameters<typeof client.send>[0])
       if (!reply.ok) return fail(reply.message)
       const output = JSON.stringify(reply.result, null, 2) + "\n"
       result(reply.result, output)
@@ -1630,6 +1649,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
         const reply = await daemon(submission)
         if (!reply.ok) return fail(reply.code === "unknown_session" ? `unknown session ${command.id}` : reply.message)
         if (reply.result.handled) return result({ sessionId: command.id, handled: true }, reply.result.notice ? `${reply.result.notice}\n` : "")
+        if (reply.result.held === true) return result({ sessionId: command.id, held: true }, "held: the hub is not connected; the message is sent once when it is back (mendcode sync status)\n")
         const task = reply.result.task as import("@mendcode/protocol").TaskRecord | undefined
         const steered = reply.result.steered === true
         return result({ sessionId: task?.taskId ?? command.id, queueId: reply.result.queueId, ...(command.mode ? { steered } : {}), ...(task ? { task } : {}) }, `${steered ? "steered" : "queued"} ${reply.result.queueId}${task ? ` · ${task.taskId}` : ""}\n`)
@@ -1831,6 +1851,8 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       if (!activeTurn) return result({ sessionId: command.id, cancelled: false }, "no active turn\n")
       const reply = await daemon({ type: "turn.cancel", sessionId: command.id as SessionId, turnId: activeTurn as never })
       if (!reply.ok) return fail(reply.message)
+      // A chat on a hub that cannot be reached: the daemon keeps the cancel and sends it once, when the link is back. It is not done yet.
+      if (reply.result?.held === true) return result({ sessionId: command.id, turnId: activeTurn, cancelled: false, held: true }, `NOT cancelled yet: the hub is not connected; the cancel of ${activeTurn} is kept and sent once when it is back (mendcode sync status)\n`)
       return result({ sessionId: command.id, turnId: activeTurn, cancelled: true }, `cancelled ${activeTurn}; queued messages wait for session resume\n`)
     }
 

@@ -1,4 +1,5 @@
 import { agentColor } from "../../view/agent-color"
+import { hubAwayOf } from "../../view/hub-away"
 import { chatFolder } from "../../view/session-label"
 import { botAccent } from "./bot-accent"
 import { compactFallback } from "./compact-fallback"
@@ -38,19 +39,16 @@ import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
 import { keepLast } from "./frame-memo"
-import { fileInSlot, panelWanted } from "./file-slot"
+import { fileInSlot, panelWanted, sideChatWide } from "./file-slot"
 import { sessionDisplayTitle } from "./display-title"
 import { boxPanel } from "../../view/deck"
 import { createCacheClock } from "./cache-clock"
 import { usageInForce } from "./usage-in-force"
 import { noteSidebarFrame, OWN_INPUT_MS, type SidebarScroll } from "../../view/sidebar-window"
-import { botsShown } from "./bots-gate"
+import { botsShown, pageKeepsList } from "./bots-gate"
 
 /** The shortest terminal that gives the full view's footer its second row (docs/layout.md "Footer by tier"). */
 const DETAIL_ROW_MIN_HEIGHT = 24
-
-/** Pages that draw the whole screen, without the session list beside them: the first-run flows and the tutorial, which has its own rail. */
-const FULL_SCREEN_PAGES = new Set(["setup", "intro", "tutorial"])
 
 /** A turn in progress: the cache is being read and written, so there is nothing to count down. */
 const WORKING = new Set(["generating", "tool", "compacting", "cancelling"])
@@ -80,6 +78,9 @@ export function createChrome(ctx: AppContext, actions: {
     const summary = state.sessions.find((listed) => listed.sessionId === state.sessionId) ?? state.paletteSessions.find((listed) => listed.sessionId === state.sessionId)
     return summary?.title.trim() ?? ""
   }
+
+  /** The state word of the footer: a hub chat whose hub is out of reach says so instead of a state it can no longer vouch for. */
+  const stateWord = () => hubAwayOf(state.sessions, state.sessionId) ? "hub offline" : STATE_LABEL[state.transcript.foreground]
 
   /** The open chat's listed summary, when this terminal has it. */
   const openSummary = () => state.sessions.find((listed) => listed.sessionId === state.sessionId) ?? state.paletteSessions.find((listed) => listed.sessionId === state.sessionId)
@@ -351,7 +352,7 @@ export function createChrome(ctx: AppContext, actions: {
     const counts = graphShown && input.directory ? codegraph.get(input.directory) : undefined
     return {
       ...(directory ? { directory } : {}),
-      codegraph: { on: featureOn(state.settingsNow, "codegraph"), ...(savedTokens ? { savedTokens } : {}), ...(counts?.state === "skipped" ? { skipped: counts.reason ?? "off" } : counts ? { index: { state: counts.state === "indexing" ? "indexing" as const : "indexed" as const, files: counts.files, symbols: counts.symbols, edges: counts.edges, ...(counts.percent !== undefined ? { percent: counts.percent } : {}) } } : {}) },
+      codegraph: { on: featureOn(state.settingsNow, "codegraph"), ...(savedTokens ? { savedTokens } : {}), ...(counts?.state === "skipped" ? { skipped: counts.reason ?? "off" } : counts ? { index: { state: counts.state === "indexing" ? "indexing" as const : "indexed" as const, files: counts.files, symbols: counts.symbols, edges: counts.edges, ...(counts.percent !== undefined ? { percent: counts.percent } : {}), ...(counts.found !== undefined ? { found: counts.found, ...(counts.foundMore ? { foundMore: true } : {}), ...(counts.suggest ? { suggest: counts.suggest } : {}) } : {}) } } : {}) },
       texts: profile.footerText,
       ...(icons ? { icons: { mode: profile.footerIcons, ascii: asciiMarks() } } : {}),
       separator: profile.statusSeparator,
@@ -368,11 +369,11 @@ export function createChrome(ctx: AppContext, actions: {
     const rowInput: FooterInput = {
         ...feed,
         ...(builtIn && state.accessible ? { plainQuota: true } : {}),
-        stateLabel: STATE_LABEL[state.transcript.foreground], dotOn: true,
+        stateLabel: stateWord(), dotOn: true,
         connection: state.connection,
         permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode], showPermission: state.tuiProfile.showPermission,
         ...(id ? { model: modelLabel(id, state.modelReport) } : {}),
-        ...(usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, threshold } } : {}),
+        ...(usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, threshold, ...aheadOf() } } : {}),
         ...(state.gitBranch ? { branch: state.gitBranch } : {}),
         ...(state.transcript.goal ? { goal: state.transcript.goal } : {}),
         // Adaptive reasoning applies to the daemon's own generations only (docs/reasoning.md): a Claude Code, Codex or pi model keeps its own level, unmarked.
@@ -521,12 +522,18 @@ export function createChrome(ctx: AppContext, actions: {
     const effort = state.effectiveModel?.effort
     const repo = input.directory ? input.directory.split(/[\\/]/).filter(Boolean).at(-1) : undefined
     return statusLineSpans({
-      stateLabel: STATE_LABEL[state.transcript.foreground], state: state.transcript.foreground, glyphs: g,
+      stateLabel: stateWord(), state: state.transcript.foreground, glyphs: g,
       ...(activity?.length ? { activity } : {}),
       ...(model ? { model: modelLabel(model, state.modelReport) } : {}), ...(effort ? { effort } : {}), ...(repo ? { repo } : {}),
       ...(state.gitBranch ? { branch: state.gitBranch } : {}),
-      ...(tokens !== undefined && threshold > 0 ? { contextPercent: Math.round(tokens / threshold * 100), ...(contextIsEngineWindow(usageInForce(state)) ? { contextLabel: "ctx" } : {}), ...(usageInForce(state)?.contextApprox ? { contextApprox: true } : {}) } : {}),
+      ...(tokens !== undefined && threshold > 0 ? { contextPercent: Math.round(tokens / threshold * 100), ...(contextIsEngineWindow(usageInForce(state)) ? { contextLabel: "ctx" } : {}), ...(usageInForce(state)?.contextApprox ? { contextApprox: true } : {}), ...((mark) => mark ? { contextAhead: mark } : {})(state.aheadStates.get(state.sessionId)) } : {}),
     }, room)
+  }
+
+  /** The session's summary written ahead, for the context figure (`compaction.ahead`). */
+  function aheadOf(): { ahead?: "writing" | "ready" } {
+    const mark = state.aheadStates.get(state.sessionId)
+    return mark ? { ahead: mark } : {}
   }
 
   /** The session's model, context fill and cost, as a multiplexer's rail shows them beside the pane (`herdr.ts`). */
@@ -642,7 +649,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(!border && profile.showModel && id && fastOn ? { fast: { mark: fastMark(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }), applies: fastApplies(state.effectiveModel?.model ?? id, state.modelReport) } } : {}),
       ...(!border && profile.showEffort && state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       ...(featureOn(state.settingsNow, "jev") && !externalEngine(state.effectiveModel?.model ?? id, state.modelReport) ? { adaptive: true } : {}),
-      ...(!border && usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, limit: threshold, ...(usage.contextApprox ? { approx: true } : {}) } } : {}),
+      ...(!border && usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, limit: threshold, ...(usage.contextApprox ? { approx: true } : {}), ...aheadOf() } } : {}),
       quotas: [...quotas.values()],
       ...((reviewing) => (reviewing ? { reviewing } : {}))(state.reviewActivity.length ? reviewActivityView()?.reviewFooterWord(state.reviewActivity, state.sessionId, state.transcript.activeTurn !== undefined) : undefined),
       ...(state.transcript.sessionCost !== undefined ? { costMicros: state.transcript.sessionCost } : {}),
@@ -758,7 +765,7 @@ export function createChrome(ctx: AppContext, actions: {
   const botsSidebar = () => botsOn() && !ctx.views.hasCustom("sessions.sidebar")
   const sidebarKindNow = (width: number) => sidebarKind({ mode: state.tuiProfile.sidebar, width, minimal: state.mode === "minimal", bots: botsSidebar(), iconsOnly: botsSidebar() && state.tuiProfile.sidebarLayout === "icons-only" })
   /** The session list stays beside every page that opens; the first-run flows own the whole screen. The right panel is the chat's, so only the chat gives way to it. */
-  const leftListPage = () => state.page === "chat" || !FULL_SCREEN_PAGES.has(state.page) && state.onboarding === undefined
+  const leftListPage = () => pageKeepsList(state)
   const sidebarShown = (width: number) => leftListPage() && (state.page !== "chat" || !rightWanted() || width >= BREAKPOINTS.xl) && sidebarKindNow(width) !== "none"
   /** Columns the left list takes, without the gap: 0 when it does not show. */
   const sidebarCells = (width: number) => !sidebarShown(width) ? 0 : sidebarKindNow(width) === "icons" ? ICON_SIDEBAR_WIDTH : SIDEBAR_WIDTH
@@ -777,7 +784,7 @@ export function createChrome(ctx: AppContext, actions: {
   /** Columns the chat (transcript, prompt, panels) is laid out in: the screen, less the sidebar when it shows. */
   function chatWidth() {
     const { width } = input.screen.size
-    const bar = rightWanted() ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed }) : undefined
+    const bar = rightWanted() ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) }) : undefined
     if (bar) state.rightBarCollapsed = bar.collapsed
     const right = bar?.cells ? bar.cells + 1 : 0
     return (sidebarShown(width) ? width - sidebarCells(width) - SIDEBAR_GAP : width) - right
