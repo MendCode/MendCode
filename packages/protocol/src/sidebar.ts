@@ -23,12 +23,17 @@ export const SidebarAction = lazySchema(() => z.discriminatedUnion("action", [
 ]))
 export type SidebarAction = z.infer<typeof SidebarAction>
 
-/** One entry of a side chat: a question, an answer, or a tool the answer ran (`status`: running, then ok or error; `ms` once it ended). */
+/**
+ * One entry of a side chat: a question, an answer, or a tool the answer ran (`status`: running, then ok or error; `ms` once it
+ * ended; `output` the first lines of what it printed and `lines` how many there were, for the tools of the newest question only).
+ */
 const AsideMessage = z.strictObject({
   role: z.enum(["user", "assistant", "tool"]),
   text: z.string().max(24_000),
   status: z.enum(["running", "ok", "error"]).optional(),
   ms: z.number().int().nonnegative().optional(),
+  output: z.string().max(800).optional(),
+  lines: z.number().int().nonnegative().optional(),
 })
 
 /**

@@ -37,7 +37,7 @@ import { createDetails } from "./details"
 import { createOptionKeys } from "./option-keys"
 import { createBlockCopy } from "./block-copy"
 import { footerShowsModel } from "../../view/tui-profile"
-import { fileInSlot, panelWanted } from "./file-slot"
+import { fileInSlot, panelWanted, sideChatWide } from "./file-slot"
 import { HANDED_OVER, queuePolicy, takeableQueue, userQueue } from "./queue-policy"
 import { fastStep, wheelStep } from "./page-wheel"
 
@@ -204,7 +204,7 @@ export function createKeys(ctx: AppContext, actions: {
   function sidebarGeometry() {
     const { width } = input.screen.size
     const rightWanted = panelWanted(state) || fileInSlot(state)
-    const rightCells = rightWanted ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed }).cells : 0
+    const rightCells = rightWanted ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) }).cells : 0
     const rightWidth = rightCells ? rightCells + 1 : 0
     // On a page the list is beside it and nothing else is: the right panel is the chat's.
     const sideWidth = state.page === "chat" ? width - chatWidth() - rightWidth : actions.sidebarShown(width) ? actions.sidebarCells(width) + SIDEBAR_GAP : 0

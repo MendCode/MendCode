@@ -22,6 +22,7 @@ import { ATOM_ELECTRONS, ATOM_FRAME_MS, ATOM_ROWS, atomAnimating, renderAtom, ty
 import { activityCard, agentCard, agentsCard, agentsTreeCard, alertsCard, contextCard, limitedRow, modelsCard,observedAge, quotaRow, todosCard, tokensCard, toolsCard, workspaceCard, type ActivityCard, type Alert, type ToolEntry } from "../../view/sidebar-cards"
 import { quotaFresh } from "@mendcode/protocol/wire"
 import type { Block } from "../../view/transcript"
+import type { SideAction } from "../../view/side-panel"
 import { rightBarCells } from "../../view/right-bar"
 import { dropForHeight } from "../../view/sidebar-priority"
 import { callSpeed } from "../../view/usage-notes"
@@ -37,7 +38,7 @@ import { asciiChrome } from "./glyph-mode"
 import type { Line } from "../theme"
 import { preload } from "../lazy-pages"
 import { labelString, sessionLabel } from "../../view/session-label"
-import { fileInSlot } from "./file-slot"
+import { fileInSlot, sideChatWide } from "./file-slot"
 import { keepLast } from "./frame-memo"
 import type { createFileOpen } from "./file-open"
 
@@ -50,7 +51,7 @@ const GALAXY_TYPES: ReadonlySet<string> = new Set(["orbit", "focus", "recent", "
  * `look` puts a change on screen: showing or hiding is the user's everywhere (saved in the profile); presets, an added card and the
  * width stay this session's own (session-look.ts). `/panel edit` and `/panel reset` edit the panel's file, every terminal's default.
  */
-export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void) {
+export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void, sideAct: (action: SideAction) => void) {
   const { input, state, now, requestFrame, fail } = ctx
   /** Whether the panel shows is the user's, in every session (saved in the profile); only its cards and width are the session's own. */
   function look(patch: Partial<TuiProfile>, panel?: PanelChoice | null) {
@@ -184,7 +185,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     const chat = sideChat(ctx)
     const wanted = chat.open || fileInSlot(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
     if (!wanted) return { right: 0, bottom: false }
-    const bar = rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed })
+    const bar = rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) })
     state.rightBarCollapsed = bar.collapsed
     return { right: bar.cells, bottom: !bar.cells }
   }
@@ -951,7 +952,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     const side = sideChat(ctx)
     if (pointer && currentLayout.right > 0 && side.open && state.rightChatArea && (pointer.point.col >= input.screen.size.width - currentLayout.right || side.selection)) {
       const point = { row: pointer.point.row - state.rightChatArea.top, col: pointer.point.col - (input.screen.size.width - currentLayout.right) }
-      const used = sideChatMouse(side, { kind: pointer.kind, point }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: state.tuiProfile.copyOnSelect === true })
+      const used = sideChatMouse(side, { kind: pointer.kind, point }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: state.tuiProfile.copyOnSelect === true, act: sideAct })
       // A press that starts a selection in the side chat's exchange drops one kept in the transcript, so ctrl+c copies what was
       // chosen last; a press on another card or the panel header leaves it.
       if (pointer.kind === "press" && side.selection) state.selection = undefined

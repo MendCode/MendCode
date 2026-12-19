@@ -150,7 +150,7 @@ test("streaming and in-panel errors render; scrolling and clear do not mutate th
   expect(h.app.editor.text).toBe("")
   await h.type("/btw clear\r")
   await settle()
-  expect(h.text().join("\n")).toContain("Ask something about this session")
+  expect(h.text().join("\n")).toContain("Ask on the side, the work goes on")
 })
 
 test("editor and reset target an existing project override without changing user widgets", async () => {
