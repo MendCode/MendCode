@@ -153,6 +153,8 @@ The notice sits on the right of the prompt's top rule. It takes no row, so nothi
 
 The terminal never restarts by itself: it keeps running as it is until you type `/restart`, which reopens it in place on the same chat with the new build. A terminal that hosts the daemon itself asks you to wait while other work runs.
 
+`/restart` does not wait for the chat's answer: the answer runs in the daemon and keeps streaming in the new build. Only a terminal that hosts the daemon waits for it, since that answer ends with the process. The chat reopens scrolled to the row you were reading. The new build is run once with `--version` before anything closes; a build that does not start is refused with a notice and the terminal keeps running as it is.
+
 After `/restart` into the new build, `✓ Updated to the new build` takes the same place until the first key.
 
 It is the same process, with the same pid and terminal tab, not a second one. A chat with no messages comes back as a new empty chat.

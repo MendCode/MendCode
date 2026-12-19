@@ -15,6 +15,11 @@ import {
   GATE_READY,
   GATE_STATUS_KEY,
   gateDetail,
+  HOST_BRIDGE_SOURCE,
+  HOST_LOADER,
+  HOST_TOKEN_ENV,
+  HOST_TOOL_PREFIX,
+  HOST_URL_ENV,
   parseGateRequest,
   parsePiConfig,
   parsePiVersion,
@@ -66,6 +71,7 @@ type Setup = {
   environment?: () => { values: Record<string, string>; note: string } | undefined
   appendSystem?: (cwd: string, sessionId: string) => string | undefined
   replyLanguage?: (sessionId: string, text: string) => string | undefined
+  host?: () => Promise<{ url: string; token: string; instructions?: string } | undefined>
 }
 
 function setup(patch: Setup = {}) {
@@ -87,6 +93,7 @@ function setup(patch: Setup = {}) {
     ...(patch.environment ? { environment: patch.environment } : {}),
     ...(patch.appendSystem ? { appendSystem: patch.appendSystem } : {}),
     ...(patch.replyLanguage ? { replyLanguage: patch.replyLanguage } : {}),
+    ...(patch.host ? { host: patch.host } : {}),
     capabilities: () => patch.capabilities ?? { settled: true, disableExtensions: true },
     ...(patch.idleMs ? { idleMs: patch.idleMs } : {}),
     ...(patch.settleQuietMs ? { settleQuietMs: patch.settleQuietMs } : {}),
@@ -166,6 +173,76 @@ test("the bridge refuses oversized arguments instead of approving a clipped comm
   expect(asked).toBe(0)
   expect(await hooks.get("tool_call")!({ ...event, input: { command: "echo safe" } }, context)).toBeUndefined()
   expect(asked).toBe(1)
+})
+
+describe("MendCode's own tools in pi", () => {
+  const host = { url: "http://127.0.0.1:9/mcp", token: "f".repeat(64), instructions: "Code: call mcp__mendcode__graph_find first." }
+
+  test("they come through a second extension whose address and bearer are in pi's environment only, with their instructions appended", async () => {
+    const { engine, spawned, envs } = setup({ host: async () => host })
+    await engine.runTurn(turnInput({ text: "hello" }).input)
+    const args = spawned[0]!
+    const extensions = args.flatMap((arg, index) => (arg === "-e" ? [args[index + 1]!] : []))
+    expect(extensions).toHaveLength(2)
+    expect(extensions[1]).toEndWith("mendcode-tools.ts")
+    expect(readFileSync(extensions[1]!, "utf8")).toBe(HOST_BRIDGE_SOURCE)
+    expect(envs[0]![HOST_URL_ENV]).toBe(host.url)
+    expect(envs[0]![HOST_TOKEN_ENV]).toBe(host.token)
+    expect(args.join(" ")).not.toContain(host.token)
+    expect(args[args.indexOf("--append-system-prompt") + 1]).toContain(host.instructions)
+  })
+
+  test("with the feature off pi gets only the approval bridge", async () => {
+    const { engine, spawned, envs } = setup({ host: async () => undefined })
+    await engine.runTurn(turnInput({ text: "hello" }).input)
+    expect(spawned[0]!.filter((arg) => arg === "-e")).toHaveLength(1)
+    expect(envs[0]![HOST_URL_ENV]).toBeUndefined()
+  })
+
+  test("a call of one is not asked about again in pi and draws no second card: MendCode asks and draws it when it runs the call", async () => {
+    const { engine } = setup({ host: async () => host })
+    const turn = turnInput({ text: `tool ${HOST_TOOL_PREFIX}graph_find {"query":"x"}` })
+    await engine.runTurn(turn.input)
+    expect(turn.asked).toHaveLength(0)
+    expect(texts(turn.events, "agent_message").join("\n")).toContain("picked:allow")
+    expect(items(turn.events, "tool_call")).toHaveLength(0)
+    // pi's own tools are still asked about.
+    const bash = turnInput({ text: "tool bash", answer: approve })
+    await engine.runTurn(bash.input)
+    expect(bash.asked).toHaveLength(1)
+  })
+
+  test("the extension registers the server's tools, keeps the always-loaded ones and the loader active, and the loader adds the rest by word", async () => {
+    const tools = [
+      { name: "graph_find", description: "Find a symbol", inputSchema: { type: "object", properties: { query: { type: "string" } } }, _meta: { "anthropic/alwaysLoad": true } },
+      { name: "image_gen", description: "Generate an image", inputSchema: { type: "object", properties: {} } },
+      { name: "threads", description: "Other sessions", inputSchema: { type: "object", properties: {} } },
+    ]
+    const requests: Array<{ method: string; params: any; authorization: string | null }> = []
+    const fetcher = async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      requests.push({ method: body.method, params: body.params, authorization: new Headers(init.headers).get("authorization") })
+      const result = body.method === "tools/list" ? { tools } : { content: [{ type: "text", text: "src/a.ts:3" }], isError: body.params.name === "threads" }
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }))
+    }
+    const source = HOST_BRIDGE_SOURCE.replace(`process.env.${HOST_URL_ENV}`, JSON.stringify(host.url)).replace(`process.env.${HOST_TOKEN_ENV}`, JSON.stringify(host.token))
+    const install = new Function("fetch", source.replace("export default", "return"))(fetcher) as (pi: unknown) => Promise<void>
+    const registered = new Map<string, any>()
+    const hooks = new Map<string, () => void>()
+    let active = ["read", "bash"]
+    await install({ registerTool: (tool: any) => registered.set(tool.name, tool), on: (name: string, hook: () => void) => hooks.set(name, hook), getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names } })
+    expect([...registered.keys()]).toEqual([`${HOST_TOOL_PREFIX}graph_find`, `${HOST_TOOL_PREFIX}image_gen`, `${HOST_TOOL_PREFIX}threads`, HOST_LOADER])
+    expect(registered.get(HOST_LOADER).description).toContain("image_gen, threads")
+    hooks.get("session_start")!()
+    expect(active).toEqual(["read", "bash", `${HOST_TOOL_PREFIX}graph_find`, HOST_LOADER])
+    const loaded = await registered.get(HOST_LOADER).execute("c1", { query: "image" })
+    expect(loaded.content[0].text).toBe(`Loaded: ${HOST_TOOL_PREFIX}image_gen`)
+    expect(active).toEqual(["read", "bash", `${HOST_TOOL_PREFIX}graph_find`, HOST_LOADER, `${HOST_TOOL_PREFIX}image_gen`])
+    const found = await registered.get(`${HOST_TOOL_PREFIX}graph_find`).execute("c2", { query: "a" })
+    expect(found.content).toEqual([{ type: "text", text: "src/a.ts:3" }])
+    expect(requests.at(-1)).toEqual({ method: "tools/call", params: { name: "graph_find", arguments: { query: "a" } }, authorization: `Bearer ${host.token}` })
+    await expect(registered.get(`${HOST_TOOL_PREFIX}threads`).execute("c3", {})).rejects.toThrow("src/a.ts:3")
+  })
 })
 
 test("plan mode refuses a tool even when an earlier turn approved it for the session", async () => {

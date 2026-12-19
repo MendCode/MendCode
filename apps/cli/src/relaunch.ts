@@ -1,5 +1,7 @@
 import { accessSync, constants, statSync } from "node:fs"
 import { fileSignature } from "@mendcode/protocol/wire"
+import type { ItemId } from "@mendcode/protocol"
+import type { KeptScroll } from "./ui/app/session-cache"
 
 /** How often an open terminal looks at its own binary: one `stat`, nothing else. */
 export const RELAUNCH_CHECK_MS = 20_000
@@ -36,6 +38,68 @@ export function relaunchArgs(argv: readonly string[], target: { project: string;
     }
   }
   return [...kept, target.project, "--session", target.sessionId]
+}
+
+/** How long `/restart` waits for the new build's first run (the system's check of a new executable included) before it says so. */
+export const BUILD_CHECK_MS = 15_000
+
+/** What the installed binary's check found: it ran, it failed, it is still running, or there is no runnable file. */
+export type BuildCheck = "ok" | "failed" | "slow" | "missing"
+
+/**
+ * Runs the binary installed under the terminal once per install (`run`: `--version`, launcher.ts `warmBinary`) and remembers whether it
+ * exited cleanly, keyed by its stamp: another install is checked again. A check still running when asked is waited for up to
+ * `timeoutMs`, and stays: asking again waits for the same run.
+ */
+export function createBuildCheck(input: { stamp(): string | undefined; run(): { once(event: "exit", listener: (code: number | null) => void): unknown; once(event: "error", listener: (error: Error) => void): unknown } | undefined }) {
+  let last: { stamp: string; done: Promise<boolean> } | undefined
+  return async (timeoutMs = BUILD_CHECK_MS): Promise<BuildCheck> => {
+    const stamp = input.stamp()
+    if (!stamp) return "missing"
+    if (last?.stamp !== stamp) {
+      const child = input.run()
+      const done = child ? new Promise<boolean>((resolve) => { child.once("exit", (code) => resolve(code === 0)); child.once("error", () => resolve(false)) }) : Promise.resolve(false)
+      last = { stamp, done }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<"slow">((resolve) => { timer = setTimeout(() => resolve("slow"), timeoutMs) })
+    const result = await Promise.race([last.done.then((ok): BuildCheck => (ok ? "ok" : "failed")), late])
+    clearTimeout(timer)
+    return result
+  }
+}
+
+/** Carries the chat's view (relaunchView) from the terminal `/restart` replaces to the process that replaces it; read once, then dropped. */
+export const RELAUNCH_VIEW_ENV = "MENDCODE_RELAUNCH_VIEW"
+
+/** Where the reader was in the chat a terminal reopens: at the bottom, or on a row of a block, and the chat's height then. */
+export type RelaunchView = { scroll: KeptScroll; height?: number }
+
+/** The view as the environment carries it, tied to the session it belongs to. */
+export function encodeRelaunchView(sessionId: string, view: RelaunchView): string {
+  return JSON.stringify({ sessionId, ...view })
+}
+
+const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+
+/**
+ * The view handed over for `sessionId`, or undefined: missing, unreadable, malformed, or another session's (a restart that fell back to
+ * a new chat). A bad value never stops the start; the chat then opens at its bottom.
+ */
+export function readRelaunchView(raw: string | undefined, sessionId: string): RelaunchView | undefined {
+  if (!raw) return undefined
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return undefined }
+  if (!parsed || typeof parsed !== "object") return undefined
+  const { sessionId: owner, scroll, height } = parsed as { sessionId?: unknown; scroll?: unknown; height?: unknown }
+  if (owner !== sessionId || !scroll || typeof scroll !== "object") return undefined
+  const shown = height !== undefined && count(height) && height > 0 ? { height } : {}
+  const s = scroll as { follow?: unknown; offset?: unknown; unseen?: unknown; anchor?: { itemId?: unknown; row?: unknown; screenRow?: unknown } }
+  if (s.follow === true) return { scroll: { follow: true }, ...shown }
+  if (s.follow !== false || !count(s.offset) || !count(s.unseen)) return undefined
+  const a = s.anchor
+  const anchor = a && typeof a.itemId === "string" && a.itemId && count(a.row) && count(a.screenRow) ? { anchor: { itemId: a.itemId as ItemId, row: a.row, screenRow: a.screenRow } } : {}
+  return { scroll: { follow: false, offset: s.offset, unseen: s.unseen, ...anchor }, ...shown }
 }
 
 /** The daemon restarts itself in place with it too (packages/daemon/src/main.ts), so it lives beside the daemon. */

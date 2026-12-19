@@ -6,11 +6,11 @@ afterAll(cleanTemps)
 
 const flush = () => Bun.sleep(5)
 
-function harness() {
+function harness(options: { hostsDaemon?: boolean } = {}) {
   let restarts = 0
   const h = appHarness({
     directory: "/work/app",
-    daemon: { check: async () => "fresh", restart: async () => ({ ok: true }), restartTerminal: async () => { restarts++; return { ok: false, message: "could not restart" } } },
+    daemon: { check: async () => "fresh", restart: async () => ({ ok: true }), restartTerminal: async () => { restarts++; return { ok: false, message: "could not restart" } }, ...(options.hostsDaemon !== undefined ? { hostsDaemon: () => options.hostsDaemon! } : {}) },
   })
   const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
   return { h, chat, restarts: () => restarts }
@@ -52,6 +52,29 @@ describe("/reload and /restart act on this session only", () => {
       if (action === "reload") expect(h.sentOf("extensions.reload")).toHaveLength(1)
       else expect(restarts()).toBe(1)
     }
+  })
+
+  test("with the daemon in another process, /restart goes at once while the response runs; /reload still waits", async () => {
+    const { h, chat, restarts } = harness({ hostsDaemon: false })
+    chat.emit({ type: "turn.started", turnId: "turn_1", queueId: "queue_1" })
+    await h.type("/restart\r")
+    await flush()
+    expect(restarts()).toBe(1)
+    expect(screen(h)).not.toContain(waitingNotice("restart"))
+    expect(h.sentOf("turn.cancel")).toHaveLength(0)
+    await h.type("/reload\r")
+    expect(screen(h)).toContain(waitingNotice("reload"))
+  })
+
+  test("with the daemon in this terminal, /restart waits for the response: its turn would end with the process", async () => {
+    const { h, chat, restarts } = harness({ hostsDaemon: true })
+    chat.emit({ type: "turn.started", turnId: "turn_1", queueId: "queue_1" })
+    await h.type("/restart\r")
+    expect(screen(h)).toContain(waitingNotice("restart"))
+    expect(restarts()).toBe(0)
+    chat.emit({ type: "turn.completed", turnId: "turn_1" })
+    await flush()
+    expect(restarts()).toBe(1)
   })
 
   test("esc while waiting drops the wait and leaves the response running", async () => {

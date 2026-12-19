@@ -246,7 +246,7 @@ The daemon serves a loopback MCP server (`127.0.0.1`, random port, no browser or
 
 One bearer per session is kept in memory and a `0600` temporary file. It runs nothing unless that session has a running turn. Your Claude settings are never edited.
 
-Claude Code lists MCP tools through its own tool search, so their schemas cost nothing until used.
+The code graph's `graph_find`, `graph_callers` and `graph_file_api` and `remember` are listed with their schemas from the start (`_meta` `anthropic/alwaysLoad`), as a native session always lists the graph's lookups. Behind Claude Code's tool search, a model asked who calls a function searched for the tool first or grepped instead. The other tools stay behind its tool search, so their schemas cost nothing until used.
 
 #### Sub-agent instructions
 

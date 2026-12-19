@@ -6,6 +6,7 @@ import type { ProvidersPageState, ProviderNote } from "../../view/providers-page
 import type { FooterSegment } from "@mendcode/protocol/wire"
 import type { McpStatusReport, StatusSegment, PermissionGrant, ProviderInfo, Loop, GlobalEvent, RecipesReport, SessionSummary, WorkflowSummary, CustomToolsReport, DaemonInfoReport, DreamRun, ExtensionsReport, HooksReport, MemoryCategoryInfo, MemoryEntry, MemoryGraphReport, MemoryId, PackagesReport, Settings, ChangesReport, ContextReport, ForegroundState, PermissionMode, SessionId, UsageReport, UsageWasteReport, StorageReport, ModelChoice, ModelsReport, SecretInfo } from "@mendcode/protocol"
 import type { ContextPageState } from "../../view/context-page"
+import type { RelaunchView } from "../../relaunch"
 import type { ReviewActivityJob } from "../../view/review-activity"
 import { contextWindowReply, parseContextWindowArgs, type ContextWindowAck } from "../../view/context-window-reply"
 import { preload } from "../lazy-pages"
@@ -122,7 +123,11 @@ export type AppInput = {
     restart(): Promise<{ ok: true; /** Busy: it restarts once its running work ends. */ pending?: true } | { ok: false; message: string }>
     /** `/restart`: this terminal starts again on the same session, the daemon keeps running; resolves only when that could not happen. */
     restartTerminal?(): Promise<{ ok: false; message: string }>
+    /** The daemon runs inside this terminal (solo): its turns end with the process, so `/restart` waits for this session's response. */
+    hostsDaemon?(): boolean
   }
+  /** The view the terminal this process replaced had (`/restart`, relaunch.ts): the chat opens scrolled where the reader was. */
+  reopened?: RelaunchView
   mode?: PresentationMode
   /** Where pets live and their frame cache; `images` is the graphics fallback for embedders without a protocol-aware screen. */
   pets?: { dirs: PetDirs; cacheDir: string; images: boolean }
@@ -258,6 +263,8 @@ export type AppState = {
    * events read for it (window, older pages, catch-up): what decides whether the chat is kept when it is left (session-cache.ts).
    */
   paging: { firstSeq: number; more: boolean; loading: boolean; ready: boolean; loadedEarlier: boolean; held: Array<import("@mendcode/protocol").SessionEvent>; loaded?: number } | undefined
+  /** After `/restart`, the pages back to the row the reader was on are being read: the held first frame waits for them too. */
+  placingReader?: boolean
   memoryWorkspaces?: import("@mendcode/protocol").MemoryWorkspacesReport | undefined
   sharingStatus?: import("@mendcode/protocol").SharingStatusReport | undefined
   sharingResult?: import("@mendcode/protocol").SharingResult | undefined
