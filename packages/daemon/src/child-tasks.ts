@@ -239,7 +239,8 @@ export function createChildTasks(options: {
       admit(parent.rootId)
       store.meta.set(`orchestration.lineage:${childId}`, JSON.stringify({ rootId: parent.rootId, depth }))
     },
-    start: (parentId: SessionId, input: TaskInput, command: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }) => port.run(parentId, input, new AbortController().signal, command),
+    /** `limits`: what the client that typed the command adds to its parent's own (a remote client's or a device's exclusions). */
+    start: (parentId: SessionId, input: TaskInput, command: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }, limits?: ToolLimits) => port.run(parentId, input, new AbortController().signal, command, limits),
     get,
     /** The tool calls a running child has made so far, from its own session's events (never stored before it ends). */
     liveCalls: (taskId: SessionId) => tallies.get(taskId)?.calls,

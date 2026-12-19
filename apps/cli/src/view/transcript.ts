@@ -595,6 +595,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const placed = [...kept]
     places.forEach((at, i) => { placed[at] = sequence[i]! })
     blocks.length = start
+    // A block left out has no place: the index of the list before the plan would name another block.
+    for (const block of window) index.delete(block.itemId)
     for (const block of placed) {
       const rows = plan.before[block.itemId]
       if (rows?.length) {

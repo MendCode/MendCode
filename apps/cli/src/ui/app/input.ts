@@ -29,7 +29,8 @@ export function createInput(ctx: AppContext, actions: {
   findPaste(text: string): boolean
   connectAction(action: import("../../view/connect-page").ConnectAction): Promise<void>
   composer: ReturnType<typeof import("./composer-recovery").createComposerRecovery>
-  prepareIdeContext(): Promise<{ text: string; markSent(): void }>
+  /** `unmark`: the message did not go after all, so the selection goes with the next one. */
+  prepareIdeContext(): Promise<{ text: string; markSent(): void; unmark?(): void }>
   attachPasted: ReturnType<typeof createPrompt>["attachPasted"]
   insertPasted: ReturnType<typeof createPrompt>["insertPasted"]
   expandedPrompt: ReturnType<typeof createPrompt>["expandedPrompt"]
@@ -94,10 +95,16 @@ export function createInput(ctx: AppContext, actions: {
     refused: (entry, message) => {
       entry.inChat?.transcript.sending.failed(entry.inChat.key, notSent(message))
       fail(message)
-      const typed = entry.typed ?? entry.text
-      // Back into the prompt it left when that is empty; otherwise one ↑ away in the prompt history.
-      if (state.sessionId === entry.sessionId && editor.isEmpty()) { editor.replaceAll(typed); requestFrame() }
-      else void input.send({ type: "prompt.record", sessionId: entry.sessionId as SessionId, text: typed, kind: "draft" }).catch(() => undefined)
+      const here = state.sessionId === entry.sessionId
+      // Back into the prompt it left when that is empty, its files and images included; otherwise one ↑ away in the prompt history.
+      const empty = here && editor.isEmpty() && state.attachments.length === 0 && !ctx.comments.composing()
+      if (here) entry.unsent?.()
+      if (empty) { if (entry.restore) entry.restore(); else editor.replaceAll(entry.typed ?? entry.text); requestFrame() }
+      else {
+        // Its comments cannot come back to a chat that is not open: there the whole message is kept.
+        const text = (here ? undefined : entry.whole) ?? entry.typed ?? entry.text
+        if (text.trim()) void input.send({ type: "prompt.record", sessionId: entry.sessionId as SessionId, text, kind: "draft" }).catch(() => undefined)
+      }
     },
   })
 
@@ -344,7 +351,7 @@ export function createInput(ctx: AppContext, actions: {
     // The comments and the typed text become one message; one that cannot be sent (too long) stays in the prompt, comments included.
     const attached = !state.transcript.pendingRequests.length && !(expanded !== undefined && typeof expanded !== "string") ? ctx.comments.attach(typeof expanded === "string" ? expanded : text) : undefined
     if (attached && "error" in attached) return (fail(attached.error), requestFrame())
-    const ide =state.transcript.pendingRequests.length ? { text: "", markSent() {} } : await actions.prepareIdeContext()
+    const ide =state.transcript.pendingRequests.length ? { text: "", markSent() {}, unmark() {} } : await actions.prepareIdeContext()
     if (state.sessionId !== submissionSession || input.directory !== submissionDirectory || editor.text.trim() !== text) return
     // What still belongs to the prompt: a deleted token took its attachment with it.
     const live = liveAttachments(state.attachments, editor.text)
@@ -415,6 +422,9 @@ export function createInput(ctx: AppContext, actions: {
     const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
     const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
     if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
+    const putBack = () => { state.attachments = sending; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
+    /** What went with the message does not go with the next one. Another chat opened meanwhile has its own comments: those are not touched. */
+    const spend = () => { if (attached && state.sessionId === submissionSession) ctx.comments.sent(attached.comments); ide.markSent() }
     let reply: Awaited<ReturnType<typeof input.send>>
     let sentCommand: Parameters<typeof input.send>[0] | undefined
     try {
@@ -429,7 +439,13 @@ export function createInput(ctx: AppContext, actions: {
     const forHub = sentCommand?.type === "user.submit" && heldForHub(reply)
     if (sentCommand?.type === "user.submit" && (forHub || !reply.ok && linkDown(reply.error.message))) {
       state.clearPending = false
-      outbox.hold({ sessionId: submissionSession, command: sentCommand, text: shownText.slice(0, 200), typed: text, ...(inChat ? { inChat } : {}) }, forHub)
+      // It is on its way: the next message must not carry the same comments or selection. Refused later, they come back with it.
+      spend()
+      outbox.hold({
+        sessionId: submissionSession, command: sentCommand, text: shownText.slice(0, 200), typed: text, ...(attached ? { whole: attached.message } : {}), ...(inChat ? { inChat } : {}),
+        restore: putBack,
+        unsent: () => { if (attached && stillHere) ctx.comments.unsent(attached.comments); ide.unmark?.() },
+      }, forHub)
       if (inChat) inChat.transcript.sending.waiting(inChat.key, forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE)
       else say(forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE, "info")
       return requestFrame()
@@ -442,7 +458,7 @@ export function createInput(ctx: AppContext, actions: {
     // text typed while it was sent): that stays, and the message is one ↑ away in the prompt history.
     const restorable = state.sessionId === submissionSession && editor.isEmpty() && state.attachments.length === 0
     if (!reply.ok) state.clearPending = false
-    if (!reply.ok && restorable) { state.attachments = sending; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
+    if (!reply.ok && restorable) putBack()
     if (reply.ok) {
       // The left list orders sessions by the last message a person typed: this one moves up now, without waiting for the next list.
       const typedAt = now()
@@ -450,8 +466,7 @@ export function createInput(ctx: AppContext, actions: {
       // Sent from a sub-agent's thread: it goes to the session, and while queued it is that thread's to see and edit.
       const queueId = reply.result?.queueId
       if (state.agentView && state.sessionId === submissionSession && typeof queueId === "string") state.agentViews?.get(state.agentView)?.queued.set(queueId, false)
-      if (attached) ctx.comments.sent()
-      ide.markSent()
+      spend()
       if (expanded !== undefined && !parseSlash(text)) actions.recordSlash?.(/^\/([a-z0-9][a-z0-9:_-]*)/i.exec(text)?.[1]?.toLowerCase() ?? "")
     }
     if (reply.ok && delivery === "steer") say(reply.result?.steered ? "steering: joins after the next tool result" : "queued: this turn cannot take it sooner", "info")

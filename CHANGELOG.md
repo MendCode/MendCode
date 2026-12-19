@@ -9,6 +9,29 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+## v0.0.22 - 2026-12-18
+
+Sync, chats on another machine, long conversations and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, and messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so; `/ports` forwards a port of a remote chat to this one. Compaction summaries are written in the background, so long chats go on without a wait, and prompts reuse the provider's cache far more. Goals keep one plan and retry a failed turn, memory follows the prompt, every edit's syntax is checked, and sub-agents report back in their parent's chat. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions. `/restart` into a new build is faster, an open terminal only switches when you ask, and commands run in Git Bash on Windows. The items are listed under v0.0.22-beta.2 and v0.0.22-beta.1.
+
+### Upgrade notes
+
+- Same code as v0.0.22-beta.2.
+
+## v0.0.22-beta.2 - 2026-12-18
+
+Long conversations and chats that run on another machine get most of this release. Compaction summaries are written in the background, so long chats go on without a wait, and prompts reuse the provider's cache far more. Goals keep one plan and retry a failed turn, memory follows the prompt, every edit's syntax is checked, and sub-agents report back in their parent's chat. Messages, `/compact`, permissions and the settings of a chat on another machine act there, wait while it is away and say so, and `/ports` forwards its ports to this one. `/restart` into a new build is faster and cleaner, an open terminal only switches when you ask, and the left session list is calmer to read.
+
+- The approval for changes to your browser tabs names every tab and where it goes, and a plan too long to show whole is refused. Undoing one reopens the windows that closed with it, and works once.
+- With the sandbox on, your login shell's profile runs inside it too. Variables your profile removes stay removed, and a profile with very large functions keeps them.
+- A command that starts a sub-agent from a paired device keeps that device's tool limits, and a device that changes a hub's model roles is answered with those only.
+- An undo, a fork, a merge, a compaction or a command whose answer was lost with the hub's link is not sent a second time: the screen tells you to look at the chat first.
+- A message that waited for the hub and could not go comes back whole, with its images, files, pastes and comments, and the next message no longer carries its comments.
+- A paired device can merge a fork of a hub chat back, as its other changes to the chat.
+- A forwarded port works again after the hub's link dropped, and one asked for in a chat you left is closed.
+- Moving a chat with its code to the hub can be repeated when its last step failed, and turning the hub off ends what paired devices were waiting for.
+- Reading the reply of a session in another project gives its final answer, not what it said on the way.
+- The same read asked twice in one step is no longer refused as a repeat, denying one of several calls running together stops the others, and web pages are read in parallel.
+- On Windows, `mendcode upgrade` waits a few seconds for a program another one still holds instead of failing at once.
 - The syntax check after an edit accepts every valid TOML date and time, and names the line of a JSON or TOML error again.
 - After an edit, MendCode checks the syntax of the changed TypeScript, JavaScript, JSON, YAML or TOML file. A clean file adds nothing; a broken one adds the file, line and column of the error to the tool result so the agent fixes it right away. `/tier syntax_check off` turns it off.
 - Read-only workflow tasks no longer stop for approval on reads: a task reads outside the project when the chat that started the run could, and a repeated call is refused for the model to adapt instead of waiting. When a task does wait, `/workflows`, `workflow_status` and `workflow_events` say which tool asks and for what, and the starting chat can approve it with `workflow_control` after you confirm there.
@@ -126,19 +149,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `mendcode session cancel` and `session send` on such a chat say the command was kept, not done.
 - `mendcode sync status` shows since when the hub is offline and how many commands wait, and both it and the hub warn when the hub's data or temp disk is nearly full.
 - With Nerd Font glyphs, a chat that runs on another machine is marked with a cloud instead of `@` in the session list and on the workflows page.
-
-## v0.0.22 - 2026-12-10
-
-Sync, chats on another machine and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so; `/ports` forwards a port of a remote chat to this one, and session sync no longer polls. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions. Long chats stay fast and light, independent reads and searches in one step run at the same time, `/restart` into a new build is faster and an open terminal only switches when you ask, and commands run in Git Bash on Windows. The items are listed under v0.0.22-beta.2 and v0.0.22-beta.1.
-
-### Upgrade notes
-
-- Same code as v0.0.22-beta.2.
-
-## v0.0.22-beta.2 - 2026-12-10
-
-Chats that run on another machine get most of this release. Messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so, and `/ports` forwards a port of a remote chat to this one. Session sync no longer polls, `/restart` into a new build is faster and cleaner, and an open terminal only switches when you ask. Independent reads and searches in one step run at the same time, the login shell is reused, commands run in Git Bash on Windows, and the left session list is calmer to read.
-
 - After a chat sends a message to a chat of another project, it can read the answer to that message without asking again; later answers of that chat, written for someone else, still ask first.
 - An update whose downloaded program ignores the stop request during its start check is now ended at the deadline instead of hanging the update.
 - A Claude Code turn that waited out a network outage no longer has fewer retries left for provider overloads that follow it.

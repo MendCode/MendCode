@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { CommandInput, CommandReply } from "@mendcode/client"
 import { parsePortsCommand, portsText } from "../src/view/ports"
 import { SLASH_COMMANDS } from "../src/view/commands"
-import { appHarness, cleanTemps, conversation, tempDir } from "./session-ui-harness"
+import { appHarness, cleanTemps, conversation, ids, tempDir } from "./session-ui-harness"
 
 afterEach(cleanTemps)
 
@@ -135,4 +135,30 @@ describe("leaving a chat", () => {
     expect(sent).toEqual([{ type: "sync.control", input: { action: "ports", op: "close", sessionId: "ses_a" } }])
     expect(forwardedChats.has("ses_a")).toBe(false)
   })
+})
+
+test("a link whose port opens after the chat was left: the forward is closed for that chat and no browser opens", async () => {
+  let answer!: (reply: CommandReply) => void
+  const other = ids("session")
+  const h = appHarness({ dataDir: tempDir(), directory: "/repo", width: 100, height: 30, tuiControl: true, reply: (command: CommandInput) => {
+    if (command.type === "session.list") return { ok: true, result: { sessions: [{ sessionId: h.sessionId, directory: "/repo", title: "Chat", createdAt: 1, updatedAt: 2, hub: "vps" }, { sessionId: other, directory: "/repo", title: "Other", createdAt: 1, updatedAt: 1 }] } } as CommandReply
+    if (command.type === "session.get") return { ok: true, result: { session: { sessionId: command.sessionId, directory: "/repo", title: "Other", createdAt: 1, updatedAt: 1 }, entries: [] } } as unknown as CommandReply
+    if (command.type !== "sync.control") return undefined
+    if ((command as unknown as { input: { op: string } }).input.op === "open") return new Promise<CommandReply>((resolve) => { answer = resolve }) as never
+    return { ok: true, result: { closed: 1 } } as CommandReply
+  }, events: { loadWindow: async () => ({ ok: true, window: { events: [], firstSeq: 0, lastSeq: 0, sessionLastSeq: 0, more: false } }) as never } })
+  h.app.applySettings({ onboarded: true })
+  await h.app.start()
+  h.app.onConnection("connected")
+  conversation(h.sessionId, h.app.onEvent).exchange("start the app", "The dev server is up at http://localhost:5173/ now.")
+  void clickLink(h as never)
+  await Bun.sleep(40)
+  expect(controls(h as never).at(-1)).toMatchObject({ op: "open", sessionId: h.sessionId, port: 5173 })
+  const first = h.sessionId
+  await h.app.onGlobal({ type: "tui.control.request", directory: "/repo", requestID: ids("command"), request: { path: "/tui/publish", body: { type: "tui.session.select", properties: { sessionID: other } } }, gseq: 0, at: 1 } as never)
+  await Bun.sleep(40)
+  answer({ ok: true, result: { hub: "vps", hubPort: 5173, localPort: 5173, reused: false } } as CommandReply)
+  await Bun.sleep(40)
+  expect(controls(h as never).at(-1)).toEqual({ action: "ports", op: "close", sessionId: first, port: 5173 })
+  expect(h.sentOf("url.open")).toEqual([])
 })

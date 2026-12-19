@@ -2471,19 +2471,23 @@ export function createNativeEngine(options: {
       // The calls of one response run in the order the model emitted them, except that a run of read-only calls (their tools declare `concurrent`) runs side by side; everything else is a barrier.
       let failedWrite: string | undefined
       const started = new Map<string, Promise<{ result: ToolResult; stop: boolean }>>()
+      /** Aborted when a call of a batch ends the turn (the user denied it): the calls started beside it stop and ask nothing more. */
+      const batchEnded = new AbortController()
       const startBatch = (from: number) => {
-        const concurrent = (candidate: ToolCall) => !PLAN_TOOL_NAMES.has(candidate.name) && runsConcurrently(available.tools.get(candidate.name)) && withPolicy(available).specs.some((spec) => spec.name === candidate.name)
+        const concurrent = (candidate: ToolCall) => !PLAN_TOOL_NAMES.has(candidate.name) && runsConcurrently(available.tools.get(candidate.name), candidate.args) && withPolicy(available).specs.some((spec) => spec.name === candidate.name)
         const end = batchEnd(reply.toolCalls, from, concurrent)
         if (end - from < 2) return
         const promises: Promise<unknown>[] = []
         let last = previous
         let run = repeats
+        const signal = AbortSignal.any([input.signal, batchEnded.signal])
         for (let index = from; index < end; index++) {
           const batched = reply.toolCalls[index]!
           const sig = JSON.stringify([batched.name, batched.args])
-          run = sig === last ? run + 1 : 1
+          // The loop has counted the first call of the batch already.
+          if (index > from) run = sig === last ? run + 1 : 1
           last = sig
-          const batchInput = { ...input, ask: orderedAsk(input.ask, promises.slice()) }
+          const batchInput = { ...input, signal, ask: orderedAsk(input.ask, promises.slice(), signal) }
           const promise = runCall(batchInput, batched, available, false, loadedInstructions, run >= 3, false, undefined, messages)
           promise.catch(() => undefined)
           promises.push(promise)
@@ -2532,6 +2536,9 @@ export function createNativeEngine(options: {
         // Restoring a missing capture blob also restores its existing context ref.
         if (refs.length && !refs.some((ref) => ref.sha256 === priorCapture?.sha256)) toolImages.push({ tool: call.name, refs })
         if (stop) {
+          // Calls started beside this one end before the turn does.
+          batchEnded.abort()
+          await Promise.allSettled(started.values())
           for (const rest of reply.toolCalls.slice(reply.toolCalls.indexOf(call) + 1))
             messages.push({ role: "tool", callId: rest.callId, name: rest.name, output: "cancelled", isError: true })
           await loop.persist?.()

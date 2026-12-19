@@ -209,3 +209,20 @@ test("MCP commands discover lazily, bind quoted positional args and never execut
   expect(calls[0]).toMatchObject({ server: "local", name: "audit", args: { scope: "two words" } })
   expect(await Bun.file(path.join(harness.project, "injected")).exists()).toBe(false)
 })
+
+test("a subtask command typed by a device or another remote client keeps that client's tool limits; this machine's own does not get them", async () => {
+  const harness = await start({ remote: true, steps: [stop("Reviewed."), stop("Reviewed.")], extraTools: [defineTool({ name: "webfetch", description: "fetch", permission: "read", args: z.object({ url: z.string() }), execute: async () => ({ output: "", truncated: false, title: "", isError: false }) })] })
+  const sessionId = await openSession(harness)
+  const tools = async (client: typeof harness.client) => {
+    const reply = await client.executeCommand({ sessionId, name: "review", args: "" })
+    const task = reply.ok ? reply.result?.task as TaskRecord : undefined
+    await finished(harness, task!.taskId)
+    return harness.requests.at(-1)!.tools.map((tool) => tool.name)
+  }
+  const local = await tools(harness.client)
+  const remote = await tools(await harness.peer({ sync: true, run: true }))
+  const { remoteTurnOptions } = await import("../src/remote-policy")
+  const kept = local.filter((name) => remoteTurnOptions().excludeTools!.includes(name))
+  expect(kept.length).toBeGreaterThan(0)
+  expect(remote.filter((name) => kept.includes(name))).toEqual([])
+})

@@ -101,11 +101,13 @@ export function createThreads(input: ThreadsInput) {
 
   /**
    * Sessions of other projects each session has written to: only the answer to that message may be read back (`at` is the tick
-   * of the message, `reply` the first answer of a turn that started after it). Nothing else of them, and no later answer.
+   * of the message, `turn` the tick of the first turn that started after it and `reply` that turn's latest answer). Nothing else of them,
+   * and no answer of a later turn.
    */
-  const wrote = new Map<SessionId, Map<SessionId, { at: number; reply?: string }>>()
+  type Written = { at: number; turn?: number; reply?: string }
+  const wrote = new Map<SessionId, Map<SessionId, Written>>()
   function remember(from: SessionId, target: SessionId, at: number) {
-    const map = wrote.get(from) ?? new Map<SessionId, { at: number; reply?: string }>()
+    const map = wrote.get(from) ?? new Map<SessionId, Written>()
     map.set(target, { at })
     wrote.delete(from)
     wrote.set(from, map)
@@ -294,10 +296,14 @@ export function createThreads(input: ThreadsInput) {
         if (typeof event.text === "string" && event.text.trim()) {
           answers.delete(sessionId)
           answers.set(sessionId, event.text.slice(0, ANSWER_CHARS))
-          // The first answer of a turn that began after a message from another project is that message's reply; later answers are not.
+          // The last answer of the first turn that began after a message from another project is that message's reply (what the model said on the way
+          // to it gives way to it); the answers of later turns are not.
+          const turn = startedAt(sessionId)
           for (const map of wrote.values()) {
             const entry = map.get(sessionId)
-            if (entry && entry.reply === undefined && startedAt(sessionId) > entry.at) entry.reply = event.text.slice(0, ANSWER_CHARS)
+            if (!entry || turn <= entry.at || entry.turn !== undefined && entry.turn !== turn) continue
+            entry.turn = turn
+            entry.reply = event.text.slice(0, ANSWER_CHARS)
           }
           while (answers.size > MAX_GRANT_SESSIONS * 4) answers.delete(answers.keys().next().value!)
         }
