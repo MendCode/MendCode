@@ -47,7 +47,7 @@ const TOOLS: Record<string, Decision> = {
   sessions: inert("lists and reads; reading is refused to a restricted session (peers.read checks it)"),
   shell: { kind: "gated", why: "a process under the permission pipeline; a session's shell cannot send the owner's commands (agent gate)" },
   shell_kill: inert(), shell_monitor: inert(), shell_output: inert(),
-  shell_session: { kind: "gated", why: "as shell" }, sidebar: inert(), skill: inert("loads instructions"), sleep: inert(), snip: inert(), task: { kind: "inherits", why: "children hold the limits of the parent's turn; an engine that would ignore them is refused" },
+  shell_session: { kind: "gated", why: "as shell" }, shell_admin: { kind: "gated", why: "only an attended turn of the main agent asks; its card is approved only in the user's local terminal, then in the OS sign-in dialog" }, sidebar: inert(), skill: inert("loads instructions"), sleep: inert(), snip: inert(), task: { kind: "inherits", why: "children hold the limits of the parent's turn; an engine that would ignore them is refused" },
   task_status: inert(), tell: excluded(), threads: excluded(), today: excluded(), todo: inert(), tool_define: { kind: "gated", why: "defines a custom tool behind an approval card" },
   update_goal: { kind: "same-turn", why: "a goal continues the same session" }, user_browser: inert("approval cards"), webfetch: excluded(), websearch: inert("a search provider call"),
   workflow_control: { kind: "inherits", why: "a retried or resumed run limits every session it already has" },

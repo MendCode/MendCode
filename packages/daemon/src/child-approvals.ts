@@ -244,7 +244,8 @@ export function createChildApprovals(deps: {
   return {
     observe(event: SessionEvent) {
       if (event.type === "server.request") {
-        if (event.async) return
+        // A command that runs as admin is approved on its own card only, never folded into "Allow all".
+        if (event.async || event.tool === "shell_admin") return
         const launcher = deps.launcherOf(event.sessionId)
         if (!launcher || launcher === event.sessionId) return
         const approval = event.kind === "approval" && event.tool !== "plan_review"

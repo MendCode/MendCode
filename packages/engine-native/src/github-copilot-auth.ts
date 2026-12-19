@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import type { ProviderAuthorization, ProviderAuthStatus } from "@mendcode/protocol"
 import type { Fetch } from "./provider-http"
+import { RetryableProviderError } from "./provider"
 
 export const COPILOT_AUTH_FILE = "github-copilot-auth.json"
 export const COPILOT_HEADERS = { "user-agent": "mendcode", "openai-intent": "conversation-edits" }
@@ -81,7 +82,15 @@ export function createCopilotAuth(options: {
   async function post(endpoint: string, body: Record<string, string>, signal: AbortSignal) {
     let response: Response
     try { response = await request(`${issuer}${endpoint}`, { method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), headers: { ...COPILOT_HEADERS, accept: "application/json", "content-type": "application/json" }, body: JSON.stringify({ client_id: clientId(), ...body }) }) }
-    catch { throw new Error("[AUTH]: GitHub device request failed or cancelled") }
+    catch {
+      if (signal.aborted) throw new Error("[AUTH]: GitHub device request cancelled")
+      // No answer at all (no route, DNS, reset, the 15 s deadline): the network, never the login. A turn waits for it.
+      throw new RetryableProviderError("[AUTH]: could not reach GitHub's sign-in server (no network)", undefined, "network")
+    }
+    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+      await response.body?.cancel()
+      throw new RetryableProviderError(`[AUTH]: GitHub device request failed (${response.status})`)
+    }
     if (!response.ok) throw new Error(`[AUTH]: GitHub device request failed (${response.status})`)
     try { return await response.json() as Tokens & Record<string, unknown> } catch { throw new Error("[AUTH]: invalid GitHub device response") }
   }
@@ -145,7 +154,10 @@ export function createCopilotAuth(options: {
         const tokens = await post("/login/oauth/access_token", { grant_type: "refresh_token", refresh_token: value.refresh!, ...(tokenText(options.clientSecret) ? { client_secret: options.clientSecret } : {}) }, new AbortController().signal)
         if (serial !== generation || tokens.error) throw new Error()
         save(credential(tokens, value)); state = "authorized"; error = undefined
-      } catch { throw new Error("[AUTH]: Copilot refresh failed; log in again") }
+      } catch (cause) {
+        if (cause instanceof RetryableProviderError) throw cause
+        throw new Error("[AUTH]: Copilot refresh failed; log in again")
+      }
       finally { refreshing = undefined }
     })()
     return refreshing

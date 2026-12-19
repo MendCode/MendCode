@@ -65,6 +65,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["search-terms", "search-hint", "cache-name", "indexer", "query"]) expect(inputs.has(`packages/codegraph/src/${file}.ts`), file).toBe(false)
   // Transcript pictures: the cards, the header sizes and the image host's client load with the first picture on screen.
   for (const file of ["apps/cli/src/ui/app/image-cards.ts", "apps/cli/src/ui/image-decode.ts", "apps/cli/src/ui/image-host.ts", "packages/tools/src/framed-host.ts"]) expect(inputs.has(file), file).toBe(false)
+  // shell_admin's binding and root-side runner load with its first card; its definition alone is plain data.
+  for (const file of ["packages/tools/src/elevated/binding.ts", "packages/tools/src/elevated/runner.ts"]) expect(inputs.has(file), file).toBe(false)
   // Bot faces (text, generated picture, avatar check and frame clock) load when a bot is drawn, never at start.
   for (const file of ["apps/cli/src/ui/app/bots.ts", "apps/cli/src/view/bot.ts", "apps/cli/src/view/bot-face.ts", "apps/cli/src/view/bot-face-image.ts", "apps/cli/src/view/bot-face-anim.ts", "apps/cli/src/view/bot-avatar.ts"]) expect(inputs.has(file), file).toBe(false)
   // The bots sidebar (all projects, bots section, icons column, a bot's page) loads with the first frame that needs it.

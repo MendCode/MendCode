@@ -15,6 +15,7 @@
     "comments": "command:comments group:Comments",
     "compaction": "feature:claude_compact feature:snip flag:auto_recall feature:limit_checkpoint feature:idle_compact feature:compact_notice flag:snip command:compact command:context command:files command:context-window command:compaction setting:compactAtTokens setting:defaultContextWindow setting:idleCompactAtTokens setting:compactNoticePercent setting:cacheLifetimeMinutes setting:handoffTokenCap setting:promptCache setting:compaction setting:cache setting:cacheProjects tool:snip",
     "computer": "feature:computer feature:browser feature:browser_extension tool:browser tool:computer_capture tool:computer_code tool:computer_key tool:computer_observe tool:computer_session tool:screenshot",
+    "change": "tool:shell_admin",
     "customize": "command:view command:customize group:Look group:Home group:Top_&_side group:Input_&_keys group:Notifications group:Advanced tool:customize_ui file:journal.json file:pending.json file:report.json",
     "engines": "feature:pi feature:thread_mcp feature:acp_registry command:acp setting:acpAgents setting:threadMcp setting:ownLogins file:acp-agents.json file:acp-models.json file:pi.json",
     "extensions": "feature:extensions command:extensions tool:sidebar",
