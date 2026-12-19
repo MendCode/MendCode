@@ -38,6 +38,8 @@ export function createReviews(ctx: AppContext, deps: { switchSession(sessionId: 
   let visit = 0
   /** A pull request read asked for while another `status` was in flight. */
   let wanted: PullRequestRead | undefined
+  /** The page as each chat was left with it: the tab, the row, the filter. One small record per chat left with the page open. */
+  const left = new Map<SessionId, ReviewsPageState>()
 
   function stopPolling() {
     if (timer) clearInterval(timer)
@@ -78,16 +80,47 @@ export function createReviews(ctx: AppContext, deps: { switchSession(sessionId: 
 
   async function open() {
     await preload("reviews")
+    data = { status: input.remote ? "remote" : "loading" }
+    await show(createReviewsPageState())
+  }
+
+  /** The terminal leaves `sessionId` for another chat: a page open over it waits for it. */
+  function leave(sessionId: SessionId) {
+    if (state.page !== "reviews" || !view) return
+    // A question waiting for y/n is not asked again later, and a configuration is read again when asked.
+    const { confirm: _confirm, config: _config, ...rest } = view
+    left.set(sessionId, rest)
     visit++
     stopPolling()
-    view = createReviewsPageState()
-    data = { status: input.remote ? "remote" : "loading" }
+  }
+
+  /** Back on `sessionId`: the page it was left with opens as it was, its last dashboard on screen while a new one is read. */
+  function comeBack(sessionId: SessionId) {
+    const kept = left.get(sessionId)
+    if (!kept) return
+    left.delete(sessionId)
+    void show(kept)
+  }
+
+  /** A chat asked for by its job shows the chat, also when it was left with the page open. */
+  function openChat(sessionId: SessionId) {
+    left.delete(sessionId)
+    return deps.switchSession(sessionId)
+  }
+
+  async function show(next: ReviewsPageState) {
+    visit++
+    stopPolling()
+    const shown = visit
+    view = next
     state.page = "reviews"
     requestFrame()
     if (input.remote) return
     wanted = undefined
     // The jobs first, then the pull requests' GitHub state, so the page never waits on gh to show its list.
     await load()
+    // Closed, or left for another chat, while the jobs were read.
+    if (shown !== visit) return
     void load("cached")
     timer = setInterval(() => {
       if (state.page !== "reviews") return stopPolling()
@@ -102,7 +135,7 @@ export function createReviews(ctx: AppContext, deps: { switchSession(sessionId: 
    * a session id opens that session.
    */
   async function openJob(target: string) {
-    if (target.startsWith("ses_")) return deps.switchSession(target as SessionId)
+    if (target.startsWith("ses_")) return openChat(target as SessionId)
     if (input.remote) return fail("reviews: opening a job works only from a local session")
     if (!state.sessionId) return fail("no session yet: send a message first")
     const reply = await input.send({ type: "pr.review", sessionId: state.sessionId, action: "status" })
@@ -115,7 +148,7 @@ export function createReviews(ctx: AppContext, deps: { switchSession(sessionId: 
       return open()
     }
     close()
-    return deps.switchSession(job.sessionId as SessionId)
+    return openChat(job.sessionId as SessionId)
   }
 
   function close() {
@@ -141,8 +174,9 @@ export function createReviews(ctx: AppContext, deps: { switchSession(sessionId: 
       return
     }
     if (action.type === "session") {
-      close()
-      return deps.switchSession(action.sessionId as SessionId)
+      // Another chat: the switch leaves the page with this one. This chat's own row only closes it.
+      if (action.sessionId === state.sessionId) return close()
+      return openChat(action.sessionId as SessionId)
     }
     if (action.type === "config") return config(action)
     if (action.type !== "job") return
@@ -168,5 +202,5 @@ export function createReviews(ctx: AppContext, deps: { switchSession(sessionId: 
     return renderReviewsPage({ data, state: view, width, height, now: now(), offline: state.connection !== "connected", glyphs: ctx.glyphs, activity: state.reviewActivity, spinner: state.reducedMotion ? "⋯" : SPINNER_FRAMES[state.spinFrame % SPINNER_FRAMES.length]! })
   }
 
-  return { open, openJob, key, render, close }
+  return { open, openJob, key, render, close, leave, comeBack, forget: (sessionId: SessionId) => void left.delete(sessionId) }
 }

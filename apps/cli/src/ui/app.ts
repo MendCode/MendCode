@@ -784,6 +784,7 @@ export function createApp(input: AppInput) {
     checkResume: (options) => returnFlow.checkResume(options),
     sessionLookSwitched: (previous) => { if (switchSessionLook(ctx, previous, (patch) => changeProfile(patch, { layer: true }))) void rightBar.loadSpec({ known: true }) },
     openTree: (options) => sessionTree.open(options),
+    reviewsPage: reviews,
   })
   const sessionNav = createSessionNav(ctx)
   // `/whatsnew` loads its controller on first use: a terminal that never opens it pays nothing at start-up.

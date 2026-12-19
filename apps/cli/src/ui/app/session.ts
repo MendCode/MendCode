@@ -53,6 +53,8 @@ export function createSession(ctx: AppContext, actions: {
   checkResume(options?: { detail?: Promise<import("@mendcode/client").CommandReply> }): Promise<void>
   /** The terminal now shows another session: what slash commands showed or hid follows it (session-look.ts). */
   sessionLookSwitched(previous: SessionId): void
+  /** The Reviews page stays with the chat it was opened in (reviews.ts): told before a switch, after it, and when a chat is deleted. */
+  reviewsPage: { leave(sessionId: SessionId): void; comeBack(sessionId: SessionId): void; forget(sessionId: SessionId): void }
   /** `/fork pick`: the tree on the messages, where enter forks. */
   openTree(options: { filter: "messages"; pick: true }): Promise<void>
 }) {
@@ -270,6 +272,7 @@ export function createSession(ctx: AppContext, actions: {
   /** A deleted chat is not kept: nothing could catch it up. */
   function forget(sessionId: SessionId) {
     kept.drop(sessionId)
+    actions.reviewsPage.forget(sessionId)
   }
 
   async function switchSession(next: SessionId) {
@@ -315,6 +318,7 @@ export function createSession(ctx: AppContext, actions: {
     actions.resetAudio()
     const previousSession = state.sessionId
     leaveChat(ctx, previousSession)
+    actions.reviewsPage.leave(previousSession)
     const left = keptOnLeave(previousSession)
     const back = kept.take(next)
     if (left) kept.keep(previousSession, left)
@@ -382,6 +386,7 @@ export function createSession(ctx: AppContext, actions: {
     state.shellMode = false
     state.placeholder = placeholderFor(random())
     state.page = "chat"
+    actions.reviewsPage.comeBack(next)
     void loadEffectiveModel()
     // A sub-agent of the family in the same folder changes nothing the folder's list shows: it is not read again either.
     void loadTitle({ detail, listed: !moved && (family !== undefined || state.sessions.some((listed) => listed.sessionId === next)) })

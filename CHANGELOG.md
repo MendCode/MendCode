@@ -9,6 +9,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+### Fixed
+
+- `/reviews` stays open in the chat you opened it in: switch to another chat and back, and the page returns with its tab, row and filter.
+
 ## v0.0.22 - 2026-12-18
 
 Sync, chats on another machine, long conversations and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, and messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so; `/ports` forwards a port of a remote chat to this one. Compaction summaries are written in the background, so long chats go on without a wait, and prompts reuse the provider's cache far more. Goals keep one plan and retry a failed turn, memory follows the prompt, every edit's syntax is checked, and sub-agents report back in their parent's chat. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions. `/restart` into a new build is faster, an open terminal only switches when you ask, and commands run in Git Bash on Windows. The items are listed under v0.0.22-beta.2 and v0.0.22-beta.1.
