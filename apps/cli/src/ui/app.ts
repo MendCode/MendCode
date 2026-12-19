@@ -1157,7 +1157,7 @@ export function createApp(input: AppInput) {
     takeModels,
     changeModelPrefs,
   })
-  const { onInput, submit, onEscape } = createInput(ctx, {
+  const { onInput, submit, onEscape, reconnected: flushOutbox } = createInput(ctx, {
     setPermission: (...args) => setPermission(...args),
     recordSlash: slashMenu.record,
     suggestionPool,
@@ -1515,6 +1515,8 @@ export function createApp(input: AppInput) {
       // A watch belongs to the connection, so a reconnect asks again.
       if (back && appState.statusLoaded) watchStatus()
       if (back) void tuiControl.register()
+      // Messages written while the link was down go out now.
+      if (back) void flushOutbox()
       // Pushes may have been missed while the connection was down: the bots and other-folder lists are asked for whole.
       if (back) appState.sidebarBots?.resync()
       if (back) appState.homeBots?.resync()

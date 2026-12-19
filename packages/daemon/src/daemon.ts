@@ -698,6 +698,8 @@ export async function startDaemon(options: DaemonOptions) {
   /** How to stop one of a session's engine tasks (Claude Code's `stop_task`), while it has any. */
   const engineTaskStops = new Map<SessionId, (taskId: string) => Promise<void>>()
   const engineJobs = () => [...engineTasks.values()].reduce((count, tasks) => count + tasks.length, 0)
+  let setupDone = false
+  const earlyForeground = new Map<SessionId, ForegroundState>()
   const idleGc = createIdleGc({ clock, busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0 })
   /** A session with something in flight that a restart or a reload would drop: a turn, or a compaction (which has no turn of its own). */
   const actorWorking = (actor: SessionActor) => { const now = actor.snapshot(); return Boolean(now.turnId) || now.foreground === "compacting" }
@@ -1722,6 +1724,11 @@ export async function startDaemon(options: DaemonOptions) {
   const followedDefault = (sessionId: SessionId): ModelChoice => {
     const main = rolesFor(store.settings.get(), store.sessionDirectory(sessionId)).main
     return main && catalog.allows?.(main.model) !== false ? main : { model: catalog.defaults.model }
+  }
+  /** The model the session's last call ran on, from its newest events (a hub chat's copy here names no model of its own). */
+  function lastUsedModel(sessionId: SessionId, catalog: ModelCatalog): ModelChoice | undefined {
+    const model = store.recentUsage(sessionId, 1)[0]?.model
+    return model ? { model: catalogModel(catalog, model)?.id ?? model } : undefined
   }
   /**
    * The default is for new sessions (docs/sessions.md, "The default model and running sessions"). A session that follows it and already
@@ -2857,6 +2864,13 @@ export async function startDaemon(options: DaemonOptions) {
 
   const sessionScopes = new Map<SessionId, ReturnType<typeof root.child>>()
 
+  function applyForeground(sessionId: SessionId, state: ForegroundState) {
+    // A turn waiting for the user uses nothing, so background jobs such as Dream do not wait for it.
+    scheduler.setForegroundBusy(sessionId, BUSY.has(state) && state !== "waiting_approval")
+    publishActivity(sessionId, state)
+    if (state === "idle") { queueMicrotask(() => maybeEvict(sessionId)); idleGc.idle() }
+  }
+
   /** An idle session with no queue and no subscribers holds no memory; its actor is rebuilt on demand (I11). */
   function maybeEvict(sessionId: SessionId) {
     const actor = actors.get(sessionId)
@@ -2895,10 +2909,10 @@ export async function startDaemon(options: DaemonOptions) {
       canSteer: () => engineTakesSteer(sessionId),
       waitingNotice: () => ownerWake.waiting(sessionId),
       onForeground: (state) => {
-        // A turn waiting for the user uses nothing, so background jobs such as Dream do not wait for it.
-        scheduler.setForegroundBusy(sessionId, BUSY.has(state) && state !== "waiting_approval")
-        publishActivity(sessionId, state)
-        if (state === "idle") { queueMicrotask(() => maybeEvict(sessionId)); idleGc.idle() }
+        // An actor that changes state while the daemon is still wiring itself up (a background exit, a task owner wake) would
+        // read bindings declared further down; the latest state is kept and applied when the setup ends.
+        if (!setupDone) { earlyForeground.set(sessionId, state); return }
+        applyForeground(sessionId, state)
       },
       onError: (error, kind) => logLine("warn", `[DAEMON]: session ${sessionId}: ${kind} refused: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`),
       onLiveOutput: (turnId, output, estimated) => liveTokens.push(sessionId, turnId, output, estimated),
@@ -7187,9 +7201,11 @@ export async function startDaemon(options: DaemonOptions) {
           if (store.meta.get(followedKey(command.sessionId))) store.meta.set(followedKey(command.sessionId), "")
           usageLimit.revalidate(command.sessionId)
           reasoning.port.manual(command.sessionId)
-        } else if (sessionId) keepSessionEngine(sessionId)
+        } else if (sessionId && !syncHubOf?.(sessionId)) keepSessionEngine(sessionId)
         const roles = rolesFor(store.settings.get(), sessionId ? store.sessionInfo(sessionId)?.directory : undefined)
-        const session = sessionId ? store.sessionModel(sessionId) : undefined
+        // A hub chat whose hub could not answer (it was never asked while reachable) shows the model it last answered with, never this machine's default.
+        const hubUsed = sessionId && command.type === "models.list" && syncHubOf?.(sessionId) && !store.sessionModel(sessionId) ? lastUsedModel(sessionId, catalog) : undefined
+        const session = sessionId ? store.sessionModel(sessionId) ?? hubUsed : undefined
         // A switch to another engine tells what will be handed over with the next message (the transcript's turns, within the cap); a remote client is not told.
         const switchedTo = command.type === "session.model.set" && !connection.remoteAddress && !connection.peer ? engineKeyOf(resolveModel({ role: "main", session, roles, catalog }), catalog) : undefined
         const idle = command.type === "session.model.set" && !store.turns.list(command.sessionId).some((turn) => turn.status === "running")
@@ -7204,7 +7220,7 @@ export async function startDaemon(options: DaemonOptions) {
         // A model's `modelContext` (a window or compaction point made permanent for it) is listed beside the catalog's window.
         const withSetting = (model: ModelInfo) => { const contextSetting = modelContextOf(compactSettings, model); return contextSetting ? { ...model, contextSetting } : model }
         const models = catalog.selectable ? listed.models.map((model) => { const compactAtTokens = model.engine === "claude" ? Number(claudeCompactEnv({ model: model.id, settings: compactSettings, on: featureOn(compactSettings, "claude_compact", { safeMode: options.safeMode === true }) })?.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || undefined : modelCompactAt({ model, providers: compactProviders, settings: compactSettings }); return withSetting(compactAtTokens ? { ...model, compactAtTokens } : model) }) : listed.models.map(withSetting)
-        return reply(connection, command.id, { ok: true, result: { ...listed, ...(bound ? { effective: bound } : {}), models, ...(sessionId ? { reasoning: reasoning.report(store.sessionInfo(sessionId)!.directory, sessionId) } : {}), ...(handoff ? { handoff } : {}) } })
+        return reply(connection, command.id, { ok: true, result: { ...listed, ...(bound ? { effective: bound } : hubUsed ? { effective: hubUsed } : {}), models, ...(sessionId ? { reasoning: reasoning.report(store.sessionInfo(sessionId)!.directory, sessionId) } : {}), ...(handoff ? { handoff } : {}) } })
       }
       case "reasoning.status": {
         const directory = canonicalDir(command.directory)
@@ -8177,6 +8193,10 @@ export async function startDaemon(options: DaemonOptions) {
     rmSync(options.socketPath, { force: true })
     if (localSecret) removeLocalEndpoint(options.dir, localSecret)
   }
+
+  setupDone = true
+  for (const [sessionId, state] of earlyForeground) applyForeground(sessionId, state)
+  earlyForeground.clear()
 
   // After start has finished (the listener is up, the engine is ready): a bounded page of the table, then one steering turn per session.
   resumeTimer = setTimeout(() => void restartResume.start()

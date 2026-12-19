@@ -375,6 +375,38 @@ test("mines: space on a flagged tile opens nothing, so the first tile really ope
 })
 
 
+test("ball games take half steps: breakout's ball moves half a cell a step and pong's a pixel, at twice the arcade's pace", () => {
+  expect(breakout.stepMs).toBe(62.5)
+  expect(pong.stepMs).toBe(62.5)
+  const ball = launchBall({ x: 10, y: 8, angle: 0.4, up: true })
+  const moved = moveBall({ ball, cols: 20, paddle: 0, paddleY: 11, brick: () => false, speed: 0.5 }).ball
+  expect(Math.hypot(moved.x - ball.x, moved.y - ball.y)).toBeCloseTo(0.5, 5)
+  // Pong: two half steps cover the two pixels one old step did, so the ball is drawn at each column it crosses.
+  const game = play(pong)
+  press(game, "space")
+  const column = (instance: ArcadeInstance) => {
+    const at = decode(view(instance).rows)
+    for (let x = 1; x < 39; x++) for (let y = 0; y < 24; y++) if (at(x, y) === "text") return x
+    return -1
+  }
+  const seen = [column(game)]
+  for (let i = 0; i < 6; i++) {
+    game.tick()
+    seen.push(column(game))
+  }
+  for (let i = 1; i < seen.length; i++) expect(Math.abs(seen[i]! - seen[i - 1]!)).toBeLessThanOrEqual(1)
+})
+
+test("pong's ball fills its whole terminal cell, both of its pixels, so it is easy to follow", () => {
+  const game = play(pong)
+  press(game, "space")
+  game.tick()
+  const at = decode(view(game).rows)
+  let ballPixels = 0
+  for (let x = 1; x < 39; x++) for (let y = 0; y < 24; y++) if (at(x, y) === "text") ballPixels++
+  expect(ballPixels).toBe(2)
+})
+
 test("pong: a ball on a fractional path bounces off the bottom row instead of leaving the field", () => {
   expect(landing({ x: 10, y: 10.5, vx: 1, vy: 1.25 }, 11, 12)).toBeLessThanOrEqual(11)
   for (let y = 0; y < 12; y += 0.25) for (const vy of [1.25, 2, 1.5]) expect(Math.round(landing({ x: 0, y, vx: 1, vy }, 1, 12))).toBeLessThanOrEqual(11)

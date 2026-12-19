@@ -152,8 +152,11 @@ export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; 
     const { hostDaemon } = await import("./solo")
     const hosted = await hostDaemon({ dir, cwd: options.cwd ?? process.cwd(), localTransport: defaultLocalTransport(), ...(options.engine ? { engine: options.engine } : {}), ...(options.logLevel ? { logLevel: options.logLevel } : {}), pure: options.pure, safeMode: options.safeMode, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}), live: () => liveDaemon(dir) })
     if ("host" in hosted) return { socketPath: defaultLocalTransport() === "tcp" ? localEndpointPath(dir) : path.join(dir, "mendd.sock"), tcp: defaultLocalTransport() === "tcp", dir, started: true, host: hosted.host }
-    const up = await ownerListening(dir, Date.now() + (options.timeoutMs ?? 5_000))
-    if (up) return { ...up, started: false }
+    // `detached`: this process cannot host, so it goes on to start a separate daemon below.
+    if ("attach" in hosted) {
+      const up = await ownerListening(dir, Date.now() + (options.timeoutMs ?? 5_000))
+      if (up) return { ...up, started: false }
+    }
   }
   const engineArgs = ["--cwd", options.cwd ?? process.cwd(), "--local-transport", defaultLocalTransport(), ...(options.engine ? ["--engine", options.engine] : []), ...(options.logLevel ? ["--log-level", options.logLevel] : []), ...(options.pure || options.safeMode ? ["--pure"] : []), ...(options.safeMode ? ["--safe-mode"] : [])]
   // detached = setsid(): the daemon gets its own session and no controlling terminal, so it survives

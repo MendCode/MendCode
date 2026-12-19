@@ -44,6 +44,15 @@ type TailPage = { sessionId: SessionId; events: SessionEvent[]; hasMore: boolean
 /** Commands a device could not send because the hub was not reachable wait (bounded, for a limited time) and go out when it is back. */
 const MAX_HELD = 32
 const HELD_MAX_AGE_MS = 10 * 60_000
+/**
+ * How long a person's command waits for a connection to the hub that is still opening. Past it, what can wait is held and the rest
+ * is refused; the connection keeps opening for the next round. A hub that drops packets would otherwise keep a prompt 30 s per try.
+ */
+const COMMAND_CONNECT_WAIT_MS = 2_500
+/** Answers of prompts already sent or given up, by `clientRequestId`, kept so a terminal asking again learns what became of its prompt. */
+const MAX_PROMPT_OUTCOMES = 256
+/** The hub's last model report per chat, shown while the hub cannot be asked (the chats opened last; each holds the hub's model list). */
+const MAX_HUB_MODELS = 8
 /** How long one `tail` waits on the hub for news, and how long a failed one waits before trying again (doubling). */
 const TAIL_WAIT_MS = 20_000
 const TAIL_RETRY_MS = 250
@@ -63,6 +72,8 @@ type Meta = { title: string; archived: boolean; pinned: boolean }
 class RoundDone extends Error {}
 /** The hub could not be reached or did not answer: the round stops and backs off; nothing is marked. */
 class TransportError extends Error {}
+/** The connection to the hub did not open within `COMMAND_CONNECT_WAIT_MS`; it is still trying. */
+class ConnectSlow extends Error {}
 /** Errors that stop the whole round; anything else is about one session, which is noted and skipped. */
 const roundError = (error: unknown) => error instanceof RoundDone || error instanceof TransportError
 
@@ -124,6 +135,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   const busyOnHub = new Set<string>()
   let recent: string[] | undefined
   const held: Array<{ command: Command; at: number }> = []
+  type Answer = { ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }
+  const promptOutcomes = new Map<string, Answer>()
+  const hubModels = new Map<string, Record<string, unknown>>()
   /** A long turn's parts the hub already holds, by chat, for the push from `base` under `epoch`: the next round goes on from them (pushTail). */
   const carries = new Map<string, { base: number; epoch: number; events: SessionEvent[]; bytes: number }>()
   const uploaded = new Set<string>()
@@ -217,6 +231,56 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       client = next as unknown as typeof client
       status.connected = true
     })().finally(() => { connecting = undefined })
+  }
+  /** `connect`, waited on for at most `COMMAND_CONNECT_WAIT_MS`: a person's command does not sit behind a hub that does not answer. */
+  async function connectSoon(): Promise<void> {
+    if (client) return
+    const opening = connect()
+    opening.catch(() => {})
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const slow = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ConnectSlow(`[SYNC]: ${hub} did not answer within ${COMMAND_CONNECT_WAIT_MS / 1000} s`)), COMMAND_CONNECT_WAIT_MS) })
+    try { await Promise.race([opening, slow]) } finally { clearTimeout(timer) }
+  }
+  /** Kept small: the hub's choice for the chat and the catalog entries of the models it names, not the hub's whole list. */
+  function keepHubModels(sessionId: string, report: Record<string, unknown>) {
+    const named = new Set([(report.session as { model?: string } | undefined)?.model, (report.effective as { model?: string } | undefined)?.model].filter(Boolean))
+    const models = Array.isArray(report.models) ? report.models.filter((model: { id?: string }) => named.has(model?.id)) : []
+    hubModels.delete(sessionId)
+    hubModels.set(sessionId, { ...report, models })
+    if (hubModels.size > MAX_HUB_MODELS) hubModels.delete(hubModels.keys().next().value!)
+  }
+  const promptKey = (command: Command) => command.type === "user.submit" && command.clientRequestId ? `${command.sessionId}:${command.clientRequestId}` : undefined
+  function notePrompt(command: Command, answer: Answer) {
+    const key = promptKey(command)
+    if (!key) return
+    promptOutcomes.delete(key)
+    promptOutcomes.set(key, answer)
+    if (promptOutcomes.size > MAX_PROMPT_OUTCOMES) promptOutcomes.delete(promptOutcomes.keys().next().value!)
+  }
+  const expiredAnswer = (): Answer => ({ ok: false, code: "forbidden", message: `[SYNC]: ${hub} could not be reached for ${HELD_MAX_AGE_MS / 60_000} minutes, so this message was not sent` })
+  /** Drops what waited too long; a prompt among them is answered as not sent to whoever asks about it again. */
+  function dropExpired() {
+    for (let index = held.length - 1; index >= 0; index--) {
+      const entry = held[index]!
+      if (ports.now() - entry.at <= HELD_MAX_AGE_MS) continue
+      held.splice(index, 1)
+      notePrompt(entry.command, expiredAnswer())
+      ports.log(`[SYNC]: ${entry.command.type} waited more than ${HELD_MAX_AGE_MS / 60_000} minutes for ${hub} and was dropped`)
+    }
+  }
+  /**
+   * What became of a prompt sent before under the same `clientRequestId`: still waiting for the hub, sent (the hub's answer), or given
+   * up (why). A terminal asks again until it knows, so a prompt never leaves its screen without an answer.
+   */
+  function promptSeen(command: Command): Answer | undefined {
+    const key = promptKey(command)
+    if (!key) return undefined
+    dropExpired()
+    const known = promptOutcomes.get(key)
+    if (known) return known
+    if (!held.some((entry) => promptKey(entry.command) === key)) return undefined
+    void now().catch(() => {})
+    return { ok: true, result: { held: true } }
   }
   async function call(input: SyncPeerInput, counted = true): Promise<Record<string, unknown>> {
     const traced = traceStep?.(`req:${input.op}`)
@@ -1118,6 +1182,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
     // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
     if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
+    // The same prompt asked about again (a terminal waiting on it): what became of it, without holding or sending it a second time.
+    const seen = promptSeen(bare as Command)
+    if (seen) return seen
     const what = command.type === "session.create" ? "a new chat" : command.type === "user.submit" ? "this prompt" : command.type === "session.compact" ? "the compaction" : command.type === "turn.cancel" ? "a cancel" : command.type === "session.cd" ? "a directory change" : command.type === "session.dirs" ? "the folder list" : command.type === "session.model.set" ? "a model change" : command.type === "request.resolve" ? "an answer" : command.type.startsWith("queue.") ? "this change to the queue" : `this ${command.type.replace(/^session\./, "").replace(/\./g, " ")} change`
     return inOrder(async () => {
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
@@ -1136,7 +1203,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           return { ok: true as const, result: { held: true } }
         }
         try {
-          await connect()
+          await connectSoon()
           // The hub's own spelling of the folder (`~`, a relative path) becomes its real path first, and a folder it does not have is refused before a chat exists.
           if (hubFolder && bare.type === "session.create") {
             const listed = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send({ type: "session.dirs", path: bare.directory })
@@ -1151,21 +1218,26 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         } catch (error) {
           // The hub refused an attachment (too large, not accepted): that is its answer, not a lost link.
           if (error instanceof SyncRefusal) return { ok: false as const, code: "forbidden", message: error.message }
-          status.connected = false; try { client?.close() } catch {} ; client = undefined
-          if (attempt === 0 && bare.type !== "session.create") continue
+          // A connection still opening is left to open (the next round uses it); one that failed or ended is closed and tried once more.
+          const opening = error instanceof ConnectSlow
+          status.connected = false
+          if (!opening) { try { client?.close() } catch {} ; client = undefined }
+          if (!opening && attempt === 0 && bare.type !== "session.create") continue
           // What belongs to an existing chat waits and goes out, in order, when the link is back.
           if (HUB_COMMANDS.has(bare.type) && held.length < MAX_HELD) {
             held.push({ command: (bare.type === "user.submit" ? outgoing : bare) as Command, at: ports.now() })
+            void now().catch(() => {})
             return { ok: true as const, result: { held: true } }
           }
           return { ok: false as const, code: "forbidden", message: unreachable(what) }
         }
       }
       if (!reply.ok) return { ok: false as const, code: reply.error.code, message: bare.type === "session.cd" || bare.type === "session.dirs" || hubLacksFolders(reply.error) ? folderRefusal(hub, what, reply.error) : reply.error.message }
+      notePrompt(outgoing as Command, { ok: true, ...(reply.result ? { result: reply.result } : {}) })
       // Listing folders changes nothing the mirror shows; a directory change comes back as the hub's workspace event.
       if (bare.type === "session.dirs") return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
       // A model change runs nothing: the answer is the hub's model report, and the next turn's events carry the model.
-      if (bare.type === "session.model.set") return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
+      if (bare.type === "session.model.set") { if (reply.result) keepHubModels(bare.sessionId, reply.result); return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) } }
       // A model or role setting of the hub changes no chat events: its answer is the hub's report.
       if (bare.type === "settings.set") return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
       const sessionId = (bare.type === "session.create" || bare.type === "session.fork" ? reply.result?.sessionId : (bare as { sessionId: string }).sessionId) as SessionId | undefined
@@ -1219,14 +1291,20 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (FOLDER_READS.has(bare.type) && (!hubFolder || hubFolder === ".")) return { ok: false as const, code: "forbidden", message: `[SYNC]: ${hub}'s folder for this chat is not known yet; try again in a moment` }
     const outgoing = hubFolder && "directory" in bare ? { ...bare, directory: hubFolder } : bare.type === "turn.cancel" ? { type: "task.status" as const, sessionId: parent as SessionId, taskId: bare.sessionId, action: "cancel" as const } : bare
     let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
+    const modelsOf = bare.type === "models.list" ? bare.sessionId : undefined
     try {
-      await connect()
+      await connectSoon()
       reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(outgoing)
       if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
-    } catch {
-      status.connected = false; try { client?.close() } catch {} ; client = undefined
+    } catch (error) {
+      status.connected = false
+      if (!(error instanceof ConnectSlow)) { try { client?.close() } catch {} ; client = undefined }
+      // The model a hub chat runs on is the hub's, also while the hub is away: its last report stands in for it.
+      const known = modelsOf ? hubModels.get(modelsOf) : undefined
+      if (known) return { ok: true as const, result: known }
       return { ok: false as const, code: "forbidden", message: unreachable(what) }
     }
+    if (modelsOf && reply.ok && reply.result) keepHubModels(modelsOf, reply.result)
     // Not a task of its parent's registry (a workflow task, a sub-agent of a sub-agent): the hub cancels it by its own session.
     if (!reply.ok && outgoing.type === "task.status" && bare.type === "turn.cancel" && /no such (task|chat)/.test(reply.error.message)) {
       try { reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(bare) } catch { return { ok: false as const, code: "forbidden", message: unreachable(what) } }
@@ -1288,9 +1366,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
 
   /** Sends what waited for the link, oldest first, in the order it was given; one that is too old is dropped, and a failed link keeps the rest. */
   async function sendHeld() {
+    dropExpired()
     while (held.length) {
       const next = held[0]!
-      if (ports.now() - next.at > HELD_MAX_AGE_MS) { held.shift(); ports.log(`[SYNC]: ${next.command.type} waited more than ${HELD_MAX_AGE_MS / 60_000} minutes for ${hub} and was dropped`); continue }
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
       try {
         await connect()
@@ -1300,9 +1378,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         // A link that ended while the command was on its way answers with this error instead of throwing: the command stays held.
         if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
       } catch (error) {
-        if (error instanceof SyncRefusal) { held.shift(); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
+        if (error instanceof SyncRefusal) { held.shift(); notePrompt(next.command, { ok: false, code: error.code, message: error.message }); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
         throw new TransportError(error instanceof Error ? error.message : String(error)) }
       held.shift()
+      notePrompt(next.command, reply.ok ? { ok: true, ...(reply.result ? { result: reply.result } : {}) } : { ok: false, code: reply.error.code, message: reply.error.message })
       if (!reply.ok) ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${reply.error.message.slice(0, 300)}`)
       const sessionId = (next.command as { sessionId?: SessionId }).sessionId
       if (sessionId && live.has(sessionId)) { const entry = live.get(sessionId)!; entry.since = ports.now(); entry.run = true }

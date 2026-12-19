@@ -15,7 +15,7 @@ export type ArcadeView = {
 
 /** A running game. State is private to the instance; the app only ticks, feeds keys and draws. */
 export type ArcadeInstance = {
-  /** One step of the game (125 ms of play); a no-op for games that only move on keys. */
+  /** One step of the game (its definition's `stepMs` of play, 125 ms by default); a no-op for games that only move on keys. */
   tick(): void
   /**
    * Whether a step would change anything now: false before the first move, while paused and once the game is over.
@@ -44,6 +44,8 @@ export type ArcadeDefinition = {
   label: string
   /** Whether the game advances on frames by itself; otherwise only keys move it. */
   ticks: boolean
+  /** Play time of one of its steps, in ms; absent, the arcade's 125 ms. A ball game takes shorter, smaller steps so the ball glides instead of jumping. */
+  stepMs?: number
   /** Smallest field the game can be played on. */
   min: { cols: number; rows: number }
   start(input: ArcadeStart): ArcadeInstance

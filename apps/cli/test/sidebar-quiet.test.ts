@@ -67,18 +67,19 @@ describe("the quiet look of the left list", () => {
     const header = rows.find((line) => plain(line).includes("▾ app"))!
     expect(header.find((span) => span.text === "app")?.bold).toBe(true)
     const shown = rows.map(plain)
-    expect(shown.some((row) => /\d \+ │$/.test(row))).toBe(false)
+    expect(rowOf(shown, "▾ app")).toMatch(/\d \+ │$/)
     expect(right(rowOf(shown, "▾ app"))).toBe(right(rowOf(shown, "Third one")))
     expect(right(rowOf(shown, "▾ remote"))).toBe(right(rowOf(shown, "Remote chat today")))
     const picked = text({ focused: true, selected: "group:/work/app" })
     expect(rowOf(picked, "▾ app")).toMatch(/\d \+ │$/)
-    expect(draw({ focused: true, selected: "group:/work/app" }).hits.filter((hit) => hit.plus).map((hit) => hit.id)).toEqual(["group:/work/app"])
-    expect(draw().hits.some((hit) => hit.plus)).toBe(false)
+    // A project's `+` is always there for the pointer: a chat can start in any folder without moving the keyboard to it first.
+    expect(draw().hits.filter((hit) => hit.plus).map((hit) => hit.id)).toContain("group:/work/app")
+    expect(draw().hits.filter((hit) => hit.plus).every((hit) => hit.id.startsWith("group:"))).toBe(true)
   })
 
   test("a remote project is one `@` before its count; its rows never spell the hub's name; a mixed project marks its remote rows", () => {
     const rows = text()
-    expect(rowOf(rows, "▾ remote")).toMatch(/@ 2 │$/)
+    expect(rowOf(rows, "▾ remote")).toMatch(/@ 2 \+ │$/)
     expect(rows.join("\n")).not.toContain("edge-server")
     expect(rowOf(rows, "Remote chat today")).not.toContain("@")
     expect(rowOf(rows, "Hub today")).toMatch(/@ +6h/)
@@ -108,7 +109,7 @@ describe("the quiet look of the left list", () => {
     expect(rows.join("\n")).not.toContain("Old chat 0")
     expect(rows.filter((row) => row.includes("▸ old-")).length).toBe(QUIET_FOLDED_PROJECTS)
     expect(rowOf(rows, "more projects")).toContain(`${10 - QUIET_FOLDED_PROJECTS} more projects`)
-    expect(rows.slice(1).join("\n")).not.toContain("+")
+    expect(rowOf(rows, "more projects")).not.toContain("+")
     const opened = text({ open: new Map([["/work/old-0", true]]) })
     expect(rowOf(opened, "old-0")).toContain("▾")
     expect(opened.join("\n")).toContain("Old chat 0")
@@ -168,7 +169,7 @@ describe("the sidebarStyle setting", () => {
   test("the terminal draws the quiet look by default and the classic one when the profile says so", async () => {
     const quiet = await until(app(), "old")
     expect(quiet).toContain("▸ old")
-    expect(quiet).not.toMatch(/\d \+ │/)
+    expect(quiet).toMatch(/▸ old +\d \+ │/)
     const classic = await until(app("classic"), "old")
     expect(classic).toContain("▾ old")
     expect(classic).toMatch(/\d \+ │/)
