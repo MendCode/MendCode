@@ -11,7 +11,9 @@
     "./config-bundle": "./src/config-bundle/index.ts",
     "./http-launch": "./src/http-launch.ts",
     "./project-identity": "./src/project-identity.ts",
-    "./sync-config": "./src/sync/config.ts"
+    "./light-worktree": "./src/light-worktree.ts",
+    "./sync-config": "./src/sync/config.ts",
+    "./memory-config": "./src/memory-config.ts"
   },
   "bin": {
     "mendd": "./src/main.ts"

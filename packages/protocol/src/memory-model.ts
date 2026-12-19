@@ -46,12 +46,15 @@ export const MemoryDetails = lazySchema(() => z.strictObject({
   /** Where an agent-made memory came from: the session whose turn or tool call produced it, and the engine that ran it (`native`, `claude`, `codex`, `pi`, `acp:<agent>`, or `dream`). */
   originSessionId: z.string().max(64).optional(),
   originEngine: z.string().max(40).optional(),
+  /** A learning a package proposed (`memory.contribute`): `originPackage` is its name, `originSessionId` the session it worked in. */
+  originSource: z.literal("package").optional(),
+  originPackage: z.string().max(64).optional(),
   graphScope: z.enum(["workspace", "group-view"]).optional(),
 }))
 export type MemoryDetails = z.infer<typeof MemoryDetails>
 
 export const MemoryModelInput = lazySchema(() => z.strictObject({
-  action: z.enum(["status", "categories", "list", "search", "context", "add", "update", "delete", "propose", "overview", "upsert_fact", "link", "validate"]),
+  action: z.enum(["status", "preview", "categories", "list", "search", "context", "add", "update", "delete", "propose", "overview", "upsert_fact", "link", "validate"]),
   scope: z.enum(["user", "global", "project", "workspace", "group-view"]).optional(),
   id: MemoryId.optional(),
   query: z.string().max(500).optional(),

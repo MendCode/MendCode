@@ -1,0 +1,159 @@
+{
+ "agent": "claude-agent",
+ "flow": "cancel",
+ "observed": {
+  "outcomes": [
+   "ok",
+   "ok"
+  ],
+  "found": [
+   true
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": false,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"_meta\":{\"claudeCode\":{\"promptQueueing\":true},\"authStatus\":{}},\"promptCapabilities\":{\"image\":true,\"embeddedContext\":true},\"mcpCapabilities\":{\"http\":true,\"sse\":true,\"acp\":true},\"auth\":{\"logout\":{},\"status\":{}},\"providers\":{},\"loadSession\":true,\"sessionCapabilities\":{\"additionalDirectories\":{},\"close\":{},\"delete\":{},\"fork\":{},\"list\":{},\"options\":{},\"resume\":{},\"status\":{},\"systemPrompt\":{\"mode\":{\"override\":{}}},\"title\":{}}},\"agentInfo\":{\"name\":\"@agentclientprotocol/claude-agent-acp\",\"title\":\"Claude Agent\",\"version\":\"0.114.0\"},\"authMethods\":[],\"_meta\":{\"sessionRead\":{\"supported\":true},\"steering\":{\"supported\":true}}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"_auth/status_update\",\"params\":{\"authStatus\":{\"kind\":\"account\",\"label\":\"Claude Ultra\",\"account\":{\"plan\":\"max\",\"email\":\"user@example.com\",\"organization\":\"user@example.com.p's Organization\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"Claude Ultra\",\"active\":true,\"email\":\"user@example.com\",\"organization\":\"user@example.com.p's Organization\",\"_meta\":{\"claudeCode\":{\"kind\":\"account\",\"plan\":\"max\"}}}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"_auth/status_update\",\"params\":{\"authStatus\":{\"kind\":\"account\",\"label\":\"Claude Ultra\",\"account\":{\"plan\":\"Claude Ultra\",\"email\":\"user@example.com\",\"organization\":\"user@example.com.p's Organization\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"Claude Ultra\",\"active\":true,\"email\":\"user@example.com\",\"organization\":\"user@example.com.p's Organization\",\"_meta\":{\"claudeCode\":{\"kind\":\"account\",\"plan\":\"Claude Ultra\"}}}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"modes\":{\"currentModeId\":\"bypassPermissions\",\"availableModes\":[{\"id\":\"default\",\"name\":\"Manual\",\"description\":\"\"},{\"id\":\"acceptEdits\",\"name\":\"Accept edits\",\"description\":\"\"},{\"id\":\"plan\",\"name\":\"Plan\",\"description\":\"\"},{\"id\":\"auto\",\"name\":\"Auto\",\"description\":\"\"},{\"id\":\"bypassPermissions\",\"name\":\"Bypass permissions\",\"description\":\"\"}]},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opus\",\"options\":[{\"value\":\"default\",\"name\":\"Default (recommended)\",\"description\":\"\"},{\"value\":\"opus\",\"name\":\"Opus 5.5\",\"description\":\"\"},{\"value\":\"fable\",\"name\":\"Fable 5.2\",\"description\":\"\"},{\"value\":\"sonnet\",\"name\":\"Sonnet 5.5\",\"description\":\"\"},{\"value\":\"haiku\",\"name\":\"Haiku 5.5\",\"description\":\"\"},{\"value\":\"claude-fable-5-1\",\"name\":\"Fable 5.1\",\"description\":\"\"},{\"value\":\"claude-haiku-4-5-20251001\",\"name\":\"Haiku 4.5\",\"description\":\"\"},{\"value\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"description\":\"\"},{\"value\":\"claude-opus-5\",\"name\":\"Opus 5\",\"description\":\"\"},{\"value\":\"claude-fable-5\",\"name\":\"Fable 5\",\"description\":\"\"},{\"value\":\"claude-opus-4-8\",\"name\":\"Opus 4.8\",\"description\":\"\"},{\"value\":\"claude-opus-4-7\",\"name\":\"Opus 4.7\",\"description\":\"\"},{\"value\":\"claude-opus-4-6\",\"name\":\"Opus 4.6\",\"description\":\"\"},{\"value\":\"claude-sonnet-4-6\",\"name\":\"Sonnet 4.6\",\"description\":\"\"}]},{\"id\":\"effort\",\"name\":\"Effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"medium\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"medium\",\"name\":\"Medium\"},{\"value\":\"high\",\"name\":\"High\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\"},{\"value\":\"max\",\"name\":\"Max\"}]},{\"id\":\"fast\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"off\",\"options\":[{\"value\":\"off\",\"name\":\"Off\"},{\"value\":\"on\",\"name\":\"On\"}]},{\"id\":\"ultracode\",\"name\":\"Ultracode\",\"description\":\"\",\"category\":\"model_config\",\"type\":\"select\",\"currentValue\":\"off\",\"options\":[{\"value\":\"on\",\"name\":\"On\"},{\"value\":\"off\",\"name\":\"Off\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"bypassPermissions\",\"options\":[{\"value\":\"default\",\"name\":\"Manual\",\"description\":\"\"},{\"value\":\"acceptEdits\",\"name\":\"Accept edits\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"},{\"value\":\"auto\",\"name\":\"Auto\",\"description\":\"\"},{\"value\":\"bypassPermissions\",\"name\":\"Bypass permissions\",\"description\":\"\"}]},{\"id\":\"agent\",\"name\":\"Agent\",\"description\":\"\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"configId\":\"model\",\"value\":\"haiku\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"haiku\",\"options\":[{\"value\":\"default\",\"name\":\"Default (recommended)\",\"description\":\"\"},{\"value\":\"opus\",\"name\":\"Opus 5.5\",\"description\":\"\"},{\"value\":\"fable\",\"name\":\"Fable 5.2\",\"description\":\"\"},{\"value\":\"sonnet\",\"name\":\"Sonnet 5.5\",\"description\":\"\"},{\"value\":\"haiku\",\"name\":\"Haiku 5.5\",\"description\":\"\"},{\"value\":\"claude-fable-5-1\",\"name\":\"Fable 5.1\",\"description\":\"\"},{\"value\":\"claude-haiku-4-5-20251001\",\"name\":\"Haiku 4.5\",\"description\":\"\"},{\"value\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"description\":\"\"},{\"value\":\"claude-opus-5\",\"name\":\"Opus 5\",\"description\":\"\"},{\"value\":\"claude-fable-5\",\"name\":\"Fable 5\",\"description\":\"\"},{\"value\":\"claude-opus-4-8\",\"name\":\"Opus 4.8\",\"description\":\"\"},{\"value\":\"claude-opus-4-7\",\"name\":\"Opus 4.7\",\"description\":\"\"},{\"value\":\"claude-opus-4-6\",\"name\":\"Opus 4.6\",\"description\":\"\"},{\"value\":\"claude-sonnet-4-6\",\"name\":\"Sonnet 4.6\",\"description\":\"\"}]},{\"id\":\"effort\",\"name\":\"Effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"medium\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"medium\",\"name\":\"Medium\"},{\"value\":\"high\",\"name\":\"High\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\"},{\"value\":\"max\",\"name\":\"Max\"}]},{\"id\":\"ultracode\",\"name\":\"Ultracode\",\"description\":\"\",\"category\":\"model_config\",\"type\":\"select\",\"currentValue\":\"off\",\"options\":[{\"value\":\"on\",\"name\":\"On\"},{\"value\":\"off\",\"name\":\"Off\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"bypassPermissions\",\"options\":[{\"value\":\"default\",\"name\":\"Manual\",\"description\":\"\"},{\"value\":\"acceptEdits\",\"name\":\"Accept edits\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"},{\"value\":\"auto\",\"name\":\"Auto\",\"description\":\"\"},{\"value\":\"bypassPermissions\",\"name\":\"Bypass permissions\",\"description\":\"\"}]},{\"id\":\"agent\",\"name\":\"Agent\",\"description\":\"\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"configId\":\"effort\",\"value\":\"default\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"haiku\",\"options\":[{\"value\":\"default\",\"name\":\"Default (recommended)\",\"description\":\"\"},{\"value\":\"opus\",\"name\":\"Opus 5.5\",\"description\":\"\"},{\"value\":\"fable\",\"name\":\"Fable 5.2\",\"description\":\"\"},{\"value\":\"sonnet\",\"name\":\"Sonnet 5.5\",\"description\":\"\"},{\"value\":\"haiku\",\"name\":\"Haiku 5.5\",\"description\":\"\"},{\"value\":\"claude-fable-5-1\",\"name\":\"Fable 5.1\",\"description\":\"\"},{\"value\":\"claude-haiku-4-5-20251001\",\"name\":\"Haiku 4.5\",\"description\":\"\"},{\"value\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"description\":\"\"},{\"value\":\"claude-opus-5\",\"name\":\"Opus 5\",\"description\":\"\"},{\"value\":\"claude-fable-5\",\"name\":\"Fable 5\",\"description\":\"\"},{\"value\":\"claude-opus-4-8\",\"name\":\"Opus 4.8\",\"description\":\"\"},{\"value\":\"claude-opus-4-7\",\"name\":\"Opus 4.7\",\"description\":\"\"},{\"value\":\"claude-opus-4-6\",\"name\":\"Opus 4.6\",\"description\":\"\"},{\"value\":\"claude-sonnet-4-6\",\"name\":\"Sonnet 4.6\",\"description\":\"\"}]},{\"id\":\"effort\",\"name\":\"Effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"medium\",\"name\":\"Medium\"},{\"value\":\"high\",\"name\":\"High\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\"},{\"value\":\"max\",\"name\":\"Max\"}]},{\"id\":\"ultracode\",\"name\":\"Ultracode\",\"description\":\"\",\"category\":\"model_config\",\"type\":\"select\",\"currentValue\":\"off\",\"options\":[{\"value\":\"on\",\"name\":\"On\"},{\"value\":\"off\",\"name\":\"Off\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"bypassPermissions\",\"options\":[{\"value\":\"default\",\"name\":\"Manual\",\"description\":\"\"},{\"value\":\"acceptEdits\",\"name\":\"Accept edits\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"},{\"value\":\"auto\",\"name\":\"Auto\",\"description\":\"\"},{\"value\":\"bypassPermissions\",\"name\":\"Bypass permissions\",\"description\":\"\"}]},{\"id\":\"agent\",\"name\":\"Agent\",\"description\":\"\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"modeId\":\"default\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"haiku\",\"options\":[{\"value\":\"default\",\"name\":\"Default (recommended)\",\"description\":\"\"},{\"value\":\"opus\",\"name\":\"Opus 5.5\",\"description\":\"\"},{\"value\":\"fable\",\"name\":\"Fable 5.2\",\"description\":\"\"},{\"value\":\"sonnet\",\"name\":\"Sonnet 5.5\",\"description\":\"\"},{\"value\":\"haiku\",\"name\":\"Haiku 5.5\",\"description\":\"\"},{\"value\":\"claude-fable-5-1\",\"name\":\"Fable 5.1\",\"description\":\"\"},{\"value\":\"claude-haiku-4-5-20251001\",\"name\":\"Haiku 4.5\",\"description\":\"\"},{\"value\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"description\":\"\"},{\"value\":\"claude-opus-5\",\"name\":\"Opus 5\",\"description\":\"\"},{\"value\":\"claude-fable-5\",\"name\":\"Fable 5\",\"description\":\"\"},{\"value\":\"claude-opus-4-8\",\"name\":\"Opus 4.8\",\"description\":\"\"},{\"value\":\"claude-opus-4-7\",\"name\":\"Opus 4.7\",\"description\":\"\"},{\"value\":\"claude-opus-4-6\",\"name\":\"Opus 4.6\",\"description\":\"\"},{\"value\":\"claude-sonnet-4-6\",\"name\":\"Sonnet 4.6\",\"description\":\"\"}]},{\"id\":\"effort\",\"name\":\"Effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"medium\",\"name\":\"Medium\"},{\"value\":\"high\",\"name\":\"High\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\"},{\"value\":\"max\",\"name\":\"Max\"}]},{\"id\":\"ultracode\",\"name\":\"Ultracode\",\"description\":\"\",\"category\":\"model_config\",\"type\":\"select\",\"currentValue\":\"off\",\"options\":[{\"value\":\"on\",\"name\":\"On\"},{\"value\":\"off\",\"name\":\"Off\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Manual\",\"description\":\"\"},{\"value\":\"acceptEdits\",\"name\":\"Accept edits\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"},{\"value\":\"auto\",\"name\":\"Auto\",\"description\":\"\"},{\"value\":\"bypassPermissions\",\"name\":\"Bypass permissions\",\"description\":\"\"}]},{\"id\":\"agent\",\"name\":\"Agent\",\"description\":\"\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"prompt\":[{\"type\":\"text\",\"text\":\"Write the numbers from 1 to 400, one per line, with no other text.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"_auth/status_update\",\"params\":{\"authStatus\":{\"kind\":\"account\",\"label\":\"Claude Ultra\",\"account\":{\"plan\":\"max\",\"email\":\"user@example.com\",\"organization\":\"user@example.com.p's Organization\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"Claude Ultra\",\"active\":true,\"email\":\"user@example.com\",\"organization\":\"user@example.com.p's Organization\",\"_meta\":{\"claudeCode\":{\"kind\":\"account\",\"plan\":\"max\"}}}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":39348,\"size\":450000,\"_meta\":{\"_claude/model\":\"claude-haiku-5-5\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"1\"},\"messageId\":\"msg_011ChtJyuYeq3MiutALChHvY\"}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":39348,\"size\":1000000,\"cost\":{\"amount\":0.00575364,\"currency\":\"USD\"},\"_meta\":{\"_claude/origin\":{\"kind\":\"human\"},\"_claude/model\":\"claude-haiku-5-5\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"stopReason\":\"cancelled\",\"usage\":{\"inputTokens\":0,\"outputTokens\":0,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"totalTokens\":0},\"_meta\":{\"quota\":{\"token_count\":{\"totalTokens\":0,\"inputTokens\":0,\"cachedInputTokens\":0,\"cachedWriteTokens\":0,\"outputTokens\":0,\"reasoningOutputTokens\":0},\"model_usage\":[{\"model\":\"claude-haiku-5-5\",\"token_count\":{\"totalTokens\":39649,\"inputTokens\":2,\"cachedInputTokens\":11934,\"cachedWriteTokens\":27408,\"outputTokens\":305,\"reasoningOutputTokens\":0}}]}}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"prompt\":[{\"type\":\"text\",\"text\":\"Reply with exactly the word AGAIN and nothing else.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":39348,\"size\":1000000,\"_meta\":{\"_claude/rateLimit\":{\"status\":\"allowed\",\"resetsAt\":1797094800,\"rateLimitType\":\"seven_day\",\"overageStatus\":\"rejected\",\"overageDisabledReason\":\"org_level_disabled\",\"isUsingOverage\":false,\"unifiedWindows\":{\"seven_day\":{\"utilization\":0.69,\"resetsAt\":1797094800,\"status\":\"allowed\"}}},\"_claude/model\":\"claude-haiku-5-5\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"title\":\"Números del 1 al 400\",\"updatedAt\":\"2026-12-10T15:50:28.784Z\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":45062,\"size\":1000000,\"_meta\":{\"_claude/model\":\"claude-haiku-5-5\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"AG\"},\"messageId\":\"msg_011ChtJz41eMKNSLsWog2HvE\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"AIN\"},\"messageId\":\"msg_011ChtJz41eMKNSLsWog2HvE\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":45104,\"size\":1000000,\"_meta\":{\"_claude/model\":\"claude-haiku-5-5\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"7cf24863-c4e1-4b10-a2a4-b112b6821af8\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":45104,\"size\":1000000,\"cost\":{\"amount\":0.00743866,\"currency\":\"USD\"},\"_meta\":{\"_claude/origin\":{\"kind\":\"human\"},\"_claude/model\":\"claude-haiku-5-5\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":2,\"outputTokens\":44,\"cachedReadTokens\":39342,\"cachedWriteTokens\":5716,\"totalTokens\":45104},\"_meta\":{\"quota\":{\"token_count\":{\"totalTokens\":45104,\"inputTokens\":2,\"cachedInputTokens\":39342,\"cachedWriteTokens\":5716,\"outputTokens\":44,\"reasoningOutputTokens\":0},\"model_usage\":[{\"model\":\"claude-haiku-5-5\",\"token_count\":{\"totalTokens\":46294,\"inputTokens\":1174,\"cachedInputTokens\":39342,\"cachedWriteTokens\":5716,\"outputTokens\":62,\"reasoningOutputTokens\":0}}]}}}}"
+   }
+  ]
+ ]
+}

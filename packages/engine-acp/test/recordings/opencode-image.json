@@ -1,0 +1,110 @@
+{
+ "agent": "opencode",
+ "flow": "image",
+ "observed": {
+  "outcomes": [
+   "ok"
+  ],
+  "found": [
+   true
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": false,
+  "imageSent": true,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true,\"sse\":true},\"promptCapabilities\":{\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{\"close\":{},\"fork\":{},\"list\":{},\"resume\":{}}},\"authMethods\":[{\"description\":\"\",\"name\":\"Login with opencode\",\"id\":\"opencode-login\"}],\"agentInfo\":{\"name\":\"OpenCode\",\"version\":\"1.19.6\"}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/big-pickle\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"configId\":\"model\",\"value\":\"opencode/mimo-v2.6-flash-free\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/mimo-v2.6-flash-free\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/mimo-v2.6-flash-free\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4IyKCFTEMLQkAmD9BAZzFjLYAAAAASUVORK5CYII=\"},{\"type\":\"text\",\"text\":\"What colour is this image? Answer in English with one word.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a91e500012qyEWnVw5oAJAu\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_260a912a9001U427HbgyqDNTou\",\"content\":{\"type\":\"text\",\"text\":\"Red\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f56ed76ffevLT3ikmS6TUjWm\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":17117,\"size\":200000,\"cost\":{\"amount\":0,\"currency\":\"USD\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":9629,\"outputTokens\":35,\"totalTokens\":17152,\"cachedReadTokens\":7488},\"_meta\":{}}}"
+   }
+  ]
+ ]
+}

@@ -207,6 +207,26 @@ export const UNINSTALL_HELP = text([
   "Removed files go to Trash; unowned installations are left alone.",
 ])
 
+export const COMPACTION_HELP = text([
+  `usage: ${P} compaction [command] [--dir D] [--json]`,
+  "",
+  "  status                  the settings in force (the default)",
+  "  mode ahead|classic|off  ahead: summary written in the background",
+  "                          classic: written at the point; off: /compact only",
+  "  set KEY VALUE           change one setting",
+  "  reset [KEY]             back to the default (all without KEY)",
+  "",
+  "keys:",
+  "  ahead_start 50-99       percent of the compaction point to start at (90)",
+  "  ahead_swap 51-100       percent where a ready summary is installed (100)",
+  "  ahead_idle on|off       install a ready summary when the chat is idle (on)",
+  "  ahead_max_turns 1-200   turns before an unused summary is dropped (20)",
+  "  tail_turns 0-1000       newest turns kept verbatim (2)",
+  "  idle on|off             compact before the prompt cache expires",
+  "",
+  "The summary prompt is COMPACTION.md (project over user). Also in /settings.",
+])
+
 export const CACHE_HELP = text([
   `usage: ${P} cache <command> [options]`,
   "",
@@ -342,6 +362,9 @@ export const CONTEXT_HELP = text([
 
 export const MODELS_HELP = text([
   `usage: ${P} models [provider] [--verbose] [--refresh] [--json]`,
+  "",
+  "  --refresh               ask each provider for its list now (ChatGPT and",
+  "                          API providers); lists also refresh by themselves",
   "",
   "  control-plane models status|show|plan|presets",
   "  control-plane models set-default <provider> <model>",
@@ -539,14 +562,21 @@ export const WORKTREES_HELP = text([
   "  list                    each worktree: size, state, why it is kept",
   "  size                    totals per kind, the disk cap and heavy ignored output",
   "  gc                      what cleaning would remove; --yes removes it",
+  "  add <path>              a light worktree: files and node_modules shared",
+  "                          copy-on-write with the checkout where the disk can",
   "",
   "options:",
   "  --yes                   gc: remove (without it gc only previews)",
-  "  --artifacts             gc: only heavy ignored output (dist, target, .next)",
-  "                          and stale bun-build files of idle worktrees",
+  "  --artifacts             gc: only ignored dependency and build folders",
+  "                          (node_modules, .venv, dist, target) of idle worktrees",
   "  --idle 14d              idle days before a worktree qualifies",
+  "  --branch NAME           add: a new branch at the base (default detached)",
+  "  --base REF              add: the commit to start from (default HEAD)",
+  "  --repo DIR              add: the checkout to branch from (default .)",
   "  --json  --dir DATA",
   "",
-  "A worktree is removed only when clean, merged, unused and idle. Worktrees",
-  "git lists that MendCode did not make are shown, and removed only by gc --yes.",
+  "A worktree is removed only when clean, unused, idle and its commits are",
+  "merged, pushed or on its own branch. Worktrees git lists that MendCode did",
+  "not make are shown, and removed only by gc --yes. A new worktree is refused",
+  "when less than 2 GB of disk is free.",
 ])

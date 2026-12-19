@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
-import { CHATGPT_CLIENT_VERSION, CHATGPT_MODELS_RETRY_MS, CHATGPT_MODELS_TTL_MS, CODEX_RELEASE_CHECK_MS, createChatgptModelCatalog, NATIVE_DEFAULTS, newerVersion } from "../src"
+import { CHATGPT_CLIENT_VERSION, CHATGPT_MODELS_RETRY_CAP_MS, CHATGPT_MODELS_RETRY_MS, CHATGPT_MODELS_TTL_MS, CODEX_RELEASE_CHECK_MS, createChatgptModelCatalog, NATIVE_DEFAULTS, newerVersion } from "../src"
 
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -89,6 +89,32 @@ describe("MendCode's own ChatGPT model list", () => {
     await models.discover()
     expect(models.status().error).toBe("the subscription backend listed no models")
     expect(ids(models.list())).toEqual(["gpt-6-astra", "gpt-6-luna"])
+  })
+
+  test("failures in a row wait longer each time (1, 2, 4 minutes...), and one success starts the wait over", async () => {
+    const dir = temp()
+    const clock = { now: 1_000_000 }
+    const server = backend(new Error("The operation timed out."), new Error("Unable to connect"), new Error("The operation timed out."), listed(["gpt-6-astra", "gpt-6-luna"]))
+    const models = catalog({ dir, fetch: server.fetch, clock })
+    await models.discover()
+    expect(server.calls).toHaveLength(1)
+    clock.now += CHATGPT_MODELS_RETRY_MS
+    models.list()
+    await Bun.sleep(0)
+    expect(server.calls).toHaveLength(2)
+    await models.discover().catch(() => undefined)
+    // Two failures in a row: one minute is not enough any more.
+    clock.now += CHATGPT_MODELS_RETRY_MS
+    const before = server.calls.length
+    models.list()
+    await Bun.sleep(0)
+    expect(server.calls).toHaveLength(before)
+    expect(CHATGPT_MODELS_RETRY_CAP_MS).toBeGreaterThan(CHATGPT_MODELS_RETRY_MS)
+    // An on-demand refresh (`mendcode models --refresh`) never waits on the backoff, and its success lists the models.
+    await models.discover()
+    await models.discover()
+    expect(ids(models.list())).toEqual(["gpt-6-astra", "gpt-6-luna"])
+    expect(models.status().error).toBeUndefined()
   })
 
   test("partial or broken answers and files: bad entries are skipped, a broken file is fetched again, the default stays choosable", async () => {
@@ -180,10 +206,10 @@ describe("MendCode's own ChatGPT model list", () => {
     expect(models.status().stale).toBe(false)
   })
 
-  test("the list follows Codex's latest release: a newer one asks with its version (new models appear), checked once a day, a failed check keeps the last known", async () => {
+  test("the list follows Codex's latest release: a newer one asks with its version (new models appear), checked every hour, a failed check keeps the last known and is asked again", async () => {
     const dir = temp()
     const clock = { now: 1_000_000 }
-    const server = backend(listed(["gpt-6.2-sol", "gpt-6-luna"]), listed(["gpt-6.2-sol", "gpt-6-luna"]), listed(["gpt-6.3-sol", "gpt-6-luna"]))
+    const server = backend(listed(["gpt-6.2-sol", "gpt-6-luna"]), listed(["gpt-6.2-sol", "gpt-6-luna"]), listed(["gpt-6.2-sol", "gpt-6-luna"]), listed(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"], "W/\"3\""))
     let latest: string | undefined | Error = "9.1.0"
     let checks = 0
     const models = createChatgptModelCatalog({
@@ -194,17 +220,24 @@ describe("MendCode's own ChatGPT model list", () => {
     await models.settle()
     expect(server.calls[0]!.url).toEndWith("client_version=9.1.0")
     expect(ids(models.list())).toContain("gpt-6.2-sol")
-    // Within the day the release is not asked again.
+    // Within the hour the release is not asked again.
     clock.now += CHATGPT_MODELS_TTL_MS
     await models.discover()
     expect(checks).toBe(1)
     expect(server.calls[1]!.url).toEndWith("client_version=9.1.0")
-    // A day later the registry fails: the last known version stays.
+    expect(CODEX_RELEASE_CHECK_MS).toBeLessThanOrEqual(3_600_000)
+    // An hour later the registry fails: the last known version stays.
     clock.now += CODEX_RELEASE_CHECK_MS
     latest = new Error("offline")
     await models.discover()
     expect(checks).toBe(2)
     expect(server.calls[2]!.url).toEndWith("client_version=9.1.0")
+    // A failed check is not a check: the next refresh asks again, and a new release lists the model only its clients see.
+    latest = "9.2.0"
+    await models.discover()
+    expect(checks).toBe(3)
+    expect(server.calls[3]!.url).toEndWith("client_version=9.2.0")
+    expect(ids(models.list())).toContain("gpt-6.3-astra")
     expect(newerVersion(CHATGPT_CLIENT_VERSION, "0.1.0")).toBe(CHATGPT_CLIENT_VERSION)
     expect(newerVersion("0.171.0", "0.180.2")).toBe("0.180.2")
     expect(newerVersion("0.171.0", "nightly")).toBe("0.171.0")
