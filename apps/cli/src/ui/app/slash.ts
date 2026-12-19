@@ -517,6 +517,8 @@ export function createSlash(ctx: AppContext, actions: {
         state.packagesError = ""
         requestFrame()
         await loadPackages()
+        // `/profiles install [source]`, `update [name]`, `remove <name...>`, `restore [name]` and `trash` open the page on that step.
+        if (parsed.args.trim()) await (await import("./profile-manage")).runProfilesWords(ctx, parsed.args.trim().split(/\s+/))
         break
       case "intro":
         await actions.openIntro()

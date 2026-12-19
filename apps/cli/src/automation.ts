@@ -318,6 +318,8 @@ export const USAGE: Record<string, string> = {
     "  status                  same as list",
     "  install <source>        folder, npm:name@x.y.z[#sha512-...], github:owner/repo#ref",
     "                          or git:URL; --replace. npm and a full git commit are pinned",
+    "                          (in the terminal: /profiles, or /profiles install [source];",
+    "                          also /profiles update|remove|restore|trash)",
     "  use|install <name> [source]   by catalog name, from a catalog source",
     "  enable|disable <name>   --switch: its look replaces the one in force",
     "  deselect <name>         stop using it",

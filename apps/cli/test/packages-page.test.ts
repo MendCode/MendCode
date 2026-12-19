@@ -106,7 +106,7 @@ describe("profiles page rendering", () => {
   })
   test("empty state says how to install", () => {
     const text = plain(render(createPackagesPageState(), 100, 20, report([]))).join("\n")
-    expect(text).toContain("no profiles · install with: mendcode profile install <folder|github:owner/repo>")
+    expect(text).toContain("no profiles · press i to install one, or: mendcode profile install <folder|github:owner/repo>")
     const narrow = plain(render(createPackagesPageState(), 60, 20, report([]))).join("\n")
     expect(narrow).toContain("<folder|github:owner/repo>")
   })

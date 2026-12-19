@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 
 /** Commands whose argument is a path, and what they take: `/cd` and `/add-dir` a directory, `/attach` a file or a directory to walk into. */
-const PATH_COMMANDS: Record<string, "directory" | "any"> = { cd: "directory", "add-dir": "directory", attach: "any" }
+const PATH_COMMANDS: Record<string, "directory" | "any"> = { cd: "directory", "add-dir": "directory", attach: "any", "profile-install": "directory" }
 const MAX_ROWS = 40
 const MAX_READ = 2000
 

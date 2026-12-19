@@ -13,7 +13,7 @@ type CapsRule = { keep?: string; typing?: (state: State) => boolean }
  * ways that are not tied to one mode, and reads the key as typed.
  */
 export const CAPS_PAGES: Readonly<Record<string, CapsRule>> = {
-  tools: {}, mcps: {}, context: {}, storage: {}, agent: {}, secrets: {}, extensions: {}, status: {}, hooks: {}, providers: {}, packages: {}, pet: {}, model: {},
+  tools: {}, mcps: {}, context: {}, storage: {}, agent: {}, secrets: {}, extensions: {}, status: {}, hooks: {}, providers: {}, packages: { typing: (state) => state.packagesState?.install?.step === "source" }, pet: {}, model: {},
   agents: {}, workflows: {}, tasks: {}, help: {}, diagnostics: {}, compound: {}, "ai-config": {}, "release-channel": {}, tsm: {}, ide: {}, tree: {},
   text: { keep: "G" }, permissions: { keep: "R" }, messages: { keep: "Q" }, export: { keep: "Q" },
   history: { keep: "G", typing: (state) => state.historyState.editing },
