@@ -202,12 +202,12 @@ There is one schedule in the daemon for every client:
 - only while at least one terminal or client is connected, so an idle daemon with nobody looking sends nothing;
 - the first probe lands up to 30 seconds after the first look, then every interval within ±10% (jitter);
 - skipped when a real turn (or an earlier probe) gave a reading fresher than the interval;
-- never while the provider is at a usage limit (a spent window that has not reset): the pause above owns the wait;
+- while the provider is at a usage limit, only free reads run, so an early reset can still be detected;
 - after a failure the next probe waits two intervals, then four, up to six hours; after 3 failures in a row the provider stops with a one-line toast (`quota refresh for claude stopped after 3 failed probes (...)`) and stays stopped until you edit the entry. A failed probe never touches a session.
 
 ### Who may enable refresh
 
-The `quota_refresh` feature of the tier manifest ([tiers](tiers.md)) uses the `permit` pattern of [`pr_watch`](pr-watch.md). It is a permit in every tier, so a tier never turns it on; only your own `quotaRefresh` entries do.
+The `quota_refresh` feature of the tier manifest ([tiers](tiers.md)) uses the `permit` pattern of [`pr_watch`](pr-watch.md). Every tier allows free reads. Only your own `quotaRefresh` entries authorize paid probes.
 
 - `--safe-mode` turns it off.
 - A remote peer, read-only or full access, cannot add providers with `tui.change`; it can still remove them.

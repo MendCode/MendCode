@@ -2,7 +2,7 @@ Choose a reasoning policy and control Reasoning Auto without changing your selec
 
 ## Reasoning controls
 
-1. Open `/model reasoning`, or press `a` in `/model`. The shared bordered policy/runtime grid opens.
+1. Open `/model reasoning`, or press `a` on the full `/model roles` page. From the `/model` quick switch, press Tab first. The shared bordered policy/runtime grid opens.
 2. Adjust the policy with the keys below. Edits remain drafts.
 3. Press Enter to confirm, or Esc to discard and return to models.
 
