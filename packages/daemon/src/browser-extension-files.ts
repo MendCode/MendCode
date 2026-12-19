@@ -1,15 +1,17 @@
 // The browser extension and its native host, as text. They live in this module, which is imported only when the extension is
 // installed or enabled, so a MendCode that never uses it holds none of them (an embedded file would be loaded by every process).
 
+import { tabActions, tabLogic } from "./browser-extension-tabs"
+
 /** manifest.json */
 export const manifest = String.raw`{
   "manifest_version": 3,
   "name": "MendCode",
-  "description": "Lets MendCode work in its own tab group, in background tabs, on sites you allow.",
-  "version": "0.1.0",
+  "description": "Lets MendCode work in its own tab group, in background tabs, on sites you allow, and (if you turn it on) organize your tabs.",
+  "version": "0.2.0",
   "key": "__KEY__",
   "minimum_chrome_version": "116",
-  "permissions": ["tabs", "tabGroups", "scripting", "nativeMessaging", "storage", "alarms"],
+  "permissions": ["tabs", "tabGroups", "scripting", "nativeMessaging", "storage", "alarms", "bookmarks", "sessions"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_title": "MendCode", "default_popup": "popup.html" }
@@ -178,6 +180,7 @@ async function perform(request) {
       return { closed: request.tabId }
     }
     default:
+      if (TAB_OPS.has(request.op)) return performTabs(request)
       throw new Error("unknown operation")
   }
 }
@@ -204,7 +207,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "mendcode-reconnect") void connect()
 })
 void connect()
-`
+` + tabLogic + tabActions
 
 /** popup.html */
 export const popupHtml = String.raw`<!doctype html>
@@ -217,6 +220,10 @@ export const popupHtml = String.raw`<!doctype html>
 </style>
 <p><strong>MendCode</strong> works only in its own "MendCode" tab group.</p>
 <p>This site: <code id="site">-</code></p>
+<hr>
+<label><input type="checkbox" id="organize"> Let MendCode organize my tabs</label>
+<p>Off by default. When on, MendCode sees the titles and URLs of all your tabs (never their content) and, only after you approve each plan in MendCode, can group, reorder, pin, close and bookmark them. The last change can be undone.</p>
+<hr>
 <button id="grant">Allow MendCode on this site</button>
 <button id="revoke">Remove access</button>
 <p id="note"></p>
@@ -243,6 +250,12 @@ async function main() {
     if (!origin) return (note.textContent = "Open a web page first.")
     const ok = await chrome.permissions.request({ origins: [origin + "/*"] })
     note.textContent = ok ? "Granted in this browser. MendCode still needs the site on its own list." : "Not granted."
+  }
+  const organize = document.getElementById("organize")
+  organize.checked = (await chrome.storage.local.get("organizeTabs")).organizeTabs === true
+  organize.onchange = async () => {
+    await chrome.storage.local.set({ organizeTabs: organize.checked })
+    note.textContent = organize.checked ? "MendCode can now list and organize your tabs after you approve each plan." : "MendCode can no longer see or change your tabs."
   }
   document.getElementById("revoke").onclick = async () => {
     if (!origin) return
