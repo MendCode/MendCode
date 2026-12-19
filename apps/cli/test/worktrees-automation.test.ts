@@ -94,3 +94,32 @@ test("list and size show the free disk", () => {
   expect(worktreesSizeText({ ...report, freeBytes: 50 * GB })).toContain("disk: 50.0 GB free")
   expect(worktreesListText({ ...report, worktrees: [], freeBytes: GB })).toContain("no worktrees\ndisk:")
 })
+
+test("the real command with no daemon running makes the worktree and starts no daemon", async () => {
+  const { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const path = await import("node:path")
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-wt-nodaemon-")))
+  const repo = path.join(root, "repo"), data = path.join(root, "data"), home = path.join(root, "home")
+  try {
+    const gitEnv = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.invalid" }
+    for (const dir of [repo, data, home]) Bun.spawnSync(["mkdir", "-p", dir])
+    const git = (...argv: string[]) => Bun.spawnSync(["git", "-C", repo, ...argv], { env: { ...process.env, ...gitEnv } }).exitCode
+    expect(git("init", "-q", "-b", "main")).toBe(0)
+    writeFileSync(path.join(repo, "a.txt"), "a\n")
+    expect(git("add", "a.txt")).toBe(0)
+    expect(git("commit", "-q", "-m", "base")).toBe(0)
+    // Only the variables a CLI needs: nothing of the caller's own MendCode, Claude Code or git session leaks into the child.
+    const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: tmpdir(), ...gitEnv }
+    const target = path.join(root, "wt")
+    const run = Bun.spawnSync([process.execPath, path.resolve(import.meta.dir, "../src/entry.ts"), "--dir", data, "worktrees", "add", target, "--repo", repo, "--branch", "mend/nodaemon"], { cwd: repo, env, stdout: "pipe", stderr: "pipe", timeout: 60_000 })
+    expect(run.stderr.toString()).not.toContain("error")
+    expect(run.exitCode).toBe(0)
+    expect(run.stdout.toString()).toContain(`${target} · branch mend/nodaemon`)
+    expect(Bun.spawnSync(["git", "-C", target, "branch", "--show-current"]).stdout.toString().trim()).toBe("mend/nodaemon")
+    // No daemon started: it would have taken the data directory's lock and socket.
+    expect(existsSync(path.join(data, "mendd.lock"))).toBe(false)
+    expect(existsSync(path.join(data, "mendd.sock"))).toBe(false)
+    expect(readdirSync(data).filter((name) => name.startsWith("mendd"))).toEqual([])
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}, 90_000)

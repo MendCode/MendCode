@@ -1,8 +1,17 @@
 # Emoji
 
+| Tier | Shortcodes (`emoji_shortcodes`) | Custom emoji (`custom_emoji`) |
+|---|---|---|
+| minimalist | off | off |
+| balanced | on | off |
+| full | on | on |
+| no tier | on | on |
+
+Both belong to the terminal: neither gives the model a tool or a line in its prompt. `/tier emoji_shortcodes on|off` and `/tier custom_emoji on|off` change one tier's default ([tiers](tiers.md)).
+
 ## Shortcodes
 
-Typing `:fire:` in the prompt turns it into 🔥, and `:thumbsup:` into 👍, as in Discord. The names are the Discord and GitHub ones. Typing `:` and two letters opens a list of matching names; Tab or Enter picks one. Code spans, fenced code blocks, URLs, paths (`C:\`) and times (`12:30`) are never changed. The `emojiShortcodes` setting (Customize, Input & keys; default on) turns it off. The details are in [the prompt editor](editor.md#emoji-shortcodes).
+Typing `:fire:` in the prompt turns it into 🔥, and `:thumbsup:` into 👍, as in Discord. The names are the Discord and GitHub ones. Typing `:` and two letters opens a list of matching names; Tab or Enter picks one. Code spans, fenced code blocks, URLs, paths (`C:\`) and times (`12:30`) are never changed. The `emojiShortcodes` setting (Customize, Input & keys; default on) turns it off in a tier that has it. The details are in [the prompt editor](editor.md#emoji-shortcodes).
 
 ## Custom emoji
 
@@ -31,10 +40,10 @@ mendcode emoji pack rm my-pack             removes the pack and its emoji
 
 In a terminal with pictures (kitty, Ghostty, WezTerm, iTerm2) a message that holds `:party:` shows the picture in two cells in the transcript. Elsewhere it stays as `:party:` in a muted color. In the prompt the text is as typed, and `:` plus two letters also lists your emoji (marked custom). An animated emoji moves at about 8 frames a second, only while it is on screen, and at most 8 at once; the others show their first frame. With none on screen nothing runs.
 
-Nothing is loaded until an emoji exists: the terminal looks at the folder once every few seconds and the drawing code loads only then.
+Nothing is loaded until an emoji exists: in the full tier the terminal looks at the folder once every few seconds and the drawing code loads only then. Below full it never looks at the folder; `mendcode emoji` still manages the files, and they show once `custom_emoji` is on.
 
 ### Asking MendCode
 
-Say "add this emoji to MendCode" with a file or a link, or "import this emoji pack", and the agent runs these commands for you. They write only MendCode's own data folder.
+In the full tier, say "add this emoji to MendCode" with a file or a link, or "import this emoji pack", and the agent runs these commands for you. They write only MendCode's own data folder. Below full the agent says how to turn custom emoji on and runs nothing.
 
 The shortcode names come from [gemoji](https://github.com/wooorm/gemoji) (MIT, see `THIRD_PARTY.md`).

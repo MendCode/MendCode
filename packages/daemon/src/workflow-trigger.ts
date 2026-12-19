@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_SIZE, WORKFLOW_SIZE_GUIDE, type WorkflowSize } from "@mendcode/protocol"
+import { DEFAULT_WORKFLOW_SIZE, WORKFLOW_SIZE_GUIDE, featureOn, type TierSettings, type WorkflowSize } from "@mendcode/protocol"
 import { isMachineNotice } from "./reply-language"
 
 /**
@@ -21,6 +21,14 @@ export function fanoutTrigger(text: string, setting: { auto?: boolean | undefine
   if (!text.trim() || isMachineNotice(text) || SKIP.test(text)) return undefined
   if (WORD.test(text.replace(MENTION, " "))) return "keyword"
   return setting?.auto === true ? "auto" : undefined
+}
+
+/**
+ * Whether the session can be asked for a workflow at all: the tier offers `workflow_script` (`script_workflows`, balanced and full) or
+ * the user's own `tools.workflow_script` does. Minimalist is never told to use a tool it does not have.
+ */
+export function fanoutOffered(settings: TierSettings, options: { safeMode?: boolean | undefined } = {}): boolean {
+  return featureOn(settings, "script_workflows", options) || settings.tools?.workflow_script === true
 }
 
 /** The one line (paragraph) added to the user's message for a triggered prompt. */

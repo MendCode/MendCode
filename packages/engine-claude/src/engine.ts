@@ -128,6 +128,10 @@ type ActiveTurn = {
 
 /** Ended turns per process whose background agents are still followed. */
 const MAX_AGENT_TURNS = 8
+/** Why a sub-agent ended when the process that ran it is gone: shown on its thread and in the Agents strip. */
+export const ENGINE_EXITED = "engine exited"
+/** How long after the process exited its records may still drain before it is taken as ended (a child holding its output open). */
+const EXIT_GRACE_MS = 5_000
 
 /**
  * The newest `MAX_AGENT_TURNS` mappers, oldest leaving first; a mapper whose agents still run stays while any mapper whose agents ended
@@ -484,6 +488,9 @@ export function createClaudeEngine(options: {
     connection.idle?.cancel()
     if (connections.get(connection.sessionId) === connection) connections.delete(connection.sessionId)
     connection.transport.close()
+    // The sub-agents of ended turns ran in this process: they end with it, said under their turns, so none stays counted as running.
+    for (const mapper of connection.agentTurns) mapper.stopBackground({ reason: ENGINE_EXITED })
+    connection.agentTurns = []
     const background = connection.background
     connection.background = 0
     options.onClose?.(connection.sessionId, reason, background)
@@ -1026,6 +1033,7 @@ export function createClaudeEngine(options: {
       const ended = options.onProcess(sessionId, transport.pid)
       if (ended) void transport.exited.then(ended, ended)
     }
+    let over = false
     void (async () => {
       try {
         for await (const line of transport.lines) {
@@ -1042,13 +1050,22 @@ export function createClaudeEngine(options: {
       } catch {
         // The process went away; handled below.
       }
+      exited()
+    })()
+    // A process killed while a child it started still holds its output open never ends its records: its exit ends it after a grace.
+    void transport.exited.then(() => { if (!connection.closed) clock.setTimer(EXIT_GRACE_MS, exited) }, () => {})
+    function exited() {
+      if (over) return
+      over = true
       const tail = transport.stderrTail()
       for (const pending of connection.pending.values()) pending.reject(new Error(`[CLAUDE]: process exited${tail ? `: ${tail}` : ""}`))
       connection.pending.clear()
+      // This turn's background agents die with the process: they end in the turn itself, while it is still open.
+      connection.turn?.mapper.stopBackground({ reason: ENGINE_EXITED })
       connection.turn?.mapper.finish("error")
       connection.turn?.finish({ status: "error", code: "claude_exited", message: `[CLAUDE]: claude exited during the turn${tail ? `: ${tail.slice(-1_000)}` : ""}` })
       close(connection, `process exited${tail ? `: ${tail.slice(-200)}` : ""}`)
-    })()
+    }
     const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
     connection.ready = control(connection, { subtype: "initialize", hooks }).then(() => undefined)
     return connection

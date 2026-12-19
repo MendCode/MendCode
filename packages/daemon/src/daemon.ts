@@ -384,6 +384,9 @@ const IDLE_STEP_AGAIN_MS = 50
 const BUSY = new Set(["generating", "tool", "waiting_approval", "compacting", "cancelling"])
 /** Sub-agents counted per session for the left list; more than this many at once still shows as this many. */
 const MAX_LIVE_AGENTS = 99
+/** `meta` keys of engine sub-agents counted as running (`markAgent`); the most a start ends as orphaned. */
+const ENGINE_AGENT_MARK = "engine-agent:"
+const MAX_ORPHANED_AGENTS = 200
 /** `session.tree`: nodes returned in all, how many forks get their unmerged count, and how deep sub-agents of sub-agents go. */
 const TREE_NODES = 400
 const TREE_MERGE_COUNTS = 50
@@ -2241,11 +2244,33 @@ export async function startDaemon(options: DaemonOptions) {
       if (parentId && noteAgent(parentId, `child:${id}`, event.type === "turn.started")) publishActivity(parentId, actors.get(parentId)?.snapshot().foreground ?? "idle")
       return false
     }
-    if (event.type === "item.started" && event.kind === "tool_call" && event.meta?.subagent === true) return noteAgent(id, `item:${event.itemId}`, true)
+    if (event.type === "item.started" && event.kind === "tool_call" && event.meta?.subagent === true) return noteAgent(id, `item:${event.itemId}`, true) && markAgent(id, event.itemId, event.turnId)
     if (event.type !== "item.completed") return false
     // A background agent's call completes as soon as it is launched; its end comes later as an `agentEnd` under that call.
-    if (event.meta?.agentEnd === true && typeof event.meta.agentParent === "string") return noteAgent(id, `item:${event.meta.agentParent}`, false)
-    return event.meta?.background === true && event.status === "ok" ? false : noteAgent(id, `item:${event.itemId}`, false)
+    if (event.meta?.agentEnd === true && typeof event.meta.agentParent === "string") return noteAgent(id, `item:${event.meta.agentParent}`, false) && markAgent(id, event.meta.agentParent)
+    return event.meta?.background === true && event.status === "ok" ? false : noteAgent(id, `item:${event.itemId}`, false) && markAgent(id, event.itemId)
+  }
+  /**
+   * An engine's sub-agent counted as running is kept in `meta` too (`engine-agent:<session>:<call>` → its turn): a daemon that ended
+   * before hearing it end (killed, crashed) leaves the mark, and the next start ends that agent (`endOrphanedAgents`).
+   */
+  function markAgent(sessionId: SessionId, itemId: string, turnId?: string) {
+    const key = `${ENGINE_AGENT_MARK}${sessionId}:${itemId}`
+    if (turnId) store.meta.set(key, turnId)
+    else store.meta.delete(key)
+    return true
+  }
+  /** The sub-agents a previous daemon left marked running: nothing runs them now, so each ends `interrupted`, "engine exited". */
+  function endOrphanedAgents() {
+    for (const { key, value } of store.meta.list(ENGINE_AGENT_MARK, MAX_ORPHANED_AGENTS)) {
+      store.meta.delete(key)
+      const [sessionId, itemId] = key.slice(ENGINE_AGENT_MARK.length).split(":") as [SessionId | undefined, string | undefined]
+      if (!sessionId || !itemId || !value || !store.hasSession(sessionId) || store.writeRefusal(sessionId, "item.completed")) continue
+      const endId = ids("item")
+      sessionSink.append({ type: "item.started", sessionId, turnId: value as import("@mendcode/protocol").TurnId, itemId: endId, kind: "agent_message", meta: { agentParent: itemId } })
+      sessionSink.append({ type: "item.completed", sessionId, itemId: endId, status: "interrupted", text: "", meta: { agentParent: itemId, agentEnd: true, stoppedBy: "engine", endReason: "engine exited" } })
+      logLine("warn", `[DAEMON]: session ${sessionId} had a sub-agent running when its engine ended unseen; marked interrupted`)
+    }
   }
   function trackLive(event: SessionEvent) {
     const id = event.sessionId
@@ -2323,9 +2348,30 @@ export async function startDaemon(options: DaemonOptions) {
         active?.span.end(event.type === "turn.failed" ? "error" : event.type === "turn.cancelled" ? "cancelled" : "ok")
         tracedTurns.delete(event.sessionId)
       }
-      broadcast(event)
+      broadcastInOrder(event)
       return event
     },
+  }
+  /**
+   * An observer may append while the event it observes is being broadcast (a failed turn opens a usage-limit pause). The
+   * nested event waits until the outer one reached the clients: delivered first, its higher seq would make every client
+   * skip the outer event (`turn.failed` never arrived, and a headless run waited for it forever).
+   */
+  let broadcasting = false
+  const nestedEvents: SessionEvent[] = []
+  function broadcastInOrder(event: SessionEvent) {
+    if (broadcasting) return void nestedEvents.push(event)
+    broadcasting = true
+    try {
+      broadcast(event)
+    } finally {
+      try {
+        for (let next = nestedEvents.shift(); next; next = nestedEvents.shift()) broadcast(next)
+      } finally {
+        nestedEvents.length = 0
+        broadcasting = false
+      }
+    }
   }
 
   /** Undo, redo, fork points, timeline and export. Busy means a turn is running or still finishing: its history must not be rewritten under it. */
@@ -3134,6 +3180,7 @@ export async function startDaemon(options: DaemonOptions) {
     }
   }
   recoverInterruptedTurns()
+  endOrphanedAgents()
   for (const task of store.tasks.list()) if (task.background && task.state === "interrupted" && ["queued", "working", "needs_input"].includes(store.sessionBackground.get(task.taskId)?.state ?? "")) sessionBackground.register(task.taskId, { state: "stopped", summary: task.result.slice(0, 4000) })
   ownerWake.schedule()
   continuity.recover()
@@ -4948,11 +4995,18 @@ export async function startDaemon(options: DaemonOptions) {
         const settings = store.settings.get()
         const modelOf = (id: SessionId) => resolveModel({ role: "main", session: store.sessionModel(id), roles: rolesFor(settings, store.sessionDirectory(id)), catalog }).model
         const childrenOf = store.sessionChildIndex()
-        const tasksByParent = new Map<string, import("@mendcode/protocol").TaskRecord[]>()
-        for (const task of store.tasks.list()) {
-          const siblings = tasksByParent.get(task.parentId)
-          if (siblings) siblings.push(task)
-          else tasksByParent.set(task.parentId, [task])
+        // Read once the tree reaches a session with children: a chat with none (an engine's own sub-agents live in its items) parses no task records.
+        let tasksByParent: Map<string, import("@mendcode/protocol").TaskRecord[]> | undefined
+        const tasksOf = (parent: SessionId) => {
+          if (!tasksByParent) {
+            tasksByParent = new Map()
+            for (const task of store.tasks.list()) {
+              const siblings = tasksByParent.get(task.parentId)
+              if (siblings) siblings.push(task)
+              else tasksByParent.set(task.parentId, [task])
+            }
+          }
+          return tasksByParent.get(parent) ?? []
         }
         const stateOf = (id: SessionId) => ((actors.get(id)?.snapshot().foreground ?? "idle") === "idle" ? "idle" : "running")
         const family = store.sessionTree.family(anchor)
@@ -4970,9 +5024,11 @@ export async function startDaemon(options: DaemonOptions) {
         const local = !connection.remoteAddress && !connection.peer
         const addTasks = (parent: SessionId, depth: number) => {
           if (depth > TREE_TASK_DEPTH) return
+          const children = childrenOf(parent)
+          if (!children.length) return
           // The same 40 newest tasks of the parent `tasks.list(parent)` gives.
-          const childTasks = new Map((tasksByParent.get(parent) ?? []).slice(-40).map((task) => [task.taskId, task]))
-          for (const id of childrenOf(parent).slice(0, TREE_NODES)) {
+          const childTasks = new Map(tasksOf(parent).slice(-40).map((task) => [task.taskId, task]))
+          for (const id of children.slice(0, TREE_NODES)) {
             if (nodes.length >= TREE_NODES) break
             if (!known.has(id)) {
               known.add(id)

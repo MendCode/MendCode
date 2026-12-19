@@ -207,7 +207,7 @@ pi's own MCP support, if your version has it, is pi's. MendCode offers none of i
 
 ### MendCode's tools
 
-With `harness_tools` on (balanced and full), pi gets MendCode's own tools as Claude Code and Codex do: the code graph, memory, settings, image generation and the rest of the session's tier, named `mcp__mendcode__<tool>`.
+With `harness_tools` on (balanced, full and no tier), pi gets MendCode's own tools as Claude Code and Codex do: the code graph, memory, settings, image generation and the rest of the session's tier, named `mcp__mendcode__<tool>`.
 
 - pi has no MCP client, so MendCode loads a second extension with `-e`. When pi starts, it reads the session's tools from the daemon's loopback server and registers each one.
 - The server's address and the session's bearer are only in pi's environment, never its arguments.
