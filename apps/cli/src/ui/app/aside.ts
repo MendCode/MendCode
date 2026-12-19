@@ -2,7 +2,7 @@ import type { AsideArchive, AsideThread } from "@mendcode/protocol"
 import { createEditor, graphemes } from "../../view/editor"
 import { textWidth } from "../../view/wrap"
 import { modelWithEffort, sessionModelId } from "../../view/model-label"
-import { boxPanel, fit } from "../../view/deck"
+import { boxPanel, clip, fit, spread } from "../../view/deck"
 import { renderMarkdown } from "../../view/markdown"
 import type { MarkdownStyle } from "../../view/markdown-style"
 import { carryMeta, copyOf, gutterOf, markCopy, markGutter, softWrapOf } from "../../view/line-meta"
@@ -12,7 +12,8 @@ import { parseToolTitle, toolLabel } from "../../view/tool-card"
 import { asciiGlyphs, glyphOf, headerRow, marksOf, toneOf } from "../../view/tool-frame"
 import { formatDuration } from "../../view/time"
 import { timeAgo } from "../../view/session-list"
-import type { Line } from "../theme"
+import { ANSWER_ACTIONS, SIDE_SUGGESTIONS, actionsOf, sideActions, sideHeader, sideOutput, sideWelcome, type SideAction, type SideRegion } from "../../view/side-panel"
+import { glyph, type Line } from "../theme"
 import { keyText } from "../key-labels"
 import type { AppContext } from "./context"
 
@@ -39,15 +40,27 @@ export type SideChatState = {
   /** The exchange's width when `kept` was made: its rows and columns point at other text once the box is drawn at another width. */
   keptWidth?: number | undefined
   /** What the last frame drew, so a press in the box turns into text: every line of the exchange and the first one on screen. */
-  drawn?: { map: SelectionMap; start: number; shown: number; top: number }
+  drawn?: { map: SelectionMap; start: number; shown: number; top: number; /** The header's buttons and, by exchange row, the cells that answer a click. */ header?: readonly SideRegion[]; actions?: ReadonlyArray<readonly SideRegion[] | undefined> }
   /** The last press in the exchange, to count double and triple clicks. */
   press?: { at: number; row: number; col: number; count: number } | undefined
+  /** Made large with its size button or ctrl+g. */
+  wide?: boolean
+  /** The suggested question Enter asks while the chat is empty. */
+  suggestion?: number
+  /** Where Tab stands in the actions under the newest answer. */
+  action?: number | undefined
+  /** The tool rows opened to more of their output, by their place in the thread. */
+  unfolded?: Set<number>
 }
 
 /** Rows of the box above the exchange: the top border, the name row and the row of what the chat sees; a tall box adds a blank row. */
 const EXCHANGE_TOP = 3
 /** From this height the box spends a blank row between its header and the exchange; a short sheet keeps it for the answer. */
 const SPACED_HEIGHT = 14
+/** From this height the keys have a row of their own under the prompt; a shorter box names them beside what the chat sees. */
+const KEYS_HEIGHT = 18
+/** The box row with the header's buttons. */
+const HEADER_ROW = 1
 /** Cells of the box left of the exchange: the border and its space. */
 const EXCHANGE_LEFT = 2
 const DOUBLE_CLICK_MS = 450
@@ -104,31 +117,46 @@ export function sideToolRow(message: AsideThread["messages"][number], width: num
   })
 }
 
-/** The exchange of one thread in the chat's own leads: `›` for the question, `•` for the answer, a tool row under the question it serves. */
-function threadLines(thread: Pick<AsideThread, "messages">, inner: number, style?: MarkdownStyle): Line[] {
+type ThreadLook = { style?: MarkdownStyle; /** The answer that carries the action row instead of a plain `copy`. */ answer?: AsideThread["messages"][number]; action?: number; unfolded?: ReadonlySet<number>; ascii: boolean }
+
+/** The exchange of one thread: the question on a band of its own, the tools it ran with what they printed, then the answer. */
+function threadLines(thread: Pick<AsideThread, "messages">, inner: number, look: ThreadLook): Line[] {
   const lines: Line[] = []
   for (const [index, message] of thread.messages.entries()) {
     if (!message.text.trim()) continue
     if (message.role === "tool") {
-      lines.push(sideToolRow(message, inner))
+      const open = look.unfolded?.has(index) === true
+      lines.push(sideToolRow(message, inner), ...sideOutput({ message, index, open, inner, ascii: look.ascii }))
       continue
     }
     const user = message.role === "user"
     // A blank row before each answer that follows its tools, and before each later question, so the exchanges read apart.
     if (lines.length && (user || thread.messages[index - 1]?.role === "tool")) lines.push([])
     // The user's Markdown look, so code blocks, tables and lists carry the same `copy` buttons as in the transcript.
-    const text = renderMarkdown(message.text, Math.max(1, inner - 2), "body", style ? { style } : {})
-    // The lead is chrome: a selection copies the text without `›`/`•`, and the buttons move with it.
-    text.forEach((line, index) => lines.push(carryMeta(line, [{ text: index > 0 ? "  " : user ? "› " : "• ", fg: user ? "primary" : "muted" }, ...(user ? line.map((span) => ({ ...span, fg: "text" as const, bold: true })) : line)], 2)))
-    lines.push(user ? [] : answerCopyRow(message.text, inner))
+    const text = renderMarkdown(message.text, Math.max(1, inner - 2), "body", look.style ? { style: look.style } : {})
+    // The lead is chrome: a selection copies the text without it, and the buttons move with it.
+    text.forEach((line, row) => {
+      const lead: Line = [{ text: row > 0 || !user ? "  " : "› ", fg: "primary" }, ...(user ? line.map((span) => ({ ...span, fg: "text" as const, bold: true })) : line)]
+      lines.push(carryMeta(line, user ? fit(lead, inner).map((span) => ({ ...span, bg: "element" as const })) : lead, 2))
+    })
+    if (user) lines.push([])
+    else if (message === look.answer) lines.push([], answerActions(message.text, look.action, inner, look.ascii))
+    else lines.push(answerCopyRow(message.text, inner))
   }
   return lines
+}
+
+/** The action row under the newest answer; its `copy` is the same button as under the others. */
+function answerActions(text: string, action: number | undefined, inner: number, ascii: boolean): Line {
+  const row = sideActions(action, inner, ascii)
+  markCopy(row, (actionsOf(row) ?? []).flatMap((region) => region.action.kind === "copy" ? [{ from: region.from, to: region.to, text, label: "answer" }] : []))
+  return row
 }
 
 /** What the side chat has to go on, in one muted row: how much of the main session it was shown, and the side model's prompt in tokens with its cached share. */
 export function sideContextText(thread: AsideThread, room = Infinity): string {
   const context = thread.context
-  if (!context) return "sees the session as of your question"
+  if (!context) return room >= 36 ? "sees the session as of your question" : "sees this session"
   const seen = context.cut ? `saw the last ${compact(context.seen)} chars` : `saw ${compact(context.seen)} chars`
   const prompt = context.tokens ? ` · ${compact(context.tokens)} tok` : ""
   const cached = context.tokens && context.cached ? ` · ${Math.round(context.cached / context.tokens * 100)}% cached` : ""
@@ -138,7 +166,7 @@ export function sideContextText(thread: AsideThread, room = Infinity): string {
 
 /** The earlier side chats, one row each: when, the model, and the first question. */
 function historyLines(chat: SideChatState, inner: number, now: number): Line[] {
-  if (!chat.history.length) return renderMarkdown("No earlier side chats. `/new` keeps the current one here.", inner).map((line) => line.map((span) => ({ ...span, fg: "muted" as const })))
+  if (!chat.history.length) return renderMarkdown("No earlier side chats. Starting a new one keeps the current one here.", inner).map((line) => line.map((span) => ({ ...span, fg: "muted" as const })))
   return chat.history.map((entry, index) => {
     const question = entry.messages.find((message) => message.role === "user")?.text.replace(/\s+/g, " ") ?? ""
     const picked = index === chat.pick
@@ -146,25 +174,51 @@ function historyLines(chat: SideChatState, inner: number, now: number): Line[] {
   })
 }
 
-/** The side chat as a box: its name and keys on the first row, what it sees on the second, the exchange in the chat's own leads, the prompt on the last row. */
+/** The input's row in a box `height` rows tall: the last one, or the one above the keys when the box has room to name them. */
+export const sideInputRow = (height: number) => height - (height >= KEYS_HEIGHT ? 3 : 2)
+
+/** The last answer the chat can act on: none while it answers or with an earlier chat on screen. */
+const lastAnswer = (chat: SideChatState) => chat.view === "chat" && !chat.thread.busy ? chat.thread.messages.findLast((message) => message.role === "assistant" && message.text.trim()) : undefined
+/** An empty live chat shows questions to start with. */
+const welcoming = (chat: SideChatState) => chat.view === "chat" && !chat.thread.busy && !chat.thread.error && !chat.thread.messages.some((message) => message.text.trim())
+
+/** The keys that apply now, the longest set that fits. */
+function sideKeys(chat: SideChatState, room: number): string {
+  const sets = chat.view === "list" ? ["↑↓ pick · enter open · ctrl+n new · esc back", "enter open · esc back", "esc back"]
+    : chat.view === "entry" ? ["pgup/pgdn · ctrl+n new · esc back", "esc back"]
+    : !chat.focused ? ["ctrl+] type · alt+] close", "ctrl+] type"]
+    : welcoming(chat) ? ["↑↓ pick · enter ask · ctrl+r history · esc chat", "↑↓ pick · enter ask · ctrl+r history", "↑↓ pick · enter ask", "enter ask"]
+    : lastAnswer(chat) ? ["tab actions · ctrl+n new · ctrl+r history · esc chat", "tab actions · ctrl+n new · esc chat", "tab actions · esc chat", "esc chat"]
+    : ["enter send · ctrl+n new · ctrl+r history · esc chat", "ctrl+n new · esc chat", "esc chat"]
+  return sets.map(keyText).find((hint) => textWidth(hint) <= room) ?? ""
+}
+
+/** The side chat as a box: its name and buttons, what it sees, the exchange with the tools it ran, the prompt, and the keys that apply now. */
 export function sideChatRows(chat: SideChatState, width: number, height: number, title = "btw", now = Date.now(), style?: MarkdownStyle): Line[] {
   const inner = Math.max(1, width - 4)
+  const ascii = asciiGlyphs()
   const earlier = chat.view === "entry" ? chat.history[chat.pick] : undefined
-  const lines: Line[] = chat.view === "list" ? historyLines(chat, inner, now) : threadLines(earlier ?? chat.thread, inner, style)
+  // A short sheet keeps its few rows for the answer itself: its actions show once Tab stands on one.
+  const answer = height >= SPACED_HEIGHT || chat.action !== undefined ? lastAnswer(chat) : undefined
+  const lines: Line[] = chat.view === "list" ? historyLines(chat, inner, now) : threadLines(earlier ?? chat.thread, inner, { ...(style ? { style } : {}), ...(answer ? { answer } : {}), ...(chat.action !== undefined ? { action: chat.action } : {}), ...(chat.unfolded ? { unfolded: chat.unfolded } : {}), ascii })
   if (chat.view === "chat") {
-    if (chat.thread.busy) lines.push([{ text: `• ${chat.thread.status ?? "thinking…"}`, fg: chat.thread.status?.startsWith("Retrying") ? "warning" : "muted" }])
+    if (chat.thread.busy) lines.push([{ text: `${glyph("running")} ${chat.thread.status ?? "thinking…"}`, fg: chat.thread.status?.startsWith("Retrying") ? "warning" : "muted" }])
     if (chat.thread.error) lines.push(...renderMarkdown(chat.thread.error, inner).map((line) => line.map((span) => ({ ...span, fg: "error" as const }))))
-    if (!lines.length) lines.push(...renderMarkdown("Ask something about this session without interrupting it. `/new` starts a new chat, `/history` opens the earlier ones.", inner).map((line) => line.map((span) => ({ ...span, fg: "muted" as const }))))
+    if (!lines.length) lines.push(...sideWelcome(chat.suggestion ?? 0, chat.focused && !chat.draft, inner))
   }
   // A short sheet shows the end of the last answer, not the blank row after it.
   while (lines.length > 1 && lines[lines.length - 1]!.length === 0) lines.pop()
   const spaced = height >= SPACED_HEIGHT
-  const room = Math.max(1, height - 6 - (spaced ? 1 : 0))
+  const keyed = height >= KEYS_HEIGHT
+  const room = Math.max(1, height - 6 - (spaced ? 1 : 0) - (keyed ? 1 : 0))
   chat.scroll = Math.min(chat.scroll, Math.max(0, lines.length - room))
   const end = Math.max(room, lines.length - chat.scroll)
   const start = Math.max(0, end - room)
   const map: SelectionMap = { width: inner, bodyTop: 0, bodyBase: 0, body: lines.map(bodyLineOf), promptTop: 0, promptRows: 0, promptFirst: 0, promptInset: 0, promptLines: [] }
-  chat.drawn = { map, start, shown: Math.min(room, lines.length - start), top: EXCHANGE_TOP + (spaced ? 1 : 0) }
+  const shown = earlier ?? chat.thread
+  const note = chat.view === "list" ? "history" : chat.view === "entry" ? `earlier ${timeAgo(now, earlier?.at ?? now)}` : undefined
+  const header = sideHeader({ title, ...(note ? { note } : {}), ...(shown.model ? { model: shown.model } : {}), history: chat.history.length, wide: chat.wide === true, ascii, width: inner })
+  chat.drawn = { map, start, shown: Math.min(room, lines.length - start), top: EXCHANGE_TOP + (spaced ? 1 : 0), header: header.regions, actions: lines.map(actionsOf) }
   if (chat.kept && chat.keptWidth !== inner) chat.kept = undefined
   const shownSelection = chat.selection ?? chat.kept
   const marks = shownSelection ? bodyHighlight(map, shownSelection) : undefined
@@ -172,26 +226,21 @@ export function sideChatRows(chat: SideChatState, width: number, height: number,
     const covered = marks?.get(start + index)
     return covered ? highlightLine(line, covered[0], covered[1]) : line
   })
-  // The keys that apply now, the longest set that fits beside the name.
-  // The model answering follows the name when the keys leave room for it.
-  const shown = earlier ?? chat.thread
-  const model = shown.model ? ` · ${shown.model}` : ""
-  const heading = chat.view === "chat" ? title : `${title} · ${chat.view === "list" ? "history" : `earlier ${timeAgo(now, earlier?.at ?? now)}`}`
-  const hints = (chat.view !== "chat" ? [chat.view === "list" ? "↑↓ pick · enter open · esc back" : "pgup/pgdn · esc back", "esc back"] : chat.focused ? ["/new · /history · esc chat · ctrl+] close", "/new · /history · ctrl+] close", "/new · /history", "ctrl+] close"] : ["ctrl+] type · alt+] close", "ctrl+] type"]).map(keyText)
-  // The name keeps the model beside it: the keys shrink first, and the model moves to the next row only when even the shortest keys leave no room.
-  const keys = hints.find((hint) => textWidth(heading) + textWidth(model) + 2 + textWidth(hint) <= inner) ?? hints.find((hint) => textWidth(heading) + 2 + textWidth(hint) <= inner) ?? ""
-  const named = textWidth(heading) + textWidth(model) + 2 + textWidth(keys) <= inner ? model : ""
-  // The second row says what the answers rest on; the model goes there when the first row had no room for it.
-  const rest = chat.view === "list" ? "" : earlier ? "" : sideContextText(chat.thread, inner - (!named && model ? textWidth(model) : 0))
-  // (the model's own " · " lead is part of \`model\`, so its width already counts the separator)
+  // The second row says what the answers rest on; the model goes there when the first row had no room for it, and the keys when the box is too short for a row of their own.
+  const model = !header.modelShown && shown.model ? shown.model : ""
+  const keys = keyed ? "" : sideKeys(chat, inner - 20)
+  const rest = chat.view === "chat" ? sideContextText(chat.thread, inner - (model ? textWidth(model) + 3 : 0) - (keys ? textWidth(keys) + 2 : 0)) : ""
+  const about = [model, rest].filter(Boolean).join(" · ")
   const body: Line[] = [
-    [{ text: heading, fg: "primary", bold: true }, ...(named ? [{ text: named, fg: "muted" as const }] : []), { text: " ".repeat(Math.max(1, inner - textWidth(heading) - textWidth(named) - textWidth(keys))) }, { text: keys, fg: "muted" }],
-    fit([{ text: [!named && model ? model.slice(3) : "", rest].filter(Boolean).join(" · "), fg: "muted" }], inner), ...(spaced ? [[]] : []), ...shownLines,
+    header.line,
+    keyed ? fit([{ text: about, fg: "muted" }], inner) : spread(clip([{ text: about, fg: "muted" }], Math.max(0, inner - textWidth(keys) - 2)), [{ text: keys, fg: "muted" }], inner),
+    ...(spaced ? [[]] : []), ...shownLines,
   ]
-  while (body.length < height - 4) body.push([])
+  while (body.length < height - (keyed ? 5 : 4)) body.push([])
   body.push([{ text: "─".repeat(inner), fg: "border" }], chat.view !== "chat"
     ? fit([{ text: "› ", fg: "muted" }, { text: "esc to go back to the side chat", fg: "muted" }], inner)
     : fit([{ text: "› ", fg: chat.focused ? "primary" : "muted" }, { text: sideInput(chat, width).text || (chat.focused ? "Ask…" : keyText("ctrl+] to type")), fg: chat.focused && chat.draft ? "text" : "muted" }], inner))
+  if (keyed) body.push(spread([{ text: `  ${sideKeys(chat, inner - 2)}`, fg: "muted" }], [{ text: "read only", fg: "muted", dim: true }], inner))
   return boxPanel({ body, width, height, compact: true, active: chat.focused })
 }
 
@@ -200,7 +249,7 @@ export function sideChatRows(chat: SideChatState, width: number, height: number,
  * selects and the release copies, a double click copies a word, a triple click a line, a press on a `copy` button copies what
  * it stands for. True when the report is used up; a plain press inside the exchange returns false so the box still takes the keyboard.
  */
-export function sideChatMouse(chat: SideChatState, event: { kind: "press" | "drag" | "release"; point: Point }, input: { copy: (text: string, label: string) => void; now: number; /** The `copyOnSelect` setting: off, a selection is kept for ctrl+c instead of copied. */ copyOnSelect: boolean }): boolean {
+export function sideChatMouse(chat: SideChatState, event: { kind: "press" | "drag" | "release"; point: Point }, input: { copy: (text: string, label: string) => void; now: number; /** The `copyOnSelect` setting: off, a selection is kept for ctrl+c instead of copied. */ copyOnSelect: boolean; /** Runs a button of the box. */ act?: (action: SideAction) => void }): boolean {
   const drawn = chat.drawn
   if (!drawn || !chat.open) return false
   const { map } = drawn
@@ -211,6 +260,12 @@ export function sideChatMouse(chat: SideChatState, event: { kind: "press" | "dra
   if (event.kind === "press") {
     chat.selection = undefined
     chat.kept = undefined
+    const region = (event.point.row === HEADER_ROW ? drawn.header : row >= 0 && row < drawn.shown ? drawn.actions?.[index] : undefined)?.find((one) => event.point.col - EXCHANGE_LEFT >= one.from && event.point.col - EXCHANGE_LEFT < one.to)
+    if (region && region.action.kind !== "copy" && input.act) {
+      chat.press = undefined
+      input.act(region.action)
+      return true
+    }
     if (row < 0 || row >= drawn.shown || event.point.col < EXCHANGE_LEFT || event.point.col >= EXCHANGE_LEFT + inner) return false
     const button = map.body[index]?.copy?.find((region) => region.to > region.from && col >= region.from && col < region.to)
     if (button) {
@@ -265,6 +320,9 @@ export function sideChatKeptKey(chat: SideChatState, key: string, copy: (text: s
 /** Commands typed in the side chat's own input, by what `/btw` does for them. */
 const SIDE_COMMANDS: Record<string, "clear" | "history"> = { "/new": "clear", "/clear": "clear", "/history": "history" }
 
+/** ctrl+n, ctrl+r and ctrl+g: the header's new, history and size buttons. */
+const SIDE_KEYS: Record<string, "new" | "history" | "size"> = { "\x0e": "new", "\x12": "history", "\x07": "size" }
+
 export function createAside(ctx: AppContext) {
   const { input, state, requestFrame, now } = ctx
 
@@ -299,6 +357,9 @@ export function createAside(ctx: AppContext) {
       chat.history = []
       chat.draft = ""
       chat.scroll = 0
+      chat.suggestion = 0
+      chat.action = undefined
+      chat.unfolded?.clear()
       return requestFrame()
     }
     if (question === "history") {
@@ -315,6 +376,8 @@ export function createAside(ctx: AppContext) {
       return requestFrame()
     }
     chat.view = "chat"
+    chat.action = undefined
+    chat.unfolded?.clear()
     if (chat.thread.busy) return
     const serial = ++chat.serial
     if (!chat.loaded) await loadAside(chat)
@@ -338,6 +401,40 @@ export function createAside(ctx: AppContext) {
     requestFrame()
   }
 
+  /** What a button of the side chat, or the key that stands for it, does. */
+  function sideAct(action: SideAction) {
+    const chat = sideChat(ctx)
+    const last = (role: "user" | "assistant") => chat.thread.messages.findLast((message) => message.role === role && message.text.trim())?.text
+    if (action.kind !== "close" && action.kind !== "insert") { chat.focused = true; state.sidebarFocus = false; state.rightFocus = false }
+    switch (action.kind) {
+      case "new": void askAside("new"); break
+      case "history":
+        if (chat.view === "chat") void askAside("history")
+        else { chat.view = "chat"; chat.scroll = 0 }
+        break
+      case "size": chat.wide = !chat.wide; break
+      case "close": chat.open = false; chat.focused = false; break
+      case "ask": if (!chat.thread.busy) void askAside(action.text); break
+      case "again": { const question = last("user"); if (question && !chat.thread.busy) void askAside(question); break }
+      case "copy": { const answer = last("assistant"); if (answer) ctx.copyText(answer, "answer"); break }
+      case "insert": {
+        // The answer goes into the main prompt as a draft: the user reads it there and sends it, or not.
+        const answer = last("assistant")
+        if (!answer) break
+        ctx.editor.insert(`${ctx.editor.text.trim() ? "\n\n" : ""}From the side chat:\n\n${answer.trim()}\n`)
+        chat.focused = false
+        chat.action = undefined
+        break
+      }
+      case "fold": {
+        const open = chat.unfolded ??= new Set()
+        if (!open.delete(action.message)) open.add(action.message)
+        break
+      }
+    }
+    requestFrame()
+  }
+
   function asideKey(key: string): boolean {
     if (state.page !== "chat" || state.palette) return false
     const chat = sideChat(ctx)
@@ -354,6 +451,8 @@ export function createAside(ctx: AppContext) {
     }
     // Esc inside gives the keyboard back to the prompt; outside it is the prompt's own Esc.
     else if (!chat.open || !chat.focused) return false
+    // The header's buttons by key, in every view of the box.
+    else if (SIDE_KEYS[key]) { sideAct({ kind: SIDE_KEYS[key]! }); return true }
     // The earlier side chats: pick one, read it, and Esc steps back to the list, then to the live chat.
     else if (chat.view !== "chat") {
       if (key === "\x1b") { chat.view = chat.view === "entry" ? "list" : "chat"; chat.scroll = 0 }
@@ -361,7 +460,12 @@ export function createAside(ctx: AppContext) {
       else if (chat.view === "list" && key === "\r" && chat.history[chat.pick]) { chat.view = "entry"; chat.scroll = 0 }
       else if (key === "\x1b[5~" || key === "\x1b[6~") scrollAside(key === "\x1b[5~" ? -1 : 1)
     }
-    else if (key === "\x1b") chat.focused = false
+    else if (key === "\x1b") { if (chat.action === undefined) chat.focused = false; else chat.action = undefined }
+    // With nothing typed: the arrows pick a suggested question, Tab walks the actions under the answer, and Enter runs what is picked.
+    else if (!chat.draft && welcoming(chat) && (key === "\x1b[A" || key === "\x1b[B")) chat.suggestion = Math.max(0, Math.min(SIDE_SUGGESTIONS.length - 1, (chat.suggestion ?? 0) + (key === "\x1b[A" ? -1 : 1)))
+    else if (!chat.draft && welcoming(chat) && key === "\r") sideAct({ kind: "ask", text: SIDE_SUGGESTIONS[chat.suggestion ?? 0]! })
+    else if (!chat.draft && lastAnswer(chat) && (key === "\t" || key === "\x1b[Z")) { chat.scroll = 0; chat.action = chat.action === undefined ? (key === "\t" ? 0 : ANSWER_ACTIONS.length - 1) : (chat.action + (key === "\t" ? 1 : ANSWER_ACTIONS.length - 1)) % ANSWER_ACTIONS.length }
+    else if (!chat.draft && chat.action !== undefined && key === "\r") sideAct({ kind: ANSWER_ACTIONS[chat.action]! })
     else if (key === "\r") {
       const draft = chat.draft.trim()
       // Typed in the side chat itself: `/new` (or `/clear`) starts a new chat, `/history` lists the earlier ones.
@@ -375,6 +479,7 @@ export function createAside(ctx: AppContext) {
       }
     } else if (key === "\x1b[5~" || key === "\x1b[6~") scrollAside(key === "\x1b[5~" ? -1 : 1)
     else {
+      chat.action = undefined
       chat.editor.key(key === "\n" || key === "\x1b\r" ? " " : key)
       if (chat.draft.length > 4_000) chat.draft = chat.draft.slice(0, 4_000)
     }
@@ -404,5 +509,5 @@ export function createAside(ctx: AppContext) {
     requestFrame()
   }
 
-  return { askAside, openFetch, scrollAside, asideKey, loadAside }
+  return { askAside, openFetch, scrollAside, asideKey, loadAside, sideAct }
 }

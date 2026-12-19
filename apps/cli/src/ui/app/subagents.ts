@@ -43,7 +43,7 @@ export function createSubagents(ctx: AppContext, actions: { switchSession(id: Se
     else if (key === "\x1b[B" || key === "\x1bOB" || key === "j") { state.taskSelected = Math.min(Math.max(0, tasks.length - 1), selected + 1); state.taskScroll = 0 }
     else if (key === "\x1b[5~") state.taskScroll = Math.max(0, (state.taskScroll ?? 0) - 5)
     else if (key === "\x1b[6~" && task) state.taskScroll = Math.min(task.result.length, (state.taskScroll ?? 0) + 5)
-    else if (key === "\r" && task) await actions.switchSession(task.taskId)
+    else if (key === "\r" && task) { state.page = "chat"; await actions.switchSession(task.taskId) }
     else if (key === "r") await loadTasks()
     else if ((key === "x" || key === "b" || key === "w") && task) {
       const sessionId = state.sessionId

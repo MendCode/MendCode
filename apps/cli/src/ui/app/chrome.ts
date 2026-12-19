@@ -39,7 +39,7 @@ import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
 import { keepLast } from "./frame-memo"
-import { fileInSlot, panelWanted } from "./file-slot"
+import { fileInSlot, panelWanted, sideChatWide } from "./file-slot"
 import { sessionDisplayTitle } from "./display-title"
 import { boxPanel } from "../../view/deck"
 import { createCacheClock } from "./cache-clock"
@@ -784,7 +784,7 @@ export function createChrome(ctx: AppContext, actions: {
   /** Columns the chat (transcript, prompt, panels) is laid out in: the screen, less the sidebar when it shows. */
   function chatWidth() {
     const { width } = input.screen.size
-    const bar = rightWanted() ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed }) : undefined
+    const bar = rightWanted() ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) }) : undefined
     if (bar) state.rightBarCollapsed = bar.collapsed
     const right = bar?.cells ? bar.cells + 1 : 0
     return (sidebarShown(width) ? width - sidebarCells(width) - SIDEBAR_GAP : width) - right

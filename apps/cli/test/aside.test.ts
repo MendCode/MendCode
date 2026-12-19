@@ -7,6 +7,7 @@ import { sideChatKeptKey, sideChatMouse, sideChatRows, type SideChatState } from
 import { markdownStyleFor } from "../src/view/markdown-style"
 import { DEFAULT_TUI_PROFILE } from "../src/view/tui-profile"
 import { createEditor } from "../src/view/editor"
+import { rightBarCells } from "../src/view/right-bar"
 
 const ids = createIdFactory()
 const plain = (line: Line) => line.map((span) => span.text).join("")
@@ -64,13 +65,12 @@ describe("/btw", () => {
     expect(text()).toContain("Port 3000")
   })
 
-  test("the side chat says how to start a new chat and open earlier ones, and /new and /history typed in it do so", async () => {
+  test("an empty side chat offers questions, and its keys and /new and /history start a new chat and open earlier ones", async () => {
     const { app, sent, text, key } = harness((command) => (command.type === "session.aside.get" && command.history ? { ok: true, result: { history: [] } } : undefined))
     await app.onInput("/btw")
     await key("\r")
-    expect(text()).toContain("/new · /history")
-    expect(text()).toContain("/new starts a new chat,")
-    expect(text()).toContain("/history opens the earlier ones.")
+    expect(text()).toContain("› Where is it at, and what is left?")
+    expect(text()).toContain("ctrl+r history")
     for (const char of "/new") await key(char)
     await key("\r")
     expect(sent.some((command) => command.type === "session.aside.clear")).toBe(true)
@@ -100,7 +100,74 @@ describe("/btw", () => {
     await empty.app.onInput("/btw")
     await empty.key("\r")
     expect(empty.sent.some((command) => command.type === "session.aside")).toBe(false)
-    expect(empty.text()).toContain("Ask something about this session")
+    expect(empty.text()).toContain("Ask on the side, the work goes on")
+  })
+})
+
+describe("side chat buttons and keys", () => {
+  const thread = { model: "luna", busy: false, messages: [{ role: "user", text: "which port?" }, { role: "tool", text: "shell: cat vite.config.ts", status: "ok", ms: 20, output: "one\ntwo\nthree\nfour", lines: 4 }, { role: "assistant", text: "Port 3000." }] }
+  const open = async (withThread: boolean) => {
+    const h = harness((command) => command.type === "session.aside.get" ? { ok: true, result: { thread: withThread ? thread : { messages: [], busy: false }, ...(command.history ? { history: [] } : {}) } } : command.type === "session.aside" ? { ok: true, result: { text: "done" } } : undefined)
+    await h.app.onInput("/btw")
+    await h.key("\r")
+    await Bun.sleep(5)
+    h.app.render()
+    return h
+  }
+  const asked = (h: Awaited<ReturnType<typeof open>>) => h.sent.filter((command) => command.type === "session.aside").map((command) => command.text)
+
+  test("with nothing asked yet the arrows pick a suggested question and enter asks it", async () => {
+    const h = await open(false)
+    await h.key("\x1b[B")
+    expect(h.text()).toContain("› Which files changed, and why?")
+    await h.key("\r")
+    expect(asked(h)).toEqual(["Which files changed, and why?"])
+  })
+
+  test("tab walks the actions under the answer: to chat drafts it in the main prompt without sending, ask again repeats the question", async () => {
+    const h = await open(true)
+    await h.key("\t")
+    await h.key("\r")
+    expect(h.text()).toContain("From the side chat:")
+    expect(h.sent.some((command) => command.type === "user.submit")).toBe(false)
+    await h.key("\x1d")
+    await h.key("\t")
+    await h.key("\t")
+    await h.key("\t")
+    await h.key("\r")
+    expect(asked(h)).toEqual(["which port?"])
+  })
+
+  test("typing leaves the actions, so enter sends what was typed", async () => {
+    const h = await open(true)
+    await h.key("\t")
+    for (const char of "why") await h.key(char)
+    await h.key("\r")
+    expect(asked(h)).toEqual(["why"])
+  })
+
+  test("the header's buttons and the tool row answer a click: size, more output, close", async () => {
+    const h = await open(true)
+    const click = async (label: string, offset = 0) => {
+      const rows = h.text().split("\n")
+      const row = rows.findIndex((line) => line.includes(label))
+      const col = rows[row]!.indexOf(label) + offset
+      await h.key(`\x1b[<0;${col + 1};${row + 1}M`)
+      await h.key(`\x1b[<0;${col + 1};${row + 1}m`)
+    }
+    expect(h.text()).not.toContain("│ four")
+    await click("click to open")
+    expect(h.text()).toContain("│ four")
+    await click(" × ", 1)
+    expect(h.text()).not.toContain("Port 3000.")
+  })
+
+  test("ctrl+g gives the side chat more of a wide terminal and back, and the chat keeps its least width", () => {
+    const cells = (columns: number, wide: boolean) => rightBarCells({ columns, setting: 0, collapsed: false, wide }).cells
+    expect(cells(200, false)).toBe(56)
+    expect(cells(200, true)).toBe(120)
+    expect(cells(120, true)).toBe(58)
+    expect(cells(100, true)).toBe(0)
   })
 })
 
@@ -142,9 +209,10 @@ describe("side chat panel", () => {
   })
 
   test("the second row says what the side chat sees: the share of the session, whether its start is cut, the prompt and its cached part", () => {
-    expect(panel({ busy: false, messages: [] }).join("\n")).toContain("sees the session as of your question")
-    expect(panel({ busy: false, messages: [], context: { seen: 18_400, cut: false, tokens: 12_400, cached: 9_900 } }, 70).join("\n")).toContain("saw 18.4K chars · 12.4K tok · 80% cached")
-    expect(panel({ busy: false, messages: [], context: { seen: 18_400, cut: false, tokens: 12_400, cached: 9_900 } }, 38).join("\n")).toContain("saw 18.4K chars · 12.4K tok ")
+    expect(panel({ busy: false, messages: [] }, 80).join("\n")).toContain("sees the session as of your question")
+    expect(panel({ busy: false, messages: [] }).join("\n")).toContain("sees this session")
+    expect(panel({ busy: false, messages: [], context: { seen: 18_400, cut: false, tokens: 12_400, cached: 9_900 } }, 80).join("\n")).toContain("saw 18.4K chars · 12.4K tok · 80% cached")
+    expect(panel({ busy: false, messages: [], context: { seen: 18_400, cut: false, tokens: 12_400, cached: 9_900 } }, 38).join("\n")).toContain("saw 18.4K chars ")
     expect(panel({ busy: false, messages: [], context: { seen: 24_000, cut: true } }).join("\n")).toContain("saw the last 24K chars")
   })
 
@@ -197,7 +265,7 @@ describe("side chat panel", () => {
     test("every answer has a copy button under it that copies the whole answer as written", () => {
       const chat = chatWith()
       const rows = draw(chat)
-      const button = rows.findIndex((text, index) => index > at(rows, "map.ts.").row && text.replace(/[│\s]+$/, "").endsWith("copy"))
+      const button = rows.findIndex((text, index) => index > at(rows, "map.ts.").row && text.includes(" copy   ask again "))
       expect(button).toBeGreaterThan(-1)
       const { copied, copy } = recorder()
       expect(sideChatMouse(chat, { kind: "press", point: { row: button, col: rows[button]!.lastIndexOf("copy") } }, { copy, now: 0, copyOnSelect: true })).toBe(true)
