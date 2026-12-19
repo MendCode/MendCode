@@ -58,7 +58,7 @@ export const SCHEMA = "mendcode.cli"
 export const EXIT = { ok: 0, failed: 1, stopped: 2, timeout: 3, needsInput: 4, denied: 5, usage: 64 } as const
 
 export const NAMES = ["backlog", "session", "memory", "loop", "workflow", "usage", "storage", "profile", "package", "recipe", "area", "customize", "control-plane", "tui", "help", "stats", "prompt", "context", "status", "doctor", "debug", "generate", "completion", "export", "import", "worktree", "workflows", "packages", "profiles", "marketplace", "runtime", "plugin", "plugins", "plug", "plugin-auth", "db", "tsm", "github", "pr", "mflow", "console", "share", "login", "logout", "switch", "orgs", "open", "sync"] as const
-const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code", "hub"])
+const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "contract", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code", "hub"])
 /** `workflow list` shows the newest this many runs unless `--limit` says otherwise. */
 const WORKFLOW_LIST_LIMIT = 50
 const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir", "look"])
@@ -131,7 +131,7 @@ export type Automation = Common &
     | { kind: "backlog"; words: Exclude<import("./view/backlog").BacklogWords, { kind: "error" } | { kind: "open" }> }
     | { kind: "system"; operation: Extract<import("@mendcode/client").CommandInput, { type: "system.query" }>["operation"] }
     | { kind: "files"; operation: "files" | "tree" | "search"; query?: string; glob?: string[]; limit?: number }
-    | { kind: "generate"; backend: "protocol" | "httpapi"; index?: boolean; entry?: string }
+    | { kind: "generate"; backend: "protocol" | "httpapi"; contract?: boolean; index?: boolean; entry?: string }
     | CatalogAutomation
     | ThemeAutomation
     | ConfigBundleAutomation
@@ -627,10 +627,11 @@ export function parseAutomation(argv: string[]): ParseResult {
     if (flags.has("hono")) return bad("unknown generate flag --hono; use --httpapi")
     if (sub) return bad("generate accepts no positional arguments")
     const backend = flags.has("httpapi") ? "httpapi" : "protocol"
+    if (flags.has("contract") && backend !== "httpapi") return bad("--contract applies to --httpapi")
     if ((flags.has("index") || flags.has("entry")) && backend !== "protocol") return bad("--index and --entry apply to the protocol schema only")
     if (flags.has("index") && flags.has("entry")) return bad("generate accepts --index or --entry, not both")
     if (flags.has("entry") && !str("entry")) return bad("--entry needs a name from generate --index, e.g. command:tui.query")
-    return ok({ kind: "generate", backend, ...(flags.has("index") ? { index: true } : {}), ...(str("entry") ? { entry: str("entry")! } : {}) })
+    return ok({ kind: "generate", backend, ...(flags.has("contract") ? { contract: true } : {}), ...(flags.has("index") ? { index: true } : {}), ...(str("entry") ? { entry: str("entry")! } : {}) })
   }
 
   if (name === "control-plane" && !packageArgs || name === "tui") {
@@ -1004,7 +1005,7 @@ export type AutomationDeps = {
   /** Routes pushed global events (`workflow.changed`) to `handler`; the client's `onGlobal` is fixed at construction. Needed by `workflow start --wait`. */
   listenGlobal?(handler: ((event: GlobalEvent) => void) | undefined): void
   /** Builds the HTTP adapter's OpenAPI document for `generate --httpapi` (default: lazy daemon import, no listener). */
-  httpApi?(): Promise<Record<string, unknown>>
+  httpApi?(options?: { contract?: boolean }): Promise<Record<string, unknown>>
   /** Reads a plan file as JSON (default: `Bun.file(path).json()`). */
   readJson?(file: string): Promise<unknown>
   /** Script workflow files: read as text and written (default: `Bun.file`/`Bun.write`). */
@@ -1527,7 +1528,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     case "generate": {
       if (command.backend === "httpapi") {
         const { loadHttpApi, renderHttpApi } = await import("./generate-httpapi")
-        out.write(renderHttpApi({ spec: await (deps.httpApi ?? loadHttpApi)(), json: command.json, compat: command.compat, schema: SCHEMA, now: deps.now() }))
+        out.write(renderHttpApi({ spec: await (deps.httpApi ?? loadHttpApi)({ contract: command.contract === true }), json: command.json, compat: command.compat, schema: SCHEMA, now: deps.now() }))
         return EXIT.ok
       }
       const schemaReport = async (page: { entry?: string; page?: number; index?: number }) => {

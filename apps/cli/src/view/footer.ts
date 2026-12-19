@@ -82,6 +82,10 @@ export type FooterInput = {
   update?: string
   /** Extension slots (`footer.left`, `footer.right`, `footer.replace`), already mapped to theme spans. */
   ext?: { left?: Line; right?: Line; replace?: Line }
+  /** The line of an extension's `ext:<id>` segment (`api.footerSegment`) in `width` cells; asked only for a row that names one, and absent without extensions. */
+  extSegment?: (id: string, width: number) => Span[]
+  /** What a custom `footer.quota` view draws for the `quota` segment (every provider) or `quota:<provider>`; undefined keeps the built-in windows. */
+  quotaView?: (provider: string | undefined, width: number) => Span[] | undefined
   /** The session stats (session-stats.ts) the stat segments read; without it they are computed from `usage`, `calls`, `spentMicros`, `context`, `forecast` and `effort`. */
   stats?: SessionStats
 }
@@ -108,6 +112,8 @@ export { quotaText } from "./footer-quota"
 
 /** The `quota` segment (every provider) or `quota:<provider>` (one); the rules for a stale or ended window live in footer-quota.ts. */
 function quotaSpans(input: FooterInput, only?: string): Span[] {
+  const own = input.quotaView?.(only, input.width)
+  if (own) return own
   return quotaSegmentSpans({ quotas: input.quotas, now: input.now, style: input.quotaStyle ?? { view: "used", color: "pressure" }, glyphs: input.glyphs, width: input.plainQuota ? 0 : input.width, ...(only !== undefined ? { only } : {}), ...(input.separator !== undefined ? { separator: input.separator } : {}) })
 }
 
@@ -184,6 +190,7 @@ export const entrySpans = (entry: string, input: FooterInput): Span[] => decorat
 /** A segment entry's own spans, before its colour and icon. */
 export function entryBody(entry: string, input: FooterInput): Span[] {
   const { id, arg } = parseRowSegment(entry)
+  if (id === "ext") return arg !== undefined && input.extSegment ? input.extSegment(arg, input.width) : []
   return id === "quota" && arg !== undefined ? quotaSpans(input, arg) : id === "text" ? EXTRA_SEGMENTS.text!(input, arg) : isSegment(id) ? segmentSpans(id, input) : []
 }
 

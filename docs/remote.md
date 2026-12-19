@@ -112,7 +112,43 @@ The same checks as `daemon run` happen before anything is written: a non-loopbac
 
 ### Remote engines
 
-By default a remote client cannot run turns on engines that execute tools on the host (ACP agents, pi). The host can allow them with the local-only `remoteEngines` setting, for example `{ "remoteEngines": ["acp:hermes"] }` (`"acp"` allows every configured ACP agent, `"pi"` pi). Remote clients cannot change it, read-only tokens still cannot submit turns, and opencode and Cursor stay local. Telegram and Discord turns use the daemon's own socket and need no listing.
+By default a remote client cannot run turns on engines that execute tools on the host (ACP agents, pi, opencode, Cursor). The host can allow them with the local-only `remoteEngines` setting, for example `{ "remoteEngines": ["acp:hermes"] }` (`"acp"` allows every configured ACP agent; `"pi"`, `"opencode"` and `"cursor"` allow that engine). Remote clients cannot change it and read-only tokens still cannot submit turns. Claude Code and Codex turns need no listing; with the thread bridge on (`threadMcp`) a remote turn runs without it, so it gets no sub-agent or other-session tools. Telegram and Discord turns use the daemon's own socket and need no listing.
+
+### What a remote client may do, by token
+
+| | read-only | sync | sync + run (`--run`) | full |
+|---|---|---|---|---|
+| Read sessions | yes | mirror only | its chats | yes |
+| Queue (`queue.list`, edit, reorder, steer, promote, remove) | no | no | yes, root chats of the hub | yes |
+| Saved attachments of a session (`attachment.read`, by hash) | no | no | yes, root chats of the hub | yes |
+| Terminals (`pty.*`) | no | no | yes, in known project folders | yes, in registered workspaces or known project folders |
+| Commit (`git.commit`) | no | no | no | yes, in a folder the daemon already works in |
+| Push, publish, pull requests, `git.init` | no | no | no | no |
+| Memory (`memory.*`), bot making and editing (`bot.*` but `bot.list`) | no | no | no | no |
+
+Terminals exist only where the host turned them on (`server.pty` in `remote.json`; see [PTY](pty.md)); a run token gets a shell at the daemon's own authority there, so leave it off unless that is what you want.
+
+### Refusal codes
+
+A refusal of this kind is an error with code `forbidden` (or `invalid_command` for a switch that is off) whose message starts with a stable code, `[REMOTE:<code>]: <reason>`. A client matches on the code, never on the words after it. Codes are never renamed or reused; new ones are added. The error frame itself has no extra field, so older clients keep parsing it.
+
+| Code | Meaning |
+|---|---|
+| `memory_local_only` | Memories are read and written on their own machine. |
+| `bots_edit_local_only` | Making, editing and teaching bots (they hold connector logins); `bot.list` is allowed. |
+| `git_commit_requires_full_token` | A commit needs a full token. |
+| `git_folder_unknown` | A commit only in a folder the daemon already works in. |
+| `git_push_local_only` | Push, publish and pull requests use this machine's git and gh logins. |
+| `git_init_local_only` | Initializing a repository is local only. |
+| `engine_local_only` | opencode or Cursor, not listed in `remoteEngines`. |
+| `engine_pi_not_listed` | pi, not listed in `remoteEngines`. |
+| `engine_acp_not_listed` | An ACP agent (Hermes and others), not listed in `remoteEngines`. |
+| `pty_disabled` | Terminals are off on this daemon (`server.pty`). |
+| `pty_requires_full_token` | A read-only or sync-only token asked for a terminal. |
+| `pty_folder_unknown` | A terminal only in a registered workspace or a project folder the daemon already works in. |
+| `run_token_scope` | The token's scope does not include the command (queue and attachments need a full or run token). |
+
+A sync-only or run token sends only the commands its scope lists; any other command is refused with the existing `[SYNC]:` message.
 
 ### Saved remotes and auto-connect
 

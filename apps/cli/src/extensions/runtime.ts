@@ -7,14 +7,16 @@ import { preflightModule } from "@mendcode/extension-api/preflight"
 import type { Extension, MessageStyle, MessageRole, MessageData, MessageRenderer, MarkdownTransformer, PromptChrome, PromptRenderer, PromptContext, PendingComment, ExtensionWidget, ExtensionPage, ExtensionModal, SlotContext, SlotName, SlotRenderer, ToolRenderer, TuiActions, TuiExtensionAPI } from "@mendcode/extension-api"
 import { FOOTER_ROWS_MAX, tuiProblems, type PrecedenceClaim, type PrecedenceSurface } from "@mendcode/protocol/wire"
 import { activeTheme, type Line, type Span } from "../ui/theme"
-import { clean, themeLines } from "./sanitize"
+import { clean, isThemeRole, themeLines } from "./sanitize"
+import { createLists } from "./lists"
 import { clip, fit } from "../view/deck"
 import type { ExtensionFile, ExtensionSource } from "./discover"
 import type { ToolView } from "./hooks"
 import { toolMatch, type ToolArgs } from "./tool-args"
 import { parseKeySpec, type ExtensionKey } from "./keybindings"
 import { adaptRowPlugin } from "./plugin-adapter"
-import { isViewSlot, VIEW_SLOT_NAMES, type ViewSlot } from "@mendcode/extension-api/views"
+import { cleanOptionColors } from "../view/option-colors"
+import { CUSTOM_SLOT_NAME, isViewSlot, VIEW_SLOT_NAMES, type ViewSlot } from "@mendcode/extension-api/views"
 import { createViewRegistry, type ViewRegistry } from "./views"
 import type { CustomViews } from "../view/views"
 import type { SessionStats, UsageSnapshot } from "@mendcode/extension-api"
@@ -35,7 +37,7 @@ const NO_STATS: SessionStats = computeSessionStats({ usage: EMPTY_USAGE })
  */
 
 export const SLOT_NAMES: ReadonlySet<string> = new Set<SlotName>([
-  "header.replace", "footer.replace", "footer.left", "footer.right", "welcome.replace", "welcome.below", "prompt.above", "prompt.below", "prompt.replace", "working.replace",
+  "header.replace", "footer.replace", "footer.left", "footer.right", "welcome.replace", "welcome.below", "prompt.above", "prompt.below", "prompt.replace", "working.replace", "working.after",
 ])
 /** These slots take the place of what MendCode draws (the last extension that answers wins); the rest add to it. */
 const REPLACE_SLOTS: ReadonlySet<string> = new Set<SlotName>(["header.replace", "footer.replace", "welcome.replace", "working.replace", "prompt.replace"])
@@ -62,9 +64,12 @@ type SlotEntry = Owned & { name: SlotName; render: SlotRenderer }
 type ToolEntry = Owned & { tool: string; render: ToolRenderer }
 type MessageStyleEntry = Owned & { role: MessageRole; style: MessageStyle }
 type MarkdownEntry = Owned & { role: MessageRole; transform: MarkdownTransformer }
-type CommandEntry = { owner: string; name: string; description: string; run: (args: string, actions: TuiActions) => void }
-type PageEntry = Owned & { id: string; page: ExtensionPage }
+type CommandEntry = { owner: string; name: string; description: string; run: (args: string, actions: TuiActions) => void; replaces?: true }
+type PageEntry = Owned & { id: string; page: ExtensionPage; replaces?: true }
 type ModalEntry = Owned & { id: string; modal: ExtensionModal }
+/** A footer segment (`api.footerSegment`, drawn from `ext:<id>` in `footerRows`) or a session figure (`api.stat`, from `ext:<id>` in `topbarStats`). */
+type PartEntry = Owned & { kind: "footer" | "stat"; id: string; render: (input: never) => unknown }
+const PART_ID = /^[a-z0-9_-]{1,32}$/
 type ActionEntry = { owner: string; id: string; title: string; description: string; run: (actions: TuiActions) => void }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 160)
@@ -127,6 +132,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   /** Extension names already loaded, with the file that holds each: two packages that ship the very same file load it once, quietly. */
   const seen = new Map<string, string>()
   const slots: SlotEntry[] = []
+  const parts: PartEntry[] = []
   const tools: ToolEntry[] = []
   const markdowns: MarkdownEntry[] = []
   const messageStyles: MessageStyleEntry[] = []
@@ -146,6 +152,8 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
   /** Everything an extension registered that another one could also register, for the precedence report. Resolved by `claims()` from the load order. */
   const claimed: Array<{ surface: PrecedenceSurface; name: string; owner: string }> = []
   const viewRegistry = createViewRegistry({ problem: (owner, text) => problem(owner, text), changed: () => changed() })
+  /** Palette entries, help sections, settings rows and page sections extensions add (lists.ts); empty and never read until one registers. */
+  const lists = createLists({ guard: (entry, what, work) => guard(entry, what, work), fail: (message) => { throw new TypeError(`[EXT]: ${message}`) }, changed: () => changed() })
   let generation = 0
   let loading = false
   let disposed = false
@@ -235,9 +243,10 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     }
     viewRegistry.removeOwner(owner)
     for (let i = claimed.length - 1; i >= 0; i--) if (claimed[i]!.owner === owner) claimed.splice(i, 1)
-    for (const list of [slots, tools, markdowns, pages, modals, messageStyles, messages, prompts, chrome, widgets, commentTransforms] as Owned[][])
+    for (const list of [slots, parts, tools, markdowns, pages, modals, messageStyles, messages, prompts, chrome, widgets, commentTransforms] as Owned[][])
       for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
     for (const list of [keys, commands, actionEntries] as Array<Array<{ owner: string }>>) for (let i = list.length - 1; i >= 0; i--) if (list[i]!.owner === owner) list.splice(i, 1)
+    lists.removeOwner(owner)
   }
 
   function makeApi(owner: string, dir: string): TuiExtensionAPI {
@@ -261,6 +270,19 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       if (!options.settings) fail("settings are unavailable")
       if (accepting) Object.assign(pendingSettings, patch)
       else options.settings!.set(patch)
+    }
+    const addPart = (kind: PartEntry["kind"], id: string, render: unknown) => {
+      check()
+      const what = kind === "footer" ? "footerSegment" : "stat"
+      if (typeof id !== "string" || !PART_ID.test(id)) fail(`${what} id "${String(id)}" must be lower case letters, digits, - and _ (at most 32)`)
+      if (typeof render !== "function") fail(`${what} ${id} needs a function`)
+      for (let i = parts.length - 1; i >= 0; i--) if (parts[i]!.kind === kind && parts[i]!.id === id) {
+        const [replaced] = parts.splice(i, 1)
+        if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `${what} ext:${id} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
+      }
+      parts.push({ owner, kind, id, render: render as (input: never) => unknown, disabled: false })
+      claimed.push({ surface: "views", name: `${kind === "footer" ? "footer" : "stat"}:${id}`, owner })
+      changed()
     }
     const api: TuiExtensionAPI = {
       version: EXTENSION_API_VERSION,
@@ -342,29 +364,32 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         claimed.push({ surface: "keybindings", name: String(key).toLowerCase(), owner })
         changed()
       },
-      command(name, description, run) {
+      command(name, description, run, replaceOptions) {
         check()
         if (typeof run !== "function") fail("command needs a function")
         const command = String(name).replace(/^\//, "").toLowerCase()
         if (!COMMAND_NAME.test(command)) return problem(owner, `command "${String(name)}" is not a valid name`)
-        if (reserved.has(command)) return problem(owner, `command /${command} is built in and cannot be replaced`)
+        const replaces = replaceOptions?.replaces === true
+        if (reserved.has(command) && !replaces) return problem(owner, `command /${command} is built in and cannot be replaced (pass { replaces: true } to take its place)`)
         for (let i = commands.length - 1; i >= 0; i--) if (commands[i]!.name === command) {
           const [replaced] = commands.splice(i, 1)
           if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `/${command} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
         }
-        commands.push({ owner, name: command, description: oneLine(description), run })
+        commands.push({ owner, name: command, description: oneLine(description), run, ...(replaces && reserved.has(command) ? { replaces: true as const } : {}) })
         claimed.push({ surface: "commands", name: `/${command}`, owner })
         changed()
       },
-      page(id, page) {
+      page(id, page, replaceOptions) {
         check()
         if (typeof id !== "string" || !PAGE_ID.test(id)) fail(`page id "${String(id)}" is not valid`)
         if (typeof page?.render !== "function" || typeof page.title !== "string") fail(`page ${id} needs a title and render()`)
+        const replaces = replaceOptions?.replaces === true
+        if (replaces && !reserved.has(id)) return problem(owner, `page ${id}: no built-in page of that name to replace`)
         for (let i = pages.length - 1; i >= 0; i--) if (pages[i]!.id === id) {
           const [replaced] = pages.splice(i, 1)
           if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `page ${id} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
         }
-        pages.push({ owner, id, page, disabled: false })
+        pages.push({ owner, id, page, disabled: false, ...(replaces ? { replaces: true as const } : {}) })
         claimed.push({ surface: "pages", name: id, owner })
         changed()
       },
@@ -395,15 +420,41 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         claimed.push({ surface: "commands", name: `action:${id}`, owner })
         changed()
       },
-      view(name: string, render: unknown, settings?: { handles?: unknown }) {
+      view(name: string, render: unknown, settings?: { handles?: unknown; optionColors?: unknown }) {
         check()
         const legacy = name === "slashMenu"
         const slot = legacy ? "slash.menu" : name
-        if (!isViewSlot(slot)) fail(`unknown view slot "${String(name)}" (known: ${VIEW_SLOT_NAMES.join(", ")})`)
+        if (!isViewSlot(slot) && !(typeof slot === "string" && CUSTOM_SLOT_NAME.test(slot))) fail(`unknown view slot "${String(name)}" (known: ${VIEW_SLOT_NAMES.join(", ")}, or a custom slot like "ext:name" an extension defined)`)
         if (typeof render !== "function") fail(`view ${String(name)} needs a function`)
-        viewRegistry.register(owner, slot as ViewSlot, render as (input: never) => unknown, legacy, Array.isArray(settings?.handles) ? settings.handles.filter((item): item is string => typeof item === "string") : [])
+        viewRegistry.register(owner, slot, render as (input: never) => unknown, legacy, Array.isArray(settings?.handles) ? settings.handles.filter((item): item is string => typeof item === "string") : [], slot === "approval" || slot === "question" ? cleanOptionColors(settings?.optionColors, isThemeRole) : undefined)
         claimed.push({ surface: "views", name: slot, owner })
       },
+      palette: { provider: (provide) => lists.register.palette(owner, provide) },
+      help: { section: (section) => lists.register.help(owner, section) },
+      settingsRow: (row) => lists.register.setting(owner, row),
+      pageSection: (page, section) => lists.register.pageSection(owner, page, section),
+      pageLayout: (page, layout) => lists.register.layout(owner, page, layout),
+      homeSection: (section) => lists.register.pageSection(owner, "home", section),
+      defineSlot(name, slotOptions) {
+        check()
+        if (typeof name !== "string" || !CUSTOM_SLOT_NAME.test(name)) fail(`slot name "${String(name)}" must look like "extension:name" in lower case`)
+        if (typeof slotOptions?.label !== "string" || !slotOptions.label.trim()) fail(`slot ${name} needs a label`)
+        if (slotOptions.kind !== undefined && slotOptions.kind !== "block" && slotOptions.kind !== "chrome") fail(`slot ${name}: kind is block or chrome`)
+        if (slotOptions.actions !== undefined && (!Array.isArray(slotOptions.actions) || slotOptions.actions.some((action) => typeof action !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(action)))) fail(`slot ${name}: actions are short lower-case ids`)
+        if (!viewRegistry.define(owner, name, { ...slotOptions, label: oneLine(slotOptions.label) })) return problem(owner, `slot ${name} is already defined by another extension`)
+        claimed.push({ surface: "views", name, owner })
+      },
+      drawSlot(name, model, size) {
+        if (disposed || !alive || faulted.has(owner)) return undefined
+        if (!viewRegistry.isDefined(name) || !viewRegistry.has(name)) return undefined
+        const width = Math.max(1, Math.floor(Number(size?.width) || 0))
+        const height = Math.max(1, Math.floor(Number(size?.height) || 0))
+        const theme = activeTheme()
+        const result = viewRegistry.call(name, model, { width, height, theme: { name: theme.name, colors: theme.colors }, ascii: false, now: Date.now() }, { memo: "none", validArg: () => true })
+        return result && "lines" in result ? { lines: result.lines, hits: result.hits } : undefined
+      },
+      footerSegment(id, render) { addPart("footer", id, render) },
+      stat(id, render) { addPart("stat", id, render) },
       redraw() {
         if (!disposed) options.redraw()
       },
@@ -493,8 +544,9 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       starters.length = 0
       const pending = disposers.splice(0).map((entry) => guard(entry, "dispose", entry.dispose)).filter((result): result is Promise<void> => result instanceof Promise)
       viewRegistry.clear()
+      lists.clear()
       claimed.length = 0
-      for (const list of [slots, tools, markdowns, messageStyles, messages, prompts, chrome, widgets, keys, commands, pages, modals, actionEntries]) list.length = 0
+      for (const list of [slots, parts, tools, markdowns, messageStyles, messages, prompts, chrome, widgets, keys, commands, pages, modals, actionEntries]) list.length = 0
       // An extension that stops a process waits for it; a stuck one does not hold the copy that replaces it for more than this.
       if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise((resolve) => setTimeout(resolve, DISPOSE_WAIT_MS).unref?.())])
     },
@@ -520,7 +572,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
     },
     /** False until some extension registered something: the frame code checks this first and does nothing more. */
     get active() {
-      return !disposed && slots.length + tools.length + messageStyles.length + messages.length + prompts.length + chrome.length + widgets.length + markdowns.length + keys.length + commands.length + pages.length + modals.length + actionEntries.length + viewRegistry.size > 0
+      return !disposed && slots.length + parts.length + tools.length + messageStyles.length + messages.length + prompts.length + chrome.length + widgets.length + markdowns.length + keys.length + commands.length + pages.length + modals.length + actionEntries.length + viewRegistry.size + lists.size > 0
     },
     /** Imports each module (once per file, in order) and runs its `tui`. Notifies once at the end. */
     async load(files: readonly ExtensionFile[]) {
@@ -552,11 +604,11 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         name: extension.name,
         slots: slots.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.name}${flag(entry)}`),
         keys: keys.filter((entry) => entry.owner === extension.name).map((entry) => entry.spec),
-        commands: commands.filter((entry) => entry.owner === extension.name).map((entry) => `/${entry.name}`),
-        pages: pages.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${flag(entry)}`),
+        commands: commands.filter((entry) => entry.owner === extension.name).map((entry) => `/${entry.name}${entry.replaces ? " (replaces the built-in)" : ""}`),
+        pages: pages.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${entry.replaces ? " (replaces the built-in)" : ""}${flag(entry)}`),
         modals: modals.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.id}${flag(entry)}`),
-        actions: actionEntries.filter((entry) => entry.owner === extension.name).map((entry) => entry.id),
-        renderers: [...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`)],
+        actions: [...actionEntries.filter((entry) => entry.owner === extension.name).map((entry) => entry.id), ...lists.names(extension.name)],
+        renderers: [...viewRegistry.definitions().filter((entry) => entry.owner === extension.name).map((entry) => `defines:${entry.name}`), ...viewRegistry.status().filter((entry) => entry.owner === extension.name).map((entry) => `view:${entry.slot}${entry.tripped ? " (disabled)" : ""}`), ...tools.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.tool}${flag(entry)}`), ...messageStyles.filter((entry) => entry.owner === extension.name).map((entry) => `messageStyle:${entry.role}${flag(entry)}`), ...messages.filter((entry) => entry.owner === extension.name).map((entry) => `message:${entry.role}${flag(entry)}`), ...prompts.filter((entry) => entry.owner === extension.name).map((entry) => `prompt.replace${flag(entry)}`), ...widgets.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.surface}:${entry.id}${flag(entry)}`), ...parts.filter((entry) => entry.owner === extension.name).map((entry) => `${entry.kind === "footer" ? "footerSegment" : "stat"}:ext:${entry.id}${flag(entry)}`)],
         transforms: markdowns.filter((entry) => entry.owner === extension.name).length,
       }))
     },
@@ -565,7 +617,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
      * The view-slot registry (docs/views.md): `has`/`call` are what the view host uses; `status` and `reset` feed
      * `/customize` → Views. Faults open a circuit breaker per view; nothing a view does reaches a frame.
      */
-    views: { has: viewRegistry.has, call: viewRegistry.call, handles: viewRegistry.handles, status: viewRegistry.status, reset: viewRegistry.reset } satisfies CustomViews & { status: ViewRegistry["status"]; reset: ViewRegistry["reset"] },
+    views: { has: viewRegistry.has, call: viewRegistry.call, handles: viewRegistry.handles, optionColors: viewRegistry.optionColors, status: viewRegistry.status, reset: viewRegistry.reset } satisfies CustomViews & { status: ViewRegistry["status"]; reset: ViewRegistry["reset"] },
     hasSlot: (name: SlotName) => slots.some((entry) => entry.name === name && !entry.disabled),
     /** The extension that draws `name` (the last one loaded wins, as in `slot`), for a page that says who owns a part of the screen. */
     slotOwner: (name: SlotName): string | undefined => slots.findLast((entry) => entry.name === name && !entry.disabled)?.owner,
@@ -701,6 +753,23 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         return body ? [{ id: entry.id, title: entry.widget.title, body }] : []
       })
     },
+    /** Whether an extension registered `ext:<id>` as a footer segment (`footer`) or a session figure (`stat`), and it is not turned off. */
+    hasPart: (kind: PartEntry["kind"], id: string) => parts.some((entry) => entry.kind === kind && entry.id === id && !entry.disabled),
+    /**
+     * One line of an extension's footer segment or session figure, theme-mapped and cut to `width` cells; empty while it says nothing,
+     * is unknown or was turned off by a fault. `input` is the slot context (footer) or the session stats (stat).
+     */
+    part(kind: PartEntry["kind"], id: string, input: SlotContext | SessionStats, width: number): Line {
+      const entry = parts.findLast((candidate) => candidate.kind === kind && candidate.id === id && !candidate.disabled)
+      if (!entry) return []
+      const rows = guard(entry, `${kind === "footer" ? "footerSegment" : "stat"} ext:${id}`, () => {
+        const raw = entry.render(Object.freeze({ ...input }) as never)
+        if (raw === undefined || raw === "") return undefined
+        return themeLines([typeof raw === "string" ? [{ text: clean(raw) }] : raw], 1)
+      })
+      const line = rows?.[0]
+      return line?.length ? clip(line, Math.max(0, width)) : []
+    },
     hasWidgets: (surface: "tray" | "sidebar") => widgets.some((entry) => entry.surface === surface && !entry.disabled),
     footerRows(name: "footer.left" | "footer.right", ctx: SlotContext): Line[] {
       const parts = slots.filter((entry) => entry.name === name && !entry.disabled).flatMap((entry) => {
@@ -710,12 +779,24 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
       return Array.from({ length: Math.min(MAX_FOOTER_ROWS, Math.max(0, ...parts.map((rows) => rows.length))) }, (_, row) => clip(parts.flatMap((part, index) => part[row] ? [...(index ? [GAP] : []), ...part[row]!] : []), ctx.width))
     },
 
-    hasCommand: (name: string) => commands.some((candidate) => candidate.name === name.toLowerCase()),
+    hasCommand: (name: string) => commands.some((candidate) => candidate.name === name.toLowerCase()) || pages.some((entry) => entry.replaces && !entry.disabled && entry.id === name.toLowerCase()),
+
+    /** The built-in commands and pages extensions took the place of with `replaces: true`, for `/doctor` and `/extensions`. */
+    replacements: (): ReadonlyArray<{ kind: "command" | "page"; name: string; owner: string }> => [
+      ...commands.filter((entry) => entry.replaces).map((entry) => ({ kind: "command" as const, name: `/${entry.name}`, owner: entry.owner })),
+      ...pages.filter((entry) => entry.replaces && !entry.disabled).map((entry) => ({ kind: "page" as const, name: `/${entry.id}`, owner: entry.owner })),
+    ],
 
     /** Runs a terminal `/name args`; false when no extension has that command. */
     runCommand(name: string, args: string, actions: TuiActions): boolean {
       const entry = commands.find((candidate) => candidate.name === name.toLowerCase())
-      if (!entry) return false
+      if (!entry) {
+        // A page that replaces a built-in one answers its `/name`.
+        const page = pages.findLast((candidate) => candidate.replaces && !candidate.disabled && candidate.id === name.toLowerCase())
+        if (!page) return false
+        guard(page, `/${page.id}`, () => actions.openPage(page.id))
+        return true
+      }
       guard(entry, `/${entry.name}`, () => entry.run(args, actions))
       return true
     },
@@ -778,14 +859,16 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
 
     /** The named actions, in load order (a later registration of an id replaced the earlier one). */
     actions: (): ReadonlyArray<{ id: string; title: string; description: string }> => actionEntries.map(({ id, title, description }) => ({ id, title, description })),
-    hasAction: (id: string) => actionEntries.some((entry) => entry.id === id),
+    hasAction: (id: string) => actionEntries.some((entry) => entry.id === id) || lists.hasProvided(id),
     /** Runs a named action; false when no extension has it. A throw is reported and the action stays. */
     runAction(id: string, actions: TuiActions): boolean {
       const entry = actionEntries.find((candidate) => candidate.id === id)
-      if (!entry) return false
+      if (!entry) return lists.runProvided(id, actions)
       guard(entry, `action ${id}`, () => entry.run(actions))
       return true
     },
+    /** The extensible built-in lists (palette entries, help sections, settings rows, page sections): docs/extension-platform.md. */
+    lists,
   }
 }
 

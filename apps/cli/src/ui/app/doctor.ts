@@ -39,6 +39,7 @@ export function createDoctor(ctx: AppContext, parts: { precedenceReport(): Promi
       input.safeMode ? "- safe mode on: no extensions, profiles, shell hooks, MCP or project tools · restart without --safe-mode to load them" : `- safe mode off · ${PROGRAM_NAME} --safe-mode starts without extensions, profiles, hooks and MCP`,
       `- tier: ${tier ?? "none (every feature at its own default)"} · /tier lists what it includes`,
     ] }
+    if (state.tuiProfile.tuiCommand) modeSection.lines.push(`- custom terminal set (tuiCommand): ${state.tuiProfile.tuiCommand} · this is the built-in one, opened with --tui builtin`)
     state.textPage = createTextPageState({ title: "Doctor", summary: "/doctor again to refresh · /terminal-setup for keys · /customize for the settings named here", sections: [terminalSection, modeSection] })
     state.page = "text"
     requestFrame()
@@ -49,7 +50,9 @@ export function createDoctor(ctx: AppContext, parts: { precedenceReport(): Promi
     const daemonSection = reply.ok
       ? { heading: "Daemon and tools", note: checks.some((check) => !check.ok) ? `${checks.filter((check) => !check.ok).length} failing` : "all good", lines: checks.length ? checks.map((check) => `- ${check.ok ? "ok  " : "fail"} · ${check.name}: ${check.detail}`) : ["no checks reported"] }
       : { heading: "Daemon and tools", note: "not available", lines: [reply.error.message.replace(/^\[DAEMON\]:\s*/, "")] }
-    const sections = [terminalSection, modeSection, daemonSection]
+    const replaced = state.ext?.replacements() ?? []
+    const replacedLines = replaced.map((entry) => `- ${entry.name} (${entry.kind}) is replaced by extension ${entry.owner}`)
+    const sections = [terminalSection, modeSection, daemonSection, ...(replaced.length ? [{ heading: "Replaced built-ins", note: `${replaced.length} replaced`, lines: replacedLines }] : [])]
     state.textPage = createTextPageState({ title: "Doctor", summary: state.textPage.summary, sections })
     requestFrame()
     // The daemon cannot see the terminal's own slash commands, so a skill or command named like one is reported here.
@@ -65,7 +68,7 @@ export function createDoctor(ctx: AppContext, parts: { precedenceReport(): Promi
     if (token !== visit || state.page !== "text" || state.textPage?.title !== "Doctor") return
     const overrides = parts.precedenceSections(report)
     const precedence = { heading: "Precedence", note: overrides.length ? `${overrides.reduce((sum, section) => sum + section.lines.length, 0)} overridden` : "no overrides", lines: overrides.length ? overrides.flatMap((section) => [`${section.heading}`, ...section.lines]) : ["- no name is held by more than one layer"] }
-    state.textPage = createTextPageState({ title: "Doctor", summary: state.textPage.summary, sections: [terminalSection, modeSection, daemonSection, precedence] })
+    state.textPage = createTextPageState({ title: "Doctor", summary: state.textPage.summary, sections: [...sections, precedence] })
     requestFrame()
   }
 

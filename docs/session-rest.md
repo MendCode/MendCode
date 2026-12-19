@@ -4,7 +4,7 @@ Use the opt-in [HTTP adapter](remote.md#http-adapter-b34) to read and control se
 
 ## Access and IDs
 
-The `session.rest.*` commands (read, update, control, mutate) and `attachment.put` require full tokens. They are deliberately absent from `READ_ONLY_COMMANDS`; `/command` retains its existing observational permissions.
+The `session.rest.*` commands (read, update, control, mutate) and `attachment.put` require full tokens. A remote client that wants only the end of a long chat reads `session.rest.read` with `{ operation: "messages", sessionId, limit: N, order: "desc", view: "history" }`: the newest N assembled messages without reasoning, tool output cut to 2,000 characters and attachments as references (`mendcode:blob:<sha256>`, fetched on demand with `attachment.read`), so the reply stays a few kilobytes on a slow link. They are deliberately absent from `READ_ONLY_COMMANDS`; `/command` retains its existing observational permissions.
 
 These compatibility projections use native v2 session/item/request IDs, not v1 database IDs. No listener, provider or external service is enabled by this adapter.
 
@@ -38,7 +38,7 @@ Messages are full donor DTOs:
 | Tool states | `pending|running|completed|error` with `title`, `metadata`, and `error` for failures |
 | Compaction parts | Say `auto` |
 
-`GET /session/:id/message/:messageID` honours `view`, `partsLimit` and `partsAfter`. The `tui`/`history` views drop reasoning and cap tool output at 2,000 characters.
+`GET /session/:id/message/:messageID` honours `view`, `partsLimit` and `partsAfter`. The `tui`/`history` views drop reasoning and cap tool output at 2,000 characters. A message too large for one frame comes in the list with its first parts and `partsMore`/`partsCursor`; this route, called with `partsAfter=<partsCursor>`, returns every following part in order, so none is lost.
 
 `/api/session/:id/message` and `/context` return donor v2 messages:
 

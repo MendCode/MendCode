@@ -83,6 +83,30 @@ describe("terminal commands", () => {
     expect(h.text()).not.toContain("shadowed")
   })
 
+  test("replaces: true takes the place of a built-in command, and without it the built-in stays", async () => {
+    const { dataDir, write } = layout()
+    write("data/extensions/mine.ts", extension("mine", `api.command("help", "My help", (args, actions) => actions.toast("my help ran"), { replaces: true })`))
+    const h = await appHarness({ dataDir })
+    await h.start()
+    await h.type("/help")
+    await h.key("\r")
+    expect(h.app.page).toBe("chat")
+    expect(h.text()).toContain("my help ran")
+  })
+
+  test("a page with replaces: true answers the built-in page's /name; a name that is no built-in page is refused", async () => {
+    const { dataDir, write } = layout()
+    write("data/extensions/pages.ts", extension("pages", `
+      api.page("usage", { title: "My usage", render: () => [[{ text: "MY USAGE BODY" }]] }, { replaces: true })
+      api.page("not-a-builtin", { title: "X", render: () => [] }, { replaces: true })`))
+    const h = await appHarness({ dataDir })
+    await h.start()
+    await h.type("/usage")
+    await h.key("\r")
+    expect(h.app.page).toBe("extension")
+    expect(h.text()).toContain("MY USAGE BODY")
+  })
+
   test("actions: toast tones, insert into the prompt, submit as the user, run another command", async () => {
     const { dataDir, write } = layout()
     write(

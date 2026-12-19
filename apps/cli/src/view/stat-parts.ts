@@ -150,11 +150,12 @@ export function partSpans(id: StatPartId, stats: SessionStats, options: { form?:
 }
 
 /** The parts of `ids` that have a value now, joined by `separator`, as one line (the top bar's and the activity status's text). */
-export function partsLine(ids: readonly string[], stats: SessionStats, options: { form?: StatForm; quiet?: boolean; separator?: string } = {}): Line {
+export function partsLine(ids: readonly string[], stats: SessionStats, options: { form?: StatForm; quiet?: boolean; separator?: string; /** The spans of an `ext:<id>` figure an extension registered (`api.stat`); without it those ids draw nothing. */ ext?: (id: string) => Span[] } = {}): Line {
   const line: Line = []
   for (const id of ids) {
-    if (!isStatPart(id)) continue
-    const spans = partSpans(id, stats, options)
+    const extId = options.ext && id.startsWith("ext:") ? id.slice(4) : undefined
+    if (extId === undefined && !isStatPart(id)) continue
+    const spans = extId !== undefined ? options.ext!(extId) : partSpans(id as StatPartId, stats, options)
     if (spans.length === 0) continue
     if (line.length > 0) line.push({ text: options.separator ?? "  ", fg: "muted" })
     line.push(...spans)

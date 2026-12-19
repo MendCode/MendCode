@@ -49,3 +49,42 @@ export function runViewCommand(command: ViewCommand, io: { dataDir: string; out:
   io.out.write(`wrote ${result.file}\nedit it; a running terminal reloads it by itself\n`)
   return 0
 }
+
+/** `mendcode tool-design scaffold <name>`: a complete tool design file to edit. Works on files only, like `view`. */
+export const TOOL_DESIGN_USAGE = `usage: ${PROGRAM_NAME} tool-design scaffold <name> [--force]\n  --dir D | --data-dir D\n  Writes <data dir>/tool-designs/<name>.json with every field of the default design; choose it with the toolDesign setting (docs/customize.md)\n`
+
+export type ToolDesignCommand = { help: boolean; name?: string; dir?: string; force: boolean; error?: string }
+
+export function parseToolDesignCommand(argv: string[]): ToolDesignCommand | undefined {
+  const words: string[] = []
+  let dir: string | undefined
+  let help = false
+  let force = false
+  let error: string | undefined
+  for (let index = 0; index < argv.length; index++) {
+    const token = argv[index]!
+    if (token === "--help" || token === "-h") help = true
+    else if (token === "--force") force = true
+    else if (token.startsWith("--")) {
+      const [name, inline] = token.slice(2).split(/=(.*)/s, 2)
+      if (!VALUES.has(name!)) { error = `unknown flag ${token}`; continue }
+      const value = inline ?? argv[++index]
+      if (!value || value.startsWith("--")) error = `--${name} needs a value`
+      else dir = value
+    } else words.push(token)
+  }
+  if (words[0] !== "tool-design" || words[1] !== "scaffold") return undefined
+  const [, , name, extra] = words
+  if (!name || extra) return { help, force, ...(dir ? { dir } : {}), error: error ?? "tool-design scaffold needs one name" }
+  return { help, force, name, ...(dir ? { dir } : {}), ...(error ? { error } : {}) }
+}
+
+export async function runToolDesignCommand(command: ToolDesignCommand, io: { dataDir: string; out: { write(text: string): unknown }; err: { write(text: string): unknown } }): Promise<number> {
+  if (command.help) { io.out.write(TOOL_DESIGN_USAGE); return 0 }
+  if (command.error) { io.err.write(`error: ${command.error}\n${TOOL_DESIGN_USAGE}`); return 64 }
+  const { scaffoldToolDesign } = await import("./tool-design-scaffold")
+  const result = scaffoldToolDesign({ dataDir: path.resolve(io.dataDir), name: command.name!, force: command.force })
+  if (!result.ok) { io.err.write(`error: ${result.message}\n`); return 1 }
+  io.out.write(`wrote ${result.file}\nchoose it with the toolDesign setting: /customize > Chat > Tool design\n`)
+  return 0
+}

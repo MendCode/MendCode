@@ -26,6 +26,8 @@ export type SearchSources = {
   tmpRoots: readonly string[]
   /** `sidebarHiddenProjects`: never offered. */
   hidden?: ReadonlySet<string> | undefined
+  /** Only the sessions working now: no folders, no bots (the chip beside New chat opens the search this way). */
+  workingOnly?: boolean | undefined
 }
 
 export const KIND_SESSION = 0
@@ -110,11 +112,13 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const seen = new Set<string>()
   const projects = new Map<string, number>()
   const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: BotState; look?: SearchIndex["botLook"][number]; note?: string }) => {
+    if (sources.workingOnly && item.kind !== KIND_SESSION) return
     kind.push(item.kind); id.push(item.id); label.push(item.label); recency.push(item.recency); path.push(item.path ?? "")
     session.push(item.session); botState.push(item.state); botLook.push(item.look); note.push(item.note ?? "")
   }
   const addSession = (summary: SearchSession) => {
     if (seen.has(summary.sessionId) || summary.archivedAt !== undefined) return
+    if (sources.workingOnly && sessionMark(summary as never, false) !== "running") return
     seen.add(summary.sessionId)
     const at = sessionActivityAt(summary)
     const directory = summary.directory
@@ -293,7 +297,12 @@ export type SearchDraw = {
   ascii?: boolean | undefined
   spinner?: string | undefined
   glyphs?: Glyphs | undefined
+  /** The sessions-working-now view: it stays while sessions open from it, and its hint row (a click on it too) goes back to every session. */
+  workingOnly?: boolean | undefined
 }
+
+/** The hit id of the hint row of the working-only view: a click on it is Esc. */
+export const SEARCH_BACK = "search:back"
 
 const PAD_X = 2
 const HIT: Pick<Span, "fg" | "bold" | "underline"> = { fg: "primary", bold: true, underline: true }
@@ -369,9 +378,9 @@ export function renderSidebarSearch(input: SearchDraw): { rows: Line[]; hits: Ar
   const count = index.topCount < index.hitCount ? `${index.topCount}/${index.hitCount}` : String(index.hitCount)
   const field: Line = [{ text: "/ ", fg: "muted" }, { text: input.query, fg: "text" }, { text: " ", bg: "primary" }]
   body.push({ line: spread(field, [{ text: input.query && !index.hitCount ? "0" : count, fg: input.query && !index.hitCount ? "warning" : "muted" }], inner) })
-  body.push({ line: [{ text: "↑↓ move  ↵ open  esc back", fg: "muted" }] })
+  body.push({ line: [{ text: input.workingOnly ? "↑↓ move  ↵ open  esc all sessions" : "↑↓ move  ↵ open  esc back", fg: "muted" }] })
   body.push({ line: [] })
-  const hits: Array<{ row: number; id: string }> = []
+  const hits: Array<{ row: number; id: string }> = input.workingOnly ? [{ row: 1, id: SEARCH_BACK }] : []
   const detailRows = 2
   const room = Math.max(1, height - body.length - detailRows)
   if (!index.topCount) body.push({ line: [{ text: input.query ? "No match" : "Nothing to find yet", fg: "muted" }] })

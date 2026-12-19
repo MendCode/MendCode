@@ -486,7 +486,7 @@ describe("what a bot of another app is doing there", () => {
     const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply(bots) : command.type === "bot.activity" ? reply(messages) : undefined })
     await onRun(h)
     expect(side(h)[rowOf(h, "Flash the board")]).toMatch(/Flash the board +1m │$/)
-    expect(side(h)[0]).toContain("↵ read")
+    expect(side(h).at(-1)).toContain("↵ read")
     await h.type("\r")
     for (let turn = 0; turn < 40 && !h.text().join("\n").includes("Flashed and verified."); turn++) { await Bun.sleep(5); h.app.render() }
     expect(h.app.page).toBe("text")

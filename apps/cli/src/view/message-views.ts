@@ -89,5 +89,5 @@ export function assistantRows(m: Sized<AssistantMessageModel>): Line[] {
 
 export function reasoningRows(m: Sized<ReasoningModel>, g: Glyphs): Line[] {
   if (m.hidden) return []
-  return reasoningBlock({ text: m.text, running: m.running, ...(m.ms !== undefined ? { ms: m.ms } : {}), width: m.width, rows: m.rows, glyphs: g, oneLine: m.oneLine })
+  return reasoningBlock({ text: m.text, running: m.running, ...(m.ms !== undefined ? { ms: m.ms } : {}), width: m.width, rows: m.rows, glyphs: g, oneLine: m.oneLine, label: m.label })
 }

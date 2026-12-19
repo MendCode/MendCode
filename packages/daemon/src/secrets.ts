@@ -2,11 +2,26 @@ import type { SecretsPort, SecretStream, SecretSummary } from "@mendcode/engine-
 import { redactSecrets, replaceSecretMarkers, replaceSecrets, secretMarker, type SessionId } from "@mendcode/protocol"
 import { SecretsError, type Store } from "@mendcode/store"
 
+/** A long text read again and again (a transcript page asked for twice) is scanned once: the answers of the last texts, up to about 1 MB, then it starts over. */
+const MEMO_MIN_CHARS = 128
+const MEMO_MAX_CHARS = 500_000
+let memo = new Map<string, string>()
+let memoChars = 0
+function redactedText(text: string): string {
+  if (text.length < MEMO_MIN_CHARS) return redactSecrets(text).text
+  const held = memo.get(text)
+  if (held !== undefined) return held
+  const out = redactSecrets(text).text
+  if (memoChars + text.length + (out === text ? 0 : out.length) > MEMO_MAX_CHARS) { memo = new Map(); memoChars = 0 }
+  if (text.length <= MEMO_MAX_CHARS / 4) { memo.set(text, out); memoChars += text.length + (out === text ? 0 : out.length) }
+  return out
+}
+
 /** Historical JSON values: callers retain their own key policy and whether keys themselves are redacted. */
-export function redactValue<T>(value: T, policy: { keys?: RegExp; redactKeys?: boolean } = {}): T {
+export function redactValue<T>(value: T, policy: { keys?: RegExp; redactKeys?: boolean; memo?: boolean } = {}): T {
   const visit = (entry: unknown, key = ""): unknown => {
     if (policy.keys?.test(key)) return "[redacted]"
-    if (typeof entry === "string") return redactSecrets(entry).text
+    if (typeof entry === "string") return policy.memo ? redactedText(entry) : redactSecrets(entry).text
     if (Array.isArray(entry)) return entry.map((item) => visit(item))
     if (entry && typeof entry === "object") return Object.fromEntries(Object.entries(entry).map(([name, item]) => [policy.redactKeys ? redactSecrets(name).text : name, visit(item, name)]))
     return entry

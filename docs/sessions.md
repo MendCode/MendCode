@@ -1241,8 +1241,8 @@ The grant lives in daemon memory (64 sessions) and ends on restart.
 under its parent (`session.list { directory, roots: false }`). A folder inside it is another project, and the user's home is a
 folder like any other: started in `~`, the list shows the sessions started in `~`, not every project under it. Ctrl+L switches
 to **all projects** (the top sessions of every folder, grouped by folder) and back; row two shows the scope as a toggle
-(`● this folder · all projects ^L`) next to the counters that are not zero (sessions or matches, working, needing approval,
-settled shown, sort, named only, message search).
+(`● this folder · all projects ^L`; a click on either option picks it too) next to the counters that are not zero (sessions or matches, working, needing approval,
+settled shown, sort, named only, message search). In all projects the chats of a bot are not listed under their folder: they form one `Bots · name` group per bot above the folders, as in the sidebar, and the bot's name finds them.
 
 The page has a search row on top (`/ Search sessions, folders or ids`). Typing searches at once; `/` only focuses the row, so
 a query never starts with it (`/glass` searches `glass`, a slash inside a path is kept). Esc clears the query, then goes back.

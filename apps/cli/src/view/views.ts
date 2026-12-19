@@ -1,6 +1,7 @@
-import { HOST_OPTIONS_ROW, VIEW_SLOTS, type PromptFrameModel, type ViewModels, type ViewSlot } from "@mendcode/extension-api/views"
+import { HOST_OPTIONS_ROW, VIEW_SLOTS, type PromptFrameModel, type TranscriptModel, type ViewModels, type ViewSlot } from "@mendcode/extension-api/views"
 import { activeTheme, type Glyphs, type Line } from "../ui/theme"
 import { BUILTIN_VIEWS, HOST_BLOCKS, builtinFrame, type BuiltinResult, type FrameParts } from "./view-builtins"
+import { recolorOptions, type OptionColors } from "./option-colors"
 import { rebase, secure, validArgFor } from "./view-safety"
 
 /**
@@ -18,7 +19,9 @@ export type Drawn = { lines: Line[]; hits: ViewHit[]; /** A custom view drew the
 export type ViewEnvValues = { width: number; height: number; theme: { name: string; colors: Readonly<Record<string, string>> }; ascii: boolean; now: number }
 
 /** What a custom view call returns to the host (see `extensions/views.ts`). */
-export type CustomResult = { lines: Line[]; hits: ViewHit[] } | { frame: FrameParts }
+/** What a `transcript` view planned: ids to hide, the order to show them in and the rows to put above some of them. */
+export type PlanParts = { order: string[]; hide: string[]; before: Record<string, Line[]> }
+export type CustomResult = { lines: Line[]; hits: ViewHit[] } | { frame: FrameParts } | { plan: PlanParts }
 export type ViewCallOptions = {
   /** The transcript item the view draws; part of the memo key. */
   id?: string
@@ -36,9 +39,11 @@ export type CustomViews = {
   call(slot: ViewSlot, model: unknown, env: ViewEnvValues, options: ViewCallOptions): CustomResult | undefined
   /** Whether the slot's view declared that it draws `part` of its model itself (`handles`); absent, every view counts as declaring it. */
   handles?(slot: ViewSlot, part: string): boolean
+  /** The colours the slot's view asked for on the terminal's option block (approval, question). */
+  optionColors?(slot: ViewSlot): OptionColors | undefined
 }
 
-export type LineSlot = Exclude<ViewSlot, "prompt.frame">
+export type LineSlot = Exclude<ViewSlot, "prompt.frame" | "transcript">
 /** Where a view is drawn: the cells it may use, and for transcript items which item and what else its result depends on. */
 export type DrawAt = { width: number; height: number; id?: string; memo?: ViewCallOptions["memo"]; prepare?: (model: never) => unknown; /** Terminal-side values for the built-in only (never shown to a custom view). */ extra?: Record<string, unknown> }
 
@@ -97,7 +102,7 @@ export function createViewHost(options: ViewHostOptions) {
     })
     if (!result || !("lines" in result)) return undefined
     const secured = secure(slot, model, result.lines, at, options.glyphs)
-    if (block) return { ...composeHostBlock(secured.lines, block, at.height), custom: true }
+    if (block) return { ...composeHostBlock(secured.lines, { rows: recolorOptions(block.rows, runtime.optionColors?.(slot)), hits: block.hits }, at.height), custom: true }
     return { lines: secured.lines, hits: rebase(result.hits, secured), custom: true }
   }
   const builtinInput = <S extends LineSlot>(slot: S, model: ViewModels[S], at: DrawAt) =>
@@ -124,6 +129,12 @@ export function createViewHost(options: ViewHostOptions) {
       if (!live(slot)) return rows
       const model = { ...make(), [slot === "page" ? "body" : "rows"]: rows } as unknown as ViewModels[S]
       return custom(slot, model, at)?.lines ?? rows
+    },
+    /** The transcript plan a custom `transcript` view made over the blocks (docs/views.md); undefined without one. */
+    plan(model: TranscriptModel): PlanParts | undefined {
+      const runtime = live("transcript")
+      const result = runtime?.call("transcript", model, env({ width: 80, height: 3 }), { id: "transcript", validArg: () => false })
+      return result && "plan" in result ? result.plan : undefined
     },
     /** The frame around the prompt: the custom parts when a view answers, else the built-in preset. `rich: false` (the bare minimal view) is never customised. */
     frame(model: PromptFrameModel & { rich: boolean }, at: { width: number }) {

@@ -364,9 +364,26 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
     expect(multiStops({ ...base, sections: ["bots", "projects"], open: new Map([["/other/api", false]]) })).toEqual(["new:", "bot:calm", "botchats:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops", "group:/other/api", "group:/work/site", "s5", "group:/work/app", "s2"])
   })
 
+  test("the top row is the New chat button with the one counter on its right (what works, what waits); no title row over it, and the key hint takes the last row while focused", () => {
+    const rows = text()
+    expect(rows[0]).toMatch(/^ {4}\+ New chat +• 1 {2}\? 1 │$/)
+    expect(rows.filter((row) => row.includes("Sessions"))).toEqual([])
+    expect(rows.at(-1)).not.toContain("focus")
+    const focused = text({ focused: true, selected: "s1" })
+    expect(focused[0]).toMatch(/^ {4}\+ New chat/)
+    expect(focused.at(-1)).toContain("→ prompt")
+    const idle = text({ sessions: sessions.map((entry) => ({ ...entry, state: "idle" })) as never })
+    expect(idle[0]).toMatch(/^ {4}\+ New chat +│$/)
+  })
+
   test("the first row starts a chat anywhere, and the rows a chat can be started from end in a `+` with its own hit zone", () => {
     const out = draw()
-    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +│$/)
+    // A button (a filled label) with the working chip at its end; the plain row is one setting away.
+    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +• 1 {2}\? 1 │$/)
+    expect(out.hits[0]!.work).toBeDefined()
+    const quiet = draw({ newChat: "row", working: false })
+    expect(plain(quiet.rows[quiet.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +│$/)
+    expect(quiet.hits[0]!.work).toBeUndefined()
     expect(out.hits[0]!.id).toBe("new:")
     const zones = out.hits.filter((hit) => hit.plus)
     expect(zones.map((hit) => hit.id)).toEqual(["group:/other/api", "group:/work/site", "group:/work/app", "bot:calm", "bot:scout", "bot:hermes-1", "bot:oops"])
@@ -472,6 +489,7 @@ describe("fit", () => {
     const rows = text({ height: 8, focused: true, selected: "bot:oops" })
     expect(rows).toHaveLength(8)
     expect(rows.some((row) => row.includes("oops"))).toBe(true)
-    expect(rows.at(-1)).toMatch(/more/)
+    expect(rows.at(-2)).toMatch(/more/)
+    expect(rows.at(-1)).toContain("↵ fold n chat o page")
   })
 })

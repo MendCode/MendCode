@@ -9,7 +9,7 @@ export const RELAUNCH_QUIET_MS = 10_000
 export const RELAUNCHED_ENV = "MENDCODE_RELAUNCHED"
 
 /** Launch options that describe the terminal or the daemon it uses and still hold for the same session reopened. The rest chose or started a session and are not repeated. */
-const KEEP_VALUES = new Set(["--dir", "--data-dir", "--engine", "--config", "--add-dir", "--permission", "--tools", "--exclude-tools", "--system-prompt", "--append-system-prompt", "--process", "--log-level"])
+const KEEP_VALUES = new Set(["--dir", "--data-dir", "--engine", "--config", "--add-dir", "--permission", "--tools", "--exclude-tools", "--system-prompt", "--append-system-prompt", "--process", "--tui", "--log-level"])
 const KEEP_FLAGS = new Set(["--dangerously-skip-permissions", "--offline", "--no-context-files", "--alt-screen", "--no-alt-screen", "--accessible", "--pure", "--safe-mode", "--print-logs", "--no-print-logs", "--strict-config", "--trace", "--no-trace", "--no-approve", "--no-tools", "--tui-control", "--diagnostics"])
 
 /** What identifies the file at a path now. An install replaces the file, so one of these changes; undefined while it is missing or not runnable. */

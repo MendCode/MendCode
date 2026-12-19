@@ -536,8 +536,8 @@ export const AcpAgentName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const SharedSettings = lazySchema(() => z.strictObject({
   /** settings.set merges entries; null removes one. Backed by the existing ACP config file. */
   acpAgents: z.record(AcpAgentName, AcpAgentSettings).optional(),
-  /** Engines a full-token remote client may run turns on: "pi", "acp" (every ACP agent) or "acp:<agent>". Off by default; set on the host only, never by a remote client. */
-  remoteEngines: z.array(z.string().regex(/^(pi|acp|acp:[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/)).max(32).optional(),
+  /** Engines a full-token remote client may run turns on: "pi", "opencode", "cursor", "acp" (every ACP agent) or "acp:<agent>". Off by default; set on the host only, never by a remote client. */
+  remoteEngines: z.array(z.string().regex(/^(pi|opencode|cursor|acp|acp:[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/)).max(32).optional(),
   /** Areas (at most 8, unique names); see `Area`. The older `profiles` key is read as `areas` (store). */
   areas: z
     .array(Area)
@@ -743,7 +743,7 @@ const SharedSettings = lazySchema(() => z.strictObject({
     /** Opt-in network: the Git page's push, create pull request and PR tab run git and gh on this machine, each after a confirmation card. */
     git_actions: z.boolean().optional(),
     openTelemetry: z.boolean().optional(),
-    /** Opt-in: agents with a `bot:` block are bots (`/bot`, `bot.list`), each with its own memory (docs/agents.md). */
+    /** Bots are no longer experimental (docs/agents.md): only `false` still means something, and it hides them (`/bot`, `bot.list`, the Bots section). A file that says `true` stays valid. */
     bots: z.boolean().optional(),
   }).optional(),
   permissionReviewerRole: z.enum(MODEL_ROLES).optional(),

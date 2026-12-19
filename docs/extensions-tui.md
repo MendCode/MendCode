@@ -169,6 +169,7 @@ Nothing an extension does can fail a frame.
 | `prompt.above` / `prompt.below` | `ui/app.ts` `chatRows` (`promptSlotRows`), `view/prompt-chrome.ts` `slotRows` | Up to 3 rows directly above / below the prompt box (1 row under 20 screen rows, none under 14). |
 | `prompt.replace` | `app/chat-rows.ts` | Replaces the input's rendered rows; use `api.prompt.replace` to supply an explicit cursor too. |
 | `sidebar:<id>` | Right sidebar `extension:<id>` widget | Renders one custom widget at its available width. Add it with the `sidebar` tool or `/sidebar edit`; an unregistered slot shows unavailable. |
+| `working.after` | `app/chat-rows.ts` working row | Adds the first row of each extension to the end of the working row (spinner, phase, elapsed), in the room left; nothing is added when there is none. |
 | `working.replace` | `ui/app.ts` `workingRow`, `view/working-row.ts` `renderWorkingReplacement` | Replaces the spinner row whenever it would show (first line only; the `[esc again to interrupt]` hint is kept). |
 
 Balanced and full use one footer under the prompt (agent · model · effort/provider), also used on pages. `footer.*`
@@ -607,6 +608,44 @@ An id uses letters, digits, `_`, `.`, `:` or `-`. A later module's action with t
 
 An id no loaded extension has produces a toast: `unknown action: <id>`.
 
+### Add to the built-in lists
+
+Six calls add to or arrange lists MendCode draws itself. Each costs nothing until an extension uses it, and a callback that throws is reported on its extension while the list draws without it.
+
+| Call | Adds | Where |
+|---|---|---|
+| `api.palette.provider(() => [{ id, title, hint?, keywords?, run(actions) }])` | up to 100 entries under **Actions** | the palette (ctrl+p). The provider is asked each time the palette opens, not on every key; `id` uses letters, digits, `_`, `.`, `:` or `-` and is yours alone |
+| `api.help.section({ title, rows })` | a heading and `[key, what]` rows (a list, or a function asked each time the page draws) | the Extensions pane of `/help` |
+| `api.settingsRow({ id, label, kind, choices?, maxLength?, section?, get, set })` | a toggle, a choice (2 to 12 `choices`) or a line of text (`kind: "text"`, at most `maxLength` characters, 80 by default, 200 at most) | `/customize` > Advanced > Extension settings: `←→` picks a row, enter turns a toggle over or moves a choice on, through your `set`; for a text row enter starts typing the current value and enter saves it (esc leaves it); you keep the value (in a file, in your own state), `get` says what it is now |
+| `api.pageSection(page, { id, title, render })` | a titled block of rows (at most 60) | under any built-in page (`help`, `usage`, `sessions`, `settings`...) |
+| `api.homeSection({ id, title, render })` | the same block, on the new-chat home | under what `welcome.below` draws, as many rows as the home has room for |
+| `api.pageLayout(page, { hide?, order? })` | nothing: hides sections by id and puts the listed ids first | the built-in panes of the help page (`keys`, `commands`, `extensions`) and every section an extension added; the other built-in pages are lists whose selection belongs to their rows, so they take sections only |
+
+```ts
+// <data dir>/extensions/deploy.ts
+export default {
+  name: "deploy",
+  tui(api) {
+    let target = "staging"
+    let notify = true
+    let note = ""
+    api.palette.provider(() => [
+      { id: "deploy.preview", title: "Deploy preview", hint: target, keywords: "ship", run: (actions) => actions.toast(`deploying to ${target}`) },
+    ])
+    api.help.section({ title: "Deploy", rows: [["ctrl+x D", "deploy the preview"]] })
+    api.settingsRow({ id: "target", label: "Deploy target", kind: "choice", choices: ["staging", "production"], get: () => target, set: (value) => { target = String(value) } })
+    api.settingsRow({ id: "notify", label: "Notify when done", kind: "toggle", get: () => notify, set: (value) => { notify = value === true } })
+    api.pageSection("help", { id: "deploy.status", title: "Deploy", render: () => [[{ text: `target: ${target}`, fg: "muted" }]] })
+    api.homeSection({ id: "deploy.last", title: "Deploys", render: () => [[{ text: "last: friday", fg: "muted" }]] })
+    api.settingsRow({ id: "note", label: "Deploy note", kind: "text", maxLength: 60, get: () => note, set: (value) => { note = String(value) } })
+    // The help page without its Commands pane, Keys first.
+    api.pageLayout("help", { hide: ["commands"], order: ["keys"] })
+  },
+}
+```
+
+A page with sections is drawn in the room they leave, so none of its own rows is cut; the sections take at most a third of the screen and follow the page whichever view draws it.
+
 ### Use terminal actions
 
 | `TuiActions` method | Does |
@@ -892,9 +931,49 @@ api.view("tool.card", (card) => card.kind === "read"
   : undefined)
 ```
 
+### Open your own slot
+
+The built-in slots are a closed list, but an extension can open a new one: a region of its own that other extensions fill. `api.defineSlot(name, options)` names it (`<extension>:<name>`, lower case, the first extension to define a name keeps it) and `api.drawSlot(name, model, size)` asks the views registered for it, from your page, modal or slot. Views fill it with `api.view(name, render)`, in any load order. The same guarantees apply as for built-in slots: plain data in, span lines out, a time budget, three faults and the view is off, nothing a view returns reaches a frame unchecked. A slot nobody fills returns `undefined`, so you draw your own default.
+
+```ts
+// weather:card is a region of this extension; any extension may redraw it with api.view("weather:card", ...).
+api.defineSlot("weather:card", { label: "One weather card", maxRows: 3, actions: ["open"] })
+api.page("weather", {
+  title: "Weather",
+  render: (ctx) => api.drawSlot("weather:card", { city: "Lima" }, ctx)?.lines ?? [[{ text: "Lima: sunny" }]],
+})
+```
+
+`/extensions` lists the slots an extension defines (`defines:weather:card`) and the views that fill them.
+
+### Footer segments, session figures and the quota view
+
+Three more parts of the status area are open (docs/extension-platform.md):
+
+- `api.footerSegment(id, render)` adds a footer segment. Place it in `footerRows` as `ext:<id>` (`/footer row 1 model ext:mood directory`, or `/customize` › Footer). `render(ctx)` gets the [slot context](#slots) (`ctx.width` is the room of the row) and returns one line of spans, a plain string, or `undefined` for nothing. It is asked only while a row names it, ranks and drops like any segment (rank 2), and a throw turns it off with one notice. The `id` is lower case letters, digits, `-` and `_`, at most 32; a later extension takes an id over from an earlier one (reported).
+- `api.stat(id, render)` adds a session figure: name it `ext:<id>` in `topbarStats` (`cache,ctx,ext:mood`). `render(stats)` gets the same `SessionStats` as `api.stats()` and returns one line or a string.
+- The `footer.quota` view slot draws the footer's quota segment: input `{ provider?, windows }` (the same readings as `api.usage().quota`, filtered to `provider` for `quota:<provider>`). Return one line to draw the segment yourself (`CODEX`, `CLAUDE` bars, a dot per window, a number), `undefined` to keep the built-in bars. The slot is looked up only while one is installed.
+
+```ts
+api.footerSegment("mood", (ctx) => [{ text: ctx.state === "working" ? "busy" : "calm", fg: "success" }])
+api.stat("calls", (stats) => `${stats.calls} calls`)
+api.view("footer.quota", (input) => [[{ text: input.windows.map((w) => `${w.window} ${w.leftPercent}%`).join(" · "), fg: "accent" }]])
+```
+
+### Replace a built-in command or page
+
+A name MendCode already has is never taken by accident: `api.command("help", ...)` is refused with a notice. Pass `{ replaces: true }` to take its place on purpose; yours runs instead of the built-in for as long as the extension is loaded, `/extensions` marks it `(replaces the built-in)` and `/doctor` lists it under "Replaced built-ins". Project extensions load only in a trusted folder, so a repository cannot replace a command without your trust.
+
+```ts
+// /help now opens this toast instead of the built-in help page.
+api.command("help", "My help", (args, actions) => actions.toast("my help"), { replaces: true })
+```
+
+For a page, `api.page("usage", page, { replaces: true })` with the id of a built-in page (the name of its slash command) makes `/usage` open yours; an id that is no built-in page is refused.
+
 ## Slash command menu view
 
-`api.view("slashMenu", renderer)` replaces the menu using the enabled catalog, query, selected
+`api.view("slash.menu", renderer)` replaces the menu (`slashMenu` is its old name and still works) using the enabled catalog, query, selected
 item, groups, effective layout and terminal size. It is synchronous and returns span lines;
 the terminal keeps key handling, permissions and execution. Returning undefined uses the built-in
 view. Three faults disable that renderer until reset or reload and the built-in layout draws with a notice. The runtime sanitizes

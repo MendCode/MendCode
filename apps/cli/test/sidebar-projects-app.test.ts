@@ -289,8 +289,8 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
     const h = chatApp({ profile: { sidebarProjectCount: 30 } })
     await until(h, "▾ api")
     await h.type(LEFT)
-    await goTo(h, /^› \+ New chat…/)
-    expect(side(h)[0]).toContain("↵ pick a folder")
+    await goTo(h, /^›\s+\+ New chat/)
+    expect(side(h).at(-1)).toContain("↵ pick a folder")
     await h.type("\r")
     for (let turn = 0; turn < 40 && !sidebarText(h).includes("New chat in…"); turn++) { await Bun.sleep(5); h.app.render() }
     expect(side(h).find((row) => /^ › /.test(row))).toMatch(/^ › app +open +│$/)
@@ -358,9 +358,9 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
   test("the header hint names the keys on a project row", async () => {
     const h = chatApp({ profile: { sidebarProjectCount: 30 } })
     await onApi(h)
-    expect(side(h)[0]).toContain("↵ fold")
-    expect(side(h)[0]).toContain("n new")
-    expect(side(h)[0]).toContain("x hide")
+    expect(side(h).at(-1)).toContain("↵ fold")
+    expect(side(h).at(-1)).toContain("n new")
+    expect(side(h).at(-1)).toContain("x hide")
   })
 })
 

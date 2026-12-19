@@ -57,18 +57,16 @@ describe("/bot words", () => {
   })
 })
 
-describe("the /bot command is behind the flag", () => {
+describe("the /bot command needs no flag", () => {
   const command = SLASH_COMMANDS.find((entry) => entry.name === "bot")!
 
-  test("it exists once, takes arguments, and the menu offers it only with experimental.bots on", () => {
-    expect(command).toMatchObject({ group: "agents", flag: "bots", aliases: [] })
+  test("it exists once, takes arguments, and the menu offers it with no setting at all", () => {
+    expect(command).toMatchObject({ group: "agents", aliases: [] })
+    expect(command).not.toHaveProperty("flag")
     expect(takesArguments(command)).toBe(true)
     expect(SLASH_COMMANDS.filter((entry) => entry.name === "bot" || entry.aliases.includes("bot"))).toHaveLength(1)
-    expect(commandOffered(command, {})).toBe(false)
-    expect(commandOffered(command, { experimental: { bots: false } })).toBe(false)
-    expect(commandOffered(command, { experimental: { bots: true } })).toBe(true)
-    expect(menuCatalog([], DEFAULT_TUI_PROFILE, {}).some((entry) => entry.name === "bot")).toBe(false)
-    expect(menuCatalog([], DEFAULT_TUI_PROFILE, { experimental: { bots: true } }).some((entry) => entry.name === "bot")).toBe(true)
+    expect(commandOffered(command, {})).toBe(true)
+    expect(menuCatalog([], DEFAULT_TUI_PROFILE, {}).some((entry) => entry.name === "bot")).toBe(true)
     expect(parseSlash("/bot list")?.command.name).toBe("bot")
   })
 })
@@ -81,15 +79,15 @@ describe("/bot in the terminal", () => {
   const screen = (h: ReturnType<typeof app>) => h.text().join("\n")
   const bot = { name: "calm", description: "A calm reviewer", identity: { shape: "circle", color: "success", origin: "mendcode" }, file: "/d/agents/calm.md", state: "idle", projects: [] }
 
-  test("/bot lists the bots, and names the flag when the daemon says they are off", async () => {
+  test("/bot lists the bots, and says why when the daemon has them off", async () => {
     let off = false
-    const h = app((command) => command.type === "bot.list" ? (off ? { ok: false, error: { code: "forbidden", message: "[BOT]: bots are off: turn them on with /experimental bots on" } } : { ok: true, result: { bots: [bot], external: [], problems: [] } }) : undefined)
+    const h = app((command) => command.type === "bot.list" ? (off ? { ok: false, error: { code: "forbidden", message: "[BOT]: bots are off here: remove `experimental.bots: false` from the settings (or leave safe mode)" } } : { ok: true, result: { bots: [bot], external: [], problems: [] } }) : undefined)
     await h.type("/bot\r")
     expect(screen(h)).toContain("calm · idle · circle success · A calm reviewer")
     await h.type("\x1b")
     off = true
     await h.type("/bot list\r")
-    expect(screen(h)).toContain("bots are off: turn them on with /experimental bots on")
+    expect(screen(h)).toContain("bots are off here: remove `experimental.bots: false`")
   })
 
   test("/bot new and /bot edit open the form instead of writing: no bot.create goes out, and a bot that does not exist is named", async () => {

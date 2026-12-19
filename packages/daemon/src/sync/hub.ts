@@ -126,6 +126,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   ports.observe((event) => { if (tails.size) for (const entry of tails.values()) if (entry.ids.has(event.sessionId)) entry.wake() })
   /** What gathers after a first event before the answer leaves, so one answer carries a few events instead of each alone. */
   const TAIL_COALESCE_MS = 15
+  /** The most event bytes one polled answer carries across sessions: the wire frame holds 256 KiB, and one page may already be `SYNC_PAGE_BYTES`. */
+  const TAIL_REPLY_BYTES = 200_000
   /**
    * A pushed tail sends what a burst of events stored within `PUSH_COALESCE_MS` in one frame, and during a steady stream at most one
    * frame per `PUSH_GAP_MS` (what arrives meanwhile goes in the next): the first event after a pause leaves at once.
@@ -135,13 +137,21 @@ export function createHub(ports: SyncPorts, state: SyncState) {
 
   async function tail(holder: string, input: Extract<SyncPeerInput, { op: "tail" }>, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void) {
     const cursors = new Map(input.sessions.map((item) => [item.sessionId, item.after]))
-    const collect = () => {
+    /** `oneReply`: the pages share one answer frame, so a page that would take it past the frame's room waits for the next ask (a pushed tail sends a frame per page). */
+    const collect = (oneReply = true) => {
       const out: Array<{ sessionId: SessionId; from: number; events: SessionEvent[]; hasMore: boolean; lastSeq: number }> = []
+      let bytes = 0
       for (const [sessionId, after] of cursors) {
         const head = state.sessionHead(sessionId)
         if (!head || head.parent_id || head.last_seq <= after) continue
         const page = store.projectSync.sessionHistory(sessionId, after)!
-        if (page.events.length) out.push({ sessionId, from: after, events: page.events, hasMore: page.hasMore, lastSeq: page.lastSeq })
+        if (!page.events.length) continue
+        if (oneReply) {
+          const size = Buffer.byteLength(JSON.stringify(page.events))
+          if (out.length && bytes + size > TAIL_REPLY_BYTES) continue
+          bytes += size
+        }
+        out.push({ sessionId, from: after, events: page.events, hasMore: page.hasMore, lastSeq: page.lastSeq })
       }
       return out
     }
@@ -158,7 +168,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       // Pushed: every batch of new events goes to the device as a frame of its own on this connection as soon as it is stored, until
       // the wait ends (its time, the device gone, or a newer wait). `from` is where the batch starts, so the device sees a gap.
       const flush = () => {
-        for (let pages = collect(); pages.length; pages = pages.some((page) => page.hasMore) ? collect() : []) {
+        for (let pages = collect(false); pages.length; pages = pages.some((page) => page.hasMore) ? collect(false) : []) {
           for (const page of pages) {
             cursors.set(page.sessionId, page.events.at(-1)!.seq)
             frame({ type: "sync.tail", ...page })

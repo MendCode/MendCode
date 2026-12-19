@@ -86,7 +86,7 @@ export function glyphSpan(c: CardContext): Span {
   }
   if (c.failed) return { text: c.marks.failed, fg: tone.glyph }
   const { header, colors } = c.design
-  const text = header.mark === "bullet" ? glyphText(header.bullet, c.ascii) : glyphOf({ name: c.name, ascii: c.ascii })
+  const text = header.mark === "bullet" ? glyphText(header.bullet, c.ascii) : glyphOf({ name: c.name, ascii: c.ascii, glyphs: c.design.glyphs })
   const fg = c.status === "ok" && colors.mark ? colors.mark : tone.glyph
   return { text, fg, ...(tone.dim && !(c.status === "ok" && colors.mark) ? { dim: true } : {}) }
 }

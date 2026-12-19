@@ -139,6 +139,7 @@ import { createPaging } from "./app/paging"
 import { createActivityAudio } from "./app/activity-audio"
 import { createFind } from "./app/find"
 import { createComposerRecovery } from "./app/composer-recovery"
+import { botsHidden } from "./app/bots-gate"
 import { createInline } from "./app/inline"
 
 const STATE_LABEL: Record<ForegroundState, string> = {
@@ -280,7 +281,7 @@ export function createApp(input: AppInput) {
     scratchCursor: undefined,
     dockOpen: false,
     compactionFacts: createCompactionFacts(),
-    compactionLive: { session: undefined, focused: false, kept: false, best: {}, area: undefined, scratchPanel: false, loading: undefined },
+    compactionLive: { session: undefined, focused: false, kept: false, stay: false, best: {}, area: undefined, scratchPanel: false, loading: undefined },
     attachments: [],
     pastes: [],
     suggestion: 0,
@@ -547,7 +548,7 @@ export function createApp(input: AppInput) {
   appState.statusLine = undefined!
   appState.statusProblem = ""
   /** Toasts (v1's floating notices): results and errors. `notice` stays for hints like "view: minimal". */
-  const toasts = createToasts(() => requestFrame())
+  const toasts = createToasts(() => requestFrame(), undefined, () => appState.tuiProfile?.toastSeconds)
   /** The leader key (`ctrl+x`): armed for LEADER_TIMEOUT_MS, disarmed by the one timer below. */
   const leader: LeaderState = {}
   appState.leaderTimer = undefined!
@@ -801,7 +802,7 @@ export function createApp(input: AppInput) {
   appState.extSettingsKey = ""
   appState.extLoad = Promise.resolve()
   // Factories capture these callbacks; cross-feature calls resolve after composition is complete.
-  const { slotContext, footerSlots, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, openExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines: extensionProblems, reloadKeybindings } = createExtensions(ctx, {
+  const { slotContext, footerSlots, extPart, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, pageSections, openExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines: extensionProblems, reloadKeybindings } = createExtensions(ctx, {
     recordSlash: slashMenu.record,
     changeProfile: (...args) => changeProfile(...args),
     profileLayers: () => profileLayers,
@@ -1236,6 +1237,7 @@ export function createApp(input: AppInput) {
     otherExtensionProblems,
     helpExtensions: (...args) => helpExtensions(...args),
     extensionPageRows: (...args) => extensionPageRows(...args),
+    pageSections: (...args) => pageSections(...args),
     extensionModalOverlay: (...args) => extensionModalOverlay(...args),
     footer: (...args) => footer(...args),
     paneFacts: () => paneFacts(),
@@ -1273,6 +1275,7 @@ export function createApp(input: AppInput) {
     agentSubtasks,
     changeProfile: (...args) => changeProfile(...args),
     footerSlots: (...args) => footerSlots(...args),
+    extPart: (...args) => extPart(...args),
   })
   const { syncPulse, syncTopbarTick, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncBackgroundTick, requestFrame: tickFrame } = createTicks(ctx, {
     chatWidth: (...args) => chatWidth(...args),
@@ -1408,6 +1411,8 @@ export function createApp(input: AppInput) {
       void returnFlow.checkResume({ launch: true }).catch(() => undefined)
       // Agent View lists what already runs or waits in other terminals from the first frames, not at its next change.
       void loadAgentSessions(true).catch(() => undefined)
+      // Bots show once one exists: a look at the agent files and Hermes' folder, after the first frame, in a module nothing else loads.
+      if (!input.remote && !botsHidden(appState)) void import("./app/bots-probe").then(({ probeBots }) => probeBots({ dataDir: input.dataDir, hermesHome: input.hermesHome })).then((found) => { if (found) { appState.botsKnown = true; requestFrame() } }).catch(() => undefined)
       await tuiControl.register()
       await filling
     },

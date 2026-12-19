@@ -19,7 +19,7 @@ import type { ViewRenderer } from "@mendcode/extension-api/views"
 2. A renderer is a pure, synchronous function `input -> lines | undefined`. A line is an array of spans
    `{ text, fg?, bg?, bold?, dim?, italic?, underline?, action?, arg? }`; `fg`/`bg` are theme roles (`primary`, `muted`,
    `success`, `error`... see `input.theme.colors`) or `#rrggbb`. `undefined` falls through to the built-in.
-   (`prompt.frame` returns `{ top, bottom, left?, right? }`.)
+   (`prompt.frame` returns `{ top, bottom, left?, right? }`, `transcript` a plan `{ hide?, order?, before? }`.)
 3. The terminal keeps all input handling. A span with `action` (an id from the slot's closed set, with `arg`) only asks
    the terminal to run that action when clicked; keys, answers and permissions are never decided by a view.
 
@@ -155,7 +155,7 @@ A view takes them over only by declaring `api.view("message.user", render, { han
 | Other message slot | Input |
 |---|---|
 | `message.assistant` | Adds `renderer`, `details`, `detailsAll` and `body`: the message as rows, Markdown as the renderer allows, no lead or time |
-| `message.reasoning` | `text`, `running`, `ms?`, `rows`, `oneLine`, `hidden` |
+| `message.reasoning` | `text`, `running`, `ms?`, `rows`, `oneLine`, `hidden`, `label` (`running` and `done`: the words that head the block, from the `reasoningLabel` setting) |
 
 The assistant's `body` is laid out 4 cells narrower than `width`, so a rail or an indent fits.
 
@@ -177,7 +177,18 @@ A tool call card. Return `undefined` for kinds you do not draw; the built-in car
 | `counts` | `lines`, `entries`, `matches` |
 | `density?` | The full view's `toolDensity` for this call: `line` keeps a finished call to its header row; `brief` gives a short preview capped by kind; absent, the level decides |
 | `frame` | Spinner |
+| `data?` | What the tool reported, typed per kind (below); absent for other kinds |
 | Other fields | `title?`, `text`, `summary?`, `expanded`, `page`, `pattern?`, `elapsedMs?`, `exitCode?`, `toolCalls?`, `agent?`, `model?`, `awaiting?`, `compact?`, `meta?`, `tailLines`, `mode`, `render?` |
+
+`meta` is the raw bag each tool fills. `data` is the same facts parsed, with a `kind` to switch on and only the fields the tool reported:
+
+| `data.kind` | Tools | Fields |
+|---|---|---|
+| `read` | `read` | `path?`, `lines?` (a file), `entries?` and `total?` (a folder), `mime?`, `bytes?`, `files?` and `failed?` (a batch) |
+| `glob`, `grep` | `glob`, `grep` | `pattern?`, `matches`; glob also `partial?` and `entries?` |
+| `edit`, `write` | `edit`, `write` | `path?`, `replacements?` and `edits?`; `bytes?` and `created?` |
+| `shell` | `shell` | `exitCode?`, `durationMs?`, `timedOut?`, `cancelled?`, `background?` |
+| `web`, `search` | `webfetch`, `web_search` | `status?`, `contentType?`, `bytes?`, `finalUrl?`; `provider?`, `results?` |
 
 | Action | Does |
 |---|---|
@@ -189,6 +200,8 @@ A running card is not remembered between frames. The minimal view draws one-line
 ### approval
 
 The box above the prompt while a request waits. Actions: none. The options are the terminal's block, placed with a `{options}` row; the safety rules above apply.
+
+The block's look can be changed without drawing it: `api.view("approval", render, { optionColors: { element: "primary", muted: "#8892a4" } })` maps a theme role the block uses (`element`, `panel`, `muted`, `primary`, `text`) to another role or a `#hex` (at most 16). Rows, keys and clicks stay the terminal's, and a span whose new text colour would equal its background is left as drawn. The same option works on `question`.
 
 | Input | Meaning or shape |
 |---|---|
@@ -226,6 +239,24 @@ Return `{ top, bottom, left?, right? }`:
 - Cells before and after each input row, at most a quarter of the width each.
 
 The input row itself, its cursor and the status-in-border line stay the terminal's. This slot is not called in the minimal view's bare mode.
+
+### prompt.body
+
+The typed text in the input, read only. Input: `rows` (`{ text }` per row on screen, as the terminal wrapped them), `first` and `total` (where those rows are among all of them), `cursor` (`row` of `rows`, `col` in cells), `shell`. Actions: none.
+
+Return one line per row whose text is exactly that row's text: a view restyles (colour a `/command`, mark a `@file`, dim a comment), it cannot change, drop or add a character; anything else is invalid output (a strike) and the built-in draws. Editing, the cursor, selection and the placeholder stay the terminal's: while text is selected or the prompt is empty the built-in draws.
+
+### transcript
+
+The transcript as a list of blocks. Input: `items`, the newest 400 blocks as `{ itemId, turnId, kind, status?, at?, title? }` (no text; `kind` is `user`, `assistant`, `reasoning`, `tool`, `compaction`, `status` or `artifact`). Actions: none.
+
+Return a plan, `{ hide?, order?, before? }`:
+
+- `hide`: item ids to leave out.
+- `order`: item ids in the order to show them; ids it leaves out follow in their own order.
+- `before`: item id to up to 3 rows of your own (a separator, a group heading) above that block, at most 100.
+
+A block that is still running is never hidden or moved. What a block draws is not changed here; use its own slot. The plan is made again when a block joins or changes state, not on every streamed word.
 
 ### topbar
 
@@ -273,6 +304,10 @@ The row or rows under the prompt, at most 4. Actions: none.
 | Other fields | `leftItems?`, `rightItems?`, `separator?`, `agent?`, `agentColor?`, `model?`, `effort?`, `provider?`, `counters?`, `divider?`, `plainMarks?`, `permission?`, `permissionLabel?`, `profile?`, `pr?`, `loops`, `goal?`, `workflows?`, `notice?`, `connection?`, `shell?`, script segments, `extraRows` |
 
 The legacy `footer.*` slots add to or replace the built-in row inside the built-in only.
+
+### footer.quota
+
+The `quota` segment of a footer row (`quota`, or `quota:<provider>` for one provider): the CODEX / CLAUDE windows. Input: `provider?` (set for `quota:<provider>`) and `windows` (`provider`, `window`, `usedPercent`, `leftPercent`, `resetsAt?`, `observedAt`, `ageMs`, `stale`). One row, no actions. Return a line to draw the segment, or `undefined` to keep the built-in bars; the segment still ranks, drops and takes its icon and colour like the built-in.
 
 ### home
 
@@ -455,6 +490,13 @@ Their previews are not mock-ups:
 - The tutorial's practice chat is the real terminal app drawing into the page's rectangle.
 
 Inside the practice chat no extension or custom view is loaded, so it shows the built-in look.
+
+### Typed page models (`page` slot)
+
+The `page` slot's input carries `data` for the pages that have a typed model: `sessions` (items with id, title, directory, state, current and
+selected), `loops`, `workflows` (runs and saved names), `changes` (files with status and line counts), `model-picker` (models, favorites),
+`customize` and `settings` (every group, part and row by id) and `help` (the keys and commands sections). Switch on `data.kind`. A list is cut
+to 200 entries and `omitted` counts the rest; selection, scroll and keys stay the terminal's. The model is built only while a `page` view exists.
 
 ### page.status (pages)
 

@@ -141,7 +141,7 @@ const SUBCOMMANDS: Record<string, string> = {
   tsm: "status plan install setup activate deactivate remove doctor open create",
   github: "install run",
 }
-const FLAGS = "--dir --data-dir --json --format --help --version --print-logs --log-level --limit --query --glob --httpapi --index --entry --keep-config --keep-data --dry-run --force --trace --no-trace --approve --no-approve --offline --output-schema --output-last-message --ephemeral --max-turns --tools --exclude-tools --no-tools --system-prompt --append-system-prompt --config --add-dir --process"
+const FLAGS = "--dir --data-dir --json --format --help --version --print-logs --log-level --limit --query --glob --httpapi --index --entry --keep-config --keep-data --dry-run --force --trace --no-trace --approve --no-approve --offline --output-schema --output-last-message --ephemeral --max-turns --tools --exclude-tools --no-tools --system-prompt --append-system-prompt --config --add-dir --process --tui"
 
 /** Static scripts need neither a daemon nor a provider and work for source and compiled entrypoints. */
 export type CompletionShell = "bash" | "zsh" | "fish" | "powershell"

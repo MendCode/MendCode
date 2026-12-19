@@ -16,7 +16,8 @@ afterEach(async () => {
 const start = async (options: Parameters<typeof boot>[0] = {}, on = true) => {
   const h = await boot(options)
   harnesses.push(h)
-  if (on) await h.client.send({ type: "settings.set", patch: { experimental: { bots: true } } })
+  // Bots are on unless the old switch says `experimental.bots: false`.
+  if (!on) await h.client.send({ type: "settings.set", patch: { experimental: { bots: false } } })
   return h
 }
 const error = (ack: { ok: boolean }) => (ack as { ok: false; error: { code: string; message: string } }).error
@@ -25,12 +26,12 @@ const folder = () => { const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 
 const botFile = (extraLines = "", body = "You review.") => `---\ndescription: A calm reviewer\nmode: primary\npermission: smart\nbot:\n  shape: circle\n  color: success\n${extraLines}---\n${body}`
 const list = async (h: NativeHarness) => BotListReport.parse(result(await h.client.send({ type: "bot.list" })))
 
-describe("the bots flag", () => {
-  test("every bot command is refused while the flag is off, and a bot file is an ordinary agent", async () => {
+describe("the bots switch", () => {
+  test("every bot command is refused with experimental.bots: false, and a bot file is an ordinary agent", async () => {
     const h = await start({ steps: [stop("ok")] }, false)
     put(path.join(h.dir, "agents", "calm.md"), botFile())
     for (const command of [{ type: "bot.list" }, { type: "bot.create", directory: h.project, description: "x" }, { type: "bot.duplicate", name: "calm", newName: "calm2" }, { type: "bot.file", name: "calm" }, { type: "bot.save", name: "calm", create: false, prompt: "x", permission: "smart" }, { type: "bot.draft", directory: h.project, description: "x" }, { type: "bot.delete", name: "calm", memory: false }, { type: "bot.memory", name: "calm", op: "list" }] as const) {
-      expect(error(await h.client.send(command as never))).toMatchObject({ code: "forbidden", message: expect.stringContaining("/experimental bots on") })
+      expect(error(await h.client.send(command as never))).toMatchObject({ code: "forbidden", message: expect.stringContaining("experimental.bots: false") })
     }
     const sessionId = await openSession(h)
     await h.client.send({ type: "session.agent.set", sessionId, agent: "calm" })
@@ -40,11 +41,10 @@ describe("the bots flag", () => {
     expect(existsSync(path.join(h.dir, "bots"))).toBe(false)
   })
 
-  test("the first turn with the flag on loads the memory reader; a bot's memory reaches that very turn", async () => {
-    const h = await start({ steps: [stop("ok")] }, false)
+  test("bots need no switch: the first turn of a bot's session loads the memory reader and its memory reaches that very turn", async () => {
+    const h = await start({ steps: [stop("ok")] })
     put(path.join(h.dir, "agents", "calm.md"), botFile())
     put(path.join(h.dir, "bots", "calm", "memory.md"), "- Prefers short answers.\n")
-    await h.client.send({ type: "settings.set", patch: { experimental: { bots: true } } })
     const sessionId = await openSession(h)
     await h.client.send({ type: "session.agent.set", sessionId, agent: "calm" })
     await say(h, sessionId, "hi")
@@ -298,7 +298,7 @@ describe("a bot's memory", () => {
     expect(error(await h.client.send({ type: "bot.memory", name: "calm", op: "add", scope: "project", text: "needs a directory" })).message).toContain("directory")
   })
 
-  test("with the flag off a bot's memory is not read into its prompt", async () => {
+  test("with experimental.bots: false a bot's memory is not read into its prompt", async () => {
     const h = await start({ steps: [stop("a")] })
     put(path.join(h.dir, "agents", "calm.md"), botFile())
     await h.client.send({ type: "bot.memory", name: "calm", op: "add", text: "Prefers short answers." })

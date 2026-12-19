@@ -2,8 +2,9 @@ import { FOOTER_SEGMENTS } from "./constants"
 
 /**
  * The built-in footer as rows (`footerRows` in the /customize profile): an ordered list of rows, each a list of segment names. Data only,
- * so the profile can be checked without loading the client. The segments are the `/footer` ones (FOOTER_SEGMENTS) plus two that take a
- * name: `quota:<provider>` (one provider's windows) and `text:<name>` (a line of the profile's `footerText`).
+ * so the profile can be checked without loading the client. The segments are the `/footer` ones (FOOTER_SEGMENTS) plus three that take a
+ * name: `quota:<provider>` (one provider's windows), `text:<name>` (a line of the profile's `footerText`) and `ext:<name>` (a segment an
+ * extension registered with `api.footerSegment`; empty while that extension is not loaded).
  */
 
 /** A typo in the list must not eat the screen; extension slots (`footer.left`, `footer.right`, `footer.replace`) share the ceiling. */
@@ -29,7 +30,7 @@ export function parseRowSegment(entry: string): { id: string; arg?: string } {
 export function footerSegmentProblem(entry: string): string | undefined {
   const { id, arg } = parseRowSegment(entry)
   if (arg === undefined) return (FOOTER_SEGMENTS as readonly string[]).includes(id) ? undefined : `unknown footer segment "${entry}"`
-  if (id !== "quota" && id !== "text") return `only quota and text take a name ("${entry}")`
+  if (id !== "quota" && id !== "text" && id !== "ext") return `only quota, text and ext take a name ("${entry}")`
   return NAME.test(arg) ? undefined : `${id}:<name> takes lowercase letters, digits, - and _ ("${entry}")`
 }
 

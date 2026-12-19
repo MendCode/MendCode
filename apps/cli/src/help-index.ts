@@ -41,6 +41,8 @@ export const HELP_GROUPS: readonly HelpGroup[] = [
     e("prompt", "prompt <command>", "how the system prompt is built"),
     e("cache", "cache <command>", "prompt cache on or off"),
     e("theme", "theme <command>", "themes"),
+    e("view", "view list|scaffold SLOT", "screen parts a view can redraw; write a starter"),
+    e("tool-design", "tool-design scaffold NAME", "write a tool card design file to edit"),
     e("profile", "profile <command>", "profiles (also package, plugins): enable, disable"),
     e("plugin", "plugin MODULE", "install an extension module"),
     e("plugin-auth", "plugin-auth [provider]", "sign in through an extension"),

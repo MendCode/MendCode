@@ -1,6 +1,6 @@
 import type { SessionId, SessionSummary } from "@mendcode/protocol"
 import { homedir, tmpdir } from "node:os"
-import { buildSearchIndex, KIND_BOT, KIND_PROJECT, renderSidebarSearch, resultIds, runSearch, type SearchIndex } from "../../view/sidebar-search"
+import { buildSearchIndex, KIND_BOT, KIND_PROJECT, KIND_SESSION, renderSidebarSearch, SEARCH_BACK, resultIds, runSearch, type SearchIndex } from "../../view/sidebar-search"
 import type { Glyphs, Line } from "../theme"
 import type { AppContext } from "./context"
 import { startNewChatPanel } from "./session-look"
@@ -25,6 +25,10 @@ const PRINTABLE = /^[^\x00-\x1f\x7f]+$/
 export function createSidebarSearch(ctx: AppContext) {
   const { state, input, env, requestFrame, fail } = ctx
   let open = false
+  /** Opened from the working chip: the index holds only the sessions working now. */
+  let workingOnly = false
+  /** A session is opening from the working-only view: the frames drawn meanwhile do not close it. */
+  let keeping = false
   let query = ""
   let selected = 0
   /** The list's focus and selection before the search opened, given back by Esc. */
@@ -47,7 +51,7 @@ export function createSidebarSearch(ctx: AppContext) {
     if (index && now.length === builtFrom.length && now.every((part, at) => part === builtFrom[at])) return index
     builtFrom = now
     const [own, others, bots, extra, hidden] = now as [SessionSummary[], SessionSummary[] | undefined, import("@mendcode/protocol").BotListReport | undefined, SessionSummary[], readonly string[]]
-    index = buildSearchIndex({ sessions: [own, ...(others ? [others] : []), extra], bots, home, tmpRoots, hidden: new Set(hidden) })
+    index = buildSearchIndex({ sessions: [own, ...(others ? [others] : []), extra], bots, home, tmpRoots, hidden: new Set(hidden), ...(workingOnly ? { workingOnly } : {}) })
     return index
   }
 
@@ -97,10 +101,13 @@ export function createSidebarSearch(ctx: AppContext) {
     requestFrame()
   }
 
-  function show() {
+  function show(working = false) {
     if (open) return
     before = { focus: state.sidebarFocus === true, selected: state.sidebarSelected }
     open = true
+    workingOnly = working
+    index = undefined
+    builtFrom = []
     state.sidebarFocus = true
     setQuery("")
   }
@@ -136,9 +143,18 @@ export function createSidebarSearch(ctx: AppContext) {
 
   /** Enter or a click on a result: a session opens, a project starts a new chat in its folder, a bot starts a chat with it. */
   async function activate(id: string, deps: SearchDeps) {
+    if (id === SEARCH_BACK) return close(true)
     const at = index ? index.id.indexOf(id) : -1
     if (at < 0 || !index) return
     const kind = index.kind[at]
+    // The working-only view stays while a session opens from it: Esc (or a click on its hint) is what goes back to every session.
+    if (workingOnly && kind === KIND_SESSION) {
+      // A switch gives the prompt the keyboard and draws frames meanwhile; the view keeps both, so the next arrow key still walks the working sessions.
+      keeping = true
+      try { await deps.switchSession(id as SessionId) } finally { keeping = false }
+      if (open) { state.sidebarFocus = true; state.sidebarSelected = id; requestFrame() }
+      return
+    }
     close(false)
     // A project or a bot does what `n` on its row in the list does (a new chat in the folder; for a bot, after its folder is picked).
     const multi = state.sidebarBots?.live() ? state.sidebarBots : undefined
@@ -192,8 +208,8 @@ export function createSidebarSearch(ctx: AppContext) {
    */
   function draw(options: { height: number; width: number; now: number; ascii: boolean; spinner?: string | undefined; glyphs?: Glyphs | undefined }): { lines: Line[]; hits: Array<{ row: number; id: string }> } | undefined {
     if (!open) return undefined
-    if (!state.sidebarFocus || state.page !== "chat") return void close(false)
-    const drawn = renderSidebarSearch({ index: index ?? ensureIndex(), query, selected, width: options.width, height: options.height, now: options.now, current: state.sessionId, ascii: options.ascii, spinner: options.spinner, glyphs: options.glyphs })
+    if (!keeping && (!state.sidebarFocus || state.page !== "chat")) return void close(false)
+    const drawn = renderSidebarSearch({ index: index ?? ensureIndex(), query, selected, width: options.width, height: options.height, now: options.now, current: state.sessionId, workingOnly, ascii: options.ascii, spinner: options.spinner, glyphs: options.glyphs })
     return { lines: drawn.rows, hits: drawn.hits }
   }
 

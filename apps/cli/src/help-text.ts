@@ -278,11 +278,13 @@ export const STATS_HELP = text([
 ])
 
 export const GENERATE_HELP = text([
-  `usage: ${P} generate [--httpapi] [--dir D]`,
+  `usage: ${P} generate [--httpapi [--contract]] [--dir D]`,
   "",
   "  (nothing)               generate the socket protocol schema",
   "  --httpapi               print the OpenAPI 3.1 contract of the opt-in HTTP",
   "                          adapter (offline, no daemon)",
+  "  --httpapi --contract    only the routes third-party clients may build on",
+  "                          (docs client-contract)",
 ])
 
 export const PLUGIN_HELP = text([
@@ -479,7 +481,7 @@ export const BOT_HELP = text([
   "  show NAME               one bot: its chats by folder with their status,",
   "                          and its schedules",
   "",
-  "Read only; bots are experimental (/experimental bots on in the terminal).",
+  "Read only. A bot exists once an agent file has a bot: block or Hermes is here.",
   "Make, edit and teach them with /bot in the terminal.",
 ])
 

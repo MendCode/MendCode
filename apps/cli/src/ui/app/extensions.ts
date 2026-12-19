@@ -89,6 +89,12 @@ export function createExtensions(ctx: AppContext, actions: {
     return rows.length ? { ...rows[0], rows: rows.slice(1) } : undefined
   }
 
+  /** An extension's footer segment (`ext:<id>` in `footerRows`) or session figure (`ext:<id>` in `topbarStats`); empty when none is registered. */
+  function extPart(kind: "footer" | "stat", id: string, width: number): Line {
+    if (!state.ext || !extOn() || !state.ext.hasPart(kind, id)) return []
+    return state.ext.part(kind, id, kind === "footer" ? slotContext(width, 1) : ctx.stats.read(), width)
+  }
+
   /** Rows an extension adds above or below the prompt, as many as the screen can spare. */
   function promptSlotRows(name: "prompt.above" | "prompt.below", width: number, height: number): Line[] {
     if (!state.ext || !extOn()) return []
@@ -152,7 +158,8 @@ export function createExtensions(ctx: AppContext, actions: {
     const loaded = (state.ext?.loaded ?? []).map((entry) => ({ name: entry.name, detail: `${entry.source}${entry.pkg ? `:${entry.pkg}` : ""} · ${entry.tui ? "terminal" : "daemon only"}` }))
     if (state.extSkipped > 0) loaded.push({ name: "project", detail: `${state.extSkipped} extension${state.extSkipped === 1 ? "" : "s"} not loaded: directory not trusted (project tools trust covers them: /tools, t)` })
     const problems = extensionProblemLines()
-    return loaded.length > 0 || problems.length > 0 ? { loaded, problems } : undefined
+    const sections = state.ext?.active ? state.ext.lists.helpSections() : []
+    return loaded.length > 0 || problems.length > 0 || sections.length > 0 ? { loaded, problems, ...(sections.length ? { sections } : {}) } : undefined
   }
 
   /** The project's extensions load only where its custom tools are trusted: the daemon's own trust list, else what `tools.list` reports. */
@@ -380,6 +387,10 @@ export function createExtensions(ctx: AppContext, actions: {
   }
 
   /** A named action of an extension (`action:<id>`, the palette); false when none has it. */
+  function pageSections(page: string, width: number, height: number): Line[] {
+    return state.ext!.lists.sectionRows(page, slotContext(width, height))
+  }
+
   function runExtensionAction(id: string) {
     if (!state.ext || !extOn() || !state.ext.hasAction(id)) {
       fail(`unknown action: ${id}`)
@@ -438,5 +449,5 @@ export function createExtensions(ctx: AppContext, actions: {
 
   const extToldAbout = new Set<string>()
 
-  return { reloadKeybindings, slotContext, footerSlots, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, openExtensionModal, closeExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines }
+  return { reloadKeybindings, slotContext, footerSlots, extPart, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, pageSections, openExtensionModal, closeExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines }
 }

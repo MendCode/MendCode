@@ -198,7 +198,7 @@ describe("profile validation, one line each", () => {
     expect(tuiProblems({ footerRows: [["model", "weather"]] })).toEqual(['footerRows: row 1: unknown footer segment "weather"'])
     expect(tuiProblems({ footerRows: [["model"], "quota"] })).toEqual(["footerRows: row 2 must be a list of segment names"])
     expect(tuiProblems({ footerRows: [["quota:Codex"]] })[0]).toContain("takes lowercase letters")
-    expect(tuiProblems({ footerRows: [["model:x"]] })[0]).toContain("only quota and text take a name")
+    expect(tuiProblems({ footerRows: [["model:x"]] })[0]).toContain("only quota, text and ext take a name")
     expect(tuiProblems({ footerRows: [["quota:codex", "text:tagline", "codegraph", "directory", "time"]] })).toEqual([])
   })
 

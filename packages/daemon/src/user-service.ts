@@ -28,7 +28,8 @@ export function remoteArgsFromDefinition(text: string): string[] | undefined {
   const unescape = (value: string) => value.replace(/\\(.)/g, "$1").replaceAll("%%", "%").replaceAll("$$", "$")
   const tokens = text.includes("<key>ProgramArguments</key>")
     ? [...text.matchAll(/<string>([^<]*)<\/string>/g)].map((match) => match[1]!.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&"))
-    : [...(text.split("\n").find((line) => line.startsWith("ExecStart="))?.slice(10) ?? "").matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((match) => unescape(match[1]!))
+    // systemd splits an `ExecStart=` line on blanks and lets a word be quoted: the definition this daemon writes quotes every word, a hand-edited one may not.
+    : [...(text.split("\n").find((line) => line.startsWith("ExecStart="))?.slice(10) ?? "").matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map((match) => match[1] !== undefined ? unescape(match[1]) : match[2] ?? match[3]!)
   const found: string[] = []
   for (const flag of ["--listen", "--tls-cert", "--tls-key"]) {
     const at = tokens.indexOf(flag)

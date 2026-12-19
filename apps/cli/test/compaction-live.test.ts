@@ -267,9 +267,10 @@ test("a kept game that stands still (paused or over) holds no frame timer; movin
   })
 })
 
-test("a game nobody is playing goes with the compaction: focus released, game gone, prompt typing back, no timers left", async () => {
+test("with compactionArcadeStay off, a game nobody is playing goes with the compaction: focus released, game gone, prompt typing back, no timers left", async () => {
   await liveIntervals(async (intervals) => {
     const harness = await compacting("arcade")
+    harness.profile({ compactionArcadeStay: false })
     await harness.type("\t")
     await harness.type("\x1b")
     harness.finish()
@@ -489,4 +490,31 @@ test("a game kept after the compaction survives a narrow terminal and is back wh
   harness.app.render()
   expect(text(harness)).toContain("Arcade · Snake")
   expect(text(harness)).toContain("compaction done · esc to close")
+})
+
+test("Esc leaves the game but it stays through the end of the compaction, keys go to the prompt, Tab then Esc closes it; with compactionArcadeStay off it goes with the compaction", async () => {
+  const harness = await compacting("arcade", [100, 34], { reducedMotion: true })
+  await harness.type("\t")
+  await harness.type("\x1b")
+  harness.finish()
+  harness.app.render()
+  expect(text(harness)).toContain("Arcade · ")
+  await harness.type("hi")
+  expect(harness.app.editor.text).toBe("hi")
+  harness.app.editor.clear()
+  await harness.type("\t")
+  await harness.type("ab")
+  expect(harness.app.editor.text).toBe("")
+  await harness.type("\x1b")
+  expect(text(harness)).not.toContain("Arcade")
+  await harness.type("go")
+  expect(harness.app.editor.text).toBe("go")
+
+  const off = await compacting("arcade", [100, 34], { reducedMotion: true })
+  off.profile({ compactionPanel: "arcade", compactionArcadeStay: false })
+  await off.type("\t")
+  await off.type("\x1b")
+  off.finish()
+  off.app.render()
+  expect(text(off)).not.toContain("Arcade")
 })

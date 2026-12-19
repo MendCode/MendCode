@@ -1,4 +1,4 @@
-import { TOAST_MS, type Toast } from "../view/toast"
+import { toastMs, type Toast } from "../view/toast"
 
 type Timers = { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
 
@@ -9,7 +9,7 @@ const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (handle
  * timeout of the toast on screen, so an app with no toast has none (P6); an error has none at all and stays until it is
  * dismissed (the next prompt or command, a newer notice, F4). `ms` overrides TOAST_MS for the other kinds. `onChange` repaints.
  */
-export function createToasts(onChange: () => void, timers: Timers = realTimers) {
+export function createToasts(onChange: () => void, timers: Timers = realTimers, seconds: () => number | undefined = () => undefined) {
   let current: Toast | undefined
   let handle: unknown
   function clear() {
@@ -25,7 +25,7 @@ export function createToasts(onChange: () => void, timers: Timers = realTimers) 
       if (handle !== undefined) timers.clear(handle)
       handle = undefined
       current = toast
-      const stay = toast.variant === "error" ? undefined : ms ?? TOAST_MS[toast.variant]
+      const stay = toast.variant === "error" ? undefined : ms ?? toastMs(toast.variant, seconds())
       if (stay !== undefined) {
         handle = timers.set(() => {
           handle = undefined

@@ -19,6 +19,7 @@ import type { ImagePlacement } from "../image-layer"
 import { activeTheme, colorDepth, type Line } from "../theme"
 import { askBotList } from "./bot-list-ask"
 import type { AppContext } from "./context"
+import { botsShown } from "./bots-gate"
 import { startNewChatPanel } from "./session-look"
 
 /**
@@ -205,7 +206,7 @@ export function createSidebarBots(ctx: AppContext) {
     return key
   }
 
-  const botsOn = () => state.settingsNow.experimental?.bots === true
+  const botsOn = () => botsShown(state)
   const allProjects = () => sidebarListsAll(state.tuiProfile.sidebarProjects, botsOn())
   /** Whether this list draws now; a flag turned off or a setting changed back hands the list to the classic one. */
   const live = () => botsOn() || allProjects()
@@ -387,14 +388,25 @@ export function createSidebarBots(ctx: AppContext) {
   }
 
   /** Whose chat a session is, with the look its bot carries (a MendCode bot's identity, or the generated one of an external bot); undefined for any other session. */
-  function chatLook(sessionId: string): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined {
+  function chatLook(sessionId: string, known?: SessionSummary): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined {
     if (!botsOn() || !report) return undefined
-    const session = sessions().find((candidate) => candidate.sessionId === sessionId)
+    const session = known ?? sessions().find((candidate) => candidate.sessionId === sessionId)
     const named = chatHosts.get(sessionId) ?? botOfSession.get(sessionId) ?? (session?.agent !== undefined && report.bots.some((bot) => bot.name === session.agent) ? session.agent : undefined)
     const bot = named === undefined ? undefined : report.bots.find((candidate) => candidate.name === named)
     if (bot) return { name: bot.name, shape: bot.identity.shape, color: bot.identity.color }
     const external = report.external.find((candidate) => externalBotId(candidate) === named || (session?.model !== undefined && candidate.chat === session.model.model) || candidate.projects?.some((project) => project.sessions.some((member) => member.sessionId === sessionId)))
     return external ? { name: external.name, shape: external.identity?.shape, color: external.identity?.color } : undefined
+  }
+
+  /** The bot each of `list` belongs to, by session id, for the Sessions page's Bots groups; undefined while no chat of a bot is in it. */
+  function botNames(list: readonly SessionSummary[]): Record<string, string> | undefined {
+    if (!botsOn() || !report) return undefined
+    let names: Record<string, string> | undefined
+    for (const session of list) {
+      const look = chatLook(session.sessionId, session)
+      if (look) (names ??= {})[session.sessionId] = look.name
+    }
+    return names
   }
 
   /** The sessions this terminal has had open in the last day, with the activity each had when first opened (view/sidebar-multi.ts keeps those that took part since from the empty-session rule). */
@@ -422,6 +434,8 @@ export function createSidebarBots(ctx: AppContext) {
       directory: openedDirectory(),
       ...(state.sidebarFocus && state.sidebarSelected ? { selected: state.sidebarSelected } : {}),
       focused: state.sidebarFocus === true,
+      newChat: state.tuiProfile.sidebarNewChat,
+      working: state.tuiProfile.sidebarWorking,
       now: now(),
       ...(botsOn() && report ? { bots: report } : {}),
       // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone.
@@ -442,7 +456,7 @@ export function createSidebarBots(ctx: AppContext) {
     }
   }
 
-  function draw(options: { height: number; icons: boolean; unread: readonly string[]; spinner?: string; blink?: boolean; ascii: boolean; header: boolean; scroll?: import("../../view/sidebar-window").SidebarScroll }): { lines: Line[]; hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number } }>; images: ImagePlacement[] } {
+  function draw(options: { height: number; icons: boolean; unread: readonly string[]; spinner?: string; blink?: boolean; ascii: boolean; header: boolean; scroll?: import("../../view/sidebar-window").SidebarScroll }): { lines: Line[]; hits: Array<{ row: number; id: string; fold?: { from: number; to: number }; plus?: { from: number; to: number }; work?: { from: number; to: number } }>; images: ImagePlacement[] } {
     iconsNow = options.icons
     lastFrame = { height: options.height, header: options.header }
     const shape = [state.tuiProfile, botsOn(), options.icons, options.height, options.header, options.ascii]
@@ -846,5 +860,5 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, releaseChat, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, newChatAnywhere: (deps: SidebarDeps) => pickFolder(undefined, deps), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, botNames, releaseChat, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, newChatAnywhere: (deps: SidebarDeps) => pickFolder(undefined, deps), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

@@ -17,7 +17,7 @@
  * project profiles, project); the first `block` wins, rewrites chain.
  */
 
-import type { SlashMenuModel, ViewOptions, ViewRenderer, ViewSlot } from "./views"
+import type { CustomSlotName, CustomSlotOptions, CustomViewRenderer, SlashMenuModel, ViewOptions, ViewRenderer, ViewSlot } from "./views"
 export type * from "./views"
 
 export const EXTENSION_API_VERSION = 1
@@ -359,6 +359,8 @@ export type SlotName =
   | "prompt.below"
   | "prompt.replace"
   | "working.replace"
+  /** Adds its first row to the end of the working row (spinner, phase, elapsed), in the room left; the row is a list of segments the extension owns. */
+  | "working.after"
   | `sidebar:${string}`
 
 export type SlotRenderer = (ctx: SlotContext) => Line[] | undefined
@@ -412,6 +414,36 @@ export type ExtensionModal = {
 /** Display-only message chrome. The original transcript and model context stay unchanged. */
 export type MessageStyle = { icon?: string; label?: boolean | string; lead?: string; tint?: boolean; layout?: "quiet" | "classic" }
 
+/** `replaces: true` is the explicit, reported opt-in to take the place of a built-in command or page; without it a built-in name is never taken. */
+export type ReplaceOptions = { replaces?: boolean }
+
+/** An entry the palette lists (`api.palette.provider`): chosen by the user, it runs like a named action. `id` is unique within your extension. */
+export type PaletteEntry = { id: string; title: string; hint?: string; keywords?: string; run(actions: TuiActions): void }
+/** Rows of a help section: `[key, what]` pairs, or a function that makes them each time the help page draws. */
+export type HelpSectionRows = readonly (readonly [key: string, what: string])[] | (() => readonly (readonly [key: string, what: string])[])
+/**
+ * A row `/customize` lists under Advanced > Extension settings: a toggle, a choice or a line of text whose value you keep (in a file, in your own state):
+ * `get` says what it is now, `set` is called with the new value (`true | false`, or one of `choices`) when the user changes it there.
+ */
+export type ExtensionSettingRow = {
+  id: string
+  label: string
+  /** The heading it is listed under (default: the extension's name). */
+  section?: string
+  kind: "toggle" | "choice" | "text"
+  /** For `choice`: two to twelve values. */
+  choices?: readonly string[]
+  /** For `text`: the longest value the user can type (default 80, at most 200). */
+  maxLength?: number
+  get(): boolean | string
+  set(value: boolean | string): void
+}
+/** A titled block added after the rows of a built-in page (`pageSection("help", ...)`), drawn with the page's width. */
+export type PageSection = { id: string; title: string; render(ctx: SlotContext): Line[] }
+
+/** Which sections of a page to hide and in what order to draw the rest (ids not listed keep their place, after the listed ones). */
+export type PageLayout = { hide?: readonly string[]; order?: readonly string[] }
+
 export type TuiExtensionAPI = {
   readonly version: typeof EXTENSION_API_VERSION
   readonly dir: string
@@ -438,9 +470,25 @@ export type TuiExtensionAPI = {
   onStart(start: () => void): void
   /** A key (raw sequence or name like "ctrl+g", "leader+g") that runs an action; overrides keybindings.json. */
   key(key: string, run: (actions: TuiActions) => void): void
-  /** `/name` handled in the terminal (no daemon round trip). */
-  command(name: string, description: string, run: (args: string, actions: TuiActions) => void): void
-  page(id: string, page: ExtensionPage): void
+  /**
+   * `/name` handled in the terminal (no daemon round trip). A name MendCode already has is refused unless `replaces: true`: then yours
+   * runs instead of the built-in for as long as the extension is loaded, and `/doctor` and `/extensions` say so.
+   */
+  command(name: string, description: string, run: (args: string, actions: TuiActions) => void, options?: ReplaceOptions): void
+  /** A full-screen page. With `replaces: true` and the id of a built-in page (`git`, `usage`, `sessions`...), `/id` opens yours instead of the built-in one. */
+  page(id: string, page: ExtensionPage, options?: ReplaceOptions): void
+  /** Adds rows to the command palette: `provide` is asked each time the palette opens and answers up to 100 entries. */
+  palette: { provider(provide: () => readonly PaletteEntry[]): void }
+  /** Adds a section to the help page (under Extensions): a title and `[key, what]` rows. */
+  help: { section(section: { title: string; rows: HelpSectionRows }): void }
+  /** Adds a toggle or choice row to `/customize` (Advanced > Extension settings). */
+  settingsRow(row: ExtensionSettingRow): void
+  /** Adds a titled section after the rows of a built-in page (its id: `help`, `usage`, `sessions`, `settings`...). */
+  pageSection(page: string, section: PageSection): void
+  /** Adds a titled section to the home screen, under what `welcome.below` draws (the same as `pageSection("home", section)`). */
+  homeSection(section: PageSection): void
+  /** Hides or reorders the sections of a page by id: the built-in ones of `PAGE_BUILTIN_SECTIONS` (the help page's `keys`, `commands`, `extensions`) and the ones extensions added. */
+  pageLayout(page: string, layout: PageLayout): void
   /** An overlay card (see `ExtensionModal`), opened with `actions.openModal(id)` or the `modal:<id>` action. */
   modal(id: string, modal: ExtensionModal): void
   /**
@@ -454,6 +502,30 @@ export type TuiExtensionAPI = {
    */
   view(name: "slashMenu", render: SlashMenuRenderer): void
   view<S extends ViewSlot>(slot: S, render: ViewRenderer<S>, options?: ViewOptions): void
+  /** Fills a slot an extension defined with `defineSlot` (a name like `weather:card`); same contract, same circuit breaker. Order of loading does not matter. */
+  view(slot: CustomSlotName, render: CustomViewRenderer): void
+  /**
+   * Opens a NEW view slot, a region of your own that other extensions can fill with `view(name, render)` (docs/extension-platform.md).
+   * `name` is `<extension>:<name>`; the first extension to define a name keeps it. Costs nothing until something draws it.
+   */
+  defineSlot(name: CustomSlotName, options: CustomSlotOptions): void
+  /**
+   * Asks the views registered for a slot you defined and returns their rows (and click regions) at `size`, theme-mapped and fitted;
+   * `undefined` when none answers (draw your own default). `model` is plain data, copied; the view gets it with the size, theme and clock.
+   * Call it from a page, modal or slot of your own.
+   */
+  drawSlot(name: CustomSlotName, model: Readonly<Record<string, unknown>>, size: Readonly<{ width: number; height: number }>): { lines: Line[]; hits: ReadonlyArray<{ row: number; from: number; to: number; action: string; arg?: string | number }> } | undefined
+  /**
+   * A footer segment of your own: place it in `footerRows` as `ext:<id>` (docs/extension-platform.md). `render` gets the slot context
+   * (`width` is the room the row gives it) and returns one line of spans, a plain string, or `undefined` for nothing. It is called only
+   * while a row that names it is drawn; the row drops it by rank like any segment. A throw turns that segment off.
+   */
+  footerSegment(id: string, render: (ctx: SlotContext) => Line | string | undefined): void
+  /**
+   * A session figure of your own: name it `ext:<id>` in `topbarStats` and the top bar draws it with the built-in figures. `render` gets
+   * the same `SessionStats` as `api.stats()` and returns one line of spans, a plain string, or `undefined` while there is nothing to say.
+   */
+  stat(id: string, render: (stats: SessionStats) => Line | string | undefined): void
   /** Asks for a redraw (after the extension's own state changed, e.g. a timer). */
   redraw(): void
   /** Comments on the passages of an answer (docs/editor.md, "Extending"). */

@@ -373,12 +373,33 @@ export function sessionsHints(state: SessionListState): string {
 }
 
 /** Row two: the scope as a small toggle on the left, only the counters that are not zero on the right. */
-function summaryRow(input: { state: SessionListState; shown: number; included: SessionSummary[]; width: number; home: string | undefined; glyphs: Glyphs; hasProject: boolean }): Line {
-  const { state, shown, included, width, home, glyphs, hasProject } = input
+function scopeToggle(input: { state: SessionListState; home: string | undefined; glyphs: Glyphs; hasProject: boolean }): { line: Line; project: { from: number; to: number }; all: { from: number; to: number } } {
+  const { state, home, glyphs, hasProject } = input
   const project = state.scope === "project" && hasProject
   const folderName = state.directory && state.directory !== state.origin ? shortenMiddle(abbreviateHome(state.directory, home), 32) : "this folder"
   const option = (on: boolean, text: string): Span[] => [{ text: `${on ? glyphs.dot : glyphs.sep} `, fg: on ? "primary" : "muted", bold: on }, { text, fg: on ? "text" : "muted", bold: on }]
-  const toggle: Line = [...option(project, folderName), { text: "   " }, ...option(!project, "all projects"), { text: "  ^L", fg: "muted", dim: true }]
+  const first = option(project, folderName)
+  const second = option(!project, "all projects")
+  const firstWidth = first.reduce((sum, span) => sum + textWidth(span.text), 0)
+  const secondWidth = second.reduce((sum, span) => sum + textWidth(span.text), 0)
+  return {
+    line: [...first, { text: "   " }, ...second, { text: "  ^L", fg: "muted", dim: true }],
+    project: { from: 0, to: firstWidth },
+    all: { from: firstWidth + 3, to: firstWidth + 3 + secondWidth },
+  }
+}
+
+/** The scope a click at `col` of the summary row (row 1 of the page) picks: this folder, all projects, or neither. */
+export function scopeToggleHit(input: { state: SessionListState; col: number; home?: string; glyphs?: Glyphs }): SessionScope | undefined {
+  const { project, all } = scopeToggle({ state: input.state, home: input.home, glyphs: input.glyphs ?? defaultGlyphs(), hasProject: true })
+  if (input.col >= project.from && input.col < project.to) return "project"
+  if (input.col >= all.from && input.col < all.to) return "all"
+  return undefined
+}
+
+function summaryRow(input: { state: SessionListState; shown: number; included: SessionSummary[]; width: number; home: string | undefined; glyphs: Glyphs; hasProject: boolean }): Line {
+  const { state, shown, included, width, home, glyphs, hasProject } = input
+  const toggle = scopeToggle({ state, home, glyphs, hasProject }).line
   const working = included.filter((session) => WORKING.has(session.state)).length
   const approval = included.filter((session) => session.state === "waiting_approval").length
   const invalid = parseSessionQuery(state.filter).invalid

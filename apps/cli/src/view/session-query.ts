@@ -23,6 +23,8 @@ export type SessionView = {
   named?: boolean
   /** Message matches by session id, from the daemon; sessions in it match whatever their metadata says. */
   hits?: Readonly<Record<string, string>>
+  /** The bot each chat belongs to, by session id: in all projects those chats are grouped under their bot, and the bot's name finds them. */
+  bots?: Readonly<Record<string, string>>
 }
 
 export type SessionQuery = { terms: string[]; regex?: RegExp; invalid?: string; tags: string[]; colors: string[] }
@@ -70,9 +72,9 @@ export function contentQuery(filter: string): { text: string; regex: boolean } |
 /** No title (no message was ever sent) and an unsent draft. */
 export const isDraftOnly = (session: Pick<SessionSummary, "title" | "draft">) => !session.title.trim() && session.draft !== undefined
 
-function haystack(session: SessionSummary) {
-  // An untitled session with a draft is found by the draft's words and by "draft".
-  return [session.title, ...(session.draft ? ["draft", session.draft.preview] : []), session.directory, ...(session.tags ?? []).map((tag) => `#${tag}`), session.color ?? "", session.agent ?? "", session.model?.model ?? ""].join("\n").toLowerCase()
+function haystack(session: SessionSummary, bot = "") {
+  // An untitled session with a draft is found by the draft's words and by "draft"; a bot's chat by its bot's name.
+  return [bot, session.title,...(session.draft ? ["draft", session.draft.preview] : []), session.directory, ...(session.tags ?? []).map((tag) => `#${tag}`), session.color ?? "", session.agent ?? "", session.model?.model ?? ""].join("\n").toLowerCase()
 }
 
 /** How many sessions /sessions loads at once; a search past them asks the daemon (`findTerm`). */
@@ -91,14 +93,14 @@ export function findTerm(filter: string): string | undefined {
   return term ? term.slice(0, MAX_PATTERN) : undefined
 }
 
-export function matchesQuery(session: SessionSummary, query: SessionQuery, hits?: Readonly<Record<string, string>>): boolean {
+export function matchesQuery(session: SessionSummary, query: SessionQuery, hits?: Readonly<Record<string, string>>, bot?: string): boolean {
   if (query.invalid) return false
   if (!query.tags.every((tag) => (session.tags ?? []).some((own) => own.startsWith(tag)))) return false
   if (!query.colors.every((color) => session.color === color)) return false
   if (!query.regex && query.terms.length === 0) return true
   if (hits?.[session.sessionId] !== undefined) return true
-  if (query.regex) return query.regex.test(haystack(session))
-  const own = haystack(session)
+  if (query.regex) return query.regex.test(haystack(session, bot))
+  const own = haystack(session, bot)
   const id = session.sessionId.toLowerCase()
   return query.terms.every((term) => own.includes(term) || isIdPart(term) && id.includes(term))
 }
@@ -115,7 +117,7 @@ export function selectSessions(sessions: SessionSummary[], filter: string, view:
     if (isDraftOnly(session)) return false
     if (view.named && !session.named) return false
     if (view.scope === "project" && project !== undefined && session.directory !== project) return false
-    return matchesQuery(session, query, view.hits)
+    return matchesQuery(session, query, view.hits, view.scope === "project" ? undefined : view.bots?.[session.sessionId])
   })
 }
 

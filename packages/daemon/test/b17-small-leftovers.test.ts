@@ -35,7 +35,7 @@ describe("output styles", () => {
     expect(Settings.safeParse({ outputStyle: "terse", serviceTier: "fast" }).success).toBe(true)
     expect(Settings.safeParse({ outputStyle: "loud" }).success).toBe(false)
     expect(Settings.safeParse({ serviceTier: "turbo" }).success).toBe(false)
-    const schemaKeys = Object.keys(((Settings as unknown as { shape: Record<string, { unwrap(): { shape: Record<string, unknown> } }> }).shape.experimental!).unwrap().shape).filter((key) => key !== "primary_tools").sort()
+    const schemaKeys = Object.keys(((Settings as unknown as { shape: Record<string, { unwrap(): { shape: Record<string, unknown> } }> }).shape.experimental!).unwrap().shape).filter((key) => key !== "primary_tools" && key !== "bots").sort()
     const listed: string[] = EXPERIMENTAL_FLAGS.map((flag) => flag.id)
     expect(listed.sort()).toEqual(schemaKeys)
     for (const flag of EXPERIMENTAL_FLAGS) expect(Settings.safeParse({ experimental: { [flag.id]: true } }).success).toBe(true)

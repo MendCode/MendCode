@@ -33,6 +33,8 @@ export type SessionListState = {
   /** Sessions the daemon found for `foundFor` past the loaded page (title, folder or id). */
   found?: SessionSummary[]
   foundFor?: string
+  /** The bot each chat belongs to, by session id (the sidebar's Bots section knows them); all projects lists those chats under their bot. Set by the app before every draw and key, never saved. */
+  bots?: Readonly<Record<string, string>>
   /** The `?` keys section. */
   keys?: boolean
   /** The folder picker (Tab): its own filter text, selected row and the scope Esc goes back to. */
@@ -57,6 +59,12 @@ export function createSessionListState(directory?: string): SessionListState {
   return directory ? { selected: 0, filter: "", directory, origin: directory, scope: "project" } : { selected: 0, filter: "" }
 }
 
+/** `state` with the bot of each chat set (or taken away): the app does it right before a draw or a key, so the list is never held with an old answer. */
+export function withBots(state: SessionListState, bots: Readonly<Record<string, string>> | undefined): SessionListState {
+  const { bots: _old, ...rest } = state
+  return bots ? { ...rest, bots } : rest
+}
+
 /** The query language of the picker (words, "phrases", `re:`, `tag:`, `color:`; see session-query.ts); every part must match. */
 export function filterSessions(sessions: SessionSummary[], filter: string, view: SessionView = {}): SessionSummary[] {
   return selectSessions(sessions, filter, view)
@@ -64,7 +72,7 @@ export function filterSessions(sessions: SessionSummary[], filter: string, view:
 
 /** The picker's view options held in its state. */
 export function viewOf(state: SessionListState): SessionView {
-  return { ...(state.sort ? { sort: state.sort } : {}), ...(state.scope ? { scope: state.scope } : {}), ...(state.directory ? { directory: state.directory } : {}), ...(state.named ? { named: true } : {}), ...(state.content && state.hits ? { hits: state.hits } : {}) }
+  return { ...(state.sort ? { sort: state.sort } : {}), ...(state.scope ? { scope: state.scope } : {}), ...(state.directory ? { directory: state.directory } : {}), ...(state.named ? { named: true } : {}), ...(state.content && state.hits ? { hits: state.hits } : {}), ...(state.bots && state.scope !== "project" ? { bots: state.bots } : {}) }
 }
 
 /** The loaded sessions plus what the daemon found past them for the current filter, each once. */
@@ -84,8 +92,14 @@ export type SessionGroup = { directory: string; sessions: SessionSummary[]; sect
 export function groupSessions(sessions: SessionSummary[], filter: string, currentSessionId?: string, archived = false, view: SessionView = {}): SessionGroup[] {
   const currentDirectory = view.directory ?? sessions.find((session) => session.sessionId === currentSessionId)?.directory
   const byDirectory = new Map<string, SessionSummary[]>()
+  const byBot = new Map<string, SessionSummary[]>()
   for (const session of selectSessions(sessions, filter, view, currentDirectory)) {
     if (!archived && session.archivedAt !== undefined) continue
+    const bot = view.scope === "project" ? undefined : view.bots?.[session.sessionId]
+    if (bot !== undefined) {
+      byBot.set(bot, [...(byBot.get(bot) ?? []), session])
+      continue
+    }
     const group = byDirectory.get(session.directory)
     if (group) group.push(session)
     else byDirectory.set(session.directory, [session])
@@ -95,7 +109,11 @@ export function groupSessions(sessions: SessionSummary[], filter: string, curren
   const projects = [...byDirectory.entries()]
     .map(([directory, group]) => ({ directory, sessions: sortSessions(group, sort) }))
     .sort((a, b) => Number(b.directory === currentDirectory) - Number(a.directory === currentDirectory) || (sort === "name" ? a.directory.localeCompare(b.directory) : newest(b.sessions) - newest(a.sessions)))
-  return projects.flatMap((project) => ["Pinned", "Active", "Settled"].map((section) => ({ ...project, section, sessions: project.sessions.filter((session) => (session.archivedAt !== undefined ? "Settled" : session.lifecycle?.pinnedAt !== undefined ? "Pinned" : "Active") === section) })).filter((group) => group.sessions.length))
+  // Bots come first, as in the sidebar's default layout: one group per bot, `Bots · name`, its chats newest first.
+  const bots = [...byBot.entries()]
+    .map(([directory, group]): SessionGroup => ({ directory, section: "Bots", sessions: sortSessions(group, sort) }))
+    .sort((a, b) => sort === "name" ? a.directory.localeCompare(b.directory) : newest(b.sessions) - newest(a.sessions))
+  return [...bots, ...projects.flatMap((project) => ["Pinned", "Active", "Settled"].map((section) => ({ ...project, section, sessions: project.sessions.filter((session) => (session.archivedAt !== undefined ? "Settled" : session.lifecycle?.pinnedAt !== undefined ? "Pinned" : "Active") === section) })).filter((group) => group.sessions.length))]
 }
 
 /** The selection order: every visible session, group by group. */

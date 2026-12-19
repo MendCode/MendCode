@@ -24,6 +24,11 @@ export const DETAILS_HINT = "F4 details"
  * or command, a newer notice, or F4 (`undefined`: no timer). A caller may ask a different time for info, success and warnings.
  */
 export const TOAST_MS: Readonly<Record<ToastVariant, number | undefined>> = { info: 5_000, success: 5_000, warning: 8_000, error: undefined }
+/** `toastSeconds` of the profile: the seconds an info or success notice stays, a warning 1.6 times as long (5 s and 8 s by default); 0 keeps every notice until dismissed. Unset is `TOAST_MS`. */
+export function toastMs(variant: ToastVariant, seconds: number | undefined): number | undefined {
+  if (seconds === undefined) return TOAST_MS[variant]
+  return seconds === 0 ? undefined : Math.round(seconds * 1000 * (variant === "warning" ? 1.6 : 1))
+}
 /** How long an info notice stays when the caller does not say. */
 export const DEFAULT_TOAST_MS = TOAST_MS.info!
 

@@ -55,7 +55,17 @@ async function boot() {
     const body = await response.json() as Array<{ info: { id: string; role: string }; parts: Array<{ type: string; text?: string }> }>
     return { response, body, read, ms: performance.now() - started }
   }
-  return { session, reads, texts }
+  /** One more finished turn; `todo` makes it write that todo list. */
+  const turn = (todo?: Array<{ text: string; status: string }>) => {
+    const turnId = ids("turn"), user = ids("item"), tool = ids("item"), sink = store.sessionSink
+    sink.append({ type: "turn.started", sessionId: session.id, turnId, queueId: ids("queue") })
+    sink.append({ type: "item.started", sessionId: session.id, turnId, itemId: user, kind: "user_message" })
+    sink.append({ type: "item.completed", sessionId: session.id, itemId: user, status: "ok", text: "more" })
+    sink.append({ type: "item.started", sessionId: session.id, turnId, itemId: tool, kind: "tool_call", meta: { tool: todo ? "todowrite" : "read" } })
+    sink.append({ type: "item.completed", sessionId: session.id, itemId: tool, status: "ok", text: "ok", toolInput: JSON.stringify(todo ? { items: todo } : { path: "a.ts" }) })
+    sink.append({ type: "turn.completed", sessionId: session.id, turnId })
+  }
+  return { session, reads, texts, turn }
 }
 
 const textOf = (message: { parts: Array<{ type: string; text?: string }> }) => message.parts.filter((part) => part.type === "text").map((part) => part.text).join("")
@@ -91,6 +101,20 @@ test("the todo list reads a bounded window: a write older than it is not worth t
   expect(todo.body).toEqual([])
   expect(todo.read).toBeLessThan(2_000)
   expect(todo.ms).toBeLessThan(150)
+}, 120_000)
+
+test("a todo list asked again follows the newest write and does not reread the log", async () => {
+  const h = await boot()
+  expect((await h.reads(`/session/${h.session.id}/todo`)).body).toEqual([])
+  h.turn([{ text: "first", status: "pending" }])
+  const first = await h.reads(`/session/${h.session.id}/todo`)
+  expect(first.body as unknown).toEqual([{ content: "first", status: "pending", priority: "medium" }])
+  h.turn()
+  const quiet = await h.reads(`/session/${h.session.id}/todo`)
+  expect(quiet.body).toEqual(first.body)
+  expect(quiet.read).toBeLessThan(100)
+  h.turn([{ text: "second", status: "done" }])
+  expect((await h.reads(`/session/${h.session.id}/todo`)).body as unknown).toEqual([{ content: "second", status: "completed", priority: "medium" }])
 }, 120_000)
 
 test("without order or limit a page is the end of the chat, trimmed from its old side", async () => {

@@ -56,7 +56,10 @@ const GLYPHS: Readonly<Record<string, readonly [string, string]>> = {
   bot_schedule: ["◴", "@"],
 }
 
-export function glyphOf({ name, ascii }: { name: string; ascii: boolean }): string {
+/** `glyphs` is a tool design's own per-kind glyphs (tool-design.ts): they win over the built-in ones. */
+export function glyphOf({ name, ascii, glyphs }: { name: string; ascii: boolean; glyphs?: Readonly<Record<string, readonly [string, string]>> }): string {
+  const own = glyphs?.[name]
+  if (own) return own[ascii ? 1 : 0]
   const found = GLYPHS[name]
   if (found) return found[ascii ? 1 : 0]
   if (name.startsWith("mcp__")) return ascii ? "#" : "⊙"

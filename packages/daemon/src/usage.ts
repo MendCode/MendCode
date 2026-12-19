@@ -10,10 +10,19 @@ function canonical(directory: string) {
 }
 
 /** V2 project identity: canonical checkout root; linked worktrees share their common Git root. No Git writes. */
-export function usageProject(directory: string): { id: string; directory: string } {
+export function usageProject(directory: string, walks?: Map<string, { id: string; directory: string } | null>): { id: string; directory: string } {
   const exact = canonical(directory)
   let root = exact
+  const visited: string[] = []
+  // `walks` (a caller resolving many directories at once) remembers what each folder's walk upward found, so folders sharing parents walk them once.
+  const settle = (found: { id: string; directory: string } | null) => {
+    for (const seen of visited) walks?.set(seen, found)
+    return found ?? { id: exact, directory: exact }
+  }
   for (let level = 0; level < 40; level++) {
+    const known = walks?.get(root)
+    if (known !== undefined) return settle(known)
+    visited.push(root)
     const dot = path.join(root, ".git")
     if (existsSync(dot)) {
       try {
@@ -26,14 +35,14 @@ export function usageProject(directory: string): { id: string; directory: string
         const commonFile = path.join(git, "commondir")
         const common = canonical(existsSync(commonFile) ? path.resolve(git, readFileSync(commonFile, "utf8").trim()) : git)
         const project = path.basename(common) === ".git" ? path.dirname(common) : root
-        return { id: project, directory: project }
+        return settle({ id: project, directory: project })
       } catch { break }
     }
     const parent = path.dirname(root)
     if (parent === root) break
     root = parent
   }
-  return { id: exact, directory: exact }
+  return settle(null)
 }
 
 type ScopeQuery = Pick<Extract<Command, { type: "usage.query" }>, "scope" | "directory" | "project">

@@ -120,7 +120,7 @@ To undo, remove the word from `aliases` (or the entry).
 
 ### Replacing the slash menu view
 
-A trusted user or profile extension can register `api.view("slashMenu", render)`; the daemon's existing customize-ui watcher reloads it after edits.
+A trusted user or profile extension can register `api.view("slash.menu", render)`; the daemon's existing customize-ui watcher reloads it after edits.
 
 The synchronous, data-only context has `catalog` (enabled commands with name, aliases, summary, group, optional shortcut/setting/custom/ext/mcp), `query` (without slash), `selection` (index in `items`), `items` (command/group rows), `groups` (id/label/count), `group` (active id), `layout`, `width`, `height` and `ascii`.
 
@@ -136,7 +136,7 @@ Return `undefined` to use the built-in layout.
 
 The last registered view wins.
 
-`slashMenu` is the old name of the `slash.menu` view slot (see [views.md](views.md)): three faults (an exception, an async return, malformed lines, a call over the 4 ms budget) open the circuit breaker, the built-in layout draws again with one notice, and the view is not called again until reset in `/customize` > Views or reloaded.
+`slash.menu` is the view slot (see [views.md](views.md); `slashMenu` still works as its old name): three faults (an exception, an async return, malformed lines, a call over the 4 ms budget) open the circuit breaker, the built-in layout draws again with one notice, and the view is not called again until reset in `/customize` > Views or reloaded.
 
 Output is sanitized and bounded to the supplied size.
 
@@ -148,7 +148,7 @@ Complete example, saved as `<dataDir>/extensions/my-menu.ts`:
 export default {
   name: "my-menu",
   tui(api) {
-    api.view("slashMenu", (ctx) => {
+    api.view("slash.menu", (ctx) => {
       const capacity = Math.max(1, Math.min(10, ctx.height - 2))
       const first = Math.max(0, Math.min(ctx.selection - capacity + 1, ctx.items.length - capacity))
       const body = ctx.items.slice(first, first + capacity).map((item, offset) => [
@@ -271,7 +271,7 @@ Ctrl+S opens sessions on an empty home; its queue behavior during chat is unchan
 
 Agent View lists the waiting, looping and working sessions whose folder is the one MendCode runs in (a folder inside it is another project, whose sessions show on its own home). The user's home folder is no exception: opened in `~`, it lists the sessions started in `~`.
 
-With `experimental.bots` on, Agent View ends with a Bots block while at least one bot is not idle: one row per state (`working`, `waiting` for you, `problem`), in that order, each listing the bots in that state as their icon and short name, as many as fit the width, then `+ N more`. Idle bots are not listed, MendCode's bots and those of other apps (Hermes) alike. On a narrow terminal the names go first and the icons stay, then the rest folds into `+ N`. Down from the prompt walks the sessions and then the bots; Enter or a click on a bot opens its most recent chat (the one at work first), or its page when it has none. The block gives way before a session at work does: on a short terminal it loses rows, then disappears. The list is asked once when the home first draws and follows the same pushes as the left sidebar, with no polling.
+Once a bot exists, Agent View ends with a Bots block while at least one bot is not idle: one row per state (`working`, `waiting` for you, `problem`), in that order, each listing the bots in that state as their icon and short name, as many as fit the width, then `+ N more`. Idle bots are not listed, MendCode's bots and those of other apps (Hermes) alike. On a narrow terminal the names go first and the icons stay, then the rest folds into `+ N`. Down from the prompt walks the sessions and then the bots; Enter or a click on a bot opens its most recent chat (the one at work first), or its page when it has none. The block gives way before a session at work does: on a short terminal it loses rows, then disappears. The list is asked once when the home first draws and follows the same pushes as the left sidebar, with no polling.
 
 Sessions that already run or wait for input in other terminals are there from the start, and its spinners and clocks move while one works.
 
@@ -908,6 +908,8 @@ The context has its own line in the transcript, the [notice before a compaction]
 
 `Cache notices` (off by default, opt-in) add muted transcript lines: `cache miss` (a call read under a tenth of what the previous one cached, with the reason: idle past the cache lifetime or prompt prefix changed; model switches and the call after a compaction are expected and skipped), `thinking off for this call` (Anthropic calls whose tool loop has no signed thinking from this model) and what a compaction's own model calls cost.
 
+`Notice seconds` (`toastSeconds`, default 5, 0..60) is how long an info or success notice stays; a warning stays 1.6 times as long, `0` keeps every notice until it is dismissed, and an error always stays until the next prompt or command, a newer notice or F4. `Notice position` (`toastPosition`) is `prompt` (the row above the input, the default) or `corner` (floating in the top right of the chat, as on a page).
+
 ### Quota and today
 
 Quota and today are opt-in footer items, both off by default.
@@ -1031,7 +1033,7 @@ Rows belong to the chat, so pages such as `/profiles` do not carry them. The min
 
 ##### Available row segments
 
-Available segments include `directory`, `branch`, `model`, `effort`, `context`, `cache`, `tokens`, `quota`, `quota:<provider>`, `codegraph`, `text:<name>`, `time`, and the older ones above.
+Available segments include `directory`, `branch`, `model`, `effort`, `context`, `cache`, `tokens`, `quota`, `quota:<provider>`, `codegraph`, `text:<name>`, `ext:<id>` (a segment an extension added with `api.footerSegment`; empty while that extension is not loaded), `time`, and the older ones above.
 
 The `effort` segment adds the `:JEV` marker when adaptive reasoning is on.
 
@@ -1256,7 +1258,7 @@ The full view puts the session's cache share in its default model row from the s
 `/footer +cache` places it anywhere, at once.
 #### Top bar
 
-(`topbarStats`, Session chrome, a comma list such as `cache,ctx`, empty by default): drawn at the right of the bar and only when it fits after the path; the stats give way first.
+(`topbarStats`, Session chrome, a comma list such as `cache,ctx`, empty by default): drawn at the right of the bar and only when it fits after the path; the stats give way first. `ext:<id>` names a figure an extension added with `api.stat`.
 #### Activity status
 
 add the names to `activityParts` (see above).
@@ -1374,13 +1376,15 @@ The Diff preview shows the sample edit in the chosen design.
 
 A design is a JSON file, `tool-designs/<name>.json`, in a profile, in the data folder or in the project's `.mendcode/` (a later layer replaces the same name; the file name is the design's name).
 
-Every field is optional and falls back to `rail`'s: `label`, `description`, `header` (`mark`: `kind` or `bullet`; `bullet`: a glyph or `[glyph, ascii glyph]`; `call`: `spaced` or `parens`; `label`: whether the tool's name shows), `rail` (`kind`: `line`, `branch` or `none`; `glyph`), `diff` (`tint`: `row`, `code` or `none`; `numbers`; `signs`), `output` (`rows`: 0 to 20 rows of a finished command's output in a collapsed card) and `colors` (theme roles such as `muted`, `success`, `diffAddedBg`, for `mark` and `rule` in the resting state, `label`, `target`, `number`, `added`, `removed`, `addedBg`, `removedBg`, `output`).
+Every field is optional and falls back to `rail`'s: `label`, `description`, `header` (`mark`: `kind` or `bullet`; `bullet`: a glyph or `[glyph, ascii glyph]`; `call`: `spaced` or `parens`; `label`: whether the tool's name shows), `rail` (`kind`: `line`, `branch` or `none`; `glyph`), `diff` (`tint`: `row`, `code` or `none`; `numbers`; `signs`), `output` (`rows`: 0 to 20 rows of a finished command's output in a collapsed card), `glyphs` (a glyph per tool kind over the built-in ones, as `{ "read": ["▤", "r"], "mcp__github__search": "G" }`: a glyph or `[glyph, ascii glyph]`, at most 64 kinds, used when `header.mark` is `kind`) and `colors` (theme roles such as `muted`, `success`, `diffAddedBg`, for `mark` and `rule` in the resting state, `label`, `target`, `number`, `added`, `removed`, `addedBg`, `removedBg`, `output`).
 
 Glyphs take one cell.
 
 A file with an unknown field or value is not used and the start-up notice names it; a `toolDesign` naming a design no layer has (a profile turned off) draws `rail`.
 
 `toolRail` still decides per tool whether the rule shows.
+
+`mendcode tool-design scaffold <name>` writes `<data dir>/tool-designs/<name>.json` with every field of `rail` written out, ready to edit (`--force` replaces an existing file).
 
 Example: `{ "label": "Branch", "header": { "mark": "bullet", "call": "parens" }, "rail": { "kind": "branch", "glyph": ["╰", "`"] } }`.
 #### File viewer

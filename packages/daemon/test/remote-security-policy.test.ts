@@ -83,17 +83,16 @@ test("a full-access remote peer cannot weaken the sandbox, trust a project, allo
   expect(await local.send({ type: "settings.set", patch: { sandbox: { mode: "read-only" } } })).toMatchObject({ ok: true })
 })
 
-test("full peers cannot inspect or steer the host queue, arm resumes or run pi turns", async () => {
+test("full peers cannot arm resumes or run pi turns; they do inspect and edit the host queue", async () => {
   const { local, remote, project } = await boot()
   const created = await local.send({ type: "session.create", directory: project })
   expect(created.ok).toBe(true)
   const sessionId = created.ok ? created.result!.sessionId as SessionId : ids("session")
   const queueId = ids("queue")
+  // A full token acts on the queue like a local terminal: the commands reach the queue (a missing entry is not a permission error).
+  expect(await remote.send({ type: "queue.list", sessionId })).toMatchObject({ ok: true })
+  for (const command of [{ type: "queue.edit" as const, sessionId, queueId, text: "edited" }, { type: "queue.reorder" as const, sessionId, queueId, to: "top" as const }, { type: "queue.steer" as const, sessionId, queueId }]) expect(await remote.send(command)).not.toMatchObject({ error: { code: "forbidden" } })
   for (const command of [
-    { type: "queue.list" as const, sessionId },
-    { type: "queue.edit" as const, sessionId, queueId, text: "injected" },
-    { type: "queue.reorder" as const, sessionId, queueId, to: "top" as const },
-    { type: "queue.steer" as const, sessionId, queueId },
     { type: "usage.limit" as const, sessionId, action: "resume" as const },
     { type: "usage.limit" as const, sessionId, action: "schedule" as const },
     { type: "session.model.set" as const, sessionId, choice: { model: "pi:fake" } },

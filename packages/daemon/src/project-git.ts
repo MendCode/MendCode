@@ -1,4 +1,5 @@
-import { realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import path from "node:path"
 import { captureOutput } from "@mendcode/tools"
 
 export class ProjectRestError extends Error {
@@ -11,6 +12,38 @@ export async function projectGit(directory: string, args: string[], signal?: Abo
   const result = await captureOutput(["git", "--no-optional-locks", "-C", directory, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-pager", ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, signal, limit, timeoutMs })
   if (result.stopped) throw new ProjectRestError("busy", signal?.aborted ? "Request cancelled" : "Git output or time limit exceeded")
   return { ok: result.code === 0, out: result.out.trimEnd() }
+}
+
+/**
+ * The main checkout of the repository around `directory` (canonical) without running Git: the nearest `.git` that is a folder is
+ * its own main worktree, and no `.git` up to the file system root means no repository. `undefined` when only Git can say
+ * (a `.git` file: a linked worktree or a submodule).
+ */
+export function fastGitMain(directory: string): { main: string } | null | undefined {
+  for (let root = directory, level = 0; level < 64; level++) {
+    const dot = path.join(root, ".git")
+    let isFolder: boolean
+    try { isFolder = statSync(dot).isDirectory() } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined
+      const parent = path.dirname(root)
+      if (parent === root) return null
+      root = parent
+      continue
+    }
+    if (isFolder) return { main: root }
+    // A linked worktree: its `.git` file names a folder whose `commondir` leads to the main checkout's `.git`.
+    try {
+      const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8"))?.[1]?.trim()
+      if (!target) return undefined
+      const commonFile = path.join(path.resolve(root, target), "commondir")
+      if (!existsSync(commonFile)) return undefined
+      const common = realpathSync(path.resolve(path.dirname(commonFile), readFileSync(commonFile, "utf8").trim()))
+      const main = path.dirname(common)
+      return path.basename(common) === ".git" && existsSync(main) ? { main: realpathSync(main) } : undefined
+    } catch { return undefined }
+  }
+  return undefined
 }
 
 export async function projectGitRoot(directory: string, signal?: AbortSignal) {

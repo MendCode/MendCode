@@ -7,7 +7,7 @@ import { createFauxEngine } from "@mendcode/engine-faux"
 import type { EnginePort } from "@mendcode/kernel"
 import type { ModelInfo, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
-import { remoteEngineAllowed, remoteEngineRefusal } from "../src/remote-policy"
+import { remoteEngineAllowed, remoteEngineRefusal, remoteRefusalCode } from "../src/remote-policy"
 import { remoteListenerConfig, remoteTokens, tailscaleAddress, validateRemoteListener } from "../src/remote"
 import { daemonServiceDefinition, daemonServicePlan } from "../src/user-service"
 
@@ -31,9 +31,14 @@ test("remoteEngines: nothing is allowed by default; acp covers every agent, acp:
   expect(remoteEngineAllowed(["acp:fake"], "acp:other")).toBe(false)
   expect(remoteEngineAllowed(["pi"], "acp:fake")).toBe(false)
   expect(remoteEngineRefusal({ engine: undefined, model: "acp:fake/model-1", allowed: ["acp:fake"] })).toBeUndefined()
-  expect(remoteEngineRefusal({ engine: undefined, model: "acp:fake/model-1", allowed: ["acp:other"] })).toContain("local only")
-  expect(remoteEngineRefusal({ engine: "cursor", model: "cursor:x", allowed: ["acp", "pi"] })).toContain("local only")
-  expect(remoteEngineRefusal({ engine: "opencode", model: "opencode:x", allowed: ["acp", "pi"] })).toContain("local only")
+  expect(remoteRefusalCode(remoteEngineRefusal({ engine: undefined, model: "acp:fake/model-1", allowed: ["acp:other"] })!)).toBe("engine_acp_not_listed")
+  expect(remoteRefusalCode(remoteEngineRefusal({ engine: "pi", model: "pi:x", allowed: ["acp"] })!)).toBe("engine_pi_not_listed")
+  expect(remoteRefusalCode(remoteEngineRefusal({ engine: "cursor", model: "cursor:x", allowed: ["acp", "pi"] })!)).toBe("engine_local_only")
+  expect(remoteRefusalCode(remoteEngineRefusal({ engine: "opencode", model: "opencode:x", allowed: ["acp", "pi"] })!)).toBe("engine_local_only")
+  // The host may list them like pi.
+  expect(remoteEngineRefusal({ engine: "cursor", model: "cursor:x", allowed: ["cursor"] })).toBeUndefined()
+  expect(remoteEngineRefusal({ engine: "opencode", model: "opencode:x", allowed: ["opencode"] })).toBeUndefined()
+  expect(remoteEngineRefusal({ engine: "opencode", model: "opencode:x", allowed: ["cursor"] })).toBeDefined()
 })
 
 test("a full-token remote client runs a turn on a listed ACP agent; read-only and unlisted stay refused; a remote client cannot list engines", async () => {

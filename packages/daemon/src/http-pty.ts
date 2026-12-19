@@ -4,7 +4,7 @@ import type { HttpPeer } from "./http"
 export const ptyConnectPath = /^\/pty\/(pty_[a-f0-9]{32})\/connect$/
 export async function ptyErrorResponse(error: Response) {
   const value = await error.json()
-  return Response.json(value, { status: error.status === 400 && /^PTY (disabled|runtime unavailable)/.test(value.error?.message ?? "") ? 501 : error.status })
+  return Response.json(value, { status: error.status === 400 && /^(\[REMOTE:pty_disabled\]: )?PTY (disabled|runtime unavailable)/.test(value.error?.message ?? "") ? 501 : error.status })
 }
 export function ptyOpenApi() {
   const paths: Record<string, Record<string, unknown>> = {}

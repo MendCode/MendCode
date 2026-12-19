@@ -9,6 +9,7 @@ import { FileApiError, fileProcess } from "./file-rest-process"
 import { fileContentPatch } from "./file-rest-patch"
 
 const MAX_FILE_BYTES = 120_000
+const FILE_TOO_LARGE = "File exceeds 120000-byte limit"
 const MAX_ENTRIES = 50_000
 const inside = (file: string, root: string) => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep)
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")
@@ -45,7 +46,7 @@ async function bytesFor(root: string, target: string) {
   try {
     const current = await handle.stat()
     if (!current.isFile()) throw new FileApiError("Path is not a regular file")
-    if (current.size > MAX_FILE_BYTES) throw new FileApiError("File exceeds 120000-byte limit")
+    if (current.size > MAX_FILE_BYTES) throw new FileApiError(FILE_TOO_LARGE)
     const bytes = Buffer.alloc(MAX_FILE_BYTES + 1)
     let size = 0
     while (size < bytes.length) {
@@ -53,7 +54,7 @@ async function bytesFor(root: string, target: string) {
       if (!read.bytesRead) break
       size += read.bytesRead
     }
-    if (size > MAX_FILE_BYTES) throw new FileApiError("File exceeds 120000-byte limit")
+    if (size > MAX_FILE_BYTES) throw new FileApiError(FILE_TOO_LARGE)
     return bytes.subarray(0, size)
   } finally { await handle.close() }
 }
@@ -168,7 +169,12 @@ async function status(root: string, signal: AbortSignal): Promise<FileStatus[]> 
   for (const file of untracked.stdout.split("\0").filter(Boolean)) {
     signal.throwIfAborted()
     let bytes: Buffer | undefined
-    try { bytes = await bytesFor(root, file) } catch (error) { if (error instanceof FileApiError && error.code === "forbidden") continue; throw error }
+    try { bytes = await bytesFor(root, file) } catch (error) {
+      if (!(error instanceof FileApiError)) throw error
+      // One odd entry never fails the list: a symlink out of the project, a folder (a nested repository), a socket or a pipe is left out, and a file over the read limit is listed with no line count.
+      if (error.message === FILE_TOO_LARGE) entries.push({ path: file, added: 0, removed: 0, status: "added" })
+      continue
+    }
     if (bytes) entries.push({ path: file, added: bytes.toString("utf8").split("\n").length, removed: 0, status: "added" })
     if (entries.length > 2000) throw new FileApiError("Git status entry limit exceeded")
   }

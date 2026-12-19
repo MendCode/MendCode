@@ -46,7 +46,7 @@ describe("external bots in the sidebar", () => {
     expect(stops.slice(stops.indexOf(externalBotId(ada)) + 1, stops.indexOf(externalBotId(ada)) + 4)).toEqual([1, 2, 3].map((n) => externalActivityId(ada, `run-${n}`)))
     expect(externalActivityOf(externalActivityId(ada, "run-1"))).toEqual({ origin: "hermes", bot: "ada", session: "run-1" })
     expect(isExternalActivityId(externalBotId(ada))).toBe(false)
-    expect(renderMultiSidebar({ ...busy, selected: externalActivityId(ada, "run-1") }).rows.map(plain)[0]).toContain("↵ read")
+    expect(renderMultiSidebar({ ...busy, selected: externalActivityId(ada, "run-1") }).rows.map(plain).at(-1)).toContain("↵ read")
     // A bot with nothing running there has no such rows.
     const idle = renderMultiSidebar({ ...busy, bots: { bots: [], external: [{ ...report.external[0]!, state: "idle" }], problems: [] }, open: new Map([["xgroup:hermes", true]]) }).rows.map(plain).join("\n")
     expect(idle).not.toContain("Run 1")

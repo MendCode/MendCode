@@ -1,4 +1,4 @@
-import type { PageModel } from "@mendcode/extension-api/views"
+import type { PageData, PageModel } from "@mendcode/extension-api/views"
 import type { Line } from "../ui/theme"
 
 /** What each full-screen page is called in the `page` slot (docs/views.md). A page missing here is named by its id. */
@@ -23,12 +23,13 @@ const text = (line: Line) => line.map((span) => span.text).join("")
  * `element` background, which every list page uses for its selection) and the hint line (the last row that names `esc`).
  * Selection and scroll stay with the page's own state; this only reads what was drawn.
  */
-export function pageModel({ page, body, status, scroll }: { page: string; body: Line[]; status: Line[]; scroll?: number }): Omit<PageModel, "body"> {
+export function pageModel({ page, body, status, scroll, data }: { page: string; body: Line[]; status: Line[]; scroll?: number; data?: PageData | undefined }): Omit<PageModel, "body"> {
   const selected = body.findIndex((line) => line.some((span) => span.bg === "element"))
   const hint = body.findLast((line) => /\besc\b/i.test(text(line)))
   return {
     page,
     title: PAGE_TITLES[page] ?? page,
+    ...(data ? { data } : {}),
     ...(hint ? { hints: text(hint).trim() } : {}),
     ...(selected >= 0 ? { selected } : {}),
     ...(scroll !== undefined ? { scroll } : {}),
