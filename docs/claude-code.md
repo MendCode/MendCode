@@ -476,6 +476,10 @@ With `claude_compact` (balanced and full; `/tier claude_compact off`), Claude Co
 
 Claude Code compacts a summary's room before that point. A value already in the daemon's environment is kept.
 
+With `compaction.mode` `ahead` (the default) and that window known, the summary is written in the background before the point, and
+Claude Code's compaction installs it without stopping the turn: a hooks module MendCode passes with `--plugin-dir` ([Compaction ahead,
+Claude Code sessions](compaction.md#claude-code-sessions)). `/compaction mode classic` starts new Claude Code processes without it.
+
 Without the feature, Claude Code waits for its own window, 1M for Opus. Every tool call re-reads the whole context from cache: 400k costs twice 200k on each call.
 
 ### Delegate beyond Claude

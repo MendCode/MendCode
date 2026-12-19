@@ -796,6 +796,9 @@ export const daemon = await startDaemon({
               // A Grep or a Bash grep/rg for identifiers the code graph knows gets its answer as the call's context (its sub-agents' calls too).
               ...(searchHint ? { searchHint } : {}),
               replyLanguage,
+              // Compaction ahead (`compaction.mode`): Claude Code's summary is written in the background and swapped in when it compacts,
+              // with the same prompt as a native compaction (COMPACTION.md over the packaged one).
+              ahead: { dir: path.join(dir, "claude-ahead"), config: () => store.settings.get().compaction, prompt: (root) => extensions.prompts.read(root).compaction ?? compactionPrompt },
               // Smart mode decides as it does natively: Claude's tool names become the native ones the rules know.
               smart: ({ sessionId, tool, permission, args, cwd: root }) => {
                 const record = (args ?? {}) as Record<string, unknown>

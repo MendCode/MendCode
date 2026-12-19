@@ -20,6 +20,14 @@ export const DEFAULT_AHEAD_SWAP_PERCENT = 100
 export const DEFAULT_AHEAD_MAX_TURNS = 20
 /** Background summaries one compaction generation may start: a dropped one may be written again, not without end. */
 export const AHEAD_STARTS_PER_GENERATION = 3
+/**
+ * Where Claude Code's background summary starts when `compaction.ahead_start` is not set. Its compactions run inside long turns
+ * that grow fast: over 777 automatic compactions of MendCode-driven Claude Code sessions (a summary takes 64 s at the median),
+ * a summary started at 80 % of the point was ready in time 91 times in 100; at 90 %, 76 times in 100.
+ */
+export const DEFAULT_CLAUDE_AHEAD_START_PERCENT = 80
+/** How far before its window Claude Code compacts: the summary's room it keeps (a 272,000 window compacts near 239,000). */
+export const CLAUDE_COMPACT_RESERVE = 33_000
 export const AHEAD_START_RANGE = { min: 50, max: 99 } as const
 export const AHEAD_SWAP_RANGE = { min: 51, max: 100 } as const
 export const AHEAD_MAX_TURNS_RANGE = { min: 1, max: 200 } as const
@@ -65,6 +73,31 @@ export function aheadPolicy(config: AheadConfig | undefined, compactAt: number):
     startAt: Math.max(1, Math.min(swapAt - 1, Math.floor(compactAt * startPercent / 100))),
     swapAt,
     applyIdle: config?.ahead_idle !== false,
+    maxTurns: clamp(config?.ahead_max_turns ?? DEFAULT_AHEAD_MAX_TURNS, AHEAD_MAX_TURNS_RANGE),
+  }
+}
+
+export type ClaudeAheadPolicy = {
+  /** Context, in tokens, from which the background summary starts. */
+  startAt: number
+  /** Where Claude Code compacts, in tokens: its window less the summary's room. */
+  point: number
+  maxTurns: number
+}
+
+/**
+ * The background summary's points for a Claude Code process started with the compaction window `window`
+ * (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`); undefined when the mode is not `ahead` or the window is not known.
+ * `ahead_swap` and `ahead_idle` do not apply: Claude Code decides when it compacts.
+ */
+export function claudeAheadPolicy(config: AheadConfig | undefined, window: number | undefined): ClaudeAheadPolicy | undefined {
+  if (compactionMode(config) !== "ahead" || !window || !Number.isFinite(window)) return undefined
+  const point = window - CLAUDE_COMPACT_RESERVE
+  if (point < 2) return undefined
+  const startPercent = clamp(config?.ahead_start ?? DEFAULT_CLAUDE_AHEAD_START_PERCENT, AHEAD_START_RANGE)
+  return {
+    startAt: Math.max(1, Math.floor(point * startPercent / 100)),
+    point,
     maxTurns: clamp(config?.ahead_max_turns ?? DEFAULT_AHEAD_MAX_TURNS, AHEAD_MAX_TURNS_RANGE),
   }
 }

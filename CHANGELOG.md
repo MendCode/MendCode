@@ -9,6 +9,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Claude Code sessions no longer stop for about a minute when their context compacts: the summary is written in the background before the compaction point and swapped in when Claude Code compacts. `/compaction mode classic` keeps the old behavior.
 - `/profiles` manages profiles from the terminal: `i` installs (pick a folder with Tab, read what it adds, Enter), `u` updates from the profile's source showing old → new version, `v` and `d` remove several after one confirmation with `z` to undo, and `t` opens the Trash to restore. `/profiles install|update|remove|restore|trash` open the same steps.
 - Every archived memory now records a short reason, and replacing a memory (accepting a Dream update, or merging a duplicate) links the kept memory to the replaced one as `supersedes`.
 - Dream tries a model call up to three times when the provider cannot be reached, with growing waits, and never retries a login or request error. If it still fails, `memory status` shows the failure until a later run succeeds.

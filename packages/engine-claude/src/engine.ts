@@ -1,5 +1,5 @@
 import { PLAN_APPLY_DEFAULT, createPlanTurnNotes, type BlobRef, type ItemId, type PermissionMode, type ReasoningEffort, type SessionId, type TurnId } from "@mendcode/protocol"
-import { layoutAttachments } from "@mendcode/protocol/wire"
+import { claudeAheadPolicy, layoutAttachments, type AheadConfig } from "@mendcode/protocol/wire"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
@@ -34,6 +34,7 @@ import { backoffMs, probeUrl, waitToRetry } from "@mendcode/engine-native/networ
 import { spawnClaude, type ClaudeTransport } from "./transport"
 import { createClaudePlan, type ClaudePlan } from "./plan"
 import { claudePlanFile } from "./plan-file"
+import { aheadProcess, aheadPromptFile, ensureAheadPlugin } from "./compaction-ahead"
 
 /** A session's `claude` process is stopped after this long without a turn; the next turn resumes it. */
 export const DEFAULT_PROCESS_IDLE_MS = 10 * 60_000
@@ -341,6 +342,12 @@ export function createClaudeEngine(options: {
   replyLanguage?(sessionId: SessionId, text: string): Promise<string | undefined> | string | undefined
   /** Where each session's language line is kept for Claude Code's automatic compaction (`PreCompact` reads it); tests name their own. */
   languageDir?: string
+  /**
+   * Compaction ahead (docs/compaction.md): the summary written in the background and swapped in when Claude Code compacts, so the
+   * turn does not stop for it. `dir` holds the hooks module and prompt files; `config` is `compaction` from the settings, read at
+   * each process start; `prompt` the compaction prompt for a project. Applies to processes whose compaction window is known.
+   */
+  ahead?: { dir: string; config(): AheadConfig | undefined; prompt(cwd: string): string }
   oneTree?(input: { sessionId: SessionId; cwd: string; written: string[]; output: string }): string | undefined
   /**
    * Overlap notes (docs/overlap.md): Claude Code's shell and edit calls, its sub-agents' too, start (`PreToolUse`) and end
@@ -1017,12 +1024,29 @@ export function createClaudeEngine(options: {
     ? ["--settings", JSON.stringify({ hooks: { PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: `cat '${languageFile(sessionId).replaceAll("'", "'\\''")}' 2>/dev/null || true` }] }] } })]
     : []
 
-  function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean): Connection {
+  /**
+   * What a new process for `sessionId` is started with to compact ahead, when the mode is `ahead` and its compaction window is known.
+   * Failing to write the module leaves Claude Code compacting on its own.
+   */
+  async function aheadFor(sessionId: SessionId, model: ClaudeModelChoice): Promise<{ args: string[]; env: Record<string, string> } | undefined> {
+    const ahead = options.ahead
+    if (!ahead) return undefined
+    const policy = claudeAheadPolicy(ahead.config(), compactWindow({ ...options.env?.(sessionId, model), ...options.environment?.(sessionId)?.values }))
+    if (!policy) return undefined
+    try {
+      const [plugin, promptFile] = await Promise.all([ensureAheadPlugin(ahead.dir), aheadPromptFile(ahead.dir, ahead.prompt(options.cwdFor(sessionId)))])
+      return aheadProcess({ plugin, promptFile, policy, languageFile: options.replyLanguage ? languageFile(sessionId) : undefined })
+    } catch {
+      return undefined
+    }
+  }
+
+  function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean, ahead?: { args: string[]; env: Record<string, string> }): Connection {
     const cwd = options.cwdFor(sessionId)
     const environment = options.environment?.(sessionId)
     // Fast mode and a session's run limits may each bring `--settings`: one merged value, so neither depends on how a repeated option is read.
-    const args = mergeSettingsArgs([...claudeArgs({ ...model, permission, resume: options.bindings?.get(sessionId), thinkingDisplay: withThinkingDisplay, appendSystem: [options.appendSystem?.(cwd, sessionId), MCP_RELOAD_NOTE, options.replyLanguage ? REPLY_LANGUAGE_NOTE : undefined, environment?.note].filter(Boolean).join("\n\n") }), ...compactLanguageArgs(sessionId), ...(options.sessionArgs?.(sessionId) ?? []), ...(options.processArgs ?? [])])
-    const extra = { ...options.env?.(sessionId, model), ...environment?.values }
+    const args = mergeSettingsArgs([...claudeArgs({ ...model, permission, resume: options.bindings?.get(sessionId), thinkingDisplay: withThinkingDisplay, appendSystem: [options.appendSystem?.(cwd, sessionId), MCP_RELOAD_NOTE, options.replyLanguage ? REPLY_LANGUAGE_NOTE : undefined, environment?.note].filter(Boolean).join("\n\n") }), ...compactLanguageArgs(sessionId), ...(ahead?.args ?? []), ...(options.sessionArgs?.(sessionId) ?? []), ...(options.processArgs ?? [])])
+    const extra = { ...options.env?.(sessionId, model), ...environment?.values, ...ahead?.env }
     const env = Object.keys(extra).length ? { env: extra } : {}
     const transport = options.transportFactory?.({ args, cwd, ...env }) ?? spawnClaude({ bin: options.bin ?? "claude", args, cwd, ...env })
     // A new conversation's running total starts at zero; a resumed one's starts from what the session spent before, unknown until its first result.
@@ -1098,7 +1122,13 @@ export function createClaudeEngine(options: {
       close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : connection.compactAt !== compactWindow({ ...options.env?.(input.sessionId, model) }) ? "compaction point changed" : "credentials changed")
       connection = undefined
     }
-    connection ??= open(input.sessionId, model, mode, thinkingDisplay)
+    let ahead: { args: string[]; env: Record<string, string> } | undefined
+    if (!connection) {
+      ahead = await aheadFor(input.sessionId, model)
+      // Another turn of the session may have started one while the module was written.
+      connection = connections.get(input.sessionId)
+    }
+    connection ??= open(input.sessionId, model, mode, thinkingDisplay, ahead)
     connection.idle?.cancel()
     try {
       await connection.ready
@@ -1107,7 +1137,7 @@ export function createClaudeEngine(options: {
       // A `claude` that does not know `--thinking-display` exits at start: it is started once more without the flag, and stays without it.
       if (!thinkingDisplay || thinkingDisplayAccepted || !/process exited/.test(error instanceof Error ? error.message : "")) throw error
       close(connection, "restarted without --thinking-display")
-      connection = open(input.sessionId, model, mode, false)
+      connection = open(input.sessionId, model, mode, false, ahead)
       await connection.ready
       thinkingDisplay = false
     }

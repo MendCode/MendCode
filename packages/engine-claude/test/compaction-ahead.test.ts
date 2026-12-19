@@ -1,0 +1,201 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { claudeAheadPolicy, CLAUDE_COMPACT_RESERVE, DEFAULT_CLAUDE_AHEAD_START_PERCENT } from "@mendcode/protocol/wire"
+import { aheadProcess, aheadPromptFile, CLAUDE_AHEAD_PLUGIN, ensureAheadPlugin } from "../src/compaction-ahead"
+import { aheadHarness, disposeAheadHarnesses } from "./ahead-harness"
+import { quantile, replayShapes } from "../../../benchmarks/claude-compaction-ahead"
+
+const root = mkdtempSync(path.join(tmpdir(), "mendcode-claude-ahead-test-"))
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true })
+  disposeAheadHarnesses()
+})
+const harness = aheadHarness
+
+describe("compaction ahead hooks module", () => {
+  test("below the start point nothing is forked and Claude Code compacts on its own", async () => {
+    const h = await harness()
+    await h.step(500)
+    await h.step(799)
+    expect(h.forks).toHaveLength(0)
+    expect(await h.compact()).toEqual({ messages: [{ role: "user", text: "core summary", toolUses: [] }] })
+    expect(h.core()).toBe(1)
+  })
+
+  test("past the start point one summary is forked; the compaction answers with it at once and keeps every later message with its handle", async () => {
+    const h = await harness({ language: "Write the summary in the user's language. Reply in Spanish." })
+    await h.step(500)
+    await h.step(820)
+    await h.step(900)
+    expect(h.forks).toHaveLength(1)
+    expect(h.forks[0]!.prompt).toContain("Create a new anchored summary")
+    expect(h.forks[0]!.prompt).toContain("## Goal\nSummarize.")
+    expect(h.forks[0]!.prompt).toContain("Reply in Spanish.")
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- ship it" })
+    await Bun.sleep(0)
+    // Covered: the request the fork repeated, up to its last user message (index 2); the tail starts with that request's answer.
+    await h.step(950)
+    const answered = await h.compact()
+    expect(h.core()).toBe(0)
+    const messages = answered.messages as Array<{ role: string; text: string; handle?: string }>
+    expect(messages[0]!.role).toBe("user")
+    expect(messages[0]!.text).toStartWith("Summary of the conversation so far (earlier messages were compacted):\n\n## Goal\n- ship it")
+    expect(messages.slice(1).map((message) => message.handle)).toEqual(["h3", "h4", "h5", "h6", "h7"])
+  })
+
+  test("the summary ends at a row Claude Code holds: a refused newest row falls back to the one before, and the tail starts after it", async () => {
+    const h = await harness({ refuseNewest: 1 })
+    await h.step(500)
+    await h.step(820)
+    await Bun.sleep(0)
+    expect(h.refused).toEqual(["row-2"])
+    expect(h.forks.map((fork) => fork.upTo)).toEqual(["row-0"])
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- earlier" })
+    await Bun.sleep(0)
+    const answered = await h.compact()
+    expect((answered.messages as Array<{ handle?: string }>).slice(1).map((message) => message.handle)).toEqual(["h1", "h2", "h3"])
+    expect(h.core()).toBe(0)
+  })
+
+  test("a summary still being written is awaited, not written again", async () => {
+    const h = await harness()
+    await h.step(810)
+    const pending = h.compact()
+    await Bun.sleep(0)
+    expect(h.core()).toBe(0)
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- awaited" })
+    expect(((await pending).messages as Array<{ text: string }>)[0]!.text).toContain("- awaited")
+    expect(h.forks).toHaveLength(1)
+    expect(h.core()).toBe(0)
+  })
+
+  test("a conversation that no longer starts as the fork read it (an undo, an edit) is compacted by Claude Code", async () => {
+    const h = await harness()
+    await h.step(500)
+    await h.step(810)
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- stale" })
+    await Bun.sleep(0)
+    h.transcript[2] = { role: "user", text: "edited", toolUses: [] }
+    expect(await h.compact()).toEqual({ messages: [{ role: "user", text: "core summary", toolUses: [] }] })
+    expect(h.core()).toBe(1)
+  })
+
+  test("a sub-agent's compaction, a precompute and a /compact with the user's own instructions stay Claude Code's", async () => {
+    const h = await harness()
+    await h.step(500)
+    await h.step(810)
+    await h.step(820, "agent-1")
+    expect(h.forks).toHaveLength(1)
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- main" })
+    await Bun.sleep(0)
+    await h.compact("auto", { agentId: "agent-1" })
+    await h.compact("manual", { instructions: "focus on the tests\n\nWrite the summary in the user's language. Reply in English." })
+    expect(h.core()).toBe(2)
+  })
+
+  test("a /compact MendCode sends with only its language line uses the ready summary", async () => {
+    const h = await harness()
+    await h.step(500)
+    await h.step(810)
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- manual" })
+    await Bun.sleep(0)
+    const answered = await h.compact("manual", { instructions: "Write the summary in the user's language. Reply in English." })
+    expect((answered.messages as Array<{ text: string }>)[0]!.text).toContain("- manual")
+    expect(h.core()).toBe(0)
+  })
+
+  test("a failed fork or a reply that prints tool calls leaves the compaction to Claude Code; at most three are started before it compacts", async () => {
+    const h = await harness()
+    await h.step(810)
+    h.forks[0]!.reply.resolve({ isAnswered: false, reason: "api-error" })
+    await Bun.sleep(0)
+    await h.step(820)
+    h.forks[1]!.reply.resolve({ isAnswered: true, text: "<tool_call>{}</tool_call>" })
+    await Bun.sleep(0)
+    await h.step(830)
+    h.forks[2]!.reply.resolve({ isAnswered: false, reason: "aborted" })
+    await Bun.sleep(0)
+    await h.step(840)
+    expect(h.forks).toHaveLength(3)
+    await h.compact()
+    expect(h.core()).toBe(1)
+    // A new generation may start again.
+    await h.step(850)
+    expect(h.forks).toHaveLength(4)
+  })
+
+  test("a tail longer than half the compaction point is not kept: Claude Code compacts", async () => {
+    const h = await harness({ point: 40 })
+    await h.step(810)
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- long tail" })
+    await Bun.sleep(0)
+    for (let index = 0; index < 4; index++) await h.step(900)
+    await h.compact()
+    expect(h.core()).toBe(1)
+  })
+
+  test("a summary older than the turn limit is dropped, and a resume or clear forgets it", async () => {
+    const h = await harness({ maxTurns: 1 })
+    await h.step(810)
+    h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- old" })
+    await Bun.sleep(0)
+    await h.endTurn()
+    await h.endTurn()
+    await h.compact()
+    expect(h.core()).toBe(1)
+    await h.step(810)
+    expect(h.forks).toHaveLength(2)
+    await h.load()
+    await h.compact()
+    expect(h.core()).toBe(2)
+  })
+
+  test("after an earlier summary the fork is asked to update it", async () => {
+    const h = await harness()
+    h.transcript.push({ role: "user", text: "Summary of the conversation so far (earlier messages were compacted):\n\n## Goal\n- before", toolUses: [] }, { role: "assistant", text: "ok", toolUses: [] })
+    await h.step(810)
+    expect(h.forks[0]!.prompt).toStartWith("Update the anchored summary")
+  })
+})
+
+describe("compaction ahead on recorded sessions", () => {
+  test("776 recorded Claude Code compactions: the turn's median wait drops from the whole summary to under 3 s", async () => {
+    const result = await replayShapes()
+    expect(result.before).toHaveLength(776)
+    expect(quantile(result.before, 0.5)).toBeGreaterThan(30)
+    expect(quantile(result.after, 0.5)).toBeLessThan(3)
+    expect(result.after.filter((wait) => wait < 3).length / result.after.length).toBeGreaterThan(0.85)
+  })
+})
+
+describe("compaction ahead process", () => {
+  test("the policy starts at 80 % of Claude Code's point by default, follows ahead_start, and is off outside ahead or without a window", () => {
+    const point = 272_000 - CLAUDE_COMPACT_RESERVE
+    expect(claudeAheadPolicy(undefined, 272_000)).toEqual({ startAt: Math.floor(point * DEFAULT_CLAUDE_AHEAD_START_PERCENT / 100), point, maxTurns: 20 })
+    expect(claudeAheadPolicy({ ahead_start: 90, ahead_max_turns: 5 }, 272_000)).toEqual({ startAt: Math.floor(point * 0.9), point, maxTurns: 5 })
+    expect(claudeAheadPolicy({ mode: "classic" }, 272_000)).toBeUndefined()
+    expect(claudeAheadPolicy({ auto: false }, 272_000)).toBeUndefined()
+    expect(claudeAheadPolicy(undefined, undefined)).toBeUndefined()
+  })
+
+  test("the plugin folder is written once per module, whole, and an older build's folder goes", async () => {
+    const dir = path.join(root, "plugin-dir")
+    const stale = path.join(dir, "plugin-0000000000000000")
+    await Bun.write(path.join(stale, "hooks", "register.js"), "old")
+    const folder = await ensureAheadPlugin(dir)
+    expect(await ensureAheadPlugin(dir)).toBe(folder)
+    expect(readdirSync(dir)).toEqual([path.basename(folder)])
+    expect(await Bun.file(path.join(folder, ".claude-plugin", "plugin.json")).json()).toMatchObject({ name: CLAUDE_AHEAD_PLUGIN })
+    expect(await Bun.file(path.join(folder, "hooks", "hooks.json")).json()).toMatchObject({ modules: ["./register.js"] })
+    expect(await Bun.file(path.join(folder, "hooks", "register.js")).text()).toContain("export function register(on)")
+    const prompt = await aheadPromptFile(dir, "## Goal")
+    expect(await aheadPromptFile(dir, "## Goal")).toBe(prompt)
+    expect(await Bun.file(prompt).text()).toBe("## Goal")
+    expect(aheadProcess({ plugin: folder, promptFile: prompt, policy: { startAt: 191_200, point: 239_000, maxTurns: 20 }, languageFile: "/tmp/l.txt" })).toEqual({
+      args: ["--plugin-dir", folder],
+      env: { MENDCODE_AHEAD_AT: "191200", MENDCODE_AHEAD_POINT: "239000", MENDCODE_AHEAD_MAX_TURNS: "20", MENDCODE_AHEAD_PROMPT_FILE: prompt, MENDCODE_AHEAD_LANGUAGE_FILE: "/tmp/l.txt" },
+    })
+  })
+})
