@@ -1,0 +1,27 @@
+{
+    "version": "{{VERSION}}",
+    "description": "{{SUMMARY}}",
+    "homepage": "{{HOMEPAGE}}",
+    "license": "{{LICENSE}}",
+    "architecture": {
+        "64bit": {
+            "url": "{{URL_WINDOWS_X64}}#/mendcode.exe",
+            "hash": "{{SHA_WINDOWS_X64}}"
+        }
+    },
+    "bin": "mendcode.exe",
+    "notes": "Update with `scoop update mendcode`; `mendcode upgrade` leaves a Scoop install to Scoop.",
+    "checkver": {
+        "github": "{{HOMEPAGE}}"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "{{HOMEPAGE}}/releases/download/v$version/mendcode-$version-windows-x64.exe#/mendcode.exe",
+                "hash": {
+                    "url": "$baseurl/SHA256SUMS"
+                }
+            }
+        }
+    }
+}

@@ -26,7 +26,7 @@ export const UPGRADE_USAGE = [
   "  --set --channel C  remember the channel without checking or installing",
   "  channel [set C] local channel inspect/set (same as --inspect or --set --channel C)",
   "  target          exact release version/tag, or latest (default)",
-  "  --method, -m    direct/curl use the verified binary installer; package-manager releases are unavailable",
+  "  --method, -m    direct/curl use the verified binary installer, even over a copy a package manager installed (npm, brew, scoop... update their own copy)",
   "  --force         install even when up to date or when the release is older than the running version",
   "  --rollback      go back to the previous binary (run it again to return to the newer one)",
   "  --dir D         data directory (default: MENDCODE_DIR or ~/.mendcode); the binary goes to <D>/bin/mendcode",
@@ -146,9 +146,10 @@ const VERIFIED_NOTE = {
 
 export function upgradeText(result: UpgradeResult, { check }: { check: boolean }) {
   const { status, channel, current, latest } = result
+  const install = result.packageManager ? `update it with ${result.packageManager.update} (installed by ${result.packageManager.name})` : `run \`${PROGRAM_NAME} upgrade\` to install it`
   switch (status) {
     case "update-available":
-      return `update available: ${current} -> ${latest} (${channel})${check ? `\nrun \`${PROGRAM_NAME} upgrade\` to install it\n` : "\n"}`
+      return `update available: ${current} -> ${latest} (${channel})${check ? `\n${install}\n` : "\n"}`
     case "up-to-date":
       return `up to date: ${current} (${channel})\n`
     case "ahead":
