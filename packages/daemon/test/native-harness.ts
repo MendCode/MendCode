@@ -50,9 +50,10 @@ export const answer = (text: string, tokens: { input: number; output: number }):
 /**
  * The machine's clock with a way to move it ahead: `jump(ms)` adds to `now` and brings every pending timer that much closer. A wait of
  * the daemon that is seconds or hours long (a usage reset and its grace) is over at once, and everything else keeps real time.
+ * `start` sets where it reads at first, so a test does not depend on the hour or the day it runs.
  */
-export function jumpClock(): Clock & { jump(ms: number): void } {
-  let ahead = 0
+export function jumpClock(start?: number): Clock & { jump(ms: number): void } {
+  let ahead = start === undefined ? 0 : start - Date.now()
   let nextId = 1
   const pending = new Map<number, { at: number; callback: () => void; handle: ReturnType<typeof setTimeout> }>()
   const now = () => Date.now() + ahead
@@ -115,7 +116,7 @@ export async function boot(options: { memoryTools?: boolean; shell?: boolean; ex
     models: { selectable: true, defaults: { model: "script-1" }, list: () => [...["script-1", "gpt-6-luna", "gpt-6-sol"].map((id): ModelInfo => ({ id, name: id, efforts: ["low", "medium", "high"], variants: { high: { effort: "high" } } })), ...(options.extraModels ?? [])] },
     ...(options.cancelGraceMs ? { cancelGraceMs: options.cancelGraceMs } : {}),
     ...(options.clock ? { clock: options.clock } : {}),
-    engine: ({ workflows, loops, loopRun, peers, trace, store: s, secrets, background, tasks, agents, threads, bot, today, plans, extensions, goals, memory, emitGlobal, inlineShell, runLimits }) => {
+    engine: ({ workflows, loops, loopRun, peers, trace, store: s, secrets, background, tasks, agents, threads, bot, today, plans, extensions, goals, memory, emitGlobal, inlineShell, runLimits, compactionAhead }) => {
       store = s
       if (options.memoryTools) tools.push(createMemoryGraphTool(memory), createMemoryTool(memory), createRememberTool(memory.propose, memory))
       const catalog = filteredCatalog({ selectable: true, defaults: { model: "script-1" }, list: () => [...["script-1", "gpt-6-luna", "gpt-6-sol"].map((id): ModelInfo => ({ id, name: id, efforts: ["low", "medium", "high"], variants: { high: { effort: "high", parameters: { temperature: 0.8 } } } })), ...(options.extraModels ?? [])] }, () => s.settings.get())
@@ -172,6 +173,7 @@ export async function boot(options: { memoryTools?: boolean; shell?: boolean; ex
         blobPath: (ref) => s.blobPath(ref.sha256),
         promptCache: () => s.settings.get().promptCache,
         compaction: () => s.settings.get().compaction,
+        compactionAhead,
         // As main.ts: the model's `modelContext` sits between the session's own window and the catalog.
         compactAtTokens: (_sessionId, model) => modelContextOf(s.settings.get(), model ? findModel(catalog.list(), model) : undefined)?.compactAt ?? s.settings.get().compactAtTokens,
         contextWindowFor: (sessionId) => findModel(catalog.list(), resolveModel({ role: "main", session: s.sessionModel(sessionId), roles: rolesFor(s.settings.get(), s.sessionDirectory(sessionId)), catalog }).model)?.contextWindow,

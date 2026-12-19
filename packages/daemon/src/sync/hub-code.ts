@@ -30,6 +30,8 @@ export function createHubCode(input: { find(id: string): Promise<string | undefi
   const git = input.git ?? hubGit
   const jobs = new Map<string, Job>()
   const ready = new Set<string>()
+  /** The last job of each project that is still getting ready: the next one of that project starts when it ends. */
+  const queues = new Map<string, Promise<void>>()
 
   async function must(cwd: string, args: string[], what: string) {
     const done = await git(cwd, args)
@@ -76,7 +78,13 @@ export function createHubCode(input: { find(id: string): Promise<string | undefi
       if (known) return known
       jobs.set(key, { state: "working" })
       if (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value!)
-      void prepare(snapshot).then(
+      // One project's snapshots are got ready one after another: two folders of a repository at one commit share a clone and a worktree, and two `git worktree add` (or clones) of one path would fail the second.
+      const before = queues.get(snapshot.project.id) ?? Promise.resolve()
+      const run = before.then(() => prepare(snapshot))
+      const tail = run.then(() => undefined, () => undefined)
+      queues.set(snapshot.project.id, tail)
+      void tail.then(() => { if (queues.get(snapshot.project.id) === tail) queues.delete(snapshot.project.id) })
+      void run.then(
         (directory) => { ready.add(directory); jobs.set(key, { state: "ready", directory }) },
         (error) => jobs.set(key, { state: "failed", reason: error instanceof Error ? error.message.replace(/^\[SYNC\]: /, "") : String(error) }),
       )

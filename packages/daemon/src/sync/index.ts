@@ -20,11 +20,13 @@ export type SyncPorts = {
   watched?(sessionId: SessionId): boolean
   /** Calls `listener` for every event this daemon appends to a session of its own (the hub's live chats). */
   observe(listener: (event: SessionEvent) => void): void
+  /** Calls `listener` when a session's listing changed (a rename, archive, pin or busy state): what a device sends to its hub or lists in its roster follows it. */
+  onActivity?(listener: (sessionId: SessionId) => void): void
   changed(sessionId: SessionId): void
   /** Tells this machine's own terminals that a hub workflow run changed (`workflow.changed`, not stored). */
   workflowChanged(event: { workflow: import("@mendcode/protocol").WorkflowSummary; deleted?: boolean }): void
-  /** Tells this machine's own terminals a sub-agent of a hub chat changed (`task.changed`, not stored). */
-  relay(event: { type: "task.changed"; sessionId: SessionId; parentId: SessionId }): void
+  /** Tells this machine's own terminals a sub-agent or the background work of a hub chat changed (`task.changed`, `session.background.changed`; not stored). */
+  relay(event: { type: "task.changed"; sessionId: SessionId; parentId: SessionId } | { type: "session.background.changed"; sessionId: SessionId }): void
   /** Drops the session's in-memory state after its history changed underneath it. */
   release(sessionId: SessionId): void
   /** False when a turn runs here or the session is shared, and it was kept. */
@@ -43,10 +45,16 @@ export type SyncPorts = {
   notice?(sessionId: SessionId, text: string, delivery: "queue" | "steer" | undefined): Promise<import("@mendcode/protocol").QueueId | undefined>
   /** Hub: a device's session answered a message `from` wrote to it, or could not take it; the answer goes to `from` as a notice. */
   remoteReply?(reply: { from: SessionId; session: string; title: string; device: string; answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused" }): void
+  /** Hub: whether a port must never be forwarded (this daemon's own listeners). */
+  refusePort?(port: number): boolean
   /** How often a following device compares with its hub. */
   followMs: number
   log(message: string): void
   tickMs: number
+  /** How long the hub must stay out of reach before its chats are marked away (15 s when absent). */
+  awayMs?: number
+  /** Hub: the free and total bytes of a folder (the real disk when absent); a test says a disk is full with it. */
+  diskFree?(folder: string): { freeBytes: number; totalBytes: number } | undefined
   /** How many hub requests one background round may make (64 when absent). */
   roundRequests?: number
   leaseMs: number
@@ -93,6 +101,8 @@ export function createSync(ports: SyncPorts) {
     /** A terminal opened the chat: a copy of a hub chat is brought up to date at once and followed while it stays open. */
     focus(sessionId: SessionId) { device?.focus(sessionId) },
     /** A local client's command that runs on the hub (a chat in the hub's folder, a prompt, cancel or approval of its chats), or undefined. */
+    /** Why a command of a chat the hub owns is not run from here, or undefined. */
+    refusal(command: Command) { return device?.refusal(command) },
     route(command: Command) { return device?.routes(command) ? (device.forward as (command: Command) => ReturnType<Device["forward"]>) : undefined },
     /** A notice for a chat the hub owns, queued on the hub as a notice; undefined when this machine is no device. */
     notice(sessionId: SessionId, text: string, delivery?: "queue" | "steer") { return device ? device.notice(sessionId, text, delivery) : undefined },
@@ -121,6 +131,8 @@ export function createSync(ports: SyncPorts) {
       waiting: (from: SessionId) => hub?.remote.waiting(from) ?? 0,
       pending: (to: string) => hub?.remote.pending(to) ?? false,
     },
+    /** Hub: whether a connected device has the chat open (its approvals are answered there, so nobody-attached timeouts do not apply). */
+    attended: (sessionId: SessionId) => hub?.attended(sessionId) ?? false,
     /** At daemon start: the role the data dir says, if any. */
     boot(asHub: boolean) {
       startDevice()
@@ -131,9 +143,13 @@ export function createSync(ports: SyncPorts) {
       if (device) throw new SyncRefusal("forbidden", "this machine syncs with another hub; it does not serve as one")
       return startHub().handle(holder, input, gone, push, runScope)
     },
-    async control(input: SyncControlInput): Promise<Record<string, unknown>> {
+    /** `owner`: the asking client's connection; a port it opened is forwarded only while it lasts. */
+    async control(input: SyncControlInput, owner?: AbortSignal): Promise<Record<string, unknown>> {
       switch (input.action) {
-        case "status": return device ? { mode: "device", ...device.status() } : hub ? { mode: "hub", leases: hub.leases().map((lease) => ({ sessionId: lease.sessionId, holder: lease.holder, until: lease.until })) } : { mode: "off" }
+        case "ports":
+          if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
+          return device.portControl(input, owner)
+        case "status": return device ? { mode: "device", ...device.status() } : hub ? { mode: "hub", leases: hub.leases().map((lease) => ({ sessionId: lease.sessionId, holder: lease.holder, until: lease.until })), ...(hub.health() ? { health: hub.health() } : {}) } : { mode: "off" }
         case "reload": {
           await device?.stop()
           device = undefined
@@ -153,6 +169,7 @@ export function createSync(ports: SyncPorts) {
           return { mode: "device", ...device.status() }
         case "hub-off": {
           if (hub && hub.leases().length) throw new SyncRefusal("busy", "a device still holds a session's lease; release it there first")
+          hub?.close(true)
           hub = undefined
           unmarkHub(ports.dir)
           if (!device) {
@@ -167,7 +184,7 @@ export function createSync(ports: SyncPorts) {
           return device.control(input.action, input.sessionId, input.code)
       }
     },
-    async stop() { await device?.stop() },
+    async stop() { await device?.stop(); hub?.close() },
   }
 }
 export type Sync = ReturnType<typeof createSync>
