@@ -8,29 +8,31 @@ Package workflow agents may read their own package directory without an external
 
 Every tool call has a permission: `read`, `write` (edits files) or `execute` (runs things).
 
-Reads inside the project run unless a tool/path rule asks or denies them. Reads of `.env` and `.env.*` ask by default; `.env.example` is allowed.
+Reads inside the project run unless a tool/path rule asks or denies them. Reads of `.env` and `.env.*` ask by default; `.env.example` is allowed. `full` skips ordinary asks, including the default `.env` prompt, but not denials.
 
-The session's mode is controlled by `session.permission.set` and the `defaultPermission` setting:
+Use `/permissions <mode>` to change this chat (`session.permission.set`). `defaultPermission` sets the starting mode for new local chats, not existing ones.
 
 | mode | write | execute |
 |---|---|---|
 | `ask` | asks | asks |
-| `edits` | runs | asks |
-| `full` | runs unless a rule denies | runs unless a rule denies |
-| `plan` | refused (read-only until a plan is approved) | refused |
 | `smart` | runs when low risk | runs when low risk |
+| `edits` | runs | asks |
+| `full` | skips ordinary approvals | skips ordinary approvals |
+| `plan` | refused (read-only until a plan is approved) | refused |
 
-Approving with "for this session" records a **grant** for that tool. Later calls of it do not ask.
+“For this session” records a **grant** for matching calls. [Smart grants](#session-grants) are narrower. Some actions require a fresh decision even in `full`, including [admin commands](#commands-that-need-admin-rights) and [organizing your browser tabs](browser.md#organize-your-own-tabs).
 
 ### Cross-session history consent
 
-Cross-session history is an exception. `threads` read/search/wait/merge_back and their MCP equivalents require one of:
+Cross-session history is an exception. The native `threads` actions `read`, `search`, `wait` and `merge_back` require one of:
 
 - An explicit `@thread` mention for that target.
 - The target's id written in the user's message.
 - Individual approval every time.
 
 This applies in every mode but `full`. Full access reads them unattended, as its shell could already run `mendcode export`.
+
+The [thread MCP bridge](thread-mcp.md#permissions-and-failures) checks for a grant, not a bare ID in your message. An explicit bridge `ask` rule can still prompt in `full`.
 
 One exception, a capability of bots (on unless `experimental.bots` is `false`): a bot sees every session of the daemon. A turn of a bot lists (`threads` `list scope=all`, `list mine=true` for its own chats), reads and searches (`read`, `search`) any session in any folder without a prompt, whatever agent ran it, plain sessions and other bots' sessions included, and searches its own saved notes (`notes`). The bot's prompt also carries a short "Workspace now" block naming the sessions running or waiting right now in every folder (folder, title, state; at most 600 characters). The reason is the point of a bot: knowing what is going on across all your work. What it does not widen: a plain session keeps the consent above for every target, including when it reads a bot's session; Codex, Claude Code and previous MendCode chats still ask; and `message`, `interrupt`, `merge_back` and `start` keep their own rules (and, with `wait`, are not offered to a bot at all unless `experimental.thread_tools` is on; with it on, `wait` on any session needs no prompt either). Secrets stay markers and reasoning is never shown, as for any `threads` read. With the flag off nothing of this applies.
 
@@ -262,7 +264,7 @@ In minimal view the one-line approval offers `[a] [s] [d] [?]`. Text typed while
 
 ## Commands the engine flags in full access
 
-`full` runs everything unless a rule denies. Claude Code, run with `--permission-mode bypassPermissions` in `full`, still keeps its own safety checks.
+Claude Code, run with `--permission-mode bypassPermissions` in `full`, still keeps its own safety checks.
 
 A command such as `rm -f *` in a compound line raises a permission request ("Dangerous rm operation"). By default MendCode allows it: full access is your choice to run unattended, so it never stops to ask.
 
@@ -276,9 +278,9 @@ With `engineSafetyPrompts: true`, requests from Claude Code in bypass mode inste
 
 ### Other engines
 
-The native engine has no engine-side check beside its own rules. `full` is "runs unless a rule denies", and `forbidden` is smart-mode only, so nothing like this exists there.
+The native engine uses its own rules, not Claude Code's safety prompts. Its `forbidden` classification applies only in smart mode.
 
-Codex runs with `approvalPolicy: on-request` and a workspace-write sandbox in every mode. Its requests are sandbox escalations, not checks raised despite a "never" policy; `full` still accepts those.
+The Codex app-server runs with `approvalPolicy: on-request`. Its sandbox is read-only in `plan` and workspace-write otherwise. Its requests are sandbox escalations, not checks raised despite a "never" policy; `full` still accepts those.
 
 ## Grants
 
@@ -309,7 +311,7 @@ Reopening the daemon marks old grants inactive, cancels interrupted reviews and 
 | `smartSandboxTrust` | `true` lets smart mode run commands it merely does not know (`unlisted-command`, `shell-expansion`) when the OS sandbox (`/sandbox`, `docs/sandbox.md`) is on with `network: off`. Off by default; local clients only |
 | `models.permissionReviewer` | the reviewer's model; unset = no reviewer |
 | `engineSafetyPrompts` | `false` (default) allows a command Claude Code itself flags in `full` access, unattended; `true` shows it as an approval (allow once or reject). Local clients only (see [above](#commands-the-engine-flags-in-full-access)) |
-| `engineEnvironment` | `true` (default) gives the session's `/env` credentials to Claude Code, Codex, pi and ACP agents as well (their process environment, names in their prompt; unmasked in their output); `false` keeps them for the native engine. Local clients only ([environment](environment-privacy.md)) |
+| `engineEnvironment` | `true` (default) gives Claude Code, Codex, pi and ACP agents the session's `/env` credentials in their process environment. Their output is not masked. `false` stops this sharing, not [MCP credential expansion](mcp-oauth.md#use-a-saved-credential). Local clients only. See [environment](environment-privacy.md). |
 
 ## The /permissions page
 
@@ -324,9 +326,9 @@ Reopening the daemon marks old grants inactive, cancels interrupted reviews and 
 
 | Key | Does |
 |---|---|
-| `1` to `4` | Set `ask`, `edits`, `full`, `smart` |
+| `1` to `4` | `1` ask, `2` smart, `3` edits, `4` full |
 | `/plan` | Enter `plan` |
-| `shift+tab` in the prompt | Cycle `ask`, `edits`, `full`, `plan` |
+| `shift+tab` in the prompt | Cycle `ask`, `edits`, `full`, `plan`. From `smart` it goes to `ask`; leaving `plan` restores the previous mode when known. |
 | `m` | Open `/model` to change the reviewer |
 | `↑↓` | Select grant or, in history, review |
 | `r` | Revoke selected grant; its next tool call asks again |
@@ -365,8 +367,18 @@ Rules keep insertion order: the **last match wins**. `*` spans any characters, `
 
 `~` and `$HOME` prefixes expand to the user's home. `permission: "ask"|"allow"|"deny"` is a wildcard shorthand.
 
-`tools` boolean rules come first, then `permission`, then the selected agent's rules. `bash` names v2's `shell`;
-`edit` covers `write`, `edit`, `apply_patch` and `notebook_edit`.
+The engine checks rules in this order:
+
+1. Built-in `.env` read rules, then `tools` booleans, then your `permission` rules.
+2. Saved project rules. When these exist, the engine applies your `permission` denials again so a project allow cannot undo them.
+3. The selected agent's rules, then session rules. Sub-agents inherit session rules from their ancestors, with the child's own rules last.
+
+| Rule name | Tools it covers |
+|---|---|
+| `bash` | `shell`, `shell_session` (not `shell_admin`) |
+| `edit` | `write`, `edit`, `apply_patch`, `notebook_edit` |
+| `todowrite` | `todo` |
+| `websearch` | `websearch`, `web_search` |
 
 Starting an interactive process (`shell_session`
 `start`) is matched, classified, bound and approved exactly like the same `shell` command; its other actions only touch
@@ -592,10 +604,12 @@ above (`env`, wrappers, `sh -c`, `eval`, `$(…)`). `sudo -n` and `doas -n` stil
 what you allowed without a password in sudoers.
 
 The agent runs such a command itself with the `shell_admin` tool (`mendcode docs --search sudo`). It is behind
-`tool_search`, so it adds nothing to a request until a session looks for it.
+`tool_search`, so it adds nothing to a request until a session looks for it. If `tool_search` is unavailable, the model cannot request it. Only macOS and Linux support it.
+
+`plan` and a matching deny rule block execution before the card. To block this tool separately from ordinary shell commands, set `permission.shell_admin` to `"deny"`.
 
 1. **One card per command.** The card shows the exact argv, the program it resolves to and its sha256, the folder, the
-   fixed environment, the time limit and the agent's reason. It asks in every permission mode, `full` included, and
+   fixed environment, the time limit and the agent's reason. It asks even in `full` and
    offers no "always allow": a "for this session" answer still covers that one call.
 2. **You approve it in your terminal on this machine.** Remote devices, peers, bot channels and scripts can deny the
    card but never approve it. MendCode checks the process that answers: it must be in the foreground of a terminal of
@@ -614,9 +628,8 @@ continuations, notices, remote devices, peers and bot channels are refused befor
 
 ### What runs
 
-- `argv` runs as given, with no shell. A bare name is looked up only in a fixed root `PATH`, which has no folder your
-  account can write: `/usr/bin:/bin:/usr/sbin:/sbin` on macOS, plus `/usr/local` on Linux. The environment is only that
-  `PATH`, root's `HOME` and `LANG=C`. Input is empty.
+- `argv` runs as given, with no shell. A bare name is looked up only in a fixed root `PATH`: `/usr/bin:/bin:/usr/sbin:/sbin` on macOS or `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` on Linux.
+- The environment is only that `PATH`, root's `HOME` and `LANG=C`. Input is empty. The command runs outside the [shell sandbox](sandbox.md#limits), without `/env` credentials.
 - Just before the run MendCode resolves and hashes the program again. Any change from the card means nothing runs.
 - On the root side the program's sha256 is checked once more. A program your account could change or swap is first
   copied into a folder only root can write, then checked, then run from there (its `$0` is that copy).
