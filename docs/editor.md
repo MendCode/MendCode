@@ -397,6 +397,10 @@ Press `?` on an empty prompt, or run `/shortcuts`, to show the prompt's current 
 
 Terminals without bracketed paste deliver a paste as plain text with raw newlines, and each newline would send what came before it. A single terminal read made only of plain text and holding two or more line breaks (or one line break and 48 or more characters) is inserted as a paste instead; so is a plain read with a line break within 40 ms after such a one. A line and its `Enter`, a bare `Enter` and a slash command typed ahead are left alone, and bracketed pastes are unchanged. `pasteBurst` (default on) turns detection off.
 
+## Emoji shortcodes
+
+Typing `:name:` in the prompt turns it into the emoji, as in Discord: `:fire:` becomes 🔥 and `:thumbsup:` becomes 👍. A `:` after a space, a bracket or a quote followed by two or more letters (`:thu`) opens a list of matching names; Tab or Enter picks one. The names are the Discord and GitHub shortcodes. Code spans, fenced code blocks, URLs (`http://`), paths (`C:\`) and times (`12:30`) are never changed, and an unknown name stays as typed. Undo (`ctrl+z`) puts the typed `:name:` back. The name list loads the first time a shortcode is typed, so it costs nothing until then. The `emojiShortcodes` row (Customize, Input & keys, Typing; default on) turns both the conversion and the list off.
+
 ## Undo and redo
 
 Each edit is a step, with the cursor where it was. Up to 200 steps are kept; sending a prompt starts a clean history.

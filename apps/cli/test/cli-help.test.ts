@@ -3,6 +3,7 @@ import { HELP, helpText, NAMES, parseAutomation, USAGE } from "../src/automation
 import { HELP_ALIASES, HELP_GROUPS } from "../src/help-index"
 import { parseDaemonService } from "../src/daemon-service"
 import { parsePackageFileCommand } from "../src/package-file-command"
+import { parseEmojiCommand } from "../src/emoji-command"
 import { parseDocsCommand } from "../src/docs-args"
 import { parseToolDesignCommand, parseViewCommand } from "../src/view-args"
 import { parseStartup, STARTUP_USAGE } from "../src/startup"
@@ -19,6 +20,7 @@ function resolves(command: string): boolean {
   if (STARTUP_ARGS[command]) return parseStartup(STARTUP_ARGS[command]!).kind === (command === "attach" || command === "pet" ? "tui" : command)
   if (command === "view") return parseViewCommand(["view", "list"]) !== undefined && parseViewCommand(["view", "scaffold", "footer"])?.error === undefined
   if (command === "tool-design") return parseToolDesignCommand(["tool-design", "scaffold", "mine"])?.error === undefined
+  if (command === "emoji") return parseEmojiCommand(["emoji", "add", "party", "party.png"]) !== undefined && parseEmojiCommand(["emoji", "pack", "rm", "mine"]) !== undefined
   if (command === "docs") return parseDocsCommand(["docs"]) !== undefined
   if (command === "daemon") return parseDaemonService(["daemon", "status"]) !== undefined
   if (command === "uninstall") return typeof USAGE.uninstall === "string"

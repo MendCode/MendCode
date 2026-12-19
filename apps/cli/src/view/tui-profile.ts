@@ -508,6 +508,8 @@ export type TuiProfile = {
   wheelLines: number
   /** A right click pastes the clipboard into the prompt (reads the local clipboard; off by default). */
   rightClickPaste: boolean
+  /** `:name:` becomes its emoji in the prompt, and `:` plus two letters offers the matching names (on by default). */
+  emojiShortcodes: boolean
   /** The terminal's alternate screen. Off keeps the chat inline so finished output lands in the terminal's scrollback (next launch; `--no-alt-screen` does it for one run). */
   altScreen: boolean
   /** Screen-reader mode: the chat stays inline (no alternate screen), no animation, no mouse reporting, plain text output (docs/accessibility.md; the screen and mouse part applies at the next launch, `--accessible` does it for one run). */
@@ -757,6 +759,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   viewerFocus: false,
   wheelLines: 3,
   rightClickPaste: false,
+  emojiShortcodes: true,
   altScreen: true,
   accessible: false,
   glyphs: "auto",
@@ -1154,6 +1157,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     viewerFocus: bool("viewerFocus"),
     wheelLines: typeof source.wheelLines === "number" && Number.isFinite(source.wheelLines) ? Math.max(1, Math.min(20, Math.floor(source.wheelLines))) : DEFAULT_TUI_PROFILE.wheelLines,
     rightClickPaste: bool("rightClickPaste"),
+    emojiShortcodes: bool("emojiShortcodes"),
     altScreen: bool("altScreen"),
     accessible: bool("accessible"),
     glyphs: oneOf(GLYPH_CHOICES, source.glyphs) ?? "auto",
