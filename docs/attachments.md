@@ -113,6 +113,17 @@ Deleting the token removes its attachment; undo brings both back. Image numbers 
 - A second `[PDF a.pdf]` is `[PDF a.pdf #2]`.
 - A refusal (not a file, over the limit, an unsupported type) is one line and inserts nothing, token or path.
 
+### Preview a pasted image
+
+A pasted image shows in a card right over the prompt: its number, format, dimensions and size, and the picture itself where the
+terminal draws images. The card floats over the transcript, so nothing moves.
+
+- After a paste it closes when you type or move the cursor, or after 8 seconds.
+- Put the cursor or the mouse on `[Image #1]` to see it again.
+- In a terminal without image support, inside tmux, or with `transcriptImages` off, the card has the one line of details.
+
+`imagePreview` (`/customize`, "Image preview", default on) turns it off.
+
 ### Choose where attachments appear
 
 The setting `attachmentChips` (`/customize`, "Attachments") chooses where an attachment shows while the message is

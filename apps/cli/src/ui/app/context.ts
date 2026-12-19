@@ -504,6 +504,8 @@ export type AppState = {
   petArea?: { top: number; bottom: number; from: number; to: number } | undefined
   /** Inline images of the transcript (loaded lazily with the first image on screen) and the cell size the graphics layer was made for. */
   imageCards?: import("./image-cards").ImageCards | undefined
+  /** The preview over the prompt of an image not sent yet (loaded lazily with the first image a prompt holds). */
+  imagePreview?: import("./image-preview").ImagePreview | undefined
   imageCellPixels?: import("../../pets/frames").CellPixels | undefined
   /** The terminal draws pictures (images.ts chose a protocol) but the image layer is still loading: what needs pictures waits blank instead of drawing a fallback. */
   imagesPending?: boolean

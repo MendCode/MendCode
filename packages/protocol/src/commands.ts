@@ -1064,7 +1064,8 @@ export const AttachmentClipboard = lazySchema(() => z.strictObject({
 
 /**
  * One chunk of an image or document the session already holds (a user attachment, a tool's image), for drawing it in the
- * transcript. Only blobs the session's own events reference are served, never a path; local clients only. Ack:
+ * transcript. Only blobs the session's own events reference are served, never a path; a local client also reads, for the prompt's
+ * preview, the images it attached on this connection and those of the session's saved draft. Ack:
  * `{ sha256, mime, bytes, offset, data (base64, at most ATTACHMENT_READ_CHUNK bytes), done }`; `target_mismatch` for an unknown blob.
  */
 export const ATTACHMENT_READ_CHUNK = 96 * 1024

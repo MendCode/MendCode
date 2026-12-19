@@ -484,6 +484,7 @@ export function createKeys(ctx: AppContext, actions: {
         requestFrame()
       }
       mouseSelection.hover(row, col)
+      state.imagePreview?.hover(row, col)
       const homeHover = state.homeArea?.hits.find((hit) => row === state.homeArea!.top + hit.row && col >= hit.from && col < hit.to)?.sessionId
       if (state.homeHover !== homeHover) {
         state.homeHover = homeHover

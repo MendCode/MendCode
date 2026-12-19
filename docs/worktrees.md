@@ -27,6 +27,25 @@ What worktrees cost on disk, and the merged/clean/idle cleanup (`storage --workt
 [light](storage.md#light-worktrees) where the disk can share blocks: files and `node_modules` cloned copy-on-write, so a worktree
 costs only what it changes; `mendcode worktrees add <path>` makes one for a script.
 
+## Is my code safe when a worktree is cleaned?
+
+Yes. Automatic cleanup removes a worktree only when all four hold:
+
+| Condition | Meaning |
+|---|---|
+| Saved | its branch is in your main branch, pushed, or MendCode's own branch for it (that branch stays) |
+| Clean | no uncommitted or untracked files |
+| Unused | no session, loop, workflow or running process works in it |
+| Idle | untouched for 14 days (`worktreeGcDays`) |
+
+- It runs plain `git worktree remove` and `git branch -d`, never `--force`: git refuses anything unsafe, and an unmerged branch is never deleted.
+- A worktree with changes or unmerged commits stays; only its rebuildable folders (`node_modules`, `target`, `dist` and the like) go once it is idle.
+- When running processes cannot be read, nothing is removed.
+- Worktrees MendCode did not make are never touched by the daily pass.
+- `mendcode worktrees gc` only previews; it removes with `--yes`.
+
+Details in [storage.md](storage.md#what-cleaning-removes).
+
 ## A new session in its own worktree
 
 Set `git.newSessionWorktree: true` to make `/new` and `/bg` create the session in a fresh workspace. The setting is off by default and needs the Git page, so it is available in balanced and full. With it off, nothing changes.

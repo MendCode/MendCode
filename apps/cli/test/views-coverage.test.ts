@@ -83,6 +83,7 @@ const COVERAGE: Record<string, Entry> = {
   "model-quick.ts": { slot: "overlay" },
   "fetch-card.ts": { slot: "overlay" },
   "rewind-card.ts": { slot: "overlay" },
+  "image-preview.ts": { slot: "overlay" },
   "shortcut-overlay.ts": { slot: "bar" },
   "working-row.ts": { slot: "bar" },
   "voice-row.ts": { slot: "bar" },

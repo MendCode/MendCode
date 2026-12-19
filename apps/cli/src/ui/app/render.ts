@@ -240,7 +240,9 @@ export function createRender(ctx: AppContext, actions: {
       const quickView = state.palette || !state.modelQuick ? undefined : renderModelQuick({ state: state.modelQuick, report: state.modelReport, prefs: state.modelPrefs, width: chatCols, bottom, error: state.modelError, glyphs: g })
       const quick = quickView ? { ...quickView, rows: card("Model", quickView)!.rows } : undefined
       const withQuick = quick ? overlayLines(withPs, quick.rows, { row: quick.top, col: quick.left }, chatCols) : withPs
-      const withRight = rightRows ? withQuick.map((row, i) => [...fit(row, chatCols), { text: " " }, ...fit(rightRows[i] ?? [], right.right)]) : withQuick
+      const preview = state.palette || modal || asideCard || rewind || goalView || returnView || psView || quick || toast.length || state.transcript.pendingRequests.length ? undefined : imagePreview(chatCols, Math.min(laid.body.end, (state.selectionMap?.promptTop ?? cursor.row) - 1))
+      const withPreview = preview ? overlayLines(withQuick, preview.rows, { row: preview.top, col: preview.left }, chatCols) : withQuick
+      const withRight = rightRows ? withPreview.map((row, i) => [...fit(row, chatCols), { text: " " }, ...fit(rightRows[i] ?? [], right.right)]) : withPreview
       const withSidebar = sidebarOn ? attachSidebar(withRight, sidebarRows(height), width - leftWidth, sessionsSide, sidebarCells(width)) : withRight
       // An image under the palette, a card or a toast would cover them: it shows only on a clear prompt.
       if (state.scratchArea) state.scratchArea.left += chatOffset
@@ -251,8 +253,9 @@ export function createRender(ctx: AppContext, actions: {
 
       // A picture stays unless a card is over it: the pet keeps its place while a picker or card opens elsewhere on the screen.
       const coverOfCard = (shown: { rows: Line[]; top: number; left: number } | undefined, shift: number) => shown ? coverOf({ rows: shown.rows, top: shown.top, left: shown.left + shift, measure: lineWidthOf }) : undefined
-      const covers = [coverOfCard(paint, 0), coverOfCard(modal, 0), coverOfCard(quick, chatOffset), coverOfCard(asideCard, chatOffset), coverOfCard(rewind, chatOffset), coverOfCard(goalView, chatOffset), coverOfCard(returnView, chatOffset), coverOfCard(psView, chatOffset)].filter((cover) => cover !== undefined)
-      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, toast.length ? [] : uncovered([...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])], covers))
+      const covers = [coverOfCard(paint, 0), coverOfCard(modal, 0), coverOfCard(quick, chatOffset), coverOfCard(asideCard, chatOffset), coverOfCard(rewind, chatOffset), coverOfCard(goalView, chatOffset), coverOfCard(returnView, chatOffset), coverOfCard(psView, chatOffset), coverOfCard(preview, chatOffset)].filter((cover) => cover !== undefined)
+      const previewPlacement = preview?.placement && !paint ? [{ ...preview.placement, col: preview.placement.col + chatOffset }] : []
+      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, toast.length ? [] : [...uncovered([...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])], covers), ...previewPlacement])
     } else {
       if (state.rightTick) {
         clearInterval(state.rightTick)
@@ -303,6 +306,21 @@ export function createRender(ctx: AppContext, actions: {
     if (!drawn) return drawn
     const rows = ctx.views.wrap("overlay", () => ({ variant: "card" as const, title, query: "", selected: 0, matches: 0 }), drawn.rows, { width: Math.max(1, ...drawn.rows.map((row) => row.reduce((sum, span) => sum + textWidth(span.text), 0))), height: drawn.rows.length })
     return rows === drawn.rows ? drawn : { ...drawn, rows }
+  }
+
+  /** The card with the image waiting in the prompt (image-preview.ts); its module and the one that decodes pictures load when a prompt first needs them. */
+  function imagePreview(width: number, bottom: number) {
+    if (!state.tuiProfile.imagePreview || !state.attachments.some((item) => item.kind === "image")) return undefined
+    const loaded = () => ctx.requestFrame()
+    if (!state.imagePreview) {
+      void import("./image-preview").then(({ createImagePreview }) => { state.imagePreview ??= createImagePreview(ctx); loaded() }).catch(() => {})
+      return undefined
+    }
+    if (!state.imageCards && state.imagePreview.draws() && state.imagePreview.wanted()) void import("./image-cards").then(({ createImageCards }) => { state.imageCards ??= createImageCards(ctx); loaded() }).catch(() => {})
+    const built = state.imagePreview.card({ width, bottom, separator: g.sep })
+    const shown = card("Image", built)
+    // A custom view drew its own rows: the picture would lie over them.
+    return shown && shown !== built ? { ...shown, placement: undefined } : shown
   }
 
   /** The palette as a custom `overlay` view draws it: the built-in card goes in the model, the view's rows replace it. */

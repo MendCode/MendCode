@@ -19,6 +19,12 @@ export function botsHidden(state: Gate): boolean {
 /** Whether the bots show now: not hidden, and one exists (found at start, made or listed here, or the old `experimental.bots: true`). */
 export const botsShown = (state: Gate): boolean => !botsHidden(state) && (state.botsKnown === true || state.settingsNow.experimental?.bots === true)
 
+/** Pages that draw the whole screen, without the session list beside them: the first-run flows and the tutorial, which has its own rail. */
+const FULL_SCREEN_PAGES = new Set(["setup", "intro", "tutorial"])
+
+/** Whether the open page leaves the session list beside it: one rule for what draws the list and for what loads it. */
+export const pageKeepsList = (state: { page: string; onboarding?: unknown }): boolean => state.page === "chat" || (!FULL_SCREEN_PAGES.has(state.page) && state.onboarding === undefined)
+
 /**
  * Whether `/customize` lists the sidebar's bot rows (`sidebarLayout`, `sidebarSections`): one fact for what it draws and for what its
  * keys and search can reach, so a row on screen is always reachable.
