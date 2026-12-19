@@ -14,6 +14,8 @@ export function createPermissionRecords(db: Database, now: () => number = Date.n
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL
   )`)
   db.run(`CREATE INDEX IF NOT EXISTS permission_reviews_session ON permission_reviews(session_id)`)
+  // Only reviews still open at a restart are in it (none, normally): the start reads them without reading every review ever kept.
+  db.run(`CREATE INDEX IF NOT EXISTS permission_reviews_open ON permission_reviews(id) WHERE json_extract(payload, '$.status') IN ('reviewing', 'waiting_manual')`)
   db.transaction(() => {
     const pending = db.query<{ payload: string }, []>("SELECT payload FROM permission_reviews WHERE json_extract(payload, '$.status') IN ('reviewing', 'waiting_manual')").all()
     for (const row of pending) {

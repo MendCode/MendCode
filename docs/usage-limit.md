@@ -165,6 +165,8 @@ A provider can reset a window before its time: a bonus reset, or a reset button.
 
 The terminal then says `codex quota reset early (7d): usage starts over`, and the footer marks the provider with `reset` for 5 minutes. With the free reads, an early reset shows within 5 minutes for ChatGPT and 15 for Claude Code, or at the next turn on that provider.
 
+A session paused on that provider's limit stops waiting for its reset time: an armed resume continues at once through the [safeguards](#safeguards-decision-d1), and a cancelled or snoozed pause becomes `ready`. The same happens when a window that was spent shows room again. Only a reading under 15 minutes old, taken after the pause, with no window still spent, counts; another provider's reset never does. No reset credit is applied for it.
+
 ### Choose providers and intervals
 
 1. Open `/customize` > Prompt & footer > Quota refresh, or use the `quotaRefresh` customize key in `customize_ui` settings.

@@ -21,7 +21,7 @@ MCP and `thread_mcp` must also be enabled. Safe mode and other tiers refuse the 
 - Settings changes apply to new processes and revoke access to existing leases when disabled.
 - There is no listener or temporary configuration until an opted-in turn starts.
 - Remote/peer clients cannot change these settings or submit turns to bridge-enabled engines.
-- Cross-engine `task.run` and model delegation are local only.
+- Cross-engine `task.run` and model delegation are local only: a chat whose latest prompt came from a remote client refuses them with that reason, and suggests one of MendCode's own models. Prompts from the terminal, a local `mendcode session send` and your own app on the loopback port with the local key ([remote](remote.md#what-a-peers-turn-starts)) are local.
 
 ## Engine configuration
 
