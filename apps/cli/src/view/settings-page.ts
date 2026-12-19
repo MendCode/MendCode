@@ -389,7 +389,7 @@ function shown(def: RowDef, values: SettingsValues, state: SettingsPageState): S
       // Without a list the view's tier places the segments (docs/layout.md "Footer by tier"), so the default has no fixed count.
       return { text: settings.footer ? `${plural(settings.footer.length, "segment")}` : "default (by view)", fg: settings.footer ? "text" : "muted", note: settings.footer ? "enter resets · /footer +branch -quota" : "/footer +branch -quota to choose", arrows: false }
     case "defaultPermission":
-      return { text: settings.defaultPermission ?? "ask", fg: settings.defaultPermission === "full" ? "error" : "text", note: "for new sessions", arrows: true }
+      return { text: settings.defaultPermission ?? "ask", fg: settings.defaultPermission === "full" ? "error" : "text", note: "new chats here · /permissions for one chat", arrows: true }
     case "compactAtTokens": {
       if (state.typing !== undefined) return { text: `${state.typing}_`, fg: "warning", note: "tokens, or 200k · enter saves · esc cancels", arrows: true }
       return settings.compactAtTokens === undefined
@@ -525,7 +525,7 @@ export function renderSettingsPage(input: { state: SettingsPageState; values: Se
 
 const SETTINGS_HELP: Record<SettingsRow, string> = {
   theme: "Choose the terminal palette.", view: "minimal: plain turns. balanced: collapsed tools. full: expanded details.", reducedMotion: "normal animates activity; reduced holds it still.", pet: "Choose a pet in /pet; off hides it.", footer: "Use /footer +branch -quota to choose segments; reset restores defaults.",
-  defaultPermission: "ask requests approval; edits allows file edits; full allows tools. Applies to new sessions; remote restrictions still apply.",
+  defaultPermission: "ask requests approval; edits allows file edits; full allows tools. Applies only to new chats started on this machine: it never changes a chat that exists, nor one a sync hub runs (set that chat's mode with /permissions; a chat a device starts on a hub gets the hub's syncRunPermission). Remote restrictions still apply.",
   compactAtTokens: "Default uses the engine threshold. Choose a preset or type 8k-2000k tokens; native compaction summarizes older context.",
   idleCompactAtTokens: "Default 100k. Choose a preset or type 8k-2000k tokens; an idle native session at least this large compacts once, just before the provider's prompt cache expires. /tier idle_compact on|off switches it (on in the full tier).",
   compactNoticePercent: "Default 80. When a call leaves the context at this share of the compaction point, the transcript says once how many tokens are left, about how many turns that is (from three turns of growth on) and that /compact packs it now. off never says it; compactNoticePercent in settings.json takes 10-99. /tier compact_notice on|off switches the feature.",

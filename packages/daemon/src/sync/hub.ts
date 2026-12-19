@@ -199,6 +199,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   const roster = new Map<string, Array<Extract<SyncPeerInput, { op: "roster" }>["sessions"][number]>>()
   /** When each device's pushed wait last ended or its list last arrived: a device between two waits still counts as connected for this long. */
   const seen = new Map<string, number>()
+  /** The hub's chats a connected device has open on a screen (`attend`, by the device's token name). Memory only, sent again after any reconnect. */
+  const attending = new Map<string, ReadonlySet<string>>()
   const inbox = new Map<string, Array<{ requestId: string; from: string; title: string; permission: string; to: string; text: string; mode?: "queue" | "steer" }>>()
   const pending = new Map<string, { holder: string; from: SessionId; to: string; title: string; timer: ReturnType<typeof setTimeout> }>()
   const PENDING_MS = 10 * 60_000
@@ -400,6 +402,13 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         else roster.delete(holder)
         return { listed: mine.length }
       }
+      case "attend": {
+        seen.set(holder, ports.now())
+        // Only a device that may answer the chat's approvals (a run token) counts as someone watching it.
+        if (runScope && input.sessions.length) attending.set(holder, new Set(input.sessions))
+        else attending.delete(holder)
+        return { attending: attending.get(holder)?.size ?? 0 }
+      }
       case "inbox-reply": return { settled: settle(input.requestId, holder, input.ended, input.answer) }
       case "look": {
         const { readLook, pickLook, lookKeys } = await import("./look")
@@ -413,6 +422,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       }
     }
   }
-  return { guard, handle, remote, leases: () => [...leases.values()].filter(live) }
+  /** Whether a device that is connected now has the chat open: it answers the chat's approvals, so the chat is not unattended. */
+  const attended = (sessionId: SessionId) => { for (const [holder, ids] of attending) if (ids.has(sessionId) && connected(holder)) return true; return false }
+  return { guard, handle, remote, attended, leases: () => [...leases.values()].filter(live) }
 }
 export type Hub = ReturnType<typeof createHub>

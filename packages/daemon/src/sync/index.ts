@@ -93,6 +93,8 @@ export function createSync(ports: SyncPorts) {
     /** A terminal opened the chat: a copy of a hub chat is brought up to date at once and followed while it stays open. */
     focus(sessionId: SessionId) { device?.focus(sessionId) },
     /** A local client's command that runs on the hub (a chat in the hub's folder, a prompt, cancel or approval of its chats), or undefined. */
+    /** Why a command of a chat the hub owns is not run from here, or undefined. */
+    refusal(command: Command) { return device?.refusal(command) },
     route(command: Command) { return device?.routes(command) ? (device.forward as (command: Command) => ReturnType<Device["forward"]>) : undefined },
     /** A notice for a chat the hub owns, queued on the hub as a notice; undefined when this machine is no device. */
     notice(sessionId: SessionId, text: string, delivery?: "queue" | "steer") { return device ? device.notice(sessionId, text, delivery) : undefined },
@@ -121,6 +123,8 @@ export function createSync(ports: SyncPorts) {
       waiting: (from: SessionId) => hub?.remote.waiting(from) ?? 0,
       pending: (to: string) => hub?.remote.pending(to) ?? false,
     },
+    /** Hub: whether a connected device has the chat open (its approvals are answered there, so nobody-attached timeouts do not apply). */
+    attended: (sessionId: SessionId) => hub?.attended(sessionId) ?? false,
     /** At daemon start: the role the data dir says, if any. */
     boot(asHub: boolean) {
       startDevice()

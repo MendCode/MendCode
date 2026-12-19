@@ -1,4 +1,5 @@
 import type { Command } from "@mendcode/protocol"
+import { HUB_ASK_COMMANDS, HUB_COMMANDS, HUB_NOW_COMMANDS } from "./hub-commands"
 
 export const SYNC_TOKEN_REFUSAL = "[SYNC]: a sync token only syncs sessions; to run turns on this machine from a device, make the token with `remote token create --sync --run`"
 
@@ -12,8 +13,8 @@ const WORKFLOW_READS = ["workflow.list", "workflow.get", "workflow.events", "wor
  * folder this daemon already works in, send a prompt (with its attachments) to one of its root sessions, cancel the turn, answer its approvals, act on its queue
  * (list, send now, steer, drop, edit, move), read the attachments the chat already holds (`attachment.read`, by hash and session), with the images, PDFs and pasted text it carries (uploaded first), move one of its root sessions to another folder inside the ones it works in (`session.cd`) and
  * list the subfolders of such a folder (`session.dirs`, names only, also with no chat, from the hub's default folder), and change the model of one of its root chats
- * (`session.model.set`; a new chat may also start on a model, which the hub checks against its own list). The device sees the result through the mirror. With the host's `server.pty` on, also its terminals (`pty.*`). Nothing else: no
- * files, settings, permission changes, sub-agents or memory. It also reads the workflows a root chat started and pauses, resumes, stops or
+ * (`session.model.set`; a new chat may also start on a model, which the hub checks against its own list), and the chat's own state (mode, grants, goal, undo and fork, tools, context, the model roles: `hub-commands.ts` lists them). The device sees the result through the mirror. With the host's `server.pty` on, also its terminals (`pty.*`). Nothing else: no
+ * files, other settings, sub-agents or memory. It also reads the workflows a root chat started and pauses, resumes, stops or
  * retries them and answers their human tasks (`WORKFLOW_DEVICE_ACTIONS`); the daemon filters `workflow.list` and `workflow.changed` to those runs.
  * It lists a root chat's tasks and children (`task.list`, `session.children`) and cancels one of its tasks (`task.status` with `cancel` only); the sync ops
  * `history` and `tail` also give a run token the sub-agents and workflow tasks below a root chat no device holds (`hub.ts`, `readable`).
@@ -24,7 +25,7 @@ const WORKFLOW_READS = ["workflow.list", "workflow.get", "workflow.events", "wor
  * applies the checks a local client gets (paths inside the folder, symlinks resolved, secrets masked).
  */
 export const FOLDER_READS = ["changes.query", "changes.file", "git.status", "files.search", "file.view", "background.list", "background.stop", "context.query"] as const
-const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.compact", "session.cd", "session.dirs", "session.model.set", "models.list", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children", "session.control", ...FOLDER_READS])
+const RUN_COMMANDS: ReadonlySet<string> = new Set([...HUB_COMMANDS, ...HUB_NOW_COMMANDS, ...HUB_ASK_COMMANDS, "settings.set", "session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "models.list", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children", "session.control", ...FOLDER_READS])
 
 /** What it may do to them: the run's own controls and a human task's answer; never verify, accept, delete, permissions or script changes. */
 export const WORKFLOW_DEVICE_ACTIONS: ReadonlySet<string> = new Set(["pause", "resume", "stop", "retry", "approve", "reject"])
@@ -92,6 +93,19 @@ export function syncRunRefusal(input: SyncRunFacts): string | undefined {
   if ("sessionId" in command && command.sessionId !== undefined && command.type !== "request.resolve") {
     if (!input.sessionDirectory(command.sessionId) || !input.isRoot(command.sessionId)) return "[SYNC]: no such chat on this machine"
   }
+  // The model roles of a hub chat (the permission reviewer among them) are changed from its page; nothing else of the hub's settings is a device's.
+  if (command.type === "settings.set") {
+    if (!command.sessionId) return "[SYNC]: a device changes the model roles of one chat on this machine, not its settings"
+    const keys = Object.keys(command.patch)
+    if (keys.length !== 1 || keys[0] !== "models") return "[SYNC]: a device changes only the model roles of a chat on this machine; the rest of the settings are changed here"
+  }
+  // The mode of a chat is set directly; the launch card is how a session's own shell asks for a higher one on this machine.
+  if (command.type === "session.permission.set" && command.launch) return "[SYNC]: a device sets the mode of a chat on this machine directly; a prompt-bound launch is for sessions run here"
+  if (command.type === "session.run.configure" && (command.addDirs != null || command.systemPrompt != null || command.appendSystemPrompt != null)) return "[SYNC]: a device may change a chat's steps, tools, offline and context-file switches; extra folders and system prompts are set on this machine"
+  // A window kept "always" is written to the machine's settings, not to the chat.
+  if (command.type === "session.context-window" && command.always) return "[SYNC]: a device sets the context window of one chat on this machine; making it the default for every chat is done on this machine"
+  // A merge joins two chats of this machine: both must be ones a device may follow.
+  if (command.type === "session.merge" && command.intoSessionId && (!input.sessionDirectory(command.intoSessionId) || !input.isRoot(command.intoSessionId))) return "[SYNC]: no such chat on this machine"
   if (command.type === "session.compact" && command.model) return "[SYNC]: a compaction from a device runs on the model of the chat on this machine and cannot pick another"
   if (command.type === "user.submit" && command.selection?.agent) return "[SYNC]: a prompt from a device cannot pick an agent"
   if (command.type === "user.submit" && command.selection?.model) return "[SYNC]: a prompt from a device runs on the model of the chat on this machine and cannot pick another"

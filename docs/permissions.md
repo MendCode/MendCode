@@ -303,7 +303,7 @@ Reopening the daemon marks old grants inactive, cancels interrupted reviews and 
 
 | setting | meaning |
 |---|---|
-| `defaultPermission` | `ask` \| `edits` \| `full` \| `smart` for new sessions (per profile too) |
+| `defaultPermission` | `ask` \| `edits` \| `full` \| `smart` for new chats started on this machine (per profile too). It never changes a chat that exists nor a chat a sync hub runs: set that chat's mode with `/permissions` (the digits 1-4 are ask, smart, edits, full; on a device the change runs on the hub and the footer shows the hub's mode) |
 | `syncRunPermission` | `ask` \| `edits` \| `full` for chats a device starts on this machine through a sync run token; default `edits`. The same token may also `/cd` a chat of this machine and list subfolders for `/cd` completion, only inside folders this machine already works in (read only, names only; [docs/sync.md](sync.md#running-on-the-hub)) |
 | `permissionAllow` | extra allow-listed command prefixes for smart mode |
 | `smartSandboxTrust` | `true` lets smart mode run commands it merely does not know (`unlisted-command`, `shell-expansion`) when the OS sandbox (`/sandbox`, `docs/sandbox.md`) is on with `network: off`. Off by default; local clients only |
