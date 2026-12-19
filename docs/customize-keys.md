@@ -337,6 +337,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 |---|---|
 | `copyOnSelect` | Copy on select |
 | `rightClickPaste` | Right-click paste |
+| `emojiShortcodes` | Emoji shortcodes |
 | `wheelLines` | Wheel lines |
 | `altLabel` | Alt key label |
 | `keyProtocol` | Key reports |

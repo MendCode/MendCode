@@ -72,6 +72,7 @@ export function createKeys(ctx: AppContext, actions: {
   endScratchEdit: ReturnType<typeof createScratch>["endScratchEdit"]
   endGoalEdit: ReturnType<typeof createGoal>["endGoalEdit"]
   syncMentions: ReturnType<typeof createPrompt>["syncMentions"]
+  convertShortcode: ReturnType<typeof createPrompt>["convertShortcode"]
   paletteInput: (key: string) => Promise<void>
   openPalette: () => Promise<void>
   scrollTranscript: (lines: number) => void
@@ -175,7 +176,7 @@ export function createKeys(ctx: AppContext, actions: {
   const vimLive = () => vimOn() && !actions.pendingPanelRequest()
   /** Enter inserts a newline while `/multiline` is on, except for a slash command (one line), shell mode and an answer to a pending request. */
   const multilineOn = () => state.tuiProfile.multiline && !state.shellMode && !actions.pendingPanelRequest() && !state.editingScratch && !state.editingGoal && !state.editingMemory && !state.planDraft && !(editor.lines().length === 1 && editor.text.startsWith("/"))
-  const { endScratchEdit, endGoalEdit, syncMentions, paletteInput, openPalette, scrollTranscript, pageKey, suggestionPool, runSlash, chatWidth, pickApproval, pickQuestion, pasteClipboardImage, pendingPanelRequest, tuiActions, rewind, confirmGoalPrompt, scrollAside, recallOlder, recallNewer, onEscape, scrollApproval, resolveRequest, toggleApprovalExplain, submit, loadCustomCommands, runExtensionCommand, openExtensionPage, loadAgentShells, editScratch, undoEdit, stashPrompt, restoreStash, editInExternalEditor, copyAnswer, setPermission, takeModels, changeModelPrefs } = actions
+  const { endScratchEdit, endGoalEdit, syncMentions, convertShortcode, paletteInput, openPalette, scrollTranscript, pageKey, suggestionPool, runSlash, chatWidth, pickApproval, pickQuestion, pasteClipboardImage, pendingPanelRequest, tuiActions, rewind, confirmGoalPrompt, scrollAside, recallOlder, recallNewer, onEscape, scrollApproval, resolveRequest, toggleApprovalExplain, submit, loadCustomCommands, runExtensionCommand, openExtensionPage, loadAgentShells, editScratch, undoEdit, stashPrompt, restoreStash, editInExternalEditor, copyAnswer, setPermission, takeModels, changeModelPrefs } = actions
 
   /** A left-button press as a 0-based screen position; undefined for any other key or mouse report. */
   function clickOf(key: string): { row: number; col: number } | undefined {
@@ -464,7 +465,7 @@ export function createKeys(ctx: AppContext, actions: {
     const completeMention = (index: number) => {
       const entry = state.mentionResults[index]
       if (!entry || !state.mentionToken) return closeMentions()
-      editor.replaceCurrentLine(state.mentionToken.start, editor.cursor.col, `${state.mentionToken.slash ? "/" : "@"}${entry.path} `)
+      editor.replaceCurrentLine(state.mentionToken.start, editor.cursor.col, state.mentionToken.emoji ? (entry.glyph ? `${entry.glyph} ` : `:${entry.path}: `) : `${state.mentionToken.slash ? "/" : "@"}${entry.path} `)
       return closeMentions()
     }
     const mouse = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(key)
@@ -845,6 +846,8 @@ export function createKeys(ctx: AppContext, actions: {
     else {
       state.suggestion = 0
       if (editor.text.startsWith("/")) void loadCustomCommands(editor.text === "/")
+      // A closing `:` may complete `:name:`; the emoji data loads here, the first time one is typed.
+      if (key === ":") await convertShortcode()
       syncMentions()
     }
     requestFrame()

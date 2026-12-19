@@ -212,6 +212,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   viewerFocus: "opening a file gives the viewer the keyboard",
   wheelLines: "rows one mouse wheel notch scrolls",
   rightClickPaste: "a right click pastes",
+  emojiShortcodes: "typing :name: turns it into the emoji, and : plus two letters suggests names",
   altScreen: "full-screen mode (off keeps the chat inline in the scrollback)",
   accessible: "screen-reader mode: inline, no animation, plain text",
   glyphs: "the symbol set every view draws with: auto, ascii (plain ASCII only), unicode or nerd font icons",

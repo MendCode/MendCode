@@ -43,6 +43,8 @@ describe("a session's shell does not change the owner's configuration through th
       expect(message).not.toContain("mendcode_settings")
     }
     expect(refusal("mendcode plugins list")).toBeUndefined()
+    // Custom emoji are files in MendCode's own data folder that the user asks for by name: a session may add and remove them.
+    for (const command of ["mendcode emoji add party ./party.gif", "mendcode emoji pack import https://example.com/p.zip", "mendcode emoji rm party", "mendcode emoji list"]) expect([command, refusal(command)]).toEqual([command, undefined])
     expect(refusal("mendcode plugin list")).toBeUndefined()
     // `plugin MODULE` installs an extension: still its own refusal.
     expect(refusal("mendcode plugin some-module")).toContain("installs an extension")
