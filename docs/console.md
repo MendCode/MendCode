@@ -6,7 +6,9 @@ Use Console to manage accounts and organizations and share sessions. Console is 
 
 Account and credential commands are local daemon operations. Configure a literal loopback HTTP(S) origin and a regular, private mode-0600 token file with no symlinks. No public backend is selected or enabled implicitly.
 
-1. Configure the service:
+**Note:** The CLI currently treats `--token-file` as an attach option before Console sees it. If `console setup` reports that `--token-file` needs `--connect`, the service was not configured. Do not pass the service token as a daemon login.
+
+1. On the daemon host, open `/console`, press `s`, enter the service origin, press Tab and enter the private token **file path**. Press Enter to save. The CLI form affected by the flag conflict above is:
 
    ```sh
    mendcode console setup http://127.0.0.1:8788 --token-file /private/console-token --dir /tmp/mendcode-data
@@ -33,11 +35,12 @@ Account and credential commands are local daemon operations. Configure a literal
 
 | Command | Does |
 |---|---|
+| `mendcode console status` | Shows the saved Console state. `mendcode console` does the same. Add `--json` for scripts. |
 | `mendcode console logout EMAIL --dir /tmp/mendcode-data` | Logs out an account |
 | `mendcode console open --dir /tmp/mendcode-data` | Opens Console |
 | `mendcode console off --dir /tmp/mendcode-data` | Turns Console off |
 
-`login`, `logout`, `switch`, `orgs`, and `open` also work as top-level aliases. Logout and switch offer a picker when no argument is supplied; automation needs an email or unique org ID.
+`login`, `logout`, `switch`, `orgs`, and `open` also work as top-level aliases. Logout and switch offer a picker when no argument is supplied. In scripts, give `logout` an account email or ID and `switch` a unique organization ID or name.
 
 Accounts, refresh tokens, active account and organization persist in private `<dir>/console.json`. Tokens never enter replies, session logs or settings. Refresh occurs before access-token expiry.
 
