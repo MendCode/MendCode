@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
-import { CANCEL_GRACE_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
+import { CANCEL_GRACE_MS, OFFLINE_CEILING_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
 
 const ids = createIdFactory()
 
@@ -913,6 +913,81 @@ describe("claude engine turns", () => {
     expect(await first).toEqual({ status: "ok" })
     const next = turnInput({ sessionId })
     expect(await engine.runTurn(next.input)).toEqual({ status: "ok" })
+    expect(next.events.filter((event) => event.type === "item.delta").map((event) => (event as any).text).join("")).toBe("second answer")
+    engine.stop()
+  })
+
+  test("a turn cancelled while Claude Code runs nothing does not swallow the next turn's answer", async () => {
+    const clock = createVirtualClock(1_000)
+    const controller = new AbortController()
+    let turns = 0
+    const fake: ReturnType<typeof fakeClaude> = fakeClaude({
+      onUser(api) {
+        const uuid = fake.written.filter((message) => message.type === "user").at(-1)!.uuid
+        turns++
+        // The first message is done at once, never started, with no `result` to come.
+        if (turns === 1) return api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "queued" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+        streamText(api, 0, "second answer")
+        api.push(result())
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      },
+      // Claude Code answers the interrupt; with nothing running, no `result` follows.
+      onControl() { return {} },
+    })
+    const { engine } = engineWith([fake], { clock, stall: false })
+    const sessionId = ids("session")
+    // A slash command is never taken for a dropped message, so the turn stays open with nothing running in Claude Code.
+    const first = engine.runTurn(turnInput({ sessionId, signal: controller.signal, text: "/context" }).input)
+    await Bun.sleep(5)
+    controller.abort()
+    await Bun.sleep(5)
+    clock.advance(CANCEL_GRACE_MS)
+    expect(await first).toEqual({ status: "ok" })
+    const next = turnInput({ sessionId })
+    let outcome: unknown
+    const running = engine.runTurn(next.input).then((value) => (outcome = value))
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
+    expect(next.events.filter((event) => event.type === "item.delta").map((event) => (event as any).text).join("")).toBe("second answer")
+    engine.stop()
+  })
+
+  test("the tail of a cancelled turn is dropped only until Claude Code starts the next turn's message", async () => {
+    const clock = createVirtualClock(1_000)
+    const controller = new AbortController()
+    let turns = 0
+    const fake: ReturnType<typeof fakeClaude> = fakeClaude({
+      onUser(api) {
+        const uuid = fake.written.filter((message) => message.type === "user").at(-1)!.uuid
+        turns++
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "queued" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+        if (turns === 1) {
+          api.push({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, parent_tool_use_id: null })
+          return
+        }
+        // The cancelled turn's end never came; the next message starts and is answered.
+        streamText(api, 0, "second answer")
+        api.push(result())
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      },
+      onControl() { return {} },
+    })
+    const { engine } = engineWith([fake], { clock, stall: false })
+    const sessionId = ids("session")
+    const first = engine.runTurn(turnInput({ sessionId, signal: controller.signal }).input)
+    await Bun.sleep(5)
+    controller.abort()
+    await Bun.sleep(5)
+    clock.advance(CANCEL_GRACE_MS)
+    expect(await first).toEqual({ status: "ok" })
+    const next = turnInput({ sessionId })
+    let outcome: unknown
+    const running = engine.runTurn(next.input).then((value) => (outcome = value))
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
     expect(next.events.filter((event) => event.type === "item.delta").map((event) => (event as any).text).join("")).toBe("second answer")
     engine.stop()
   })
@@ -3084,6 +3159,35 @@ describe("claude engine network failures", () => {
     h.engine.stop()
   })
 
+  test("network failures that go on past the ceiling while the API answers are a stuck engine: one restart, then the turn fails", async () => {
+    const clock = createVirtualClock(1_000)
+    // While the API answers, each wait ends at the first probe (5 s), so five minutes take some sixty attempts.
+    const fakes = Array.from({ length: 100 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: Connection error.")) } }))
+    const h = engineWith(fakes, { clock, sleep: async (ms) => void clock.advance(ms), probe: async () => true })
+    const turn = turnInput()
+    const outcome = await h.engine.runTurn(turn.input) as { status: string; code?: string; message?: string }
+    expect(outcome).toMatchObject({ status: "error", code: "claude_stalled" })
+    expect(outcome.message).toContain("restarted once")
+    expect(h.spawned.length).toBeLessThan(100)
+    expect(clock.now() - 1_000).toBeGreaterThanOrEqual(OFFLINE_CEILING_MS)
+    const retrying = turn.events.filter((event) => event.type === "retrying") as Array<{ offline?: boolean; message: string }>
+    expect(retrying.at(-1)!.offline).toBeUndefined()
+    expect(retrying.at(-1)!.message).toContain("restarting Claude Code once")
+    h.engine.stop()
+  })
+
+  test("a real outage (the probe fails too) is still waited out past the ceiling", async () => {
+    const clock = createVirtualClock(1_000)
+    let online = false
+    const offline = Array.from({ length: 30 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); if (online) { streamText(api, 0, "back"); api.push(result()) } else api.push(failed("API Error: Connection error.")) } }))
+    let slept = 0
+    const h = engineWith(offline, { clock, sleep: async (ms) => { clock.advance(ms); slept += ms; if (slept > 10 * 60_000) online = true }, probe: async () => online })
+    const turn = turnInput()
+    expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+    expect(turn.events.filter((event) => event.type === "retrying").every((event) => (event as { offline?: boolean }).offline === true)).toBe(true)
+    h.engine.stop()
+  })
+
   test("a network outage does not spend the provider-failure retries that come after it", async () => {
     const offline = Array.from({ length: 4 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)")) } }))
     const overloaded = Array.from({ length: 2 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: 503 overloaded")) } }))
@@ -3171,6 +3275,87 @@ describe("claude engine processes that stop making progress", () => {
     await running
     expect(outcome).toEqual({ status: "ok" })
     expect(h.spawned).toHaveLength(1)
+    h.engine.stop()
+  })
+
+  /**
+   * Processes of one Claude Code session that act as Claude Code 2.1.351 does: a message whose uuid the session already holds is
+   * reported `completed` at once and never answered; any other is queued, started, answered by `answer` (nothing: it hangs) and completed.
+   */
+  function dedupingSession(answers: Array<((api: FakeApi) => void) | undefined>) {
+    const held = new Set<string>()
+    return answers.map((answer, index) => {
+      const fake: ReturnType<typeof fakeClaude> = fakeClaude({ pid: 400 + index, onUser(api) {
+        const uuid = fake.written.filter((message) => message.type === "user").at(-1)!.uuid as string
+        if (held.has(uuid)) return api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+        held.add(uuid)
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "queued" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+        init(api)
+        if (!answer) return
+        answer(api)
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      } })
+      return fake
+    })
+  }
+  const userUuids = (fakes: Array<ReturnType<typeof fakeClaude>>) => fakes.flatMap((fake) => fake.written.filter((message) => message.type === "user").map((message) => message.uuid as string))
+
+  test("a hung turn resumes under a uuid of its own, so Claude Code answers the resume instead of dropping it as one it already holds", async () => {
+    const clock = createVirtualClock(1_000)
+    const fakes = dedupingSession([undefined, (api) => { streamText(api, 0, "back"); api.push(result()) }])
+    const h = engineWith(fakes, { clock, sleep: async () => {}, probe: async () => true, sockets: async () => false })
+    const turn = turnInput()
+    let outcome: unknown
+    const running = h.engine.runTurn(turn.input).then((value) => (outcome = value))
+    await flush()
+    await advance(clock, 3 * 60_000)
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
+    const [first, resume] = userUuids(fakes)
+    expect(first).toBe(messageUuid(turn.input.turnId))
+    expect(resume).not.toBe(first)
+    h.engine.stop()
+  })
+
+  test("a turn whose message Claude Code drops is sent once more under a fresh uuid, at once, without waiting for the stall check", async () => {
+    const clock = createVirtualClock(1_000)
+    // The session already holds the turn's uuid (an earlier process took it), so the first process drops it.
+    const fakes = dedupingSession([(api) => api.push(result()), undefined, (api) => { streamText(api, 0, "answered"); api.push(result()) }])
+    const h = engineWith(fakes.slice(1), { clock, sleep: async () => {}, probe: async () => true })
+    const warm = turnInput()
+    // Seed the held uuid through the first fake's session.
+    fakes[0]!.transport.write(JSON.stringify({ type: "user", uuid: messageUuid(warm.input.turnId), message: { role: "user", content: [] } }))
+    await flush()
+    let outcome: unknown
+    const running = h.engine.runTurn(warm.input).then((value) => (outcome = value))
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
+    expect(warm.events).toContainEqual(expect.objectContaining({ type: "retrying", attempt: 1 }))
+    expect(warm.events.some((event) => event.type === "retrying" && (event as { offline?: boolean }).offline)).toBe(false)
+    const sent = fakes[2]!.written.find((message) => message.type === "user")
+    expect(sent.message.content.map((part: any) => part.text).join("")).toBe("hello")
+    expect(sent.uuid).not.toBe(messageUuid(warm.input.turnId))
+    h.engine.stop()
+  })
+
+  test("a process that is stuck again after its one restart ends the turn as failed, with a clear message and never as offline", async () => {
+    const clock = createVirtualClock(1_000)
+    const fakes = dedupingSession([undefined, undefined, (api) => api.push(result())])
+    const h = engineWith(fakes, { clock, sleep: async () => {}, probe: async () => true, sockets: async () => false })
+    const turn = turnInput()
+    let outcome: any
+    const running = h.engine.runTurn(turn.input).then((value) => (outcome = value))
+    await flush()
+    await advance(clock, 10 * 60_000)
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toMatchObject({ status: "error", code: "claude_stalled" })
+    expect(outcome.message).toContain("restarted once and is still stuck")
+    expect(h.spawned).toHaveLength(2)
+    const retrying = turn.events.filter((event) => event.type === "retrying") as Array<{ offline?: boolean; message: string }>
+    expect(retrying).toHaveLength(1)
+    expect(retrying[0]!.offline).toBeUndefined()
+    expect(retrying[0]!.message).toContain("restarting Claude Code once")
     h.engine.stop()
   })
 

@@ -18,6 +18,7 @@ import { createThresholds } from "../../view/threshold-notices"
 import { memoryToast } from "../../view/memory-notice"
 import type { Settings, GlobalEvent, PermissionMode } from "@mendcode/protocol"
 import { planModeNotice, planModelId } from "../../view/plan-mode-notice"
+import { goalPromptAfter } from "../../view/goal"
 import type { AppContext } from "./context"
 import { followPet } from "./pet-follow"
 import { refreshLiveTasks } from "./live-tasks"
@@ -144,6 +145,7 @@ export function createEvents(ctx: AppContext, actions: {
     // Extensions listening to the stats hear about a call or a compaction when it lands, with no surface needing to draw it.
     if ((event.type === "usage.recorded" || event.type === "compaction.updated") && ctx.stats.listeners > 0) ctx.stats.read()
     if (event.type === "turn.started") state.rewindCard = undefined
+    if (event.type === "goal.changed" && !state.goalPrompt) state.goalPrompt = goalPromptAfter(event)
     if (event.type === "item.completed" && event.status === "ok" && typeof event.meta?.openSession === "string" && event.meta.openSession.startsWith("ses_")) openAfterTurn = { from: event.sessionId, to: event.meta.openSession as import("@mendcode/protocol").SessionId }
     if (["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"].includes(event.type)) {
       state.mflowWait = undefined

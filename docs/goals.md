@@ -33,10 +33,10 @@ Replaced and cleared goals stay in the history: the newest 20 per session.
 | `/goal edit` | puts the objective in the prompt (a long one is read from its file): enter saves, esc drops the edit, ctrl+j adds a line |
 | `/goal pause` | pauses |
 | `/goal resume` | asks ("Resume paused goal?", also for blocked, usage-limited and stalled goals), `y` resumes |
-| `/goal clear` | removes the goal (it stays in the history) |
+| `/goal off` or `/goal clear` | removes the goal (it stays in the history) |
 | `/goal budget <tokens\|off>` | sets or removes the budget; raising it on a `budget_limited` goal reactivates it |
 
-Only a bare `pause`, `resume`, `clear`, `edit` or `budget <n>` is a subcommand: "pause the deploy after the tests" is an objective. `resume` refuses a `budget_limited` goal (raise the budget) and a `complete` one (start another).
+Only a bare `pause`, `resume`, `off`, `clear`, `edit` or `budget <n>` is a subcommand: "pause the deploy after the tests" is an objective. `resume` refuses a `budget_limited` goal (raise the budget) and a `complete` one (start another).
 
 ### Long objectives and secrets
 
@@ -48,7 +48,7 @@ Pasted secrets in an objective become `‹secret:N›` markers first, like any p
 
 - **Indicator** in the status row (balanced), the footer (full) or a line above the prompt (minimal). While it works, `◎ goal 12k/50k · 4m` shows tokens, budget and time including the running turn.
 - **Steering marker**: each automatic turn starts with a thin `◆ goal · continuing` line. The real steering text goes to the model only.
-- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing (with the reason). Pause, resume and usage changes only move the indicator.
+- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing (with the reason). Pause, resume and usage changes only move the indicator. The "Goal set" card ends with how to stop it: `/goal pause` holds it, `/goal off` removes it.
 
 The indicator can also show `◎ goal · paused`, `· blocked`, `· usage limit`, `· budget reached`, `· complete`, or `· stalled`. The footer shows it even when the `/footer` segments leave `goal` out.
 
@@ -82,18 +82,36 @@ The daemon reads that marker when the turn completes (`goals-signals.ts`). Conti
 |---|---|
 | `GOAL_STATUS` marker | Ends the goal |
 | Failed turn with a quota message | `usage_limited` |
-| Any other failure, a cancel or an interrupt | Stalls the goal |
+| Any other failure | Retried after 5 s, then after 20 s; a third failure in a row stalls the goal |
+| A cancel or an interrupt | Stalls the goal |
 | Two goal turns in a row with no output (no text, no tool call) | Stalls the goal |
 | Three goal turns in a row with no progress | Stalls the goal |
 | 100 goal turns in a row without the user | Stalls the goal |
 
 A stalled goal is still `active`; `stalled` says why, and no more automatic turns start.
 
+A retry is the goal's ordinary next step: with background commands running it waits for them as after any turn, and
+sub-agents keep running, so their results still start the next turn. Any turn that starts during the wait (a sub-agent's
+result, the user's message) replaces the retry, and a turn that completes resets the count. When the goal stalls after the
+retries, the terminal opens the resume card: `y` continues it.
+
 `onSteer` starts the turn only when no turn runs, **nothing is queued** (queued user messages always go first), and the session is not held by a user cancel or an interrupt. Otherwise it returns false and the next turn end tries again.
 
 Stalled goals restart when the user sends a message, or with `/goal resume`, which forces past a cancel's hold. A turn the user starts while the goal is active counts toward it too.
 
 Both counts start over after a turn that acted, a user message, `/goal resume`, an edited objective or budget, and a new goal.
+
+### The goal plan
+
+Every steering message carries a `<goal_plan>` block after the template's text (or where a template puts `{{plan}}`), so the agent keeps one ordered plan for the whole goal instead of writing a fresh list each turn. The daemon keeps it with the goal (`goals.plan`, `packages/daemon/src/goal-plan.ts`), so it survives turns, compactions and restarts. It holds:
+
+- **Steps.** The agent's todo list (any engine's `todo` call) while the goal is active, merged into the plan: the list wins for the steps it names, a step it leaves out stays after the step it followed, and only a step marked cancelled leaves. A step restated in other words counts as the same step.
+- **Your messages since the goal was set**, oldest first, one line each (a comment on an answer keeps its quote and your reply). The steering says they come before the objective and the newest wins where they conflict. Messages sent before the goal yield to it.
+- **How the last goal turn ended**, and the next open step.
+
+A goal turn advances the plan when its todo list moves forward a step that was already in it. After 3 goal turns in a row that advance none, the block tells the agent to stop side checks and do the next step. A message from you resets that count.
+
+The block is bounded: 16 steps of 110 characters, 6 of your messages up to 1,100 characters in all, the last turn's 200 characters. Finished steps go first when it is full, then the oldest steps the agent left out; older messages are counted and stay in the transcript. It loads with the first goal, never at start-up.
 
 ### Waiting for background commands
 
@@ -228,7 +246,7 @@ The terminal rebuilds its goal state and cards from them, so a reopened session 
 
 - The daemon, not the UI, continues the goal: closing the terminal does not stop it while the daemon runs, and every client sees the same state.
 - `usage_limited` and `budget_limited` are separate statuses with separate ways back (`/goal resume`, `/goal budget`).
-- Continuation never loops on failure: a failed, cancelled or interrupted turn, or two empty turns, stop it and say why.
+- Continuation never loops on failure: a failed turn is retried at most twice, and a third failure in a row, a cancelled or interrupted turn, or two empty turns stop it and say why.
 - `blocked` and `complete` are the agent's calls (the user cannot set them by command); the templates ask for a per-requirement audit before `complete` and three turns of the same blocker before `blocked`.
 - Goal turns are counted by tokens and wall time. Cache reads and writes are not tokens used.
 

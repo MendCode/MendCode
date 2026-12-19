@@ -2044,7 +2044,11 @@ export function createNativeEngine(options: {
       frozen = freezeAction(call.name, boundArgs, cwd, frozen.environment, executionShell)
     }
     if (!options.compound?.(input.sessionId) && hooks?.has("tool.before", cwd) && hooks.toolBefore) {
-      const verdict = await hooks.toolBefore({ ...hookRef, args: structuredClone((args ?? {}) as Record<string, unknown>) })
+      // A check that fails refuses this call (its rules could not be asked), never the whole turn.
+      let verdict: Awaited<ReturnType<typeof hooks.toolBefore>>
+      try { verdict = await hooks.toolBefore({ ...hookRef, args: structuredClone((args ?? {}) as Record<string, unknown>) }) } catch (error) {
+        return finish({ output: `not run: an extension's check of this call failed (${error instanceof Error ? error.message : String(error)})`, truncated: false, title: call.name, isError: true })
+      }
       if (verdict?.block !== undefined) return finish({ output: verdict.block || "blocked by an extension", truncated: false, title: call.name, isError: true })
       if (verdict?.args) {
         const rewritten = tool.args.safeParse(verdict.args)
