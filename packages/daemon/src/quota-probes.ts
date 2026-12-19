@@ -94,7 +94,7 @@ type Snapshot = Parameters<Parameters<RefreshProbe>[0]["report"]>[0]
 /**
  * A probe that reads the provider's usage page instead of sending a model request: ChatGPT's usage page, Claude Code's `/usage`. It
  * spends no quota, so it runs by itself every `everyMinutes()` (docs/usage-limit.md, "Free usage reads"). When the user listed the
- * provider and the read fails, the paid probe they chose runs instead; running by itself, it never falls back to a paid one.
+ * provider and the read fails, the paid probe they chose runs instead; running by itself or at the provider's limit, it never falls back to a paid one.
  */
 export function freeProbe(deps: { read(signal: AbortSignal): Promise<Snapshot>; everyMinutes(): number | undefined; paid?: RefreshProbe }): RefreshProbe {
   const probe: RefreshProbe = async (input) => {
@@ -102,7 +102,7 @@ export function freeProbe(deps: { read(signal: AbortSignal): Promise<Snapshot>; 
       input.report(await deps.read(input.signal))
       return
     } catch (error) {
-      if (input.builtIn || !deps.paid || input.signal.aborted) throw error
+      if (input.freeOnly || !deps.paid || input.signal.aborted) throw error
     }
     await deps.paid(input)
   }

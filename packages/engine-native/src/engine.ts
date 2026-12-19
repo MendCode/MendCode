@@ -357,10 +357,12 @@ function writtenPaths(tool: string, args: unknown): string[] {
   return [...new Set(found)]
 }
 
-/** The files an edit call writes, for overlap notes: the write tools' own, and a notebook's. */
+/** Every file an edit call changes, for overlap notes: what it writes, a notebook, and the files a patch deletes or moves away. */
 function overlapFiles(tool: string, args: unknown): string[] {
   const record = (args ?? {}) as Record<string, unknown>
-  return tool === "notebook_edit" && typeof record.path === "string" ? [record.path] : writtenPaths(tool, args)
+  if (tool === "notebook_edit" && typeof record.path === "string") return [record.path]
+  if (tool !== "apply_patch" || typeof record.patch !== "string") return writtenPaths(tool, args)
+  return [...new Set([...record.patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((match) => match[1]!.trim()))]
 }
 
 let syntaxChecker: Promise<typeof import("@mendcode/tools/syntax-check")> | undefined
@@ -372,7 +374,7 @@ async function syntaxNote({ enabled, tool, args, cwd, signal, failed, reported }
   if (failed || signal.aborted || !enabled) return undefined
   try {
     if (!enabled()) return undefined
-    const paths = overlapFiles(tool, args)
+    const paths = writtenPaths(tool, args)
     if (!paths.length) return undefined
     const { syntaxNotes } = await (syntaxChecker ??= import("@mendcode/tools/syntax-check"))
     // A language server's `file:line:col` lines already name the file's errors; a formatter's warning alone does not.
@@ -676,7 +678,7 @@ export function createNativeEngine(options: {
    * read it, is refused. Synchronous at the start, in memory; it runs `git status` only when calls overlap.
    */
   overlap?: {
-    begin(input: { sessionId: SessionId; cwd: string; tool: string; command?: string; files?: readonly string[]; user?: boolean }): Promise<{ refuse?: string; end(output?: string, ok?: boolean): Promise<{ line: string; detail: string[] } | undefined> } | undefined>
+    begin(input: { sessionId: SessionId; cwd: string; tool: string; command?: string; files?: readonly string[]; user?: boolean; /** Every file this engine reads is reported (`read`). */ reads?: boolean }): Promise<{ refuse?: string; end(output?: string, ok?: boolean): Promise<{ line: string; detail: string[] } | undefined> } | undefined>
     read(input: { sessionId: SessionId; cwd: string; files: readonly string[] }): void
   }
   /**
@@ -2126,7 +2128,7 @@ export function createNativeEngine(options: {
       } catch (error) { return finish({ output: error instanceof Error ? error.message : "Async job failed", truncated: false, title: call.name, isError: true }) }
     }
     // Overlap notes (docs/overlap.md): every other shell or edit call in this repository knows of this one while it runs.
-    const overlap = await options.overlap?.begin({ sessionId: input.sessionId, cwd, tool: call.name, ...(typeof (shownArgs as { command?: unknown } | undefined)?.command === "string" ? { command: (shownArgs as { command: string }).command } : {}), files: overlapFiles(call.name, shownArgs), ...(userInitiated ? { user: true } : {}) }).catch(() => undefined)
+    const overlap = await options.overlap?.begin({ sessionId: input.sessionId, cwd, tool: call.name, ...(typeof (shownArgs as { command?: unknown } | undefined)?.command === "string" ? { command: (shownArgs as { command: string }).command } : {}), files: overlapFiles(call.name, shownArgs), reads: true, ...(userInitiated ? { user: true } : {}) }).catch(() => undefined)
     if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
     let result: ToolResult
     try {

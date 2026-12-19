@@ -272,6 +272,26 @@ export function createWorktreeGc(input: {
     return held?.ok === true && held.out !== ""
   }
 
+  /** The last questions, asked only of what could go: what git would delete unseen, or pull from under a process. Undefined when nothing needs the worktree. */
+  async function stillNeeded(directory: string, processes: () => Promise<string[] | undefined>, signal?: AbortSignal): Promise<string | undefined> {
+    // Ignored files git would delete with the worktree: only output a build or install makes again may go with it.
+    const ignored = await ignoredEntries(directory, signal)
+    if (ignored === undefined) return "its ignored files could not be listed"
+    const kept = ignored.find((entry) => !REGENERABLE.has(path.basename(entry)) && !REGENERABLE_SUFFIX.test(entry))
+    if (kept) return `ignored files that are not build output: ${kept.slice(0, 120)}`
+    // Last: reading every process's directory is the slowest question.
+    const inside = `${normal(directory)}${path.sep}`
+    const cwds = await processes()
+    if (!cwds) return "running processes could not be read"
+    return cwds.some((cwd) => cwd === normal(directory) || cwd.startsWith(inside)) ? "a running process works in it" : undefined
+  }
+
+  /** The directories processes run in, read once for a whole pass and only when asked. */
+  function processReader() {
+    let cwds: Promise<string[] | undefined> | undefined
+    return () => (cwds ??= input.processDirectories ? input.processDirectories().catch(() => undefined) : Promise.resolve([]))
+  }
+
   async function inspect(candidate: Candidate, idleDays: number, bases: Map<string, ReturnType<typeof defaultBranch>>, signal?: AbortSignal, processes: () => Promise<string[] | undefined> = async () => []): Promise<Target> {
     const { directory } = candidate
     const occupied = input.occupied(directory)
@@ -294,19 +314,7 @@ export function createWorktreeGc(input: {
       : !clean ? "uncommitted or untracked changes"
       : !merged && !kept ? (branch ? "branch has commits that are not merged" : "detached HEAD with commits no branch holds")
       : idle < idleDays ? `used ${idle} day${idle === 1 ? "" : "s"} ago` : undefined
-    // Ignored files git would delete with the worktree: only output a build or install makes again may go with it.
-    if (keep === undefined) {
-      const ignored = await ignoredEntries(directory, signal)
-      const kept = ignored === undefined ? "its ignored files could not be listed" : ignored.find((entry) => !REGENERABLE.has(path.basename(entry)) && !REGENERABLE_SUFFIX.test(entry))
-      if (kept) keep = ignored === undefined ? kept : `ignored files that are not build output: ${kept.slice(0, 120)}`
-    }
-    // Last and only for what could go: reading every process's directory is the slowest question.
-    if (keep === undefined) {
-      const inside = `${normal(directory)}${path.sep}`
-      const cwds = await processes()
-      if (!cwds) keep = "running processes could not be read"
-      else if (cwds.some((cwd) => cwd === normal(directory) || cwd.startsWith(inside))) keep = "a running process works in it"
-    }
+    if (keep === undefined) keep = await stillNeeded(directory, processes, signal)
     // Sizes come from the cache here; `sizeTargets` measures the rest when the caller wants them.
     const known = cachedBytes(directory)
     return { ...common, branch, bytes: known ?? 0, ...(known === undefined ? { bytesKnown: false } : {}), state: merged ? "merged" : "unmerged", ...(kept ? { recorded: true as const } : {}), clean, idleDays: idle, removable: keep === undefined, idleOnly: keep?.startsWith("used ") === true, ...(keep ? { keep } : {}) }
@@ -372,8 +380,7 @@ export function createWorktreeGc(input: {
     if (scope.external) for (const candidate of await externalCandidates(known, signal)) add(candidate)
     // A few git questions at a time: enough to be quick, few enough not to starve the daemon.
     const bases = new Map<string, ReturnType<typeof defaultBranch>>()
-    let cwds: Promise<string[] | undefined> | undefined
-    const processes = () => (cwds ??= input.processDirectories ? input.processDirectories().catch(() => undefined) : Promise.resolve([]))
+    const processes = processReader()
     return pool(candidates, SCAN_CONCURRENCY, (candidate) => inspect(candidate, idleDays, bases, signal, processes))
   }
 
@@ -387,13 +394,16 @@ export function createWorktreeGc(input: {
     })
   }
 
-  /** Marks idle-only worktrees removable, oldest first, while the managed ones still take more than the cap. */
-  function enforceCap(targets: Target[], capBytes: number | undefined) {
+  /** Marks idle-only worktrees removable, oldest first, while the managed ones still take more than the cap. One still needed stays, and says why. */
+  async function enforceCap(targets: Target[], capBytes: number | undefined, signal?: AbortSignal) {
     if (!capBytes) return
+    const processes = processReader()
     const managed = targets.filter((target) => target.kind !== "external")
     let remaining = managed.reduce((sum, target) => sum + target.bytes, 0) - managed.filter((target) => target.removable).reduce((sum, target) => sum + target.bytes, 0)
     for (const target of managed.filter((item) => item.idleOnly).sort((a, b) => b.idleDays - a.idleDays)) {
-      if (remaining <= capBytes) break
+      if (remaining <= capBytes || signal?.aborted) break
+      const needed = await stillNeeded(target.directory, processes, signal)
+      if (needed) { target.keep = needed; target.idleOnly = false; continue }
       target.removable = true
       delete target.keep
       remaining -= target.bytes
@@ -514,7 +524,7 @@ export function createWorktreeGc(input: {
     const targets = await scan(idleDays, scope, signal)
     // The cap needs real sizes for what MendCode manages, whatever the mode.
     await sizeTargets(mode === "full" ? targets : scope.capBytes ? targets.filter((target) => target.kind !== "external") : [], signal)
-    enforceCap(targets, scope.capBytes)
+    await enforceCap(targets, scope.capBytes, signal)
     const worktrees = targets.map(({ candidate: _candidate, idleOnly: _idleOnly, ...rest }): StorageWorktree => rest)
     const managedBytes = targets.filter((target) => target.kind !== "external").reduce((sum, target) => sum + target.bytes, 0)
     const found = scope.artifacts ? await artifacts(targets, idleDays, signal) : undefined
@@ -571,7 +581,7 @@ export function createWorktreeGc(input: {
       return { removed, bytes }
     }
     if (options.capBytes) await sizeTargets(targets.filter((target) => target.kind !== "external"), signal)
-    enforceCap(targets, options.capBytes)
+    await enforceCap(targets, options.capBytes, signal)
     // Only what goes is measured, for the total.
     await sizeTargets(targets.filter((target) => target.removable), signal)
     for (const target of targets) {

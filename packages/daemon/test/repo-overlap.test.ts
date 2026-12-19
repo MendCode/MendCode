@@ -158,6 +158,28 @@ describe("edits", () => {
     await retry!.end("ok")
   })
 
+  test("where reads are reported, an edit from an old read stays refused until the file is read again", async () => {
+    const dir = repo()
+    const { overlap, advance } = tracker()
+    overlap.read({ sessionId: "ses_api", cwd: dir, files: ["a.ts"] })
+    advance(1_000)
+    await (await overlap.begin({ sessionId: "ses_docs", cwd: dir, tool: "write", files: ["a.ts"] }))!.end("ok")
+    advance(1_000)
+    const edit = () => overlap.begin({ sessionId: "ses_api", cwd: dir, tool: "edit", files: ["a.ts"], reads: true })
+    expect(edit()?.refuse).toContain("Read it again")
+    expect(edit()?.refuse).toContain("Read it again")
+    overlap.read({ sessionId: "ses_api", cwd: dir, files: ["a.ts"] })
+    expect(edit()?.refuse).toBeUndefined()
+  })
+
+  test("a read told with its own time is as old as it was", async () => {
+    const dir = repo()
+    const { overlap } = tracker()
+    await (await overlap.begin({ sessionId: "ses_docs", cwd: dir, tool: "write", files: ["a.ts"] }))!.end("ok")
+    overlap.read({ sessionId: "ses_api", cwd: dir, files: ["a.ts"], at: 999_000 })
+    expect(overlap.begin({ sessionId: "ses_api", cwd: dir, tool: "edit", files: ["a.ts"], reads: true })?.refuse).toContain("Read it again")
+  })
+
   test("a file this session read after the other's write is not stale", async () => {
     const dir = repo()
     const { overlap, advance } = tracker()

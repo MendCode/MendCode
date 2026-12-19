@@ -334,13 +334,13 @@ A folder inside the project with its own `.git` is a repository of its own:
 
 | What it is | Indexed |
 |---|---|
-| A nested repository (the outer one ignores it, such as `app/` in a workspace) | Yes, under its own ignore files, as git reads it. |
+| A nested repository (the outer one ignores it, such as `app/` in a workspace) | Yes, under its own ignore files, as git reads it. The outer `.graphignore` still holds: `app/` there leaves it out. |
 | A linked worktree (`.git` file pointing at `<repo>/.git/worktrees/<name>`, such as `app-wt/fix-a/`) of a repository inside the project, or of the project's own repository | No: it is a copy of source already indexed. |
 | A linked worktree of a repository outside the project | The first one by name; its siblings of the same repository are skipped. |
 | A second clone with the same `origin` as a repository already walked | No; the first by name is indexed. |
 | A submodule (`.git` file pointing at `.git/modules/`) | Yes. |
 
-A session opened inside one worktree indexes that worktree.
+A session opened inside one worktree indexes that worktree. A copy named with `/graph scope`, such as `/graph scope app-wt/fix-a`, is indexed too.
 
 ### Pruning
 
@@ -380,7 +380,7 @@ A cache is useful only while its folder exists and the project asks for it, so t
 
 ### Cap
 
-The cap follows the folder's mode: 10,000 source files under `auto` (`AUTO_INDEX_MAX_FILES`), 20,000 under `/graph on` (`MAX_INDEXED_FILES`). A larger project is never refused: the graph keeps the most recently changed files up to the cap (by the later of mtime and ctime, listed in directory order) and is `partial`. The walk keeps counting up to twice the cap, so it can say how many there are (`20,000+` past that).
+The cap follows the folder's mode: 10,000 source files under `auto` (`AUTO_INDEX_MAX_FILES`), 20,000 under `/graph on` (`MAX_INDEXED_FILES`). A larger project is never refused: the graph keeps the most recently changed files up to the cap (by the later of mtime and ctime, listed in directory order) and is `partial`. The walk looks at up to ten times the cap to find them, and says how many there are (`100,000+` past that: a newer file may lie beyond).
 
 The footer then reads `GRAPH 10,000/23,529 files · partial · /graph scope app`: the cap, the files found, and the largest top folder that fits the cap. Lookups end with `[partial: 10000 of 23529 source files indexed, the most recently changed; …]`, so the model greps for a symbol it does not find.
 

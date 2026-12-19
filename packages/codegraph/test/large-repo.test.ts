@@ -82,6 +82,25 @@ describe("the graph counts only real source", () => {
     expect([...walk.files.keys()].sort()).toEqual(["src/extra.ts", "src/server.ts", "src/shared.ts", "src/web.ts"])
   })
 
+  test("a worktree the scope names is indexed though its main checkout is in the folder; a folder of them whose main is left out gives one copy", async () => {
+    const dir = workspace()
+    const files = async (...scope: string[]) => [...(await walkProject({ cwd: dir, signal, maxFiles: 100, scope })).files.keys()].sort()
+    const copy = (name: string) => ["extra", "server", "shared", "web"].map((file) => `app-wt/${name}/src/${file}.ts`)
+    expect(await files("app-wt/fix-a")).toEqual(copy("fix-a"))
+    expect(await files("app-wt/./fix-a/src/")).toEqual(copy("fix-a"))
+    expect((await files("app-wt")).map((file) => file.split("/")[1]).filter((name, at, all) => all.indexOf(name) === at)).toHaveLength(1)
+    expect(await files("app", "app-wt")).toEqual(await files("app"))
+  })
+
+  test("a .graphignore leaves a nested repository out, which a .gitignore does not; its rules hold inside one too", async () => {
+    const dir = workspace()
+    write(join(dir, ".graphignore"), "web.ts\n")
+    const keys = async () => [...(await walkProject({ cwd: dir, signal, maxFiles: 100 })).files.keys()].sort()
+    expect(await keys()).toEqual(["app/src/server.ts", "app/src/shared.ts", "tools/release.ts"])
+    write(join(dir, ".graphignore"), "app/\napp-clone/\n")
+    expect(await keys()).toEqual(["tools/release.ts"])
+  })
+
   test(".gitignore, .graphignore and the repository's .git/info/exclude are respected", async () => {
     const dir = join(root, `ignores${counter++}`)
     repo(dir)
@@ -118,11 +137,12 @@ describe("over the cap the graph is partial and says so", () => {
     expect(walk).toMatchObject({ found: 8, foundMore: false, partial: true, suggest: "small" })
   })
 
-  test("the walk stops counting at twice the cap and says the count is a lower bound", async () => {
-    const dir = sized(12)
-    const walk = await walkProject({ cwd: dir, signal, maxFiles: 4 })
-    expect(walk.files.size).toBe(4)
-    expect(walk).toMatchObject({ found: 8, foundMore: true, partial: true })
+  test("a newer file past the first twice-the-cap is still kept; the walk stops at ten times the cap and says the count is a lower bound", async () => {
+    const dir = sized(24)
+    expect([...(await walkProject({ cwd: dir, signal, maxFiles: 4 })).files.keys()]).toEqual(["big/f20.ts", "big/f21.ts", "big/f22.ts", "big/f23.ts"])
+    const walk = await walkProject({ cwd: dir, signal, maxFiles: 2 })
+    expect(walk.files.size).toBe(2)
+    expect(walk).toMatchObject({ found: 20, foundMore: true, partial: true })
   })
 
   test("the index status and every lookup carry the honest count; a scope indexes only its folders", async () => {

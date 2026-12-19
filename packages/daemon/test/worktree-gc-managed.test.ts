@@ -319,6 +319,27 @@ describe("disk cap", () => {
   })
 })
 
+describe("disk cap and what is still needed", () => {
+  test("over the cap, a recent worktree with ignored files of its own or a running process stays and says why", async () => {
+    const { project, dir, info } = await fixture()
+    writeFileSync(path.join(project, ".gitignore"), ".mend/\n")
+    await git(project, "add", ".gitignore")
+    await git(project, "commit", "-m", "ignore .mend")
+    const at = (name: string) => path.join(dir, "loop-worktrees", name)
+    mkdirSync(path.dirname(at("x")), { recursive: true })
+    for (const name of ["evidence", "busy", "free"]) await git(project, "worktree", "add", "--detach", at(name), "HEAD")
+    mkdirSync(path.join(at("evidence"), ".mend"))
+    writeFileSync(path.join(at("evidence"), ".mend", "state.json"), "{}\n")
+    const gc = createWorktreeGc({ dir, projects: () => [info], occupied: () => false, lastSession: () => 0, forget: () => undefined, now: () => Date.now() + 2 * DAY, processDirectories: async () => [at("busy")] })
+    const trees = new Map((await gc.report(14, undefined, { capBytes: 1 })).worktrees.map((tree) => [path.basename(tree.directory), tree]))
+    expect(trees.get("evidence")).toMatchObject({ removable: false, keep: "ignored files that are not build output: .mend" })
+    expect(trees.get("busy")).toMatchObject({ removable: false, keep: "a running process works in it" })
+    expect(trees.get("free")).toMatchObject({ removable: true })
+    await gc.clean({ idleDays: 14, capBytes: 1 })
+    expect(["evidence", "busy", "free"].map((name) => existsSync(at(name)))).toEqual([true, true, false])
+  })
+})
+
 describe("heavy ignored output", () => {
   test("idle worktrees lose ignored dist/target; tracked dirs, non-ignored dirs and the worktree itself stay", async () => {
     const { gc, detached, project, now } = await fixture()

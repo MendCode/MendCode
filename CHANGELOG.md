@@ -40,6 +40,17 @@ Long conversations and chats that run on another machine get most of this releas
 - Reading the reply of a session in another project gives its final answer, not what it said on the way.
 - The same read asked twice in one step is no longer refused as a repeat, denying one of several calls running together stops the others, and web pages are read in parallel.
 - On Windows, `mendcode upgrade` waits a few seconds for a program another one still holds instead of failing at once.
+- A worktree kept past the disk limit is removed only when it has no ignored files of its own and no program runs in it.
+- An edit to a file another session changed since you read it stays refused until the file is read again, also for files a patch deletes or moves.
+- A failed Claude Code edit no longer makes the next one look like two edits at once.
+- A message waiting for another machine stays in the chat when someone else's message arrives first, and shows once.
+- `last seen working` shows only for a chat that was working when its hub went away.
+- A new worktree no longer takes the dependencies of a checkout that has a lockfile or package the worktree's commit does not.
+- `/graph scope` can pick a worktree, `.graphignore` leaves out nested repositories too, and a very large folder keeps more of its newest files.
+- A headless run follows a turn that resumed after a usage limit even when the connection dropped meanwhile.
+- The agents card follows sub-agents that started before you opened the terminal, and an older list never replaces a newer one.
+- The image size set in the settings is used with a ChatGPT login too.
+- Reading usage stays free when a limit is reached or Claude Code is old, and a model list that could not refresh says why.
 - The syntax check after an edit accepts every valid TOML date and time, and names the line of a JSON or TOML error again.
 - After an edit, MendCode checks the syntax of the changed TypeScript, JavaScript, JSON, YAML or TOML file. A clean file adds nothing; a broken one adds the file, line and column of the error to the tool result so the agent fixes it right away. `/tier syntax_check off` turns it off.
 - Read-only workflow tasks no longer stop for approval on reads: a task reads outside the project when the chat that started the run could, and a repeated call is refused for the model to adapt instead of waiting. When a task does wait, `/workflows`, `workflow_status` and `workflow_events` say which tool asks and for what, and the starting chat can approve it with `workflow_control` after you confirm there.

@@ -101,6 +101,30 @@ test("a switch made while the left chat's list is still on its way asks for the 
   for (const frame of chat) expect(frame).toMatch(/Agents\s+1 running/)
 })
 
+test("back in a chat whose first list is still on its way, that older answer does not replace the newer one", async () => {
+  const [a, b] = [chatLog("alpha", 12), chatLog("beta", 12)]
+  const watch = running(a.sessionId, "Watch the build")
+  let late: ((reply: CommandReply) => void) | undefined
+  let hold = false
+  const h = terminal([a, b], { taskList: (sessionId) => {
+    if (sessionId !== a.sessionId) return Promise.resolve(answered([]))
+    if (hold) { hold = false; return new Promise<CommandReply>((resolve) => { late = resolve }) }
+    return Promise.resolve(answered([]))
+  } })
+  h.app.applySettings({ onboarded: true, reducedMotion: true })
+  await h.app.start()
+  await Bun.sleep(20)
+  hold = true
+  await h.app.onGlobal({ type: "task.changed", sessionId: ids("session"), parentId: a.sessionId, gseq: 0, at: NOW })
+  await Bun.sleep(5)
+  await h.switchTo(b, 60)
+  await h.switchTo(a, 60)
+  late!(answered([watch]))
+  await Bun.sleep(10)
+  h.app.render()
+  expect(h.text().join("\n")).not.toContain("1 running")
+})
+
 test("a list that does not come back holds the chat no longer than the cap", async () => {
   const [a, b] = [chatLog("alpha", 12), chatLog("beta", 12)]
   const h = terminal([a, b], { taskList: (sessionId) => sessionId === b.sessionId ? new Promise<CommandReply>(() => {}) : Promise.resolve(answered([])) })

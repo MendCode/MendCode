@@ -531,10 +531,16 @@ export function createClaudeEngine(options: {
    * Ends a session's process. Its background tasks end with it, so their list is emptied: a row for an agent that no longer runs is
    * never left behind. Why it ended is said (`onClose`), so a lost background agent can be traced to what stopped it.
    */
+  /** Overlap notes stop counting one call as running; what it printed is not looked at. */
+  function endOverlap(connection: Connection, toolUseId: string) {
+    const handle = connection.overlaps?.get(toolUseId)
+    connection.overlaps?.delete(toolUseId)
+    void handle?.end("", false)
+  }
+
   /** Overlap notes stop counting this process's calls as running. */
   function endOverlaps(connection: Connection) {
-    for (const handle of connection.overlaps?.values() ?? []) void handle.end("", false)
-    connection.overlaps?.clear()
+    for (const id of [...connection.overlaps?.keys() ?? []]) endOverlap(connection, id)
   }
 
   function close(connection: Connection, reason: string) {
@@ -797,6 +803,10 @@ export function createClaudeEngine(options: {
       else if (!connection.turn && connection.reload && !connection.unsolicited && !preparing.has(connection.sessionId)) close(connection, "a change waited for the background tasks (MCP servers, effort or fast)")
       else if (!connection.turn) keepIdle(connection)
       return
+    }
+    if (message.type === "user" && connection.overlaps?.size && Array.isArray(message.message?.content)) {
+      // A failed call has no `PostToolUse`: its result ends it, so the next try on the same file is not taken for a second edit at once.
+      for (const part of message.message.content) if (part?.type === "tool_result" && part.is_error === true) endOverlap(connection, String(part.tool_use_id))
     }
     if (agentTask(connection, message)) return
     if (message.type === "assistant" && !message.parent_tool_use_id) showSentMessages(connection, message)

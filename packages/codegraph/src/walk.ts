@@ -7,7 +7,7 @@ import { workspacePackage } from "./workspace"
 
 export type WalkedFile = { mtimeMs: number; ctimeMs: number; size: number; language: Language }
 /**
- * `found`: source files the walk saw after every ignore, indexed or not (at most `maxFiles * FOUND_FACTOR`, `foundMore` past it).
+ * `found`: source files the walk saw after every ignore, indexed or not (at most `maxFiles * FOUND_FACTOR`, `foundMore` past it: newer files may lie beyond).
  * Over `maxFiles` the most recently changed files are kept (`partial`), and `suggest` names the largest top folder that fits the cap,
  * what `/graph scope` could index whole.
  */
@@ -16,10 +16,10 @@ export type Walk = { files: Map<string, WalkedFile>; partial: boolean; packages:
 const SKIPPED_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "build", "graft", "__pycache__", "coverage", "bower_components"])
 /** Directories skipped only next to the manifest that makes them vendored or build output (`vendor` beside `go.mod`, `target` beside `Cargo.toml`). */
 const MANIFEST_DIRS: ReadonlyMap<string, readonly string[]> = new Map([["target", ["Cargo.toml"]], ["vendor", ["go.mod", "composer.json", "Gemfile"]], ["Pods", ["Podfile"]]])
-/** The walk stops counting past this many times the cap (a folder that big reads `found` as a lower bound), so a lookup's walk stays bounded. */
-export const FOUND_FACTOR = 2
+/** The walk looks for the newest files in this many times the cap and no further, so a lookup's walk stays bounded; a folder that big reads `found` as a lower bound. */
+export const FOUND_FACTOR = 10
 
-type Ignore = { glob: Bun.Glob; anchored: boolean; dirOnly: boolean; negated: boolean; base: string }
+type Ignore = { glob: Bun.Glob; anchored: boolean; dirOnly: boolean; negated: boolean; base: string; /** From a `.graphignore`: about the graph, not about git, so it holds inside a nested repository too. */ graph?: true }
 
 /** Ordered gitignore rules, relative to the directory containing the ignore file. */
 export function parseGitignore(text: string, base = ""): Ignore[] {
@@ -146,14 +146,17 @@ export async function walkProject({ cwd, signal, maxFiles, scope: rawScope }: { 
     entries.sort((a, b) => a.name.localeCompare(b.name))
     const names = new Set(entries.map((entry) => entry.name))
     let base = inherited
+    // A checkout the scope names is wanted itself, copy or not.
+    const named = scope.some((entry) => entry === relDir || entry.startsWith(`${relDir}/`))
     if (relDir !== "" && names.has(".git")) {
       const kind = await repoKind(join(root, relDir))
       if (kind && "worktree" in kind) {
         const main = await realpath(kind.worktree).catch(() => resolve(kind.worktree))
-        if (mains.has(main) || under(main, root)) continue
+        // Its main checkout is indexed in its place, unless the scope leaves that one out.
+        if (!named && (mains.has(main) || under(main, root) && inScope(scope, relative(root, main).replaceAll("\\", "/"), true))) continue
         mains.add(main)
       } else if (kind) {
-        if (kind.origin && origins.has(kind.origin)) continue
+        if (!named && kind.origin && origins.has(kind.origin)) continue
         if (kind.origin) origins.add(kind.origin)
         mains.add(kind.main)
       }
@@ -162,7 +165,8 @@ export async function walkProject({ cwd, signal, maxFiles, scope: rawScope }: { 
       ? parseGitignore(await readFile(join(cwd, relDir, file), "utf8").catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT" && error.code !== "ENOTDIR") partial = true; return "" }), ruleBase) : [])
     // A repository's own excludes apply from its top, like its root .gitignore.
     if (names.has(".git")) base = [...base, ...(await readRules(".git/info/exclude", relDir))]
-    const rules = [...base, ...(await readRules(".gitignore", relDir)), ...(await readRules(".graphignore", relDir))]
+    const rules = [...base, ...(await readRules(".gitignore", relDir)), ...(await readRules(".graphignore", relDir)).map((rule) => ({ ...rule, graph: true as const }))]
+    const graphRules = rules.filter((rule) => rule.graph)
     if (names.has("package.json")) {
       const manifest = join(cwd, relDir, "package.json")
       const info = await stat(manifest).catch(() => undefined)
@@ -182,8 +186,8 @@ export async function walkProject({ cwd, signal, maxFiles, scope: rawScope }: { 
         if (!inScope(scope, rel, true)) continue
         if (ignored({ rules, rel, name: entry.name, isDir: true })) {
           // A repository of its own that the outer one ignores (a workspace holding the app's repo) is still the user's code:
-          // it is walked under its own ignore files, as git reads it, not skipped as if it were build output.
-          if (await stat(join(cwd, rel, ".git")).then(() => true, () => false)) subdirs.push({ dir: rel, rules: [] })
+          // it is walked under its own ignore files, as git reads it, not skipped as if it were build output. A `.graphignore` means it.
+          if (!ignored({ rules: graphRules, rel, name: entry.name, isDir: true }) && await stat(join(cwd, rel, ".git")).then(() => true, () => false)) subdirs.push({ dir: rel, rules: graphRules })
           continue
         }
         subdirs.push({ dir: rel, rules })

@@ -2,6 +2,9 @@ import type { ModelChoice, ModelInfo, ModelRole, ModelRoles, ModelsReport, Setti
 import { findModel, modelRef } from "@mendcode/protocol/wire"
 
 /** What the engine can run and its fallback choice. `selectable` is false for engines that pick their own model. */
+/** `refresh(true)` could not ask the subscription for its list; `message` is for the user. */
+export class CatalogRefreshError extends Error {}
+
 export type ModelCatalog = {
   selectable: boolean
   list(readOnly?: boolean): ModelInfo[]

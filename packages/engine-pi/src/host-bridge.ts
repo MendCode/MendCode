@@ -55,7 +55,7 @@ export default async function (pi) {
     parameters: { type: "object", properties: { query: { type: "string", description: "Tool names or words for what you need" } }, required: ["query"] },
     async execute(_toolCallId, params) {
       const words = String(params?.query ?? "").toLowerCase().split(/[^a-z0-9_]+/).filter(Boolean)
-      const found = [...rest].filter(([name, text]) => words.some((word) => name.endsWith("__" + word) || text.includes(word))).map(([name]) => name).slice(0, 8)
+      const found = [...rest].filter(([name, text]) => words.some((word) => name === word || name.endsWith("__" + word) || text.includes(word))).map(([name]) => name).slice(0, 8)
       const active = pi.getActiveTools()
       pi.setActiveTools([...new Set([...active, ...found])])
       return { content: [{ type: "text", text: found.length ? "Loaded: " + found.join(", ") : "No MendCode tool matches: " + params?.query }], details: {} }

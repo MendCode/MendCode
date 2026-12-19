@@ -500,16 +500,31 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
 
   /**
    * Messages this terminal sent to a chat another machine runs, shown as sent while that machine's copy of them is on its way. They
-   * are not part of the log: they stay the last blocks, and the message's own item takes the place of the oldest when it arrives.
+   * are not part of the log: they stay the last blocks, and each goes when its own item arrives.
    */
   function keepSendingLast() {
-    let end = blocks.length
-    while (end > 0 && blocks[end - 1]!.sending) end--
-    blocks.length = end
-    for (const block of sendingBlocks) { index.set(block.itemId, blocks.length); blocks.push(block) }
+    // From the first of them on: what joined the log after them moves before them.
+    const start = sendingBlocks.reduce((first, block) => { const at = index.get(block.itemId); return at !== undefined && blocks[at] === block ? Math.min(first, at) : first }, blocks.length)
+    for (const block of [...blocks.splice(start).filter((block) => !block.sending), ...sendingBlocks]) { index.set(block.itemId, blocks.length); blocks.push(block) }
+  }
+
+  /** Sent messages the other machine said it took (`sending.sent`), by key: one of them may arrive in other words (a secret masked). */
+  const taken = new Set<string>()
+  /** User messages that arrived with the text of none of the sent ones, while some were on their way. */
+  let strangers = 0
+  /** The user message whose text comes next (`item.completed`). */
+  let arriving: ItemId | undefined
+  const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
+  /** A user message's text arrived: the sent message it is leaves, so nothing shows twice. Someone else's message takes none of the ones still waiting. */
+  function arrived(text: string) {
+    const own = sendingBlocks.find((block) => block.sending!.state !== "failed" && oneLine(block.text) === oneLine(text)) ?? sendingBlocks.find((block) => block.sending!.state !== "failed" && taken.has(block.sending!.key))
+    if (own) dropSending(own)
+    else strangers++
   }
   function dropSending(block: Block) {
     sendingBlocks.splice(sendingBlocks.indexOf(block), 1)
+    taken.delete(block.sending!.key)
+    if (!sendingBlocks.length) strangers = 0
     const at = index.get(block.itemId)
     index.delete(block.itemId)
     cache.delete(block.itemId)
@@ -1465,12 +1480,12 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     firstSeq ??= event.seq
     lastSeq = event.seq
     revision++
-    // The message's own item arrived: it takes the place of the oldest message still shown as on its way, so nothing shows twice.
-    if (sendingBlocks.length && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) {
-      const arrived = sendingBlocks.find((block) => block.sending!.state !== "failed")
-      if (arrived) dropSending(arrived)
-    }
+    if (sendingBlocks.length && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = event.itemId
     project(event)
+    if (arriving !== undefined && event.type === "item.completed" && event.itemId === arriving) {
+      arriving = undefined
+      if (sendingBlocks.length) arrived(event.text ?? "")
+    }
     remember(event)
     if (event.type === "item.delta" && !event.input && TEXT_KINDS.has(byItem.get(event.itemId)?.kind ?? "")) textDeltas++
   }
@@ -2302,8 +2317,14 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         blocks.push(block)
         invalidateCounts()
       },
-      /** Still on its way. */
-      sent: (key: string) => restate(key, "sending"),
+      /** The machine that runs the chat took it: its own copy is on its way, or came first in other words. */
+      sent(key: string) {
+        const block = sendingBlocks.find((entry) => entry.sending!.key === key)
+        if (!block) return
+        if (strangers > 0) { strangers--; return dropSending(block) }
+        taken.add(key)
+        if (block.sending!.state !== "sending") restate(key, "sending")
+      },
       /** Held until the machine that runs the chat is reachable: `note` says so under the message. */
       waiting: (key: string, note: string) => restate(key, "waiting", note),
       /** Not sent: `note` says why under the message. */

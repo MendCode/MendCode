@@ -18,7 +18,7 @@ export const DISCOVERY_SWEEP_MS = 3_600_000
 export const DISCOVERY_RETRY_MS = 120_000
 /** An API provider's list is asked again when it is older than this. */
 export const PROVIDER_TTL_MS = 6 * 3_600_000
-/** More new models than this at once are said as a count, not by name. */
+/** More new models than this at once are said as a count with the first names. */
 const NAMED_AT_MOST = 3
 /** The ids remembered per provider: a provider listing more is remembered by its first ones (a new id beyond them is not announced). */
 const KNOWN_PER_PROVIDER = 2_000
@@ -51,7 +51,8 @@ const providerOf = (model: ModelInfo) => model.provider ?? (/^([\w.-]+)[:/]/.exe
 
 /** The one line a terminal shows for new models. */
 export function newModelsNotice(models: ReadonlyArray<{ id: string; name: string }>): string {
-  if (models.length > NAMED_AT_MOST) return `${models.length} new models available · /model to use them`
+  // The first ones by name, so two releases of the same size are two notices (a terminal shows one notice once).
+  if (models.length > NAMED_AT_MOST) return `${models.length} new models available: ${models.slice(0, NAMED_AT_MOST - 1).map((model) => model.name || model.id).join(", ")} and ${models.length - NAMED_AT_MOST + 1} more · /model to use them`
   return `New model${models.length === 1 ? "" : "s"} available: ${models.map((model) => model.name || model.id).join(", ")} · /model to use ${models.length === 1 ? "it" : "them"}`
 }
 
@@ -64,7 +65,7 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
     return { cancel: () => clearTimeout(handle) }
   })
   let timer: { cancel(): void } | undefined
-  let sweeping: Promise<void> | undefined
+  let sweeping: Promise<string[]> | undefined
   let failures = 0
   let stopped = false
 
@@ -105,21 +106,23 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
     return found
   }
 
-  async function sweep(): Promise<void> {
-    let failed = 0
+  /** Resolves with the names of the sources that could not be asked: the timer only waits less, an explicit refresh says so. */
+  async function sweep(): Promise<string[]> {
+    const failed: string[] = []
     for (const source of options.sources()) {
       const ok = await source.refresh().catch((error: unknown) => {
         options.log?.(`${source.name} model list not refreshed: ${error instanceof Error ? error.message : String(error)}`)
         return false
       })
-      if (!ok) failed += 1
+      if (!ok) failed.push(source.name)
     }
     const found = observe()
     if (found.length) {
       options.log?.(`new models: ${found.map((model) => model.id).join(", ")}`)
       options.notify(newModelsNotice(found))
     }
-    failures = failed ? failures + 1 : 0
+    failures = failed.length ? failures + 1 : 0
+    return failed
   }
 
   function arm(ms: number) {
@@ -143,7 +146,7 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
       stopped = true
       timer?.cancel()
     },
-    /** A sweep now (`mendcode models --refresh`); the hourly one carries on after it. */
+    /** A sweep now (`mendcode models --refresh`), with the sources that failed; the hourly one carries on after it. */
     refresh: run,
     /**
      * The new models no terminal was told of yet, said now and then forgotten: called when a terminal lists the models (it does at

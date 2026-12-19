@@ -5,15 +5,14 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { parseArgs } from "node:util"
 
-function option(name: string): string | undefined {
-  const index = process.argv.indexOf(name)
-  return index === -1 ? undefined : process.argv[index + 1]
-}
-
-const runs = Number(option("--runs") ?? 40)
-const args = (option("--args") ?? "--help").split(" ").filter(Boolean)
-const binaries = process.argv.slice(2).filter((value, index, all) => !value.startsWith("--") && !all[index - 1]?.startsWith("--"))
+// `--args "--help"`: a value that itself looks like an option is joined to its name first.
+const argv = process.argv.slice(2)
+for (let at = 0; at < argv.length; at++) if (argv[at] === "--args" && argv[at + 1] !== undefined) argv.splice(at, 2, `--args=${argv[at + 1]}`)
+const { values, positionals: binaries } = parseArgs({ args: argv, options: { runs: { type: "string", default: "40" }, args: { type: "string", default: "--help" } }, allowPositionals: true })
+const runs = Number(values.runs)
+const args = values.args.split(" ").filter(Boolean)
 if (!binaries.length) throw new TypeError("[BENCH]: name at least one binary")
 
 const home = mkdtempSync(path.join(tmpdir(), "mend-bench-start-"))

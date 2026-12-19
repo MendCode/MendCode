@@ -144,7 +144,7 @@ Two providers answer with their windows without a model call, so reading them sp
 
 A read is skipped when a real turn gave a newer reading. It also runs while the provider is at its limit, since that is when an early reset matters. A failed read waits longer each time and tries again; it never stops for good and never shows a toast. A Claude Code too old to know `/usage` is stopped at its first answer, and the read fails.
 
-`/tier quota_refresh off` and `--safe-mode` stop the free reads too. When you list a provider in `quotaRefresh`, its free read runs first at your interval, and your paid probe runs only when the read fails.
+`/tier quota_refresh off` and `--safe-mode` stop the free reads too. When you list a provider in `quotaRefresh`, its free read runs first at your interval, and your paid probe runs only when the read fails and the provider is not at its limit. A Claude Code too old to have `/usage` is sent nothing.
 
 ### What each provider tells
 

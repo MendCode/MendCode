@@ -78,7 +78,7 @@ export function createHeadlessRun(options: RunOptions) {
 
   /** A usage-limit pause of the run's turn changed: armed, the run keeps waiting; one that needs the user ends the run as failed. */
   function onUsageLimit(event: Extract<SessionEvent, { type: "usage.limit" }>) {
-    if (event.state === "resumed") return
+    if (event.state === "resumed") { awaitingResume = true; return }
     if (event.state === "scheduled") {
       if (!awaitingResume && !options.json) options.err.write(`usage limit reached; the turn resumes by itself${event.resetsAt ? ` at ${new Date(event.resetsAt).toLocaleTimeString()}` : ""} and this run waits for it (ctrl+c stops waiting; the session still resumes)\n`)
       awaitingResume = true
@@ -97,9 +97,12 @@ export function createHeadlessRun(options: RunOptions) {
       else return
     }
     // The resumed turn is a new turn that starts with the daemon's own "pick it back up" message: the run follows it.
-    if (awaitingResume && event.type === "item.started" && event.kind === "user_message" && event.meta?.usageLimit === "resume") {
+    // It may come before the answer to the run's question (events replayed after a reconnect): the pause seen since the failure counts too.
+    const resumable = awaitingResume || failure !== undefined && (limitState?.state === "scheduled" || limitState?.state === "resumed")
+    if (resumable && event.type === "item.started" && event.kind === "user_message" && event.meta?.usageLimit === "resume") {
       awaitingResume = false
       failure = undefined
+      limitState = undefined
       turnId = event.turnId
       return
     }
@@ -220,14 +223,15 @@ export function createHeadlessRun(options: RunOptions) {
           failure = event
           limitState = undefined
           const decide = () => {
-            const failed = failure
+            // Already decided: the resumed turn came first (and may have failed on its own since).
+            if (failure !== event) return
             const limit = limitState
             failure = undefined
             limitState = undefined
-            if (finished || !failed) return
+            if (finished) return
             if (limit) return onUsageLimit(limit)
             ended = true
-            fail(failed)
+            fail(event)
           }
           void options.client.send({ type: "session.get", sessionId }).then(decide, decide)
         }
