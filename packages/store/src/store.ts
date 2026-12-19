@@ -59,7 +59,7 @@ import { createEngineHistory } from "./engine-history"
 import { createEventEnvelopes } from "./event-envelopes"
 import { createTransientEvents } from "./transient-events"
 import { createSealedTurns } from "./sealed-turns"
-import { createEventObjects } from "./event-objects"
+import { createEventObjects, SHARED_MESSAGE_INDEXES } from "./event-objects"
 import { createStorageUpkeep, type CompactResult, type StorageExtras } from "./storage-upkeep"
 import { createParityRecords } from "./parity-records"
 import { createRestartResume } from "./restart-resume"
@@ -440,6 +440,7 @@ function migrate(db: Database) {
   if (!columns("evolution_suggestions").has("policy_revision")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN policy_revision TEXT")
   if (!columns("evolution_suggestions").has("receipt")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN receipt TEXT")
   db.run("CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC)")
+  for (const index of SHARED_MESSAGE_INDEXES) db.run(index)
   // A start reads the turns and dream runs the previous daemon left open: a handful each, found without reading every row.
   db.run("CREATE INDEX IF NOT EXISTS sessions_active_turn ON sessions(id) WHERE active_turn IS NOT NULL")
   db.run("CREATE INDEX IF NOT EXISTS dream_runs_running ON dream_runs(id) WHERE status = 'running'")
