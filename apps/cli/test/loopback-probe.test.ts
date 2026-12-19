@@ -112,7 +112,7 @@ async function chatWith(port: number, hub: boolean) {
   h.app.onConnection("connected")
   // The list that names the machine running the chat arrives before the chat is shown.
   await Bun.sleep(30)
-  conversation(h.sessionId, h.app.onEvent).exchange("start it", `It runs at http://127.0.0.1:${port}/ now.`)
+  conversation(h.sessionId, h.app.onEvent).exchange("start it", `It runs at http://127.0.0.1:${port}/`)
   h.app.render()
   return h
 }
@@ -125,11 +125,7 @@ describe("on the screen", () => {
     expect(h.text().join("\n")).not.toContain("not responding")
     await Bun.sleep(450)
     h.app.render()
-    expect(h.text().join("\n")).toContain(`http://127.0.0.1:${quiet}/ now.`)
-    const rows = h.text().filter((row) => row.includes(`:${quiet}/`))
-    expect(rows.length).toBeGreaterThan(0)
-    // The note sits where the row has room after the link.
-    expect(h.text().join("\n")).toMatch(/not responding|http:\/\/127\.0\.0\.1:\d+\//)
+    expect(h.text().join("\n")).toContain(`http://127.0.0.1:${quiet}/ (not responding)`)
 
     const server = net.createServer()
     const live = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as net.AddressInfo).port)))

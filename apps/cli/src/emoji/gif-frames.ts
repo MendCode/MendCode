@@ -1,6 +1,9 @@
 import type { PetImage } from "../pets/decode"
 import { interlaced, lzw, MAX_GIF_SIDE } from "../ui/gif"
 
+/** Pixels a GIF may take to decode, over all its frames: sixty frames of 1000x1000. A small file can ask for far more. */
+const MAX_DECODED_PIXELS = 60_000_000
+
 export type Frame = { image: PetImage; delay: number }
 
 /** A GIF's frames as full-canvas RGBA with the disposal methods applied, at most `maxFrames`, each passed through `each` at once (so sixty big frames never sit in memory); each frame keeps its own delay in ms (10 ms units in the file, 100 ms when it says none). */
@@ -20,6 +23,7 @@ export function decodeGifFrames(data: Uint8Array, maxFrames: number, each: (imag
   }
   let canvas = new Uint8Array(width * height * 4)
   const frames: Frame[] = []
+  let pixels = 0
   let transparent = -1
   let disposal = 0
   let delay = 100
@@ -56,6 +60,8 @@ export function decodeGifFrames(data: Uint8Array, maxFrames: number, each: (imag
       pos += length + 1
     }
     pos++
+    // The frame's size is its own, not the canvas's: checked before anything of it is laid out.
+    if ((pixels += Math.max(width * height, frameWidth * frameHeight)) > MAX_DECODED_PIXELS) throw new RangeError("[EMOJI]: the GIF is too large to decode")
     const before = disposal === 3 ? canvas.slice() : undefined
     const indices = lzw(bytes, minimum, frameWidth * frameHeight)
     const rows = flags & 0x40 ? interlaced(frameHeight) : Array.from({ length: frameHeight }, (_, y) => y)

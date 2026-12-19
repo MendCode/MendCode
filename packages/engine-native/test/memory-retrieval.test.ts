@@ -83,6 +83,21 @@ describe("relevance retrieval", () => {
     expect(texts(selector.select({ directory: "/repo", sessionId, prompt: "tests" }).memories)).toEqual([b.text])
   })
 
+  test("the requests of one turn, and looking at the prompt, age nothing", () => {
+    const a = saved("Alpha rule about deploys")
+    const b = saved("Beta rule about tests")
+    const port = { visible: () => [a, b], related: (input: { prompt: string }) => (input.prompt.includes("deploys") ? [hit(a)] : input.prompt.includes("tests") ? [hit(b)] : []), links: () => [] }
+    const selector = createMemorySelector(port, { now: () => NOW })
+    const sessionId = ids("session")
+    const at = (turn: string, prompt = "tests") => texts(selector.select({ directory: "/repo", sessionId, prompt, turn }).memories)
+    expect(at("turn_1", "deploys")).toEqual([a.text])
+    for (let request = 0; request < 12; request++) expect(at("turn_2")).toContain(a.text)
+    for (let look = 0; look < 12; look++) expect(at("", "something else")).toContain(a.text)
+    expect(at("turn_3")).toContain(a.text)
+    expect(at("turn_4")).toContain(a.text)
+    expect(at("turn_5")).toEqual([b.text])
+  })
+
   test("pinned memories are always in, first, even when irrelevant, old and the budget is tiny", () => {
     const pinned = saved("Never commit secrets to the repository", { pinned: true, updatedAt: NOW - 900 * DAY })
     const matching = saved("Deploy with fly deploy")

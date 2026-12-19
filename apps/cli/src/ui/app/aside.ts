@@ -6,7 +6,7 @@ import { boxPanel, clip, fit, spread } from "../../view/deck"
 import { renderMarkdown } from "../../view/markdown"
 import type { MarkdownStyle } from "../../view/markdown-style"
 import { carryMeta, copyOf, gutterOf, markCopy, markGutter, softWrapOf } from "../../view/line-meta"
-import { bodyHighlight, bodyText, highlightLine, lineSpan, rowText, wordSpan, wrappedRows, type BodyLine, type Point, type Selection, type SelectionMap } from "../selection"
+import { bodyHighlight, bodyText, highlightLine, lineSpan, rowPictures, rowText, wordSpan, wrappedRows, type BodyLine, type Point, type Selection, type SelectionMap } from "../selection"
 import { compact } from "../../view/format"
 import { parseToolTitle, toolLabel } from "../../view/tool-card"
 import { asciiGlyphs, glyphOf, headerRow, marksOf, toneOf } from "../../view/tool-frame"
@@ -289,11 +289,11 @@ export function sideChatMouse(chat: SideChatState, event: { kind: "press" | "dra
   const clicks = chat.press?.row === selection.anchor.row ? chat.press.count : 1
   let picked: Selection | undefined = selection.moved ? { ...selection, focus: { row: index, col } } : undefined
   if (!picked && clicks === 2) {
-    const span = wordSpan(rowText(map, selection.anchor.row), selection.anchor.col)
+    const span = wordSpan(rowText(map, selection.anchor.row), selection.anchor.col, rowPictures(map, selection.anchor.row))
     if (span) picked = { ...selection, anchor: { row: selection.anchor.row, col: span[0] }, focus: { row: selection.anchor.row, col: span[1] - 1 }, moved: true }
   } else if (!picked && clicks === 3) {
     const [top, bottom] = wrappedRows(map, selection.anchor.row)
-    const end = lineSpan(rowText(map, bottom))
+    const end = lineSpan(rowText(map, bottom), rowPictures(map, bottom))
     if (end && rowText(map, top).trim()) picked = { ...selection, anchor: { row: top, col: 0 }, focus: { row: bottom, col: end[1] - 1 }, moved: true }
   }
   const text = picked ? bodyText(map, picked) : ""

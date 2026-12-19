@@ -55,6 +55,8 @@ type Compaction = { durationMs: number | undefined; stoppedMs: number; preTokens
 async function runArm(arm: "core" | "ahead", scratch: string) {
   const project = mkdtempSync(path.join(scratch, `project-${arm}-`))
   const env: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter(([key, value]) => value !== undefined && !/^(CLAUDE|ANTHROPIC_|MENDCODE_)/.test(key)) as Array<[string, string]>)
+  // The login and the records live here, and the summary is read from the same place below.
+  if (process.env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR
   env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(WINDOW)
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", MODEL, "--strict-mcp-config"]
   if (arm === "ahead") {

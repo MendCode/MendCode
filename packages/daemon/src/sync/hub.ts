@@ -395,7 +395,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   }
   /** Port forwarding (docs/sync.md, "Ports of a hub chat"): the hub's streams to its own loopback, for a run token's connection only; loaded by the first use. */
   let hubPorts: ReturnType<typeof import("./hub-ports").createHubPorts> | undefined
-  async function portOp(holder: string, input: Extract<SyncPeerInput, { op: "port-open" | "port-write" | "port-read" | "port-close" }>, runScope: boolean, gone: AbortSignal | undefined): Promise<Record<string, unknown>> {
+  async function portOp(holder: string, input: Extract<SyncPeerInput, { op: "port-open" | "port-write" | "port-read" | "port-end" | "port-close" }>, runScope: boolean, gone: AbortSignal | undefined): Promise<Record<string, unknown>> {
     if (!runScope) throw new SyncRefusal("forbidden", "forwarding a port needs a token made with `remote token create --sync --run`")
     if (input.op === "port-open") {
       // Only a chat a device may follow (a root chat no device holds), and only a port its own text names.
@@ -410,6 +410,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       case "port-open": return hubPorts.open(holder, input)
       case "port-write": return hubPorts.write(holder, input)
       case "port-read": return hubPorts.read(holder, input, gone)
+      case "port-end": return hubPorts.end(holder, input)
       case "port-close": return hubPorts.close(holder, input)
     }
   }
@@ -513,7 +514,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         return { attending: attending.get(holder)?.size ?? 0 }
       }
       case "inbox-reply": return { settled: settle(input.requestId, holder, input.ended, input.answer) }
-      case "port-open": case "port-write": case "port-read": case "port-close": return portOp(holder, input, runScope, gone)
+      case "port-open": case "port-write": case "port-read": case "port-end": case "port-close": return portOp(holder, input, runScope, gone)
       case "look": {
         const { readLook, pickLook, lookKeys } = await import("./look")
         const profile = readLook(ports.dir)

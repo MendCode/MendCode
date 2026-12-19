@@ -53,31 +53,48 @@ export function profileSection(task: ProfileTask): string[] {
   ]
 }
 
+/** `rules` in order, as many as the limits hold; a repeated rule is dropped. */
+function fit(rules: MemoryProfile["rules"]): MemoryProfile["rules"] {
+  const out: MemoryProfile["rules"] = []
+  const seen = new Set<string>()
+  let used = 0
+  let sourceCount = 0
+  for (const rule of rules) {
+    if (out.length >= PROFILE_LIMITS.rules) break
+    const name = rule.text.toLowerCase()
+    if (seen.has(name) || used + rule.text.length + 1 > PROFILE_LIMITS.chars || sourceCount + rule.sources.length > PROFILE_LIMITS.sources) continue
+    seen.add(name)
+    used += rule.text.length + 1
+    sourceCount += rule.sources.length
+    out.push(rule)
+  }
+  return out
+}
+
 /**
  * The model's profile, bounded: only rules with a source that was shown (a listed memory or a current rule's source) and at most
- * `ruleChars` long, at most `rules` of them, until `chars` in all. Undefined when the answer holds no usable rule.
+ * `ruleChars` long, at most `rules` of them, until `chars` in all. A current rule with a source that no new rule covers stays, first:
+ * its memories are archived, so it is all that is left of them. Undefined when the answer holds no usable rule.
  */
 export function parseProfile(raw: unknown, task: ProfileTask, at: number): MemoryProfile | undefined {
   if (!Array.isArray(raw)) return undefined
   const known = new Set([...task.memories.map((memory) => memory.memoryId as string), ...profileSources(task.current)])
-  const rules: MemoryProfile["rules"] = []
-  const seen = new Set<string>()
-  let used = 0
-  let sourceCount = 0
-  for (const item of raw) {
-    if (rules.length >= PROFILE_LIMITS.rules) break
-    if (typeof item !== "object" || item === null) continue
+  const written = raw.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return []
     const { text, sources } = item as { text?: unknown; sources?: unknown }
-    if (typeof text !== "string" || !Array.isArray(sources)) continue
+    if (typeof text !== "string" || !Array.isArray(sources)) return []
     // A rule over the limit is left out whole, never cut: a cut rule would drop instructions of the memories it folds.
-    const cut = text.replace(/\s+/g, " ").trim()
+    const rule = text.replace(/\s+/g, " ").trim()
     const ids = [...new Set(sources.filter((id): id is string => typeof id === "string" && known.has(id)))]
-    if (cut.length < 8 || cut.length > PROFILE_LIMITS.ruleChars || ids.length === 0 || seen.has(cut.toLowerCase())) continue
-    if (used + cut.length + 1 > PROFILE_LIMITS.chars || sourceCount + ids.length > PROFILE_LIMITS.sources) continue
-    seen.add(cut.toLowerCase())
-    used += cut.length + 1
-    sourceCount += ids.length
-    rules.push({ text: cut, sources: ids })
+    return rule.length < 8 || rule.length > PROFILE_LIMITS.ruleChars || !ids.length ? [] : [{ text: rule, sources: ids }]
+  })
+  if (!written.length) return undefined
+  const staying = new Set<MemoryProfile["rules"][number]>()
+  for (;;) {
+    const rules = fit([...staying, ...written])
+    const covered = new Set(rules.flatMap((rule) => rule.sources))
+    const lost = (task.current?.rules ?? []).filter((rule) => !staying.has(rule) && rule.sources.some((id) => !covered.has(id)))
+    if (!lost.length) return { rules, at }
+    for (const rule of lost) staying.add(rule)
   }
-  return rules.length ? { rules, at } : undefined
 }

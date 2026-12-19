@@ -1,17 +1,19 @@
 import { createHash } from "node:crypto"
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs"
+import { lstatSync, readdirSync } from "node:fs"
+import { open } from "node:fs/promises"
 import path from "node:path"
 import { MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES, PackageError } from "@mendcode/packages"
 
 /**
  * What the chat approval of a profile covers. The fingerprint hashes EVERY byte of EVERY file (so a change after the preview voids
  * the approval); the summary is what the approval shows of the tree: counts, size, the biggest files, and the files that can run
- * or configure something (all of them up to `runnable`, then that many plus how many more). Size alone never refuses a tree here:
- * the file and byte limits are the installer's own, reported by its audit (`profile install` refuses the same trees everywhere).
+ * or configure something (all of them up to `runnable`, then that many plus how many more). The file and byte limits are the installer's own, reported by its audit (`profile install` refuses the same trees everywhere).
  */
 export const TREE_LIMITS = { files: MAX_PACKAGE_FILES, bytes: MAX_PACKAGE_BYTES, runnable: 150, largest: 5, folders: 12 } as const
 /** The scan stops counting here: past it the fingerprint could not cover every file, so the tree cannot be approved. */
 const COUNT_STOP = 20_000
+/** More than this is never hashed: a profile is settings and scripts, and a file this big is there by mistake. */
+const BYTES_STOP = 1024 * 1024 * 1024
 const SKIPPED = new Set([".git", "node_modules"])
 const SCRIPT_EXTENSIONS = new Set([".sh", ".bash", ".zsh", ".fish", ".py", ".rb", ".pl", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".ps1", ".bat", ".cmd", ".command", ".exe", ".dll", ".so", ".dylib", ".node", ".wasm"])
 /** Files that configure hooks, servers, tools or the status line wherever they sit. */
@@ -47,9 +49,9 @@ function why(entry: Entry): TreeSummary["runnable"][number]["why"] | undefined {
 
 /**
  * Fingerprints and summarises a profile folder, whatever its size or depth.
- * Throws a PackageError for a link, an unsupported file or a tree too big to fingerprint.
+ * The files are read in pieces without holding the daemon up. Throws a PackageError for a link, an unsupported file or a tree too big to fingerprint.
  */
-export function readPackageTree(directory: string): { fingerprint: string; summary: TreeSummary } {
+export async function readPackageTree(directory: string): Promise<{ fingerprint: string; summary: TreeSummary }> {
   const entries: Entry[] = []
   let counted = 0, bytes = 0, stopped = false
   const scan = (folder: string) => {
@@ -71,17 +73,18 @@ export function readPackageTree(directory: string): { fingerprint: string; summa
   }
   scan(directory)
   if (stopped) throw new PackageError(`Profile tree has more than ${COUNT_STOP} files (${megabytes(bytes)} read so far), too many to fingerprint for an approval; a profile holds at most ${TREE_LIMITS.files}. Nothing was changed.`)
+  if (bytes > BYTES_STOP) throw new PackageError(`Profile tree holds ${megabytes(bytes)}, too much to fingerprint for an approval (at most ${megabytes(BYTES_STOP)}); the biggest file is ${entries.reduce((most, entry) => entry.size > most.size ? entry : most).relative}. Nothing was changed.`)
   const runnable = entries.flatMap((entry) => {
     const reason = why(entry)
     return reason ? [{ path: entry.relative.split(path.sep).join("/").slice(0, 160), bytes: entry.size, why: reason }] : []
   }).sort((first, second) => (first.path < second.path ? -1 : first.path > second.path ? 1 : 0))
   const hash = createHash("sha256")
   // In chunks: a file of any size is hashed without being held whole (the same digest as hashing it in one piece).
-  const chunk = Buffer.allocUnsafe(64 * 1024)
+  const chunk = Buffer.allocUnsafe(256 * 1024)
   for (const entry of entries) {
     hash.update(entry.file)
-    const handle = openSync(entry.file, "r")
-    try { for (let read; (read = readSync(handle, chunk, 0, chunk.length, null)) > 0;) hash.update(chunk.subarray(0, read)) } finally { closeSync(handle) }
+    const handle = await open(entry.file, "r")
+    try { for (let read; (read = (await handle.read(chunk, 0, chunk.length, null)).bytesRead) > 0;) hash.update(chunk.subarray(0, read)) } finally { await handle.close() }
   }
   const groups = new Map<string, { files: number; bytes: number }>()
   for (const entry of entries) {
