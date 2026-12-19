@@ -86,11 +86,13 @@ test.skipIf(!real)("a real GTK app on X11 is listed, observed through AT-SPI and
   }
 }, 120_000)
 
-/** A window of another app kept over everything, which never takes the focus. With `--through`, clicks pass through it (an empty input shape, like the in-control badge). */
+/** A window of another app kept over everything, which never takes the focus. With `--through`, clicks pass through it (no window manager frame and an empty input shape, like the in-control badge). */
 const COVER = `import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
-window = Gtk.Window(title="Cover")
+import sys
+through = "--through" in sys.argv
+window = Gtk.Window(title="Cover", type=Gtk.WindowType.POPUP if through else Gtk.WindowType.TOPLEVEL)
 window.set_accept_focus(False)
 window.set_focus_on_map(False)
 window.set_keep_above(True)
@@ -98,8 +100,7 @@ window.set_decorated(False)
 window.set_default_size(1280, 800)
 window.move(0, 0)
 window.show_all()
-import sys
-if "--through" in sys.argv:
+if through:
     import ctypes
     gi.require_version("GdkX11", "3.0")
     from gi.repository import GdkX11
