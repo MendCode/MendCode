@@ -55,6 +55,18 @@ describe("two shells at the same time in one repository", () => {
     expect(testNote?.detail).toEqual(["session «Docs»: `git diff`", "changed meanwhile: a.ts"])
   })
 
+  test("a write the first look already saw counts also when the file clock runs a few milliseconds behind", async () => {
+    const dir = repo()
+    const file = path.join(dir, "a.ts")
+    // Linux stamps a file with the time of the last kernel tick: both looks see the same write, stamped just before the overlap began.
+    const stamp = Date.now() - 4
+    const overlap = createRepoOverlap({ enabled: () => true, now: () => 1_000_000, session: (id) => SESSIONS[id], dirty: async () => new Map([[file, ` M:19:${Math.max(stamp, Date.now() - 8)}`]]) })
+    const tests = await overlap.begin({ sessionId: "ses_api", cwd: dir, tool: "shell", command: "bun test" })
+    const diff = await overlap.begin({ sessionId: "ses_docs", cwd: dir, tool: "shell", command: "git diff" })
+    expect((await diff!.end("diff --git a/a.ts b/a.ts"))?.line).toContain("a.ts changed meanwhile")
+    await tests!.end("1 pass")
+  })
+
   test("say nothing when no tracked file changed and HEAD stayed: there is nothing the other call could have mixed in", async () => {
     const dir = repo()
     const { overlap } = tracker()

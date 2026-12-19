@@ -38,6 +38,15 @@ unset CLAUDECODE AGENT REPL_ID
 # of its own, so its bun test may load a whole workspace's files on purpose.
 export MENDCODE_TEST_WHOLE=1
 cd "$(dirname "$0")/.."
+# The Bun releases are built and tested with (scripts/bun-version.ts): another one is said first, or stops the run with MENDCODE_REQUIRE_BUN=1.
+if [ -f .bun-version ]; then
+  pinned_bun=$(cat .bun-version)
+  running_bun=$(bun --version)
+  if [ "$running_bun" != "$pinned_bun" ]; then
+    echo "WARNING: testing with Bun $running_bun, but releases and CI use Bun $pinned_bun (.bun-version). Results can differ." >&2
+    [ "${MENDCODE_REQUIRE_BUN:-}" != 1 ] || exit 1
+  fi
+fi
 others=$(ls -d packages/*/ | grep -v '^packages/daemon/$' | tr '\n' ' ')
 apps=$(ls -d apps/*/ | grep -v '^apps/cli/$' | tr '\n' ' ')
 failed=0

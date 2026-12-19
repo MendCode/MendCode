@@ -13,7 +13,8 @@ Thanks for helping. MendCode is maintained by a small team, so a focused change 
 
 ## Set up
 
-You need Bun 1.4.5 and pnpm 11.17.0.
+You need Bun 1.4.5 (`.bun-version`) and pnpm 11.17.0. The build and the test scripts warn when your Bun is another one, as CI and the
+releases use this one; `MENDCODE_REQUIRE_BUN=1` makes them stop instead.
 
 ```sh
 pnpm install --frozen-lockfile --config.minimumReleaseAge=10080
