@@ -86,7 +86,7 @@ test.skipIf(!real)("a real GTK app on X11 is listed, observed through AT-SPI and
   }
 }, 120_000)
 
-/** A window of another app kept over everything, which never takes the focus. */
+/** A window of another app kept over everything, which never takes the focus. With `--through`, clicks pass through it (an empty input shape, like the in-control badge). */
 const COVER = `import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
@@ -98,6 +98,16 @@ window.set_decorated(False)
 window.set_default_size(1280, 800)
 window.move(0, 0)
 window.show_all()
+import sys
+if "--through" in sys.argv:
+    import ctypes
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import GdkX11
+    x11, xext = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXext.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    display = ctypes.c_void_p(x11.XOpenDisplay(None))
+    xext.XShapeCombineRectangles(display, ctypes.c_ulong(window.get_window().get_xid()), 2, 0, 0, None, 0, 0, 0)
+    x11.XFlush(display)
 Gtk.main()
 `
 
@@ -124,11 +134,18 @@ test.skipIf(!real)("a click is refused while another app's window covers the poi
   try {
     await Bun.sleep(2500)
     expect(await run("probe-covered.py", click)).toMatchObject({ after: "Clicks: 1" })
+    const through = Bun.spawn(["python3", cover, "--through"], { stdout: "ignore", stderr: "ignore" })
+    children.push(through)
+    await Bun.sleep(2000)
+    // A window that clicks pass through covers nothing.
+    expect(await run("probe-covered.py", click)).toMatchObject({ after: "Clicks: 2" })
+    through.kill()
+    await through.exited
     children.push(Bun.spawn(["python3", cover], { stdout: "ignore", stderr: "ignore" }))
     await Bun.sleep(2000)
     const covered = await run("probe-covered.py", click)
     expect(covered.click).toContain("covers this point")
-    expect(covered.after).toBe("Clicks: 1")
+    expect(covered.after).toBe("Clicks: 2")
     for (const child of children.splice(0)) { child.kill(); await child.exited }
     children.push(Bun.spawn(["python3", mute], { stdout: "ignore", stderr: "ignore", env: { ...process.env, NO_AT_BRIDGE: "1" } }))
     await Bun.sleep(2500)
