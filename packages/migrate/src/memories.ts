@@ -55,6 +55,7 @@ export function toMemoryEntry(memory: V1Memory, status: MemoryStatus): Omit<Memo
     text: memory.text.length > MAX_MEMORY_TEXT ? `${memory.text.slice(0, MAX_MEMORY_TEXT - 1)}…` : memory.text,
     category: memory.categoryId.slice(0, MAX_MEMORY_CATEGORY),
     status,
+    ...(status === "archived" ? { reason: "Archived in MendCode v1" } : {}),
     // The store keeps the text as written and reads any source that is not "agent" back as "user".
     source: `v1:${memory.source}` as MemoryEntry["source"],
     createdAt: memory.createdAt,

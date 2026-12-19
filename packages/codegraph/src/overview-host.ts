@@ -12,10 +12,11 @@ import { MAX_INDEXED_FILES } from "./types"
 export async function runOverviewHost() {
   const request = JSON.parse(await Bun.stdin.text()) as OverviewRequest
   const signal = new AbortController().signal
-  const stamp = await walkStamp(request.cwd, request.maxFiles ?? MAX_INDEXED_FILES, signal)
+  const scope = request.scope?.length ? request.scope : undefined
+  const stamp = await walkStamp(request.cwd, request.maxFiles ?? MAX_INDEXED_FILES, signal, scope)
   const reply: OverviewReply = { stamp }
   if (stamp !== request.stamp) {
-    const indexer = createIndexer({ cacheDir: request.cacheDir, now: Date.now, ...(request.maxFiles ? { maxFiles: request.maxFiles } : {}) })
+    const indexer = createIndexer({ cacheDir: request.cacheDir, now: Date.now, ...(request.maxFiles ? { maxFiles: request.maxFiles } : {}), ...(scope ? { walkOptions: () => ({ scope }) } : {}) })
     reply.overview = fileOverview({ graph: await indexer.graph({ cwd: request.cwd, signal }), limit: request.limit })
   }
   const out = Bun.stdout.writer()

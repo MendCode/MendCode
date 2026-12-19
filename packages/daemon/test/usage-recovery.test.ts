@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createIdFactory } from "@mendcode/protocol"
@@ -71,6 +71,30 @@ test("preview, apply, repeat, stale preview, scope and undo preserve original us
     await expect(recoverUsage(store, { ...command, action: "preview" })).rejects.toThrow("match")
     const link = path.join(dir, "link.jsonl"); symlinkSync(file, link)
     await expect(recoverUsage(store, { ...command, file: link, action: "preview" })).rejects.toThrow()
+  } finally { store.close() }
+})
+
+test("a Claude Code session's recovery also reads its sub-agents' logs beside it, each call once", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "usage-recovery-")); dirs.push(dir)
+  const store = openStore({ dir, now: () => Date.parse(at) })
+  try {
+    const sessionId = ids("session")
+    store.createSession({ id: sessionId, directory: "/recovery-project", title: "Recovery" })
+    store.engineBindings.set(sessionId, "claude", "external")
+    const file = path.join(dir, "external.jsonl")
+    // A record longer than the 1 MiB read chunk (a big tool output) still parses: lines are joined across chunks.
+    const big = { type: "user", sessionId: "external", timestamp: at, message: { content: "x".repeat(1_500_000) } }
+    writeFileSync(file, jsonl(big, claude(1_000), big))
+    mkdirSync(path.join(dir, "external", "subagents"), { recursive: true })
+    const agent = (id: string) => ({ type: "assistant", sessionId: "external", isSidechain: true, timestamp: at, message: { id, model: "claude-haiku-5-5", content: [], usage: { input_tokens: 5, output_tokens: 4_000, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 700 } } })
+    writeFileSync(path.join(dir, "external", "subagents", "agent-a.jsonl"), jsonl(agent("msg_a1"), agent("msg_a1"), agent("msg_a2")))
+    writeFileSync(path.join(dir, "external", "subagents", "agent-a.meta.json"), "{}")
+    // The turns already recorded the main thread: only the sub-agents' calls are missing.
+    store.sessionSink.append({ type: "usage.recorded", sessionId, turnId: ids("turn"), provider: "claude", model: "claude", input: 10, output: 20, cacheRead: 1_000, cacheWrite: 30, reasoning: 0 })
+    const preview = await recoverUsage(store, { sessionId, engine: "claude", file, action: "preview" })
+    if (!("rows" in preview)) throw new Error("Expected preview")
+    expect(preview.rows[0]?.observed).toMatchObject({ input: 20, output: 8_020, cacheRead: 181_000, cacheWrite: 1_430 })
+    expect(preview.rows[0]?.recovered).toMatchObject({ input: 10, output: 8_000, cacheRead: 180_000, cacheWrite: 1_400 })
   } finally { store.close() }
 })
 

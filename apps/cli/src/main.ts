@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os"
 import { existsSync } from "node:fs"
 import { mkdtemp, realpath, stat } from "node:fs/promises"
 import path from "node:path"
-import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, stopIfStale, terminateDaemon, waitForSocketGone } from "./launcher"
+import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, stopIfStale, terminateDaemon, waitForSocketGone, warmBinary } from "./launcher"
 import { resolveProcessMode, startsSolo } from "./process-modes"
 import { loadRunOutput, type RunOutput } from "./run-output"
 import { readPipedStdin, STDIN_FIRST_BYTE_MS } from "./run-stdin"
@@ -18,6 +18,7 @@ import { launchesWithoutCommand, parseStartup, prepareStartup, prepareRunSubmiss
 import type { createApp as CreateApp } from "./ui/app"
 import type { PresentationMode } from "./view/transcript"
 import { readTuiProfile } from "./view/tui-profile"
+import { createEscapeHold } from "./ui/escape-hold"
 import packageJson from "../package.json"
 import { parseGlobalOptions, cliLogger } from "./global-options"
 import { commandIndex, dataDirFlag, HTTP_USAGE, parseServerCommand } from "./http-cli"
@@ -232,6 +233,7 @@ if (argv.includes("daemon") || argv.includes("service")) {
 // `view list|scaffold` writes files only: no daemon, no terminal.
 if (argv[0] === "customize") {
   const args = argv.slice(1).filter((value, index, all) => value !== "--dir" && all[index - 1] !== "--dir" && !value.startsWith("--dir="))
+  if (args.includes("--help")) { process.stdout.write(`${(await import("./help-text")).CUSTOMIZE_HELP}\n`); process.exit(0) }
   if (args[0] !== "restore" || args.some((value) => value.startsWith("--"))) {
     process.stderr.write("usage: mendcode customize restore [id] [--dir PATH] (local only)\n")
     process.exit(2)
@@ -248,6 +250,9 @@ const viewCommand = parseViewCommand(argv)
 // A starter is this program's own template in a new file, so a session may write one; replacing a view the user already has (`--force`) stays the user's.
 if (viewCommand?.action === "scaffold" && viewCommand.force) refuseFromSession(viewCommand.dir, "replaces an extension view the user has")
 if (viewCommand) process.exit(runViewCommand(viewCommand, { dataDir: viewCommand.dir ?? envDataDir(), out: process.stdout, err: process.stderr }))
+// `emoji add|rm|list|pack …` works on the emoji files of the data directory: no daemon, no terminal. It loads only when named.
+const emojiCommand = argv.includes("emoji") ? (await import("./emoji-command")).parseEmojiCommand(argv) : undefined
+if (emojiCommand) process.exit(await (await import("./emoji-command")).runEmojiCommand(emojiCommand, { dataDir: envDataDir(), out: process.stdout, err: process.stderr }))
 const toolDesignCommand = parseToolDesignCommand(argv)
 // The file is this program's own template in a new name, like a view starter; replacing one the user has (`--force`) stays the user's.
 if (toolDesignCommand && toolDesignCommand.force) refuseFromSession(toolDesignCommand.dir, "replaces a tool design the user has")
@@ -386,6 +391,21 @@ if (automation.ok === true && automation.command.kind === "storage" && automatio
     process.exit(1)
   }
 }
+// `worktrees add` makes the worktree here and asks the daemon nothing: it neither starts one nor connects to one.
+if (!remoteAttach && automation.ok === true && automation.command.kind === "worktrees" && automation.command.action === "add") {
+  const unused = async (): Promise<never> => { throw new Error("[CLI]: worktrees add needs no daemon") }
+  const code = await (await automationApi()).runAutomation(automation.command, {
+    client: { send: unused, subscribe: unused },
+    listen: () => {},
+    out: process.stdout,
+    err: process.stderr,
+    cwd: process.cwd(),
+    env: process.env,
+    now: Date.now,
+    onInterrupt: () => {},
+  })
+  await (await import("./exit-flushed")).exitFlushed(code)
+}
 if (remoteAttach && automation.ok === true && (automation.command.kind.startsWith("github.") || automation.command.kind === "pr" || automation.command.kind === "pr.setup")) {
   process.stderr.write("error: GitHub and PR commands are local-only\n")
   process.exit(64)
@@ -520,6 +540,12 @@ const processMode = launchProfile
   ? resolveProcessMode({ flag: globalOptions.processMode, env: process.env.MENDCODE_PROCESS, profile: launchProfile.processMode })
   : "daemon"
 let soloPending = startsSolo({ mode: processMode, interactive: startup?.kind === "tui", remote: remoteAttach, explicitSocket: Boolean(transportFlags.socketPath), printLogs: globalOptions.printLogs })
+/** A one-shot client that waits on a turn (`run`, `session send --wait`, `session wait`): it ends with its parent and never starts a daemon after losing its own (headless-guard.ts). */
+const headlessWait = !remoteAttach && (startup?.kind === "run" || (automation.ok === true && automation.command.kind.startsWith("session.")))
+/** The exit of a headless wait whose parent died: a hang-up's code, as a closed terminal gives. */
+const EXIT_ORPHANED = 129
+/** The JIT options this terminal started with, dropped from its environment: `/restart` passes them on so the new process needs no restart of its own. */
+let startedLean: Record<string, string> = {}
 // A compiled interactive terminal restarts itself once, in place (`execve`: same pid, same terminal), with fewer JIT tiers: they are
 // read from the environment before any code runs (launcher.ts `LEAN_JIT`). Nothing has been drawn or connected yet.
 if (startup?.kind === "tui" && /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main)) {
@@ -533,7 +559,7 @@ if (startup?.kind === "tui" && /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun
   const next = inherited.length ? withoutHostSessionEnv(lean ?? process.env, { pane: false }) : lean
   if (inherited.length) log("INFO", droppedEnvLog(inherited)!)
   if (next) (await (await import("./relaunch")).selfExec())?.(process.execPath, process.argv.slice(2), next)
-  forgetLeanJit()
+  startedLean = forgetLeanJit()
 }
 /**
  * The terminal's own modules (the app, the screen and every view they draw, about 240 modules) load only for the TUI and only
@@ -551,16 +577,36 @@ let listener: Listener | undefined
 let globalListener: ((event: GlobalEvent) => void) | undefined
 let app: ReturnType<typeof CreateApp> | undefined
 const earlyGlobals: GlobalEvent[] = []
+/** The opening chat's sub-agents, asked for with its window; a sub-agent that changes before the app takes the answer makes it stale. */
+let openingTasks: ReturnType<ReturnType<typeof createClient>["send"]> | undefined
 
 /** Settles once a daemon that was asked to stop has released its socket; a reconnect must not land on the dying one. */
 let pendingStop: Promise<void> = Promise.resolve()
-async function connect() {
+/**
+ * What the start has to say while it waits. A terminal `/restart` replaced still shows the previous process's frame on the
+ * alternate screen: a line written there would land in the middle of that frame, so it goes on the frame's last row instead.
+ * A terminal that ran inline left no frame (`RELAUNCHED_INLINE_ENV`), and its stderr line goes where the chat was.
+ */
+const RELAUNCHED_INLINE_ENV = "MENDCODE_RELAUNCHED_INLINE"
+/** The chat's view the replaced terminal handed over (relaunch.ts `RELAUNCH_VIEW_ENV`), read once the session is known; never passed on to the daemon this start may launch. */
+const handedView = process.env.MENDCODE_RELAUNCH_VIEW
+delete process.env.MENDCODE_RELAUNCH_VIEW
+const startNote = (await import("./connect-patiently")).startNoteWriter({ handingOver: process.env.MENDCODE_RELAUNCHED !== undefined && process.env[RELAUNCHED_INLINE_ENV] !== "1" && startup?.kind === "tui", out: process.stdout, err: process.stderr })
+async function daemonBackOrExit() {
+  const { awaitDaemon } = await import("./headless-guard")
+  const { liveDaemon } = await import("./launcher")
+  const up = await awaitDaemon({ live: () => liveDaemon(daemonDataDir ?? envDataDir()) })
+  if (up) return up
+  process.stderr.write("error: the daemon stopped and none came back; a headless run does not start one. The session keeps what was done (mendcode session attach)\n")
+  process.exit(1)
+}
+async function connect(after?: number) {
   log("DEBUG", "connecting to daemon")
   const hostSolo = soloPending
   soloPending = false
   const local = transportFlags.socketPath || remote ? undefined : await (await import("./connect-patiently")).startPatiently({
-    start: () => ensureDaemon({ ...daemonOptions, ...(hostSolo ? { solo: true } : {}) }),
-    onWait: () => process.stderr.write("mendcode: the daemon is slow to start; still waiting…\n"),
+    start: () => ensureDaemon({ ...daemonOptions, ...(hostSolo ? { solo: true } : {}), ...(after ? { after } : {}), onWait: (note) => startNote.say(note) }),
+    onWait: () => startNote.say("the daemon is slow to start; still waiting…"),
   })
   if (local?.host) soloHost = local.host
   const socketPath = transportFlags.socketPath ?? local?.socketPath ?? ""
@@ -574,20 +620,24 @@ async function connect() {
     trace: traceEnabled,
     onEvent: (event) => (listener ?? app)?.onEvent(event),
     // The daemon pushes the last quota right after the handshake, before the app exists; keep it.
-    onGlobal: (event) => (globalListener ? globalListener(event) : app ? app.onGlobal(event) : void earlyGlobals.push(event)),
+    onGlobal: (event) => {
+      if (event.type === "task.changed") openingTasks = undefined
+      return globalListener ? globalListener(event) : app ? app.onGlobal(event) : void earlyGlobals.push(event)
+    },
     onConnection: (state) => app?.onConnection(state),
     // The schema detail of a command the daemon refused stays in the debug log; the user sees "daemon rejected X · /daemon restart".
     onRejected: ({ command, detail }) => log("DEBUG", `daemon rejected ${command}: ${detail}`),
     ...(remoteAttach ? {} : { buildId: computeBuildId() }),
     // A daemon that died (crash, kill) is started again instead of leaving the TUI reconnecting forever.
-    ...(remoteAttach ? {} : { beforeReconnect: async () => { await pendingStop; return ensureDaemon(daemonOptions) } }),
+    // A headless wait never starts one: a daemon stopped on purpose stays stopped, and the run ends when none comes back.
+    ...(remoteAttach ? {} : { beforeReconnect: headlessWait ? daemonBackOrExit : async () => { await pendingStop; return ensureDaemon(daemonOptions) } }),
   })
   const { connectPatiently } = await import("./connect-patiently")
   const next = await connectPatiently({
     build,
     onWait: (attempt, error) => {
       log("WARN", `daemon slow to answer (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`)
-      if (attempt === 1) process.stderr.write("mendcode: the daemon is slow to answer (the computer may be short on memory); still trying…\n")
+      if (attempt === 1) startNote.say("the daemon is slow to answer (the computer may be short on memory); still trying…")
     },
   })
   if (fromSession) guardClient(next, process.argv.slice(2))
@@ -605,7 +655,9 @@ async function connect() {
 }
 
 // A remote daemon that is not there (nothing listening, wrong port, TLS refused) is a plain error, never Bun's dump of the bundle.
-const connectOrExit = () => connect().catch(async (error: unknown) => {
+const connectOrExit = (after?: number) => connect(after).catch(async (error: unknown) => {
+  // The frame `/restart` left goes first, so the error is read on the shell's screen.
+  startNote.leave()
   if (!remote) {
     // No daemon and none could start: a readable line before the terminal was touched (no raw mode, no alternate screen yet), not the bundle's source frame.
     process.stderr.write((await import("./connect-patiently")).startFailureMessage(error, daemonDataDir ?? envDataDir()))
@@ -616,24 +668,34 @@ const connectOrExit = () => connect().catch(async (error: unknown) => {
   process.exit(69)
 })
 let { client, socketPath } = await connectOrExit()
+// An orphaned headless wait (its shell or agent killed) ends: the turn goes on in the daemon, nobody reads this process any more.
+if (headlessWait) (await import("./headless-guard")).watchParent({
+  onOrphan: () => {
+    try { process.stderr.write("mendcode: the process that started this run is gone; stopping (the session goes on in the daemon)\n") } catch { /* no one reads stderr either */ }
+    void finish(EXIT_ORPHANED)
+  },
+})
 let startupNotice = ""
 // This process is the new build an open terminal restarted into (relaunch.ts): said once, and not passed on to anything it starts.
 const relaunched = process.env.MENDCODE_RELAUNCHED
 if (relaunched !== undefined) {
   delete process.env.MENDCODE_RELAUNCHED
+  delete process.env[RELAUNCHED_INLINE_ENV]
   if (relaunched === "restart") startupNotice = "restarted"
 }
 let daemonOlder = false
 /** A daemon is restarted for version skew once per run: a second mismatch means this terminal, not the daemon, is behind. */
 let skewRestarts = 0
 const expectedBuildId = remoteAttach ? "" : computeBuildId()
-const freshness = remoteAttach ? "fresh" : await stopIfStale(client, expectedBuildId)
+let stoppingPid: number | undefined
+const freshness = remoteAttach ? "fresh" : await stopIfStale(client, expectedBuildId, { stopping: (pid) => { stoppingPid = pid } })
 if (freshness === "stopped") {
   skewRestarts++
   client.close()
-  await waitForSocketGone(socketPath)
   // Said to nobody: an idle daemon replaced by the build that is starting is housekeeping, with nothing for the user to do.
-  ;({ client, socketPath } = await connectOrExit())
+  // The new daemon starts now, beside the one stopping, and takes over the moment it lets go (launcher.ts `ensureDaemon({ after })`).
+  if (stoppingPid === undefined) await waitForSocketGone(socketPath)
+  ;({ client, socketPath } = await connectOrExit(stoppingPid))
 } else if (freshness === "busy") daemonOlder = true
 else if (freshness === "legacy") startupNotice = "daemon outdated; run with --restart-daemon"
 
@@ -669,9 +731,20 @@ async function restartTerminal(): Promise<{ ok: false; message: string }> {
     const work = status.ok ? (status.result ?? {}) as { activeTurns?: number; backgroundJobs?: number } : undefined
     if (!work || work.activeTurns || work.backgroundJobs) return { ok: false, message: "this terminal runs the daemon and other work is running · /restart when it finishes" }
   }
-  const exec = await (await import("./relaunch")).selfExec()
+  const { selfExec, binaryStamp } = await import("./relaunch")
+  const exec = await selfExec()
   if (!exec || !app) return { ok: false, message: "this terminal cannot restart in place · reopen it" }
-  await reopenTerminal(exec, "restart", async () => {
+  // An install not announced yet (the watch looks every RELAUNCH_CHECK_MS) is a new build all the same.
+  const update = newBuildInstalled || (launchedStamp !== undefined && binaryStamp(process.execPath) !== launchedStamp)
+  // The new build has run once (`--version`) before anything here is torn down: one that cannot start leaves this terminal as it is.
+  if (update) {
+    const check = await installedBuildStarts()
+    if (check === "failed") return { ok: false, message: "the new build did not start · this terminal stays on the running build" }
+    if (check === "missing") return { ok: false, message: "the new build is not in place yet · /restart again in a moment" }
+    if (check === "slow") return { ok: false, message: "the new build is still starting for the first time · /restart again in a moment" }
+  }
+  // Into a newer build the new process says it was updated (and names /whatsnew); otherwise that it restarted.
+  await reopenTerminal(exec, update ? "update" : "restart", async () => {
     if (!hosting) return
     client.close()
     await soloHost!.stop()
@@ -684,22 +757,27 @@ async function restartTerminal(): Promise<{ ok: false; message: string }> {
  * session started again (`execve`: same pid, same terminal). Only returns when the system refused, and then exits.
  */
 async function reopenTerminal(exec: (file: string, args: readonly string[], env: Record<string, string | undefined>) => void, reason: "update" | "restart", stopDaemon: () => Promise<void>) {
-  const { relaunchArgs, RELAUNCHED_ENV } = await import("./relaunch")
+  const { relaunchArgs, RELAUNCHED_ENV, RELAUNCH_VIEW_ENV, encodeRelaunchView } = await import("./relaunch")
   const sessionId = app!.sessionId
+  // Where the reader is, taken before the screen is left: the new process opens the chat on the same row.
+  const handedView = encodeRelaunchView(sessionId, app!.relaunchView())
   // A compiled binary is the program; from source, bun runs the entry script again.
   const compiled = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main)
   const args = [...(compiled ? [] : [Bun.main]), ...relaunchArgs(process.argv.slice(2), { project, sessionId })]
+  // The frame the new process starts from: the command gone from the prompt, its menu closed, the restart said over the prompt.
+  // Without this the slash menu stayed drawn over the chat until the new process painted.
+  app!.render()
   leaving = true
-  // A restart enters again at once: the frame stays on screen until the new process paints over it.
-  screen.leave(reason !== "update")
+  // The new process enters again at once: the frame stays on screen until it paints over it.
+  screen.leave(true)
   screen.releaseKeyboard()
   process.stdin.setRawMode?.(false)
   await Promise.all([draftsSaved(), extensionsStopped()])
   await stopDaemon()
   client.close()
-  exec(process.execPath, args, { ...process.env, [RELAUNCHED_ENV]: reason })
-  // Only reached when the system refused to start the binary; a restart had kept the alternate screen.
-  if (reason !== "update" && altScreen) process.stdout.write("\x1b[?25h\x1b[?1049l")
+  exec(process.execPath, args, { ...process.env, ...startedLean, [RELAUNCHED_ENV]: reason, [RELAUNCH_VIEW_ENV]: handedView, ...(altScreen ? {} : { [RELAUNCHED_INLINE_ENV]: "1" }) })
+  // Only reached when the system refused to start the binary; the alternate screen was kept for the new process.
+  if (altScreen) process.stdout.write(`${process.env.MENDCODE_TERMINAL_TITLE === "0" ? "" : "\x1b[23;0t"}\x1b[?25h\x1b[?1049l`)
   process.stderr.write(`mendcode: could not restart · reopen with: mendcode --session ${sessionId}\n`)
   process.exit(1)
 }
@@ -900,6 +978,13 @@ try {
   await finish(1)
 }
 
+/** The chat's opening window, asked for as soon as the session is known: the daemon reads it while this process builds the app (taken once, by the first open). */
+let openingWindow = startup?.kind === "tui" ? client.loadWindow(sessionId!) : undefined
+openingWindow?.catch(() => undefined)
+// Its sub-agents with it: the Agents strip is in the chat's first frame, not a round trip after it (taken once, by the first `task.list`).
+openingTasks = startup?.kind === "tui" && !remoteAttach ? client.send({ type: "task.list", sessionId: sessionId! }) : undefined
+openingTasks?.catch(() => undefined)
+
 /** `--ephemeral`: the session is removed once the turn is over (a turn that just ended can still report busy for a moment). */
 async function deleteSession(target: SessionId) {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -1041,7 +1126,7 @@ const terminalOut = {
   get rows() { return process.stdout.rows },
   isTTY: process.stdout.isTTY,
 }
-const screen = createScreen(terminalOut, process.env,{ inline: !altScreen, keyboard: keyboardWanted(readTuiProfile(dataDir).keyProtocol, process.platform), ...(accessible ? { mouse: false } : {}), ...(relaunched === "restart" || relaunched === "terminal" ? { keepFrame: true } : {}) })
+const screen = createScreen(terminalOut, process.env,{ inline: !altScreen, keyboard: keyboardWanted(readTuiProfile(dataDir).keyProtocol, process.platform), ...(accessible ? { mouse: false } : {}), ...(relaunched !== undefined ? { keepFrame: true } : {}) })
 // Whatever way the process ends, the keyboard flags it pushed come off: a shell that kept them would get escape codes for every key.
 // The screen too: a process that ends by process.exit (a kill, a second ctrl+c, a fast close) leaves the alternate screen, the mouse modes and the cursor as the shell had them. Leaving twice is a no-op.
 process.once("exit", () => { screen.leave(); screen.releaseKeyboard() })
@@ -1111,6 +1196,8 @@ if (process.stdin.isTTY) {
   process.stdin.on("end", hangUp)
   process.stdin.on("error", hangUp)
 }
+// Read only for the chat the replaced terminal had: a restart that fell back to another chat opens that one at its bottom.
+const reopened = handedView && startup?.kind === "tui" ? (await import("./relaunch")).readRelaunchView(handedView, sessionId!) : undefined
 app = createApp({
   platform: process.platform,
   ...(herdr || tuiosMeta ? { paneState: ({ foreground, message, sessionId, facts, children }: { foreground: string; message?: string; sessionId: string; facts: PaneFacts; children: PaneChild[] }) => {
@@ -1128,10 +1215,19 @@ app = createApp({
   ...(traceEnabled ? { trace: (sample: import("@mendcode/protocol").TraceSample) => client.recordTrace(sample) } : {}),
   sessionId: sessionId!,
   screen,
-  send: (c) => client.send(c),
+  send: (c) => {
+    if (c.type !== "task.list" || !openingTasks) return client.send(c)
+    const early = openingTasks
+    openingTasks = undefined
+    return c.sessionId === sessionId ? early : client.send(c)
+  },
   subscribe: (id, afterSeq) => client.subscribe(id, afterSeq),
   events: {
-    loadWindow: (id) => client.loadWindow(id),
+    loadWindow: (id) => {
+      const early = openingWindow
+      openingWindow = undefined
+      return early && id === sessionId ? early : client.loadWindow(id)
+    },
     loadBefore: (id, firstSeq) => client.loadBefore(id, firstSeq),
     loadAfter: (id, seq, limit) => client.loadAfter(id, seq, limit, { includeReverted: true }),
   },
@@ -1153,7 +1249,8 @@ app = createApp({
   notice: [startupNotice, remoteAttach ? REMOTE_DISABLED_NOTE : ""].filter(Boolean).join(" · "),
   ...(relaunched !== undefined && relaunched !== "restart" ? { updated: true } : {}),
   ...(client.daemonBuildId ? { daemonBuildId: client.daemonBuildId } : {}),
-  ...(remoteAttach ? {} : { daemon: { ...(daemonOlder ? { older: true } : {}), check: checkDaemonSkew, restart: restartDaemon, restartTerminal } }),
+  ...(remoteAttach ? {} : { daemon: { ...(daemonOlder ? { older: true } : {}), check: checkDaemonSkew, restart: restartDaemon, restartTerminal, hostsDaemon: () => Boolean(soloHost && !soloHost.stopped) } }),
+  ...(reopened ? { reopened } : {}),
   ...(remoteAttach ? {} : { pets }),
   // The external editor (ctrl+x e) owns the terminal while it runs: we leave the alternate screen and raw mode, then take them back and repaint.
   terminal: {
@@ -1222,15 +1319,25 @@ process.stdout.on("resize", () => {
   if (crash.active) crash.redraw()
   else app?.render()
 })
-let lastInputAt = Date.now()
+/** An install replaced this terminal's binary: `/restart` then switches to that build. */
+let newBuildInstalled = false
+/** The stamp of the binary this terminal started from (compiled local terminals only): another file there is an install not yet announced. */
+let launchedStamp: string | undefined
+let buildCheck: ReturnType<typeof import("./relaunch").createBuildCheck> | undefined
+/** Whether the binary now installed at this terminal's path starts (`--version`, run once per install; relaunch.ts `createBuildCheck`). */
+async function installedBuildStarts(): Promise<import("./relaunch").BuildCheck> {
+  const { binaryStamp, createBuildCheck } = await import("./relaunch")
+  buildCheck ??= createBuildCheck({ stamp: () => binaryStamp(process.execPath), run: () => warmBinary(process.execPath, dataDir) })
+  return buildCheck()
+}
 // One decoder for the whole stream: a character whose bytes arrive in two reads (ñ, CJK, an emoji) is completed, not replaced.
 const stdinText = new TextDecoder()
+const stdinHold = createEscapeHold({ deliver: (text) => { if (!crash.onInput(text)) void app?.onInput(text) } })
 process.stdin.on("data", (data: Buffer) => {
-  lastInputAt = Date.now()
   soloHost?.noteInput()
   const text = stdinText.decode(data, { stream: true })
   if (!text) return
-  if (!crash.onInput(text)) void app?.onInput(text)
+  stdinHold.feed(text)
 })
 await app.start()
 app.render()
@@ -1248,35 +1355,24 @@ if (soloHost && processMode === "auto") {
   }, HAND_OFF_CHECK_MS)
   handOff.unref?.()
 }
-// An install replaces the binary this terminal runs. The terminal says so above the prompt at once, and restarts into it by itself, in place
-// and on the same session, when that interrupts nothing of its own: no turn here, nothing typed, the chat showing, no key for a while.
+// An install replaces the binary this terminal runs. The terminal says so above the prompt and keeps running as it is: it switches to
+// the new build only when the user asks with `/restart`, never by itself.
 if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main) && !remoteAttach && !startup?.isolated && !startup?.ephemeral) {
-  const { binaryStamp, selfExec, RELAUNCH_CHECK_MS, RELAUNCH_QUIET_MS } = await import("./relaunch")
+  const { binaryStamp, RELAUNCH_CHECK_MS } = await import("./relaunch")
   const launched = binaryStamp(process.execPath)
+  launchedStamp = launched
   let seen: string | undefined
-  let checking = false
-  const timer = setInterval(async () => {
-    if (checking || leaving || !app) return
+  const timer = setInterval(() => {
+    if (leaving || !app) return
     const stamp = binaryStamp(process.execPath)
-    // The same new file on two checks in a row: one still being written is not started.
+    // The same new file on two checks in a row: one still being written is not announced.
     if (!stamp || stamp === launched || stamp !== seen) return void (seen = stamp)
+    newBuildInstalled = true
     app.announceUpdate()
-    if (app.page !== "chat" || app.editor.text !== "" || Date.now() - lastInputAt < RELAUNCH_QUIET_MS || crash.active) return
-    // Only this terminal's own session has to rest: other sessions' turns run in the daemon, which a terminal restart leaves alone.
-    // A terminal that hosts the daemon itself waits for all of its work.
-    if (app.transcript.activeTurn || app.transcript.pendingRequests.length) return
-    checking = true
-    try {
-      if (soloHost && !soloHost.stopped) {
-        const status = await client.send({ type: "daemon.status" })
-        const work = status.ok ? (status.result ?? {}) as { activeTurns?: number; backgroundJobs?: number } : undefined
-        if (!work || work.activeTurns || work.backgroundJobs) return
-      }
-      const exec = await selfExec()
-      if (!exec) return clearInterval(timer)
-      clearInterval(timer)
-      await reopenTerminal(exec, "update", () => leaveSoloHost(false))
-    } finally { checking = false }
+    clearInterval(timer)
+    // macOS checks a new executable at a path the first time it runs there (about a second for this binary): done now, in the
+    // background, `/restart` into it starts at once instead of waiting on that check. Its exit says whether the build starts.
+    if (process.platform === "darwin") void installedBuildStarts()
   }, RELAUNCH_CHECK_MS)
   timer.unref?.()
 }
