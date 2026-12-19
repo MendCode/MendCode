@@ -148,6 +148,17 @@ describe("a normal turn", () => {
     expect(received().find((message) => message.method === "session/prompt").params.prompt[0]).toEqual({ type: "text", text: `<mendcode_memory>for ${sessionId}</mendcode_memory>` })
   })
 
+  test("an agent that takes system context gets the appended text apart, so the user's prompt stays theirs alone", async () => {
+    const { engine, received } = setup({ env: { FAKE_ACP_SYSTEM: "1" }, appendSystem: () => "Terminal rendering: tables are drawn." })
+    const sessionId = ids("session")
+    expect(await engine.runTurn(turnInput({ sessionId }).input)).toEqual({ status: "ok" })
+    expect(await engine.runTurn(turnInput({ sessionId, text: "again" }).input)).toEqual({ status: "ok" })
+    const prompts = received().filter((message) => message.method === "session/prompt").map((message) => message.params)
+    expect(prompts[0]).toMatchObject({ prompt: [{ type: "text", text: "hello" }], _meta: { "mendcode.dev/systemContext": "Terminal rendering: tables are drawn." } })
+    expect(prompts[1].prompt).toEqual([{ type: "text", text: "again" }])
+    expect("_meta" in prompts[1]).toBe(false)
+  })
+
   test("no appended text keeps the first prompt as the user's alone", async () => {
     const { engine, received } = setup({ appendSystem: () => undefined })
     expect(await engine.runTurn(turnInput().input)).toEqual({ status: "ok" })

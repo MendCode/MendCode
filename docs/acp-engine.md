@@ -159,7 +159,7 @@ Full-tier per-agent [thread bridge opt-in](thread-mcp.md) supplies a loopback HT
 
 `session/prompt` sends the text and what the agent declared it takes (`promptCapabilities`): image blocks for images, audio blocks for audio, and any other file up to 2 MB as an embedded resource when it declares `embeddedContext` (text files as text, the rest as a blob). What the agent did not declare becomes a text marker.
 
-ACP has no system prompt. The first prompt of a new agent session, not one resumed with `session/load`, starts with one more text block: what MendCode draws and where its docs are (`mendcode docs`), as [Claude Code](claude-code.md) gets after its prompt.
+ACP has no system prompt. The first prompt of a new agent session, not one resumed with `session/load`, starts with one more text block: what MendCode draws and where its docs are (`mendcode docs`), as [Claude Code](claude-code.md) gets after its prompt. An agent that declares `agentCapabilities._meta["mendcode.dev/systemContext"]: true` at `initialize` gets that text in the prompt's `_meta["mendcode.dev/systemContext"]` instead, to use as system text, so its chat does not show it as something the user wrote.
 
 The agent's own prompt is untouched. The `minimal` prompt mode sends no such block.
 

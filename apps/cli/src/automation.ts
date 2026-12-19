@@ -63,7 +63,7 @@ export const NAMES = ["backlog", "session", "memory", "loop", "workflow", "usage
 const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "contract", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code", "hub"])
 /** `workflow list` shows the newest this many runs unless `--limit` says otherwise. */
 const WORKFLOW_LIST_LIMIT = 50
-const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir", "look"])
+const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "budget", "package", "evidence", "confidence", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir", "look"])
 /** Flags that may be given several times; their values are collected in order. */
 const REPEAT_FLAGS = new Set(["check", "file", "glob", "include", "exclude", "path-map", "allow-flagged", "with"])
 const DEFAULT_LIST_LIMIT = 50
@@ -227,6 +227,11 @@ export const USAGE: Record<string, string> = {
     "  preview [query]         what a prompt would include:",
     "                          --mode request|after-compaction|manual",
     "                          --provider P --model M",
+    "  recall [task]           memories that apply to a task, with why:",
+    "                          --budget TOKENS",
+    '  contribute "text"       propose a learning (always Pending):',
+    "                          --package NAME --session ID --evidence TEXT",
+    "                          --confidence 0..1 --scope global|project --category C",
     "  index                   rebuild the memory index",
     "  import-codex            --from PATH --apply --max-proposals N",
     "  import-v1 --from PATH   --apply --max-proposals N",
@@ -1418,10 +1423,12 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       const { createConsoleAutomation } = await import("./console-automation")
       return createConsoleAutomation({ ...deps, request: daemon, result, fail })(command)
     }
+    case "memory.recall":
+    case "memory.contribute":
     case "memory.inspect":
     case "memory.control":
     case "dream.control": {
-      const reply = await daemon({ type: command.kind, directory: dir, input: command.input } as Parameters<typeof client.send>[0])
+      const reply = await daemon((command.kind === "memory.contribute" ? { type: command.kind, sessionId: command.sessionId, input: command.input } : { type: command.kind, directory: dir, input: command.input }) as Parameters<typeof client.send>[0])
       if (!reply.ok) return fail(reply.message)
       const output = JSON.stringify(reply.result, null, 2) + "\n"
       result(reply.result, output)

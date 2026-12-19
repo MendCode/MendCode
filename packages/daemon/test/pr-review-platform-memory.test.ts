@@ -70,7 +70,9 @@ describe("platform memory: one PR, a global and a personal reviewer", () => {
     expect(global.refused).toContainEqual({ id: preference, reason: expect.stringContaining("describes a person") })
 
     const personal = contexts["alice-backend"]!
-    expect(personal.sources.map((source) => source.id).sort()).toEqual([project, userOwn, preference].sort())
+    // The query decides what comes in: a preference it does not touch stays out, as in a chat prompt.
+    expect(personal.sources.map((source) => source.id).sort()).toEqual([project, userOwn].sort())
+    expect(personal.sources.map((source) => source.id)).not.toContain(preference)
     expect(personal.text).toContain("Reviewer: personal (@alice)")
     expect(personal.text).toContain(`[user/constraints · ${userOwn} ·`)
 

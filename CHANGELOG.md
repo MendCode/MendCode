@@ -9,6 +9,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Every archived memory now records a short reason, and replacing a memory (accepting a Dream update, or merging a duplicate) links the kept memory to the replaced one as `supersedes`.
+- Dream tries a model call up to three times when the provider cannot be reached, with growing waits, and never retries a login or request error. If it still fails, `memory status` shows the failure until a later run succeeds.
+- Packages and extensions can read the memory that applies to a task (`memory.recall`, `api.memory.recall`, `mendcode memory recall`) and propose a learning that always waits in Pending with its package, session and evidence (`memory.contribute`), at most 10 per session.
+- Dream keeps a short profile of your standing rules, such as the language to answer in, and every prompt carries it first instead of many near-identical memories, so the memory part of each prompt is smaller and your general preferences always apply.
+- A Hermes bot in the sidebar shows working while another chat asks it something over ACP, and that conversation is listed under the bot while it runs. Before, the bot read idle until its own chats did something.
 - The memory review reads every message you wrote since the last review, not only the first and the newest, so rules you state mid-conversation or show by correcting the agent are remembered, and kept for every project when they are about how you work. It no longer saves the progress of the task at hand.
 - A reply from the terminal that arrives in pieces while the terminal is busy no longer types stray text into the prompt or counts as Esc and cancels the answer that is streaming.
 - An answer that streams in many diagrams and tables no longer freezes the terminal: a diagram that is already closed is drawn once, not again at every new piece of text.
@@ -217,6 +222,7 @@ Sync and the extension platform get most of this release. `mendcode move` takes 
 - A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
 
 ### Fixed
+- An ACP agent that accepts system context gets MendCode's guidance apart from your message, so its chat no longer shows it as yours or names the conversation after it.
 - A chat with a very long turn now reaches the sync hub (the turn goes in parts) instead of staying only on this machine.
 - Handing a chat to the sync hub finds a clone of its project in the hub's code folders (`~/Code`, `~/projects`…) even when no chat there has used it yet.
 - Typing no longer freezes for a moment while the terminal runs the daemon itself: each key is drawn at once, before streaming output or a game frame, and background work (packing a long context, pruning and sealing old history, copying hub chats) runs in short slices that wait while you type; the session list refreshes once you stop. Packing a long context no longer stalls the arcade.

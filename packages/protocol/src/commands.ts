@@ -9,6 +9,7 @@ import { DebugInput } from "./debug"
 import { MemoryModelInput, MemoryAssistantSelection } from "./memory-model"
 import { ServerHealth, ServerMemory, ServerConfigGet, ServerConfigUpdate, ServerDispose, AppLog, ServerUpgrade } from "./server-rest"
 import { MemoryControlInput, MemoryInspectInput, DreamControlInput } from "./memory-control"
+import { MemoryContributeInput, MemoryRecallInput } from "./memory-package"
 import { MemoryWorkspaceList, MemoryBrowse, MemorySharingStatus, MemorySharingConfigure, MemorySharingExport, MemorySharingImport } from "./memory-sharing"
 import { z } from "zod"
 import { currentSettingKeys } from "./settings-renames"
@@ -926,11 +927,14 @@ export const MemoryUpdate = lazySchema(() => z
     text: z.string().min(1).max(2_000).optional(),
     category: z.string().max(64).optional(),
     status: MemoryStatus.optional(),
+    /** Why the memory is archived; required with `status: "archived"`. */
+    reason: z.string().max(200).optional(),
     pinned: z.boolean().optional(),
     scope: MemoryScope.optional(),
     directory: z.string().min(1).max(4096).optional(),
     sessionId: SessionId.optional(),
   })
+  .refine((command) => command.status !== "archived" || (command.reason?.trim().length ?? 0) > 0, { message: "archiving a memory needs a reason", path: ["reason"] })
   .refine((command) => command.scope !== "project" || command.directory !== undefined, { message: "project scope needs a directory", path: ["directory"] })
   .refine((command) => command.scope !== "session" || command.sessionId !== undefined, { message: "session scope needs a sessionId", path: ["sessionId"] })
   .refine((command) => command.scope !== undefined || (command.directory === undefined && command.sessionId === undefined), { message: "directory and sessionId only go with scope", path: ["scope"] })
@@ -1718,6 +1722,10 @@ export const MemoryAssistantArchiveCommand = lazySchema(() => z.strictObject({ .
 
 export const MemoryControl = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.control"), directory: z.string().min(1).max(4096), input: MemoryControlInput }))
 export const MemoryInspect = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.inspect"), directory: z.string().min(1).max(4096), input: MemoryInspectInput }))
+/** A package reads the memory that applies to a task, ranked and within a budget. Read-only; a session's shell asks for its own project only. */
+export const MemoryRecall = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.recall"), directory: z.string().min(1).max(4096), input: MemoryRecallInput }))
+/** A package or agent proposes a learning for the session's project; it always lands Pending (never saved) and is rate-limited per session. */
+export const MemoryContribute = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.contribute"), sessionId: SessionId, input: MemoryContributeInput }))
 export const DreamControl = lazySchema(() => z.strictObject({ ...base, type: z.literal("dream.control"), directory: z.string().min(1).max(4096), input: DreamControlInput }))
 
 export const PlanReviewList = lazySchema(() => z.strictObject({ ...base, type: z.literal("plan.review.list"), sessionId: SessionId }))
@@ -2322,6 +2330,8 @@ export const COMMAND_SCHEMAS = {
   "memory.assistant.archive": MemoryAssistantArchiveCommand,
   "memory.control": MemoryControl,
   "memory.inspect": MemoryInspect,
+  "memory.recall": MemoryRecall,
+  "memory.contribute": MemoryContribute,
   "dream.control": DreamControl,
   "plan.review.list": PlanReviewList,
   "prompt.status": PromptStatusQuery,

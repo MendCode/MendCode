@@ -67,6 +67,27 @@ describe("R4 semantic consolidator", () => {
     expect(h.applied).toEqual(["Deploy with pnpm release"])
     expect(h.entries().find((entry) => entry.memoryId === doubt.memoryId)?.status).toBe("pending")
   })
+  test("every archive carries its reason, and a merge also names the memory that replaces it", async () => {
+    const first = memory("Deploy with pnpm release")
+    const second = memory("Deploy using pnpm release script")
+    const noisy = memory("Transient scratch note")
+    const h = harness([first, second, noisy])
+    const archives: Array<{ id: string; reason: string; canonicalId?: string }> = []
+    await consolidateMemory({
+      ...h, policy: "auto-consolidate", limit: 50,
+      archive: (item, why) => { archives.push({ id: item.memoryId, ...why }); h.archive(item) },
+      semantic: advice(
+        { memoryId: first.memoryId, resolution: "apply", reason: "durable" },
+        { memoryId: second.memoryId, resolution: "merge", canonicalId: first.memoryId, reason: "same as the first" },
+        { memoryId: noisy.memoryId, resolution: "archive", reason: "transient" },
+      ),
+    })
+    expect(archives).toEqual([
+      { id: noisy.memoryId, reason: "Model: transient" },
+      { id: second.memoryId, reason: "Model: same as the first", canonicalId: first.memoryId },
+    ])
+  })
+
   test("a merge into an unknown or rejected canonical stays pending; preview changes nothing", async () => {
     const a = memory("Alpha procedure for builds")
     const b = memory("Beta procedure for tests")

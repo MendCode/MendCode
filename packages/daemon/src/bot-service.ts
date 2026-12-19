@@ -67,6 +67,8 @@ export type BotContext = {
   sessions(name: string): SessionDetail[]
   /** The root sessions on a model id, in every project: the chats of an external bot (`chat`). Absent, external bots list no chats. */
   sessionsOfModel?(model: string): SessionDetail[]
+  /** The sessions on a model id busy now (a turn, a question or a queue), sub-sessions included: another chat that asked the bot through ACP. */
+  busySessionsOfModel?(model: string): SessionDetail[]
   /** Whether nobody wrote anything in the chat: no message, draft, attachment, queue entry or label (the store's own check). Absent, its title, state and event count decide. */
   unusedChat?(sessionId: string): boolean
   connectors(): readonly BotConnector[]
@@ -90,7 +92,12 @@ const UNUSED_CHAT_EVENTS = 2
  */
 function withChats(bot: ExternalBotInfo, context: BotContext, now: number): ExternalBotInfo {
   // A chat nobody used (no title, idle, nothing queued, a log that stops at its first events) is not listed: the sidebar draws the rest by title, and these would all read `Untitled session`.
-  const sessions = (bot.chat ? context.sessionsOfModel?.(bot.chat) ?? [] : []).filter((session) => context.unusedChat ? !context.unusedChat(session.sessionId) : session.title.trim() !== "" || session.queued > 0 || session.state !== "idle" || session.lastSeq > UNUSED_CHAT_EVENTS)
+  const chats = (bot.chat ? context.sessionsOfModel?.(bot.chat) ?? [] : []).filter((session) => context.unusedChat ? !context.unusedChat(session.sessionId) : session.title.trim() !== "" || session.queued > 0 || session.state !== "idle" || session.lastSeq > UNUSED_CHAT_EVENTS)
+  // A session another chat started on the bot's model (asking it over ACP) is listed while it is busy: the bot works then, and the
+  // terminal follows that session's pushes to see it stop.
+  const listed = new Set(chats.map((session) => session.sessionId))
+  const delegated = (bot.chat ? context.busySessionsOfModel?.(bot.chat) ?? [] : []).filter((session) => !listed.has(session.sessionId))
+  const sessions = [...chats, ...delegated]
   if (!sessions.length) return bot
   const byProject = new Map<string, SessionDetail[]>()
   for (const session of sessions) byProject.set(session.directory, [...(byProject.get(session.directory) ?? []), session])

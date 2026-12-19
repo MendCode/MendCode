@@ -304,7 +304,7 @@ describe("mendd", () => {
     expect(listed.ok && (listed.result?.memories as Array<{ status: string }>)[0]?.status).toBe("saved")
     const found = await client.send({ type: "memory.search", query: "bun", directory: "/repo" })
     expect(found.ok && (found.result?.memories as unknown[]).length).toBe(1)
-    expect((await client.send({ type: "memory.update", memoryId: memoryId as never, status: "archived" })).ok).toBe(true)
+    expect((await client.send({ type: "memory.update", memoryId: memoryId as never, status: "archived", reason: "test" })).ok).toBe(true)
     expect((await client.send({ type: "memory.delete", memoryId: memoryId as never })).ok).toBe(true)
     expect((await client.send({ type: "memory.add", scope: "project", text: "no dir" })).ok).toBe(false)
     await until(() => changes.length === 3)

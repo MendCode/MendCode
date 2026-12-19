@@ -484,6 +484,8 @@ mendcode memory search "query" [--limit N]
 mendcode memory propose "text" [--scope global|project] [--tags a,b] [--category C]
 mendcode memory edit|delete|apply|reject <id> [--scope global|project]
 mendcode memory preview [query] [--mode request|after-compaction|manual]
+mendcode memory recall [task] [--budget TOKENS]          # what applies to a task, ranked, with reasons
+mendcode memory contribute "text" --package NAME --session ID --evidence TEXT --confidence 0..1 [--scope global|project] [--category C]   # a Pending proposal
 mendcode memory index                          # rebuild the memory index
 mendcode memory dream [status|tick|run|consolidate] [--preview|--auto]
 

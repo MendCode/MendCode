@@ -62,7 +62,7 @@ test("export isolates projects/profiles and skips pending, archived, session and
   const secret = h.add("API_KEY=AbCdeF1234567890")
   const security = h.add("Vault recovery phrase", { category: "security" })
   h.add("Pending fact", { status: "pending" })
-  h.add("Archived fact", { status: "archived" })
+  h.add("Archived fact", { status: "archived", reason: "test" })
   h.add("Other project", { directory: "/other" })
   h.add("Session plan", { scope: "session", sessionId: ids("session") })
   const user = h.add("Personal preference", { scope: "user", directory: undefined })

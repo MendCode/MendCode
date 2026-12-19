@@ -1,6 +1,7 @@
 import { MEMORY_CATEGORIES, type MemoryEntry, type SessionEvent } from "@mendcode/protocol"
 import { z } from "zod"
 import { sessionDigest, type DigestCache } from "./digest"
+import { profileSection, type ProfileTask } from "./profile"
 
 /** `revisions` caps updates + archives together; `memories`/`memoryChars` bound the saved memories shown to the model. */
 export const DREAM_LIMITS = { sessions: 12, evidenceChars: 40_000, proposals: 5, revisions: 5, memories: 60, memoryChars: 8_000 } as const
@@ -43,7 +44,7 @@ export function collectEvidence(sessions: DreamSession[], options: { cache?: Dig
 const PROPOSAL_CATEGORIES = MEMORY_CATEGORIES.filter((category) => category.id !== "volatile").map((category) => category.id)
 
 /** The instruction for one Dream run; the model must answer with JSON only. */
-export function dreamPrompt(input: { directory: string; evidence: Evidence[]; memories: MemoryEntry[] }) {
+export function dreamPrompt(input: { directory: string; evidence: Evidence[]; memories: MemoryEntry[]; profile?: ProfileTask }) {
   const label = (m: MemoryEntry) => `[${m.scope}${m.category ? `/${m.category}` : ""}${m.status === "pending" ? ", pending" : ""}]`
   const savedEntries = boundedSaved(input.memories)
   const saved = [
@@ -62,7 +63,9 @@ export function dreamPrompt(input: { directory: string; evidence: Evidence[]; me
     saved.length ? saved.join("\n") : "(nothing yet)",
     "",
     "## Recent conversations",
-    sessions.join("\n\n"),
+    sessions.length ? sessions.join("\n\n") : "(none new: only the profile below needs writing; propose nothing new)",
+    // The profile is rewritten in this same call, and only when the user's memories changed since it was written.
+    ...(input.profile ? ["", ...profileSection(input.profile)] : []),
   ].join("\n")
 }
 
@@ -83,6 +86,7 @@ const DreamOutput = z.object({
   updates: z.array(z.unknown()).max(50).catch([]),
   archives: z.array(z.unknown()).max(50).catch([]),
   notes: z.string().max(2_000).catch(""),
+  profile: z.unknown().optional(),
 })
 
 export type DreamProposal = z.infer<typeof Proposal>
@@ -105,7 +109,7 @@ function boundedSaved(memories: MemoryEntry[]) {
  * Parses the model's JSON (tolerating a surrounding code fence), drops invalid proposals and exact or
  * near duplicates of existing memories, and keeps at most DREAM_LIMITS.proposals.
  */
-export function parseDreamOutput(text: string, existing: MemoryEntry[]): { proposals: DreamProposal[]; revisions: DreamRevision[]; notes: string; refused: DreamRefusal[] } | { error: string } {
+export function parseDreamOutput(text: string, existing: MemoryEntry[]): { proposals: DreamProposal[]; revisions: DreamRevision[]; notes: string; refused: DreamRefusal[]; profile?: unknown } | { error: string } {
   const json = /\{[\s\S]*\}/.exec(text.replace(/```(?:json)?/g, ""))?.[0]
   if (!json) return { error: "no JSON object in the model output" }
   let raw: unknown
@@ -145,7 +149,7 @@ export function parseDreamOutput(text: string, existing: MemoryEntry[]): { propo
     if (restates) refused.push({ item: p.text, reason: "restates an update proposed in this run" })
     return !restates
   })
-  return { proposals: kept, revisions, notes: parsed.data.notes, refused }
+  return { proposals: kept, revisions, notes: parsed.data.notes, refused, ...(parsed.data.profile !== undefined ? { profile: parsed.data.profile } : {}) }
 }
 
 /** Something the model proposed and Dream did not take, with the reason (for the run's safety report). */

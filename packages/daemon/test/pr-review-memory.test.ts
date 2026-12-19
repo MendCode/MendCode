@@ -244,7 +244,7 @@ describe("review learnings become Pending proposals", () => {
   test("deduplicates against saved, pending and rejected (archived) memories, ignoring case and spacing", async () => {
     const h = harness()
     const saved = h.seed("Use bun for every script")
-    const rejected = h.seed("Prefer small pull requests", { status: "archived" })
+    const rejected = h.seed("Prefer small pull requests", { status: "archived", reason: "test" })
     const first = await proposeReviewLearning({ writer: h.writer, text: "Background jobs must be idempotent", provenance: review, directory: REPO, profile: "personal", settings: settings() })
     expect(first.outcome).toBe("pending")
     expect(await proposeReviewLearning({ writer: h.writer, text: "  use BUN for every   script. ", provenance: review, directory: REPO, profile: "personal", settings: settings() })).toEqual({ outcome: "duplicate", existing: { id: saved, status: "saved" } })
@@ -301,5 +301,26 @@ describe("review learnings become Pending proposals", () => {
     const h = harness()
     const result = await proposeReviewLearning({ writer: h.writer, text: "Background jobs must be idempotent", provenance: review, directory: REPO, profile: "personal", settings: settings({ memoryEnabled: false }) })
     expect(result).toEqual({ outcome: "refused", reason: expect.stringContaining("memoryEnabled") })
+  })
+})
+
+describe("the user profile in review memory", () => {
+  test("the personal reviewer reads the profile first and not the memories it folds; the global reviewer never reads it", async () => {
+    const h = harness()
+    await h.sharing.configure("project", REPO, true, "ENABLE PROJECT")
+    const spanish = h.seed("Responde siempre en español", { scope: "user", directory: undefined, category: "preferences" })
+    const project = h.seed("Database access goes through the repository layer")
+    h.store.memoryProfiles.write("personal", { rules: [{ text: "Answer in Spanish", sources: [spanish] }], at: NOW })
+    const reader = { ...(await h.reader()), profile: (area: string) => h.store.memoryProfiles.read(area) }
+    const personal = reviewMemoryContext({ ...base, reader, scope: "personal", settings: settings({ memoryUse: true }) })
+    const lines = personal.text.split("\n").filter((line) => line.startsWith("- ["))
+    expect(lines[0]).toContain("[user/profile · 1 memories")
+    expect(lines[0]).toEndWith("Answer in Spanish")
+    expect(personal.text).not.toContain("Responde siempre")
+    expect(personal.text).toContain("repository layer")
+    expect(personal.refused).toContainEqual({ id: spanish, reason: "folded into the user profile" })
+    const global = reviewMemoryContext({ ...base, reader, scope: "global", settings: settings({ memoryUse: true }) })
+    expect(global.text).not.toContain("Answer in Spanish")
+    expect(global.sources.map((source) => source.id)).toEqual([project])
   })
 })

@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { DEFAULT_AREA, estimateTokens, memoryCategoryId, redactSecrets, type MemoryEntry, type Settings } from "@mendcode/protocol"
+import { DEFAULT_AREA, estimateTokens, memoryCategoryId, redactSecrets, type MemoryEntry, type MemoryProfile, type Settings } from "@mendcode/protocol"
 import { selectMemories } from "@mendcode/engine-native"
 import type { Store } from "@mendcode/store"
 import { memorySettings } from "../memory-config"
@@ -34,6 +34,8 @@ export type ReviewMemoryReader = {
   memories: Pick<Store["memories"], "list" | "related" | "links">
   /** Whether project sharing is enabled for `directory` (memory sharing's `status("project", directory).enabled`, read by the caller). */
   projectShared(directory: string): boolean
+  /** The consolidated user profile of an area (`store.memoryProfiles.read`), if Dream wrote one: the personal reviewer reads it first. */
+  profile?(area: string): MemoryProfile | undefined
 }
 
 export type ReviewMemoryScope = "global" | "personal"
@@ -126,18 +128,22 @@ export function reviewMemoryContext(input: ReviewMemoryInput): ReviewMemoryConte
   const refuse = (id: string, reason: string) => { if (refused.length < MAX_REFUSED) refused.push({ id, reason }) }
   // The store's listing is user scope of the profile plus project scope of the directory; session scope only when asked, which it never is here.
   const saved = input.reader.memories.list({ directory: input.directory, profile: input.profile, status: "saved" })
+  // The personal reviewer reads the area's user profile first, as a chat prompt does; the memories it folds are not listed again.
+  const userProfile = input.scope === "personal" ? input.reader.profile?.(input.profile) : undefined
+  const folded = new Set(userProfile?.rules.flatMap((rule) => rule.sources))
   let projectCount = 0
   let count = 0
   const eligible: MemoryEntry[] = []
   for (const entry of saved) {
     const reason = input.scope === "global" ? globalRefusal(entry, input.directory) : personalRefusal(entry, input.directory, input.profile)
     if (reason) { refuse(entry.memoryId, reason); continue }
+    if (!entry.pinned && folded.has(entry.memoryId)) { refuse(entry.memoryId, "folded into the user profile"); continue }
     // The same caps as the native retrieval (createMemorySelector): the user's numbers, newest first.
     if (entry.scope === "project" && ++projectCount > (settings.memoryProjectMaxEntries ?? 3)) { refuse(entry.memoryId, `over memoryProjectMaxEntries (${settings.memoryProjectMaxEntries ?? 3})`); continue }
     if (++count > (settings.memoryMaxEntries ?? 50)) { refuse(entry.memoryId, `over memoryMaxEntries (${settings.memoryMaxEntries ?? 50})`); continue }
     eligible.push(entry)
   }
-  if (eligible.length === 0) return empty(refused)
+  if (eligible.length === 0 && !userProfile?.rules.length) return empty(refused)
 
   const budgetChars = Math.max(0, Math.min(input.budgetTokens, settings.memoryMaxPromptTokens ?? 10_000) * 4 - WRAPPER_CHARS)
   const header = input.scope === "global" ? "Reviewer: global (this repository's memory its owner shared)." : `Reviewer: personal${input.login ? ` (@${escape(input.login)})` : ""}, profile ${escape(input.profile)}.`
@@ -149,6 +155,13 @@ export function reviewMemoryContext(input: ReviewMemoryInput): ReviewMemoryConte
   const lines = [header]
   const sources: MemoryProvenance[] = []
   let used = header.length + 1
+  for (const rule of userProfile?.rules ?? []) {
+    const text = `- [user/profile · ${rule.sources.length} memories · ${day(userProfile!.at)}] ${escape(redactSecrets(rule.text.replace(/\s+/g, " ").trim()).text)}`
+    if (used + text.length + 1 > budgetChars) break
+    lines.push(text)
+    used += text.length + 1
+    sources.push({ source: "memory", scope: "user", createdAt: userProfile!.at })
+  }
   const chosen = new Set<string>()
   for (const entry of ranked) {
     const text = line(entry)
