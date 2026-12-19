@@ -20,6 +20,8 @@ Plan review lets you read, edit or comment on a plan before authorizing implemen
 | Esc | close without authorization |
 | Arrows/PageUp/PageDown, mouse wheel or trackpad | scroll the plan; scroll the Review panel when the pointer is over it and it is taller than its room |
 
+If you press `a`, the plan is accepted but work does not start. To implement it, leave read-only mode with `/plan`, then ask the agent to build it. For a [planning-only packet](#accept-a-planning-only-packet), Enter also accepts without starting work.
+
 ### Edit or comment
 
 | Key | In an editor |

@@ -17,7 +17,9 @@ Minimalist has no `/whatsnew`; use the prompt on the release page to get the sam
 
 ## Latest versions
 
-- **Unreleased** (the next nightly): the "New chat in…" picker browses folders (type `~/`, `/` or a path, `Tab` completes, `←` goes up, a missing folder offers `create folder`); `sync follow on|off` keeps a hub level in step; `sync parity` shows what differs from a hub. See [the sidebar](sidebar.md#new-chat) and [sync](sync.md).
+- **Unreleased**: `ctrl+k` opens [Go to](sidebar.md#go-to) for chats, bots, projects and devices. `/new` opens it on Projects. Try [command hints](commands.md#arguments), [Git cards](layout.md#git-cards) and the examples in `/whatsnew`.
+- **v0.0.22** (2026-12-19): `/ports` forwards a hub port, `/btw` adds buttons and tool output, and [custom emoji](emoji.md) can be shared in packs. `/restart` switches to an installed build when you choose. See [the v0.0.22 notes](../CHANGELOG.md#v0022---2026-12-19).
+- **v0.0.21** (2026-11-27): long prompts scroll inside their box, hub chats stream as they run, `sync follow on|off` keeps a hub level in step and `sync parity` shows what differs. See [the v0.0.21 notes](../CHANGELOG.md#v0021---2026-11-27) and [sync](sync.md).
 - **v0.0.20** (2026-11-24): saved remotes and `remote setup` for a Linux VPS, session sync with a VPS, domain mode for several people, ACP models in `/model`, `mendcode upgrade` on Windows, and goals that wait for background commands. See [the v0.0.20 notes](../CHANGELOG.md#v0020---2026-11-24) and [VPS setup](vps.md).
 - **v0.0.19** (2026-11-21): bots with their own page, memory and schedules, `+` on a project row for a new chat in that folder, `/today`, and Mermaid diagrams. See [the v0.0.19 notes](../CHANGELOG.md#v0019---2026-11-21) and [today](today.md).
 
@@ -99,6 +101,8 @@ Only explicit model personalization reads these sources on this machine:
 | Project memory | The project's saved memories; none when memory is off for the project. |
 | Settings | The settings in effect with secrets hidden, as `mendcode_settings get` shows them. |
 | Recent sessions | The titles of the project's recent sessions. |
+
+The terminal includes at most the first 80 changelog entries, cut to 16,000 characters in total. This limit does not shorten the local **Everything** list.
 
 Those sources, the copyable prompt and the list of changes go to the provider of the model the call runs on, and nowhere else. Only the model's answer is stored (see above); the sources are not.
 
