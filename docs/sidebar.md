@@ -105,7 +105,7 @@ The classic one-folder list (`sidebarProjects: folder` with no bots showing) has
 
 ### Bot chats
 
-The Bots section appears once a bot exists. Hide it by leaving `bots` out of `sidebarSections`. An older `experimental.bots: false` also hides the section. Neither disables `/bot`. See [bots](agents.md#bots).
+The Bots section appears once a bot exists. Hide it without disabling `/bot` by leaving `bots` out of `sidebarSections`. An older `experimental.bots: false` also hides the section, but turns every bot command off. See [bots](agents.md#bots).
 
 Bot chats from every folder appear under their bot, not in project lists or counts. This also applies in Active. A project with only bot chats disappears from Projects. `/sessions` still lists everything.
 
