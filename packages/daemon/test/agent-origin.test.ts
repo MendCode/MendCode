@@ -28,6 +28,10 @@ describe("what an agent-origin client may ask", () => {
     expect(agentCommandClass("user.submit")).toBe("capped")
     // The project backlog is the user's list: a session reads it and never writes it.
     expect(agentCommandClass("backlog.get")).toBe("open")
+    // Memory: the read-only view is open to a session's shell; the control plane (edit, delete, config, imports) stays the user's.
+    expect(agentCommandClass("memory.inspect")).toBe("open")
+    expect(agentCommandClass("memory.control")).toBe("owner")
+    expect(agentCommandClass("dream.control")).toBe("owner")
     // `pet.manage` carries `/pet import` (it reads a file the caller names and writes the pet store) and the paid generator: the user's.
     for (const type of ["pet.manage", "backlog.change", "settings.set", "permissions.set-default", "permissions.set-reviewer-role", "permissions.revoke", "permissions.retry", "models.default.set", "recipes.apply", "providers.set", "providers.auth.authorize", "mcp.add", "mcp.decide", "tools.trust", "extensions.disable", "profiles.install", "plugins.install", "memory.add", "memory.policy", "loop.create", "loop.fire", "workflow.start", "workflow.permissions", "daemon.shutdown", "server.config.update", "server.upgrade", "secrets.reveal", "env.set", "privacy.set", "user.shell", "tui.change", "tui.control.send", "pty.create", "cache.set", "console.configure", "setup.preset", "budget.set", "session.share", "session.agent-command.update", "an.unknown.command"]) {
       expect(`${type}:${agentCommandClass(type)}`).toBe(`${type}:owner`)

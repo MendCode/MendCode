@@ -12,6 +12,7 @@ import { createIdFactory } from "@mendcode/protocol"
 import type { MemoryEntry, MemoryId, MemoryModelInput } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import type { DaemonOptions, MemoryAccess } from "../src/daemon"
+import { inspectRefusal } from "../src/memory-preview"
 import { parseMemoryAssistantResponse } from "../src/memory-assistant"
 import { resolveModel } from "../src/models"
 import { sharedMemoryRevision } from "@mendcode/store"
@@ -234,4 +235,36 @@ test("memory writes check the category: a near miss becomes the known id, an unk
   expect(refused.output).toContain("use one of: commands")
   await remember.execute({ scope: "project", text: "Use tabs", category: "conventions" } as never, { cwd: project } as never)
   expect(proposals).toEqual(["conventions"])
+})
+
+test("the memory tool status shows the effective settings of the tier, not the raw ones", async () => {
+  const h = await boot()
+  const project = temporary()
+  expect(await h.client.send({ type: "settings.set", patch: { tier: "full" } })).toMatchObject({ ok: true })
+  expect(await h.model(project, { action: "status" })).toMatchObject({ use: true, generate: true, tier: "full", maxEntries: 100, projectMaxEntries: 20 })
+})
+
+test("memory inspect and the tool's preview are read-only, show the effective settings and redact secrets", async () => {
+  const h = await boot()
+  const project = temporary()
+  expect(await h.client.send({ type: "settings.set", patch: { tier: "full" } })).toMatchObject({ ok: true })
+  await h.model(project, { action: "add", text: "Deploy with pnpm", categoryIDs: ["commands"] })
+  await h.model(project, { action: "add", text: "The staging token is sk-abcdefghijklmnopqrstuvwxyz123456 for deploy", categoryIDs: ["commands"] })
+  const before = h.daemon.store.settings.get()
+  const status = await h.client.memoryInspect(project, { operation: "status" })
+  expect(status).toMatchObject({ ok: true, result: { callsProviders: false, readsSecrets: false, config: { use: true, generate: true, maxEntries: 100 } } })
+  const preview = await h.client.memoryInspect(project, { operation: "preview", query: "deploy" })
+  expect(preview.ok && JSON.stringify(preview.result)).toContain("Deploy with pnpm")
+  expect(preview.ok && JSON.stringify(preview.result)).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123456")
+  const tool = await h.model(project, { action: "preview", query: "deploy" })
+  expect(JSON.stringify(tool)).toContain("Deploy with pnpm")
+  expect(JSON.stringify(tool)).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123456")
+  expect(h.daemon.store.settings.get()).toEqual(before)
+  expect(h.daemon.store.memories.list({ directory: project, profile: "" }).length).toBe(2)
+})
+
+test("a session's shell inspects its own project's memory only", () => {
+  expect(inspectRefusal("/repo/a", "/repo/a")).toBeUndefined()
+  expect(inspectRefusal("/repo/a", "/repo/b")).toContain("own project only")
+  expect(inspectRefusal(undefined, "/repo/b")).toBeUndefined()
 })

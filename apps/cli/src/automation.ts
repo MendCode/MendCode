@@ -1336,7 +1336,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
   const dir = command.projectDir ? path.resolve(deps.cwd, command.projectDir) : deps.cwd
   const line = (value: Parameters<typeof compatEnvelope>[0]) => out.write(`${JSON.stringify(command.compat ? compatEnvelope(value, deps.now()) : { schema: SCHEMA, ...value })}\n`)
   const result = (data: Record<string, unknown>, human: string) => {
-    if (command.json) line({ kind: "result", command: command.kind === "memory.control" ? `memory.${command.input.operation}` : command.kind === "dream.control" ? `memory.dream.${command.input.operation}` : command.kind, data })
+    if (command.json) line({ kind: "result", command: command.kind === "memory.control" || command.kind === "memory.inspect" ? `memory.${command.input.operation}` : command.kind === "dream.control" ? `memory.dream.${command.input.operation}` : command.kind, data })
     else out.write(human)
     return EXIT.ok
   }
@@ -1418,6 +1418,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       const { createConsoleAutomation } = await import("./console-automation")
       return createConsoleAutomation({ ...deps, request: daemon, result, fail })(command)
     }
+    case "memory.inspect":
     case "memory.control":
     case "dream.control": {
       const reply = await daemon({ type: command.kind, directory: dir, input: command.input } as Parameters<typeof client.send>[0])

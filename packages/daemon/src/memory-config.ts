@@ -42,6 +42,38 @@ export function memorySettings(settings: Settings, directory?: string): Settings
   return { ...(merged.tier === "full" ? FULL_MEMORY_DEFAULTS : BALANCED_MEMORY_DEFAULTS), ...merged }
 }
 
+/** The memory figures a user sees, with the value that applies when nobody and no tier set them. */
+export const MEMORY_FIGURES = {
+  memoryEnabled: true,
+  memoryUse: false,
+  memoryGenerate: false,
+  memoryRequireApproval: true,
+  memoryMaxEntries: 50,
+  memoryProjectMaxEntries: 3,
+  memoryMaxPromptTokens: 10_000,
+  memoryMaintenance: "disabled",
+  dreamAt: "off",
+} as const satisfies Record<string, string | number | boolean>
+
+export type MemoryFigure = { key: string; value: string | number | boolean; source: "set" | "tier" | "default" }
+
+/** What really applies for `directory`: each figure with its value and whether the user set it, the tier filled it or it is the built-in default. */
+export function effectiveMemoryFigures(settings: Settings, directory?: string): MemoryFigure[] {
+  const raw = { ...settings, ...(directory ? settings.memoryProjects?.[directory] : {}) } as Record<string, unknown>
+  const effective = memorySettings(settings, directory) as Record<string, unknown>
+  return Object.entries(MEMORY_FIGURES).map(([key, fallback]) => {
+    const set = raw[key] !== undefined && raw[key] !== null
+    const value = (set || effective[key] !== undefined ? effective[key] : fallback) as string | number | boolean
+    return { key, value, source: set ? "set" : effective[key] !== undefined ? "tier" : "default" }
+  })
+}
+
+/** One line for docs: `memoryUse true (tier full) · memoryEnabled true (default) ...`. */
+export function effectiveMemoryLine(settings: Settings, directory?: string): string {
+  const tier = String(settings.tier ?? "unset")
+  return effectiveMemoryFigures(settings, directory).map(({ key, value, source }) => `${key} ${value} (${source === "tier" ? `tier ${tier}` : source})`).join(" · ")
+}
+
 /** Whether the full tier's extras (scores in the extractor prompt, nightly Dream defaults) apply. */
 export const fullMemoryTier = (settings: Settings): boolean => settings.tier === "full" && featureOn(settings, "memory_auto")
 

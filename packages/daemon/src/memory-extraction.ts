@@ -1,8 +1,8 @@
 import type { ExtractionJob, MemoryEntry, SessionEvent, SessionId, Settings, TurnId } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
-import { buildDigest } from "../../dream/src/digest"
 import { dreamEligibleDirectory, dreamMachinery } from "./dream-projects"
 import { reviewPolicy } from "./memory-config"
+import { reviewDigest } from "./memory-review-digest"
 import { wellFormed } from "./well-formed"
 
 export type ExtractedMemory = { scope: "project" | "user"; text: string; category: string; details?: MemoryEntry["details"] }
@@ -187,7 +187,7 @@ export function createMemoryExtraction(options: {
     const from = entry.queuedFrom ?? entry.from ?? 0
     const events = store.readAfter(sessionId as SessionId, from, 2_000)
     // A cut may split a surrogate pair; a lone half is invalid in a JSON request body and the provider answers 400.
-    const text = wellFormed(buildDigest(events).lines.join("\n").slice(0, 64_000))
+    const text = wellFormed(reviewDigest(events))
     if (!text.trim()) { entry.pending = 0; entry.from = undefined; save(sessionId, entry); log({ sessionId, directory, trigger, turns, outcome: "skipped", reason: "empty digest" }); return }
     // Only the job this range already covers is replaced; one recovered mid-run after a restart covers older turns and stays.
     if (entry.queuedFrom !== undefined) for (const queued of store.extraction.list()) if (queued.sessionId === sessionId && queued.state === "queued") { store.extraction.remove(queued.jobId); meta.delete(queued.jobId) }

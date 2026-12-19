@@ -143,7 +143,7 @@ export function reviewMemoryContext(input: ReviewMemoryInput): ReviewMemoryConte
   const header = input.scope === "global" ? "Reviewer: global (this repository's memory its owner shared)." : `Reviewer: personal${input.login ? ` (@${escape(input.login)})` : ""}, profile ${escape(input.profile)}.`
   const ids = new Set(eligible.map((entry) => entry.memoryId as string))
   const hits = input.query.trim() ? input.reader.memories.related({ text: input.query, directory: input.directory, profile: input.profile, limit: MAX_HITS }).filter((hit) => ids.has(hit.memory.memoryId)) : []
-  const ranked = selectMemories({ entries: eligible, hits, links: eligible.length > 1 ? input.reader.memories.links(eligible.map((entry) => entry.memoryId)) : [], now: input.now ?? Date.now(), maxChars: budgetChars })
+  const ranked = selectMemories({ entries: eligible, hits, links: eligible.length > 1 ? input.reader.memories.links(eligible.map((entry) => entry.memoryId)) : [], now: input.now ?? Date.now(), maxChars: budgetChars, ambient: !input.query.trim() })
 
   // Pinned entries may take up to three times the retrieval budget there; here the review's budget is a hard cut.
   const lines = [header]

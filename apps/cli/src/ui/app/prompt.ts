@@ -122,12 +122,16 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       if (editor.isEmpty() && state.attachments.length === 0) {
         // Text, attachments and their tokens come back as they were, the cursor at the end, with no notice: it is simply the session's prompt.
         editor.insert(chipped(draft.text))
+        // A comment typed when it was saved opens again on its passage; with the passage gone its words join the prompt.
+        const typing = draft.comments?.typing
+        if (typing && !ctx.comments.resume(typing)) editor.insert([draft.text, typing.text].every((part) => part.trim() !== "") ? `\n\n${typing.text}` : typing.text)
         state.attachments = attachmentsOf(draft.images)
         syncMentions()
         requestFrame()
       } else if (draft.text !== editor.text) {
         // Typed before the draft arrived: the prompt stays as it is and the draft waits in the stash, which the next save would otherwise replace.
-        const parked = stash.push(draft.text, attachmentsOf(draft.images))
+        const words = draft.comments?.typing?.text ?? ""
+        const parked = stash.push([draft.text, words].filter((part) => part.trim() !== "").join("\n\n"), attachmentsOf(draft.images))
         if (parked.ok) say(`Unsent draft kept in the stash (${draftSize(contentSize(draft))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, "info")
         else fail(parked.error)
       }
@@ -168,7 +172,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     // A draft with comments on another session's answer: its chips come along (no longer tied to a message) unless some are pending here.
     const withComments = parseCommentDraft(draft.text)
     if (withComments && !ctx.comments.store.count) {
-      editor.replaceAll(chipped(withComments.draft))
+      editor.replaceAll(chipped([withComments.draft, withComments.typing?.text ?? ""].filter((part) => part.trim() !== "").join("\n\n")))
       ctx.comments.restore(withComments.comments.map(({ itemId: _other, ...comment }) => comment), withComments.parked, "stash")
     } else editor.replaceAll(chipped(withComments ? readableMessage(draft.text) : draft.text))
     state.attachments = attachmentsOf(Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [])

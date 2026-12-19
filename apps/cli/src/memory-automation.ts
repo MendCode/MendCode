@@ -1,6 +1,6 @@
 import type { DreamControlInput, MemoryControlInput, MemoryConfigPatch } from "@mendcode/protocol"
 
-export type MemoryAutomation = { kind: "memory.control"; input: MemoryControlInput } | { kind: "dream.control"; input: DreamControlInput }
+export type MemoryAutomation = { kind: "memory.inspect"; input: Pick<MemoryControlInput, "operation" | "query" | "mode" | "provider" | "model"> & { operation: "status" | "preview" } } | { kind: "memory.control"; input: MemoryControlInput } | { kind: "dream.control"; input: DreamControlInput }
 
 export const MEMORY_USAGE = `memory [status]
   memory preview [query] [--mode request|after-compaction|manual] [--provider P] [--model M]
@@ -83,5 +83,6 @@ export function parseMemoryAutomation(words: string[], flags: Map<string, string
     Object.assign(input, { project: flags.has("project"), patch })
   }
   if (!["edit", "delete", "apply", "reject", "preview", "propose"].includes(operation) && args.length) return { error: `memory ${operation} takes no positional arguments` }
+  if (input.operation === "status" || input.operation === "preview") return { kind: "memory.inspect", input: { ...input, operation: input.operation } }
   return { kind: "memory.control", input }
 }

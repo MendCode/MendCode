@@ -649,6 +649,10 @@ export function createClient(options: {
     async memoryControl(directory: string, input: import("@mendcode/protocol").MemoryControlInput) {
       return request({ id: ids("command"), clientId, type: "memory.control", directory, input }, true)
     },
+    /** The read-only memory view (status, preview): open to a session's shell, never writes. */
+    async memoryInspect(directory: string, input: import("@mendcode/protocol").MemoryInspectInput) {
+      return request({ id: ids("command"), clientId, type: "memory.inspect", directory, input }, true)
+    },
     async dreamControl(directory: string, input: import("@mendcode/protocol").DreamControlInput) {
       return request({ id: ids("command"), clientId, type: "dream.control", directory, input }, true)
     },

@@ -9,6 +9,18 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The memory review reads every message you wrote since the last review, not only the first and the newest, so rules you state mid-conversation or show by correcting the agent are remembered, and kept for every project when they are about how you work. It no longer saves the progress of the task at hand.
+- A reply from the terminal that arrives in pieces while the terminal is busy no longer types stray text into the prompt or counts as Esc and cancels the answer that is streaming.
+- An answer that streams in many diagrams and tables no longer freezes the terminal: a diagram that is already closed is drawn once, not again at every new piece of text.
+- Dream's nightly run reads only the conversations that changed since its last completed run, instead of sending the same ones again every night; a run you start reads them all.
+- Dream merges saved memories that say the same thing, keeping the clearest one, even when they are old.
+- The agent can read memory status and a preview of what the next prompt carries, from its shell (`mendcode memory status|preview`) or with the `memory` tool's `preview` action; editing, deleting and settings stay with you.
+- `mendcode docs memory`, the memory tool's status, the memory assistant and the Extraction tab now show the memory settings that really apply (tier defaults, caps), not the raw saved values.
+- Memory review no longer saves the same rule again in other words: a new memory that says almost what a saved one says refreshes it instead, the reviewer is shown the closest saved rules so it does not repeat them, and a rule that names one of your projects is saved for that project instead of for every chat.
+- Memories injected into a chat now follow the prompt: unrelated saved memories are no longer added as filler, and a memory kept from an earlier turn drops out a few turns after the conversation stops matching it.
+- The model now reaches for MendCode's own tools and plain system commands (grep, sed, awk, jq, find on macOS and Linux, PowerShell on Windows) before writing a Python script, and uses Python only when the project does, the task needs it or you ask.
+- A long answer that streams in one big list, table or code block no longer slows the terminal as it grows: lines already written are not styled or highlighted again at every new piece of text.
+- A comment on a passage that is still being typed is saved with the chat's draft, so switching chats, closing the terminal or restarting brings it back on the same passage together with the prompt it replaced; if the passage is gone it comes back as prompt text.
 - MendCode's own engine now writes the compaction summary in the background before the context is full and swaps it in with no wait; a ready summary is also installed as soon as the chat is idle. The footer says when a summary is being written or ready. `/settings` > Compaction, `/compaction mode` and `mendcode compaction` choose between ahead, classic and off and adjust when it starts and swaps.
 - Pasting an image shows it in a card over the prompt, with its format, dimensions and size. It closes when you go on typing and comes back with the cursor or the mouse on its `[Image #1]`. `/customize` > Image preview turns it off.
 - The left list loads all your projects and bots as soon as MendCode opens, also beside a page such as the folder trust question and while the mouse moves, instead of showing only the open folder until then.
@@ -188,6 +200,8 @@ Sync and the extension platform get most of this release. `mendcode move` takes 
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
 
 ### Changed
+
+- Image generation through the ChatGPT login now defaults to `gpt-image-2.6-flare`. A plan that refuses it is retried once with `gpt-image-2.5-flare`.
 
 - `/today` makes the day's Today chat in your home folder instead of the folder the terminal is in, so it no longer mixes into a project; `/today` from any folder reopens it, and `/sessions` lists every day's Today chat under its own `Today` group. Today chats made before stay where they were.
 - The ellipsis, the rule, `↑`, `●`, `◆`, `▶` and `✓` that views draw on their own come from the glyph mode (ASCII, Unicode, Nerd Font). The session accent colors, the pen of bot faces, the Mend robot's error shades and the chart fallback color follow the theme instead of fixed hex values.

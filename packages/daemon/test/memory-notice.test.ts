@@ -120,3 +120,10 @@ test("the extractor prompt keeps one-off requests out and says when to leave a f
   for (const phrase of ["always, from now on, remember, I prefer", "A one-off request is not a preference", "When unsure, leave it out", "its content, format or language", "task status"]) expect(prompt).toContain(phrase)
   expect(prompt.endsWith("user: dame una tabla")).toBe(true)
 })
+
+test("the full tier's extractor prompt learns rules from the user's reactions, keeps them user-wide, and never keeps the state of the work", () => {
+  const prompt = memoryExtractionPrompt("user: no, keep it short", true)
+  for (const phrase of ["showed by reacting", "is scope user even when said in a project", "Never keep the state of the work"]) expect(prompt).toContain(phrase)
+  expect(prompt).not.toContain("the agreed next step")
+  expect(prompt.endsWith("user: no, keep it short")).toBe(true)
+})
