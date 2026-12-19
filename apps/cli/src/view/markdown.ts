@@ -63,7 +63,7 @@ export function detailsDefaults(source: string): boolean[] {
  * line is wider than `width`. `options.style` selects the enhanced engine of the `full` renderer.
  */
 export function renderMarkdown(source: string, width: number, base: ColorName = "body", options: MarkdownOptions = {}): Line[] {
-  if (source.length < SETTLED_MIN_CHARS || STATEFUL_SOURCE.test(source)) return render(source, width, base, contextOf(options))
+  if (source.length < SETTLED_MIN_CHARS || STATEFUL_SOURCE.test(source) || (DIAGRAM_FENCE.test(source) && !ensureMermaid())) return render(source, width, base, contextOf(options))
   return renderSettled(source, width, base, options.style ?? CLASSIC_STYLE)
 }
 
@@ -77,11 +77,13 @@ export function renderMarkdownWhole(source: string, width: number, base: ColorNa
  * ends a block whose rows depend on nothing after it, provided the next line is not indented (an indented list item
  * would nest under the previous list). The rows before the last such line are kept per (width, colour, style) and
  * only the tail is rendered again, so a frame costs the length of the open paragraph, not of the whole answer.
- * `<details>` (numbered across blocks), display math (looks ahead) and diagrams (load lazily) render whole.
+ * `<details>` (numbered across blocks) and display math (looks ahead) render whole, and so does a diagram until its renderer loads.
  */
 const SETTLED_MIN_CHARS = 240
 const SETTLED_KEPT = 4
-const STATEFUL_SOURCE = /<details|\$\$|\\\[|mermaid/i
+const STATEFUL_SOURCE = /<details|\$\$|\\\[/i
+/** A diagram fence draws a placeholder until its renderer loads, and rows kept with a placeholder would stay: those frames render whole. */
+const DIAGRAM_FENCE = /^\s*(`{3,}|~{3,})\s*mermaid/im
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/
 type Settled = { width: number; base: ColorName; style: string; text: string; rows: Line[] }
 const settledSources: Settled[] = []
@@ -474,13 +476,39 @@ function diffBar(lang: string, text: string): ColorName | undefined {
   return text.startsWith("+") ? "success" : text.startsWith("-") ? "error" : text.startsWith("@@") ? "info" : undefined
 }
 
+/**
+ * A code line's highlighted chunks depend on its text, language, the tokenizer state entering it and the width, and the state it
+ * leaves is what the next line needs, so both are kept: a block still being typed highlights only its new line at each delta.
+ */
+const CODE_KEPT = 3000
+const codeKept = new Map<string, { chunks: Span[][]; after: HighlightState }>()
+
+function highlightedChunks(input: { text: string; lang: string; state: HighlightState | undefined; width: number }): Span[][] {
+  const { text, lang, state, width } = input
+  const first = Math.max(1, width - GUTTER.length)
+  const rest = Math.max(1, width - GUTTER.length - CONTINUATION.length)
+  if (text.length > INLINE_KEPT_CHARS) return chunkCode(highlight(text, lang, state), first, rest)
+  const key = `${lang}\0${width}\0${state ? JSON.stringify(state) : ""}\0${text}`
+  const kept = codeKept.get(key)
+  if (kept) {
+    if (state) {
+      for (const name of Object.keys(state)) delete (state as Record<string, unknown>)[name]
+      Object.assign(state, structuredClone(kept.after))
+    }
+    return kept.chunks
+  }
+  const chunks = chunkCode(highlight(text, lang, state), first, rest)
+  if (codeKept.size >= CODE_KEPT) codeKept.delete(codeKept.keys().next().value!)
+  codeKept.set(key, { chunks, after: state ? structuredClone(state) : {} })
+  return chunks
+}
+
 /** One code line: a border gutter, then the line's tokens colored by `lang` (plain `code` for unknown languages). Long lines wrap behind a `↪` marker. */
 function codeLines(input: { raw: string; width: number; lang?: string; state?: HighlightState; style?: MarkdownStyle }): Line[] {
   const { raw, width, lang = "", state, style = CLASSIC_STYLE } = input
   const roles = rolesOf(style)
   const text = raw.replaceAll("\t", "  ")
-  const spans = highlight(text, lang, state)
-  const chunks = chunkCode(spans, Math.max(1, width - GUTTER.length), Math.max(1, width - GUTTER.length - CONTINUATION.length))
+  const chunks = highlightedChunks({ text, lang, state, width })
   const bar = style.enhanced ? (diffBar(lang, text) ?? roles.codeBorder) : roles.codeBorder
   return chunks.map((chunk, i): Line => {
     const gutter: Span = { text: GUTTER, fg: bar }
@@ -500,8 +528,28 @@ function codeHeader(input: { lang: string; code: string; width: number; style: M
   return blockHeader({ label, width, roles, buttons })
 }
 
+/**
+ * A closed diagram's rows depend only on its source, the width and the style, and laying one out is the costliest thing a
+ * frame does: a streamed answer with many diagrams drew every closed one again at each delta. The last ones are kept; the
+ * placeholder shown while the renderer loads is never kept.
+ */
+const DIAGRAMS_KEPT = 24
+const diagramsKept = new Map<string, Line[]>()
+
 /** A mermaid fence as a rendered diagram, or its source when it cannot be drawn (and a placeholder while the renderer loads). */
 function diagramRows(input: { body: string[]; width: number; style: MarkdownStyle; roles: Roles }): Line[] {
+  const { body, width, style } = input
+  const key = `${styleKey(style)}\0${width}\0${body.join("\n")}`
+  const kept = diagramsKept.get(key)
+  if (kept) return kept.slice()
+  const rows = drawDiagram(input)
+  if (!ensureMermaid()) return rows
+  if (diagramsKept.size >= DIAGRAMS_KEPT) diagramsKept.delete(diagramsKept.keys().next().value!)
+  diagramsKept.set(key, rows)
+  return rows.slice()
+}
+
+function drawDiagram(input: { body: string[]; width: number; style: MarkdownStyle; roles: Roles }): Line[] {
   const { body, width, style, roles } = input
   const code = body.join("\n")
   const kind = body.find((line) => line.trim() && !line.trim().startsWith("%%"))?.trim().split(/\s+/)[0] ?? "mermaid"
@@ -649,6 +697,27 @@ function withSwatches(text: string, style: RichSpan): RichSpan[] {
 
 /** Inline styles: `code`, **bold**, ~~strike~~, *italic*, [label](url), autolinks, footnote references and hex swatches. `md` picks the colour roles and the enhanced touches (struck-through text, underlined links). */
 export function inline(text: string, base: ColorName, style: Partial<RichSpan> = {}, md: MarkdownStyle = CLASSIC_STYLE): Span[] {
+  for (const _ in style) return inlineSpans(text, base, style, md)
+  if (text.length > INLINE_KEPT_CHARS) return inlineSpans(text, base, style, md)
+  const key = `${styleKey(md)}\0${base}\0${text}`
+  const kept = inlineKept.get(key)
+  if (kept) return kept.slice()
+  const spans = inlineSpans(text, base, style, md)
+  if (inlineKept.size >= INLINE_KEPT) inlineKept.delete(inlineKept.keys().next().value!)
+  inlineKept.set(key, spans)
+  return spans.slice()
+}
+
+/**
+ * A streamed answer draws the same finished lines again at every delta, and parsing their inline styles (one large
+ * alternation per line) was most of a frame inside a long list or table. A line's spans depend only on its text, colour
+ * and style, so the last lines are kept; spans are never changed after they are built.
+ */
+const INLINE_KEPT = 3000
+const INLINE_KEPT_CHARS = 1200
+const inlineKept = new Map<string, Span[]>()
+
+function inlineSpans(text: string, base: ColorName, style: Partial<RichSpan>, md: MarkdownStyle): Span[] {
   const spans: RichSpan[] = []
   const roles = rolesOf(md)
   const styled = (fg: ColorName, extra: Partial<RichSpan> = {}): RichSpan => ({ text: "", fg, ...style, ...extra })

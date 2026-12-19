@@ -15,7 +15,7 @@ import { isReadTool, type ToolCounts } from "./tool-summary"
 import { asciiGlyphs, FOLD_CARD, FOLD_PAGE, INDENT, marksOf, railPrefix, type Marks } from "./tool-frame"
 import { branchRows, cardContext, failure, globCard, grepCard, header, learnCard, linesOf, listCard, pagedLines, readCard, searchCard, shapeCard, shellCard, SPINNER_ASCII, taskCard, webCard, type CardContext } from "./tool-kinds"
 import { DEFAULT_TOOL_DESIGN, type ToolDesign } from "./tool-design"
-import { BRIEF_ROWS, shapeLines } from "./tool-bodies"
+import { BRIEF_ROWS, noteRow, shapeLines } from "./tool-bodies"
 import { resultShape } from "./tool-data"
 import { formatBytes } from "./tool-data"
 import { IMAGE_TOOLS, imageWaitConfig, imageWaitDetails, imageWaitRows, type ImageWaitConfig } from "./image-wait"
@@ -165,33 +165,35 @@ export type DiffRow = { kind: "add" | "remove" | "context" | "hunk" | "file"; te
 /** Unified-diff text (edit and apply_patch output) → rows with line numbers; undefined when it is not a diff. */
 export function parseDiff(text: string): { rows: DiffRow[]; added: number; removed: number } | undefined {
   const lines = text.replace(/\s+$/, "").split("\n")
-  if (!lines.some((line) => /^@@ -\d+(,\d+)? \+\d+(,\d+)? @@/.test(line))) return undefined
+  // `@@ -? +? @@` is a hunk whose place in the file is not known (another engine's edit it could not place): its rows have no numbers.
+  if (!lines.some((line) => /^@@ -(\d+(,\d+)?|\?) \+(\d+(,\d+)?|\?) @@/.test(line))) return undefined
   const rows: DiffRow[] = []
-  let oldLine = 0
-  let newLine = 0
+  let oldLine: number | undefined = 0
+  let newLine: number | undefined = 0
   let added = 0
   let removed = 0
+  const next = (line: number | undefined) => (line === undefined ? undefined : line + 1)
   for (const line of lines) {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line)
+    const hunk = /^@@ -(\d+|\?)(?:,\d+)? \+(\d+|\?)(?:,\d+)? @@(.*)$/.exec(line)
     if (hunk) {
-      oldLine = Number(hunk[1])
-      newLine = Number(hunk[2])
+      oldLine = hunk[1] === "?" ? undefined : Number(hunk[1])
+      newLine = hunk[2] === "?" ? undefined : Number(hunk[2])
       // The line numbers say where a hunk is: its `@@` header is not drawn. A later hunk of the same file is a gap, `⋯`.
       const last = rows.at(-1)
       if (last && last.kind !== "file" && last.kind !== "hunk") rows.push({ kind: "hunk", text: "⋯" })
     } else if (/^(\*\*\* (Update|Add|Delete) File: |--- |\+\+\+ )/.test(line)) rows.push({ kind: "file", text: line.replace(/^\*\*\* /, "") })
     else if (line.startsWith("+")) {
-      rows.push({ kind: "add", text: line.slice(1), number: newLine, new: newLine })
-      newLine++
+      rows.push({ kind: "add", text: line.slice(1), ...(newLine === undefined ? {} : { number: newLine, new: newLine }) })
+      newLine = next(newLine)
       added++
     } else if (line.startsWith("-")) {
-      rows.push({ kind: "remove", text: line.slice(1), number: oldLine, old: oldLine })
-      oldLine++
+      rows.push({ kind: "remove", text: line.slice(1), ...(oldLine === undefined ? {} : { number: oldLine, old: oldLine }) })
+      oldLine = next(oldLine)
       removed++
     } else if (line.startsWith(" ") || line === "") {
-      rows.push({ kind: "context", text: line.slice(1), number: oldLine, old: oldLine, new: newLine })
-      oldLine++
-      newLine++
+      rows.push({ kind: "context", text: line.slice(1), ...(oldLine === undefined ? {} : { number: oldLine, old: oldLine }), ...(newLine === undefined ? {} : { new: newLine }) })
+      oldLine = next(oldLine)
+      newLine = next(newLine)
     } else rows.push({ kind: "context", text: line })
   }
   return { rows, added, removed }
@@ -532,7 +534,20 @@ function cardRows(input: ToolCardInput): Line[] {
   const level = levelOf(input)
   const ascii = input.ascii ?? asciiGlyphs()
   const c = cardContext({ input, name, detail, level, ascii })
-  return branchRows(c, kindRows(c))
+  return branchRows(c, [...kindRows(c), ...overlapRows(c)])
+}
+
+/**
+ * Overlap notes (docs/overlap.md): another call ran in the same repository at the same time and it can show in this result. One dim
+ * row under the card, as the card's other notes; an opened card lists who ran what, the files that changed and where HEAD went.
+ */
+function overlapRows(c: CardContext): Line[] {
+  const note = c.input.meta?.overlap
+  if (c.running || typeof note !== "string" || !note) return []
+  const line = note.replace(/^\[overlap\]\s*/, "")
+  const detail = typeof c.input.meta?.overlapDetail === "string" ? c.input.meta.overlapDetail.split("\n").filter(Boolean) : []
+  if (c.level !== "full" || !detail.length) return [noteRow(c.body, line)]
+  return [noteRow(c.body, line), ...detail.map((entry) => noteRow(c.body, `  ${entry}`))]
 }
 
 function kindRows(c: CardContext): Line[] {

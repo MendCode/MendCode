@@ -10,8 +10,17 @@ import { markOpenRow } from "./agent-cue"
 
 /** Rows of sub-agents the strip keeps when commands fill their share too; with fewer commands the sub-agents take the rows left. */
 export const AGENTS_SHOWN = 4
-/** A sub-agent that just ended stays in the strip this long, so its outcome is seen before the row goes. */
-export const AGENT_DONE_MS = 8_000
+/**
+ * A sub-agent that just ended stays in the strip this long, then leaves it: the list is what still runs or waits. Its finished row in
+ * the chat (`child-done.ts`) and `/tasks` keep it reachable.
+ */
+export const AGENT_DONE_MS = 3_000
+
+/**
+ * Whether a sub-agent that ended still lingers in the strip at `now`. Its end is read on another clock (the daemon's, a hub's), so
+ * an end that reads as later than `now` lingers only within the same few seconds, never until that clock is caught up.
+ */
+const lingers = (task: StripTask, now: number) => Math.abs(now - task.updatedAt) < AGENT_DONE_MS
 /** Background commands the strip keeps when sub-agents fill their share too; with fewer sub-agents the commands take the rows left. */
 export const COMMANDS_SHOWN = 3
 /** Rows of sub-agents and commands together before the rest fold into `+N more`. */
@@ -20,7 +29,7 @@ export const STRIP_ROWS = AGENTS_SHOWN + COMMANDS_SHOWN
 const ACTIVE: ReadonlySet<TaskRecord["state"]> = new Set(["queued", "running", "needs_input"])
 
 /** What a row of the strip needs of a sub-agent: a child task of the daemon, or a thread an engine reports inside the session. */
-export type StripTask = Pick<TaskRecord, "taskId" | "description" | "agent" | "background" | "state" | "createdAt" | "updatedAt" | "startedAt"> & { run?: TaskRecord["run"]; /** How full its context is: the tokens, and the limit when it is known. */ context?: { tokens: number; limit?: number | undefined } | undefined; /** Stopped by the user's esc: its row stays, saying how to start it again. */ stoppedByUser?: true }
+export type StripTask = Pick<TaskRecord, "taskId" | "description" | "agent" | "background" | "state" | "createdAt" | "updatedAt" | "startedAt"> & { run?: TaskRecord["run"]; /** How full its context is: the tokens, and the limit when it is known. */ context?: { tokens: number; limit?: number | undefined } | undefined; /** Stopped by the user's esc: its row stays, saying how to start it again. */ stoppedByUser?: true; /** Why it was interrupted when nothing it did ended it ("engine exited"). */ endReason?: string }
 
 /**
  * What a sub-agent runs on, in one line: `Sol 6.1 · openai · native · low · fast`. Each fact has its own colour, so the line reads
@@ -40,15 +49,29 @@ export function runSpans(run: NonNullable<TaskRecord["run"]>, shownModel: (id: s
 }
 
 /** What the daemon's activity push says of a sub-agent's session while its turn runs. */
-export type AgentActivity = { state: ForegroundState; since?: number; tool?: string; pending?: string; paused?: boolean }
+export type AgentActivity = { state: ForegroundState; since?: number; tool?: string; pending?: string; paused?: boolean; /** A call of it runs beside another one in the same checkout (overlap notes). */ sharing?: boolean }
 
 /**
  * The sub-agents of the open session worth a row now: the ones at work, then the ones that ended a moment ago or that the user stopped.
  * The one open in the chat (`open`) keeps its row however long ago it ended, so the list never loses the agent being read.
  */
 export function stripTasks<T extends StripTask>(tasks: readonly T[], now: number, open?: string): T[] {
-  const shown = tasks.filter((task) => ACTIVE.has(task.state) || task.stoppedByUser || task.taskId === open || now - task.updatedAt < AGENT_DONE_MS)
+  const shown = tasks.filter((task) => ACTIVE.has(task.state) || task.stoppedByUser || task.taskId === open || lingers(task, now))
   return [...shown.filter((task) => ACTIVE.has(task.state)), ...shown.filter((task) => !ACTIVE.has(task.state))]
+}
+
+/**
+ * When the next row of the strip that only lingers (it ended a moment ago) leaves it, or undefined when none does: the chat draws one
+ * frame then, so a row never stays on a screen that has nothing else to redraw.
+ */
+export function stripSettlesAt(tasks: readonly StripTask[], now: number, open?: string): number | undefined {
+  let at: number | undefined
+  for (const task of tasks) {
+    if (ACTIVE.has(task.state) || task.stoppedByUser || task.taskId === open || !lingers(task, now)) continue
+    const leaves = Math.min(task.updatedAt, now) + AGENT_DONE_MS
+    if (at === undefined || leaves < at) at = leaves
+  }
+  return at
 }
 
 /** Whether any sub-agent in the strip is still at work (the strip then animates and counts time). */
@@ -62,7 +85,7 @@ export function doing(task: StripTask, activity: AgentActivity | undefined, sep:
   if (task.state === "failed") return { text: "failed", fg: "error" }
   if (task.stoppedByUser) return { text: `stopped by you ${sep} /relaunch`, fg: "warning" }
   if (task.state === "cancelled") return { text: "cancelled", fg: "muted" }
-  if (task.state === "interrupted") return { text: "interrupted", fg: "warning" }
+  if (task.state === "interrupted") return { text: task.endReason ? `interrupted ${sep} ${task.endReason}` : "interrupted", fg: "warning" }
   if (task.state === "needs_input" || activity?.state === "waiting_approval") return { text: activity?.pending ? `needs you: ${activity.pending}` : "needs you", fg: "warning" }
   if (activity?.paused) return { text: "paused", fg: "warning" }
   if (task.state === "queued") return { text: "queued", fg: "muted" }
@@ -152,7 +175,9 @@ export function renderAgentsStrip(input: { tasks: readonly StripTask[]; /** The 
       ...(modeWidth ? [{ text: `  ${(task.background ? "async" : "await").padEnd(modeWidth)}`, fg: task.background ? ("muted" as const) : ("accent" as const) }] : []),
       ...(runWidth ? [{ text: "  " }, ...fit(clip(inline.get(task.taskId) ?? [], runWidth), runWidth)] : []),
       { text: "  " },
-      { ...status, text: truncateEnd(status.text, statusWidth) },
+      // Sharing its checkout with another running call right now (overlap notes): a mark before what it does.
+      ...(running && activity?.sharing ? [{ text: `${g.shared} `, fg: "warning" as const }] : []),
+      { ...status, text: truncateEnd(status.text, running && activity?.sharing ? Math.max(1, statusWidth - 2) : statusWidth) },
     ]
     const ctx = contexts.get(task.taskId)
     // The sub-agent being read has its whole row filled, so the reader sees which one they are inside.
