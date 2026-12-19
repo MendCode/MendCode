@@ -55,7 +55,7 @@ A session's own model may write the starter too: it is MendCode's template in a 
 | Project files | Load only where the project is trusted, like every project extension |
 | Remote or pure (`--safe-mode`) terminal | Never loads extensions; a peer or remote session cannot install a view in another terminal |
 
-See [profiles](packages.md#make-your-own-mendcode-in-10-minutes). `mendcode profile new` writes two views to start from; `examples/profiles/retro/` is a full reskin.
+See [profiles](profiles.md#make-your-own-mendcode-in-10-minutes). `mendcode profile new` writes two views to start from; `examples/profiles/retro/` is a full reskin.
 
 **Warning:** A view that never returns cannot be interrupted from inside the process. The 4 ms budget and three strikes bound a view across frames, not inside one call. Use `--safe-mode` to start without it.
 
@@ -167,6 +167,8 @@ it is; the example [message-footer](#example-your-own-text-under-each-answer) do
 ### tool.card
 
 A tool call card. Return `undefined` for kinds you do not draw; the built-in card, with the legacy `renderTool` hook, draws them.
+
+To keep [Git previews](layout.md#git-cards), let the built-in card handle the relevant `shell` calls in `full` mode. Git is not a separate `kind`. The built-in view reads the command and its output, and opening the card shows the original output.
 
 | Input | Meaning or shape |
 |---|---|

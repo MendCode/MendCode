@@ -24,7 +24,7 @@ The list is ranked by the last message you sent in each project's sessions (`las
 - A title is cut after its last whole word when one ends near the cut, a long project name keeps both ends (`telemetry-ind…standard`).
 - An idle session has no mark; only a state worth seeing (working, waiting for you, unread, failed) takes the cell before its title.
 - A project whose chats run on a sync hub shows one `@` before its count instead of the hub's name (a cloud with Nerd Font glyphs, `/customize` › glyphs or a terminal that ships them); its rows carry the `@` only when the project mixes local and hub chats. The hub's name is in the top bar once the chat is open.
-- Every project row ends in a muted `+`, and a click on it starts a chat in that folder. A bot's row shows its `+` only while the keyboard is on it (and only then does a click on it start a chat). `n` works as before, and New chat is always on the top row.
+- Every project and every bot you can chat with has a muted `+`, even without keyboard focus. Click it or press `n` on the row. A project starts a chat in that folder. A bot asks you to pick a folder.
 - The open session's row is filled while the keyboard is elsewhere; while the list has the keyboard only the selected row is filled.
 - A project starts folded unless it is the opened folder, holds the open session, has a session working or waiting, or was used in the last 24 hours; a fold or open by hand wins. With the automatic count, past six folded projects the rest wait behind `N more projects`. Groups follow each other with no blank row between them; only the section labels (`Bots`, `Projects`) have one above.
 
@@ -42,6 +42,17 @@ Nothing starts a chat by accident: a header only folds. A chat starts from a `+`
 `/new` (and its leader chord) opens the same window, so there is one way to start a chat. In the minimalist tier `/new` makes the blank chat at once.
 
 ### Go to
+
+Press `ctrl+k`, type part of a name, then press Enter. Use `ctrl+n` instead to start a fresh chat at the selected destination. This is different from `ctrl+x k`, which opens message actions.
+
+| Key | While Go to is open |
+|---|---|
+| `ctrl+u` | Clear the search or path. |
+| `ctrl+w` | Remove the last word or path component. |
+| `PgUp` / `PgDn` | Move ten rows. |
+| `Esc` or `ctrl+c` | Cancel a pending folder creation, otherwise close the window. |
+
+The default `ctrl+k` shortcut waits for an empty prompt outside shell mode, with no pending question or approval. To assign a separate shortcut in `/keymap`, look for `goto.open`, not `queue.drop`.
 
 One window over everything: the chats of every project, the bots (MendCode's and those of other apps you can chat with), the folders to start a chat in, and the devices. `ctrl+k` opens it with the prompt empty and nothing queued (with a queue it still drops the last entry, with text it still cuts to the end of the line). On a Mac `⌘K` opens it too, whatever is in the prompt, once your terminal hands that key over: most keep it to clear the screen, and `/terminal-setup` changes it ([⌘K on a Mac](editor.md#k-on-a-mac)). The help names the key that works in your terminal.
 
@@ -79,9 +90,42 @@ A click is also checked against the row under it: when the row on that line beca
 
 The list follows other terminals live and cheaply. Every `session.activity` push is applied in place to the list of the other folders and to the bots' states, with no request. Only a session no list holds (a possible new chat of a bot) asks for the bot list again, once per second at most for any number of pushes, after a random 0 to 1.5 s so many terminals do not ask together. The full lists (`session.list`, `bot.list`) are asked on the first show, on the first show after pushes came while the list was hidden, after a reconnect, and every 60 s (jittered) only while the list shows; a hidden list does nothing but note that pushes came and has no timer. A list that fails to arrive never empties what is drawn: the projects and bots it had stay (a bot whose app did not answer too), its heading reads `stale`, and it is asked again after about 5 s, then twice as long after each failure up to a minute; the first good answer replaces it, a held list included.
 
-An open project shows its first `sidebarPreviewCount` sessions (`/customize` › Top & side › Sessions per project, 1 to 50, default 3), the same number for every project and for a bot's chats, in the list's order: pinned first, then the last message you sent. The height does not follow what the sessions do: the open session takes the last place of the preview when it is further down, and sessions that work or wait out of sight are counted in the header (`2 active 9`) instead of being added as rows. Only a `more` row and folding change a group's height. Only sessions active in the last `sidebarRecentDays` days list at all (`/customize` › Top & side › Recent days, 0 to 365, default 7, 0 lists every age; a profile that never set it gets 7); the open, working, waiting and pinned sessions show at any age. A project with nothing recent still lists as a group: its header and a `+ N older` row, so it stays where its activity ranks it. Under the preview a `+ N more` row counts the hidden sessions (`+ N older` when only old ones are hidden); Enter or a click on it reveals the next eight sessions (the cursor lands on the first new one), and once the whole list shows, the `show less` row that replaces it folds it back. Which projects are opened this way is kept in memory only, so a restart shows the previews again. A chat nobody used (no title, no draft, nothing queued, only its first events) is left out of the list and the count unless it is the open one or one this terminal opened in the last day and that has taken part since; `/sessions` still lists it. The classic one-folder list (flag off, `sidebarProjects: folder`) is unchanged and has no preview.
+### Which chats appear
 
-Once a bot exists the list also holds the bots (hide them with `sidebarSections`, see [agents](agents.md#bots)). A bot is one row, shaped as a project's: the arrow that folds its chats, its icon (a glyph per shape in its theme color, `()` `[]` `<>` `/\` `{}` in ASCII), its name, where it comes from, and its state as a symbol and a word (`● working`, `◌ idle`, `… waiting`, `! problem`, and `◌ offline` when its app does not answer). The icon is followed by exactly one space, a picture included (two cells and the space), so the names line up, and how many chats it has here stands before the `+`. A name is never cut inside a word: when space is short the state keeps only its symbol, then where the bot comes from goes. A bot's chats are not in the project lists or their counts, and a project whose chats are all a bot's is not listed: the chats stand right under the bot, from every folder, with the marks, titles and times in the columns a project's sessions use, the preview count and a `+ N more` row (`show less` once opened). The chat's project shows muted before the time only where it and the title both fit whole. Space, Enter or a click on the bot folds and opens them, and nothing else does: a MendCode bot starts open, and one of another app starts open when it works or was used in the last day; whichever chat is open does not matter, and starting a chat does not open them (a folded row that holds the open chat carries its bar). The bots of another app stand under a muted label with the app's name, which folds them. `/sessions` still lists everything. A chat with a bot starts from the `+` that ends its row or from `n` ([New chat](#new-chat)). `o` on the bot row opens its page, which is drawn like the other list pages (the shared header, a summary line, panels, the wheel, Esc back): identity, model, permission, its chats by folder, newest first, and `n` new chat in a folder, `e` edit, `m` memory, `d` delete. From a chat, `/bot open [name]` opens the page of that bot (no name: the open chat's bot). These keys choose the layout (`/customize` › Top & side), and none of them does anything with the flag off:
+An open project shows its first `sidebarPreviewCount` sessions (`/customize` › Top & side › Sessions per project, 1 to 50, default 3), the same number for every project and for a bot's chats, in the list's order: pinned first, then the last message you sent.
+
+The open session takes the last preview spot when it would be further down. Sessions working or waiting out of sight count in the header (`2 active 9`) instead of adding rows. Only a `more` row and folding change a group's height.
+
+- **Recent days** (`sidebarRecentDays` in Top & side) accepts 0 to 365. The default is 7, including for older profiles without this setting. Use 0 to list every age. Open, working, waiting and pinned sessions show at any age.
+- **Older chats:** a project with no recent chats keeps its place with a header and `+ N older`. The preview ends with `+ N more` or `+ N older` when only old chats are hidden.
+- **Show more:** Enter or a click reveals the next eight sessions and selects the first new one. Once all are visible, `show less` folds the group back. Restarting restores the previews.
+- **Unused chats:** a chat with no title, draft or queue and only its first events does not count or appear unless it is open or this terminal opened it in the last day and it has taken part since. `/sessions` still lists it.
+
+The classic one-folder list (`sidebarProjects: folder` with no bots showing) has no preview.
+
+### Bot chats
+
+The Bots section appears once a bot exists. Hide it by leaving `bots` out of `sidebarSections`. An older `experimental.bots: false` also hides the section. Neither disables `/bot`. See [bots](agents.md#bots).
+
+Bot chats from every folder appear under their bot, not in project lists or counts. This also applies in Active. A project with only bot chats disappears from Projects. `/sessions` still lists everything.
+
+| On a bot row | What happens |
+|---|---|
+| Space, Enter or click the name | Fold or open the chats. Starting a chat does not unfold the row. A bar marks a folded row containing the open chat. |
+| `+` or `n` | [Start a chat](#new-chat) with that bot in a folder you choose. |
+| `o` | Open the bot page: identity, model, permissions and chats by folder, newest first. From chat, use `/bot open [name]`. Omit the name for the current bot. |
+
+On the bot page, use `n` for a new chat in a folder, `e` to edit, `m` for memory and `d` to delete. It uses the shared header, summary line, panels, wheel and Esc to go back.
+
+MendCode bots start open. Bots from another app start open when working or used in the last day, regardless of which chat is open. Click the app label to fold its group. Cloud and local bots have separate groups.
+
+The fold arrow, icon, name, origin, state and chat count line up with project rows. The icon uses the bot's theme color (`()` `[]` `<>` `/\` `{}` in ASCII), with one space after it, even for a two-cell picture.
+
+States are `● working`, `◌ idle`, `… waiting`, `! problem` and `◌ offline` when the app does not answer. In tight spaces the state shortens to a symbol and the origin can disappear to avoid cutting a name inside a word.
+
+Chat rows use the same marks, titles, times, preview count and `+ N more` or `show less` controls as projects. A muted project name appears before the time only if it and the title both fit whole.
+
+Choose the layout in `/customize` › Top & side:
 
 | Key | Values |
 |---|---|
@@ -173,7 +217,7 @@ A sideways swipe or wheel does nothing on the chat page; the list opens and clos
 - The search runs over what the terminal already holds, with no request per key. When the typing stops for a moment, one `session.list` with `find` (50 at most) adds the sessions it does not hold, whose title or folder holds the text as typed. The list shows the best 64 matches and counts the rest.
 - Nothing of it loads until the first `/`; closed, it keeps no timer. It needs the list on screen: where the list does not show (a narrow terminal, the home screen, `/sidebar hidden`), `ctrl+x <` says so.
 
-With bots on and a terminal from 70 to 109 columns, the list is the icons column; below 70 it does not show. With the flag off and `sidebarProjects` on `auto` or `folder` the list is the one described above and nothing else loads.
+With bots visible and a terminal from 70 to 109 columns, the list is the icons column. Below 70 it does not show. With no bots showing and `sidebarProjects` set to `auto` or `folder`, you get the one-folder list.
 
 ## Panel commands
 
@@ -518,7 +562,7 @@ Rows are coloured per span (state, pressure, `✓`/`✗` per tool) and use the t
 
 A bar that gave way for lack of room comes back only 8 columns above its threshold, so a terminal on the edge does not flicker. Widgets keep their order; overflow scrolls inside the bar.
 
-`panelNarrow: sheet` (`/customize` → Terminal → Panel when narrow) instead shows a full-width sheet above the prompt.
+`panelNarrow: sheet` (`/customize` > Top & side > Sidebar & panel > Panel when narrow) instead shows a full-width sheet above the prompt.
 
 The sheet reserves rows instead of covering the latest output. It shrinks around approvals, limit notices and the editor while keeping six transcript rows when space permits.
 

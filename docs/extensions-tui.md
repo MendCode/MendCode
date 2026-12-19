@@ -492,7 +492,7 @@ Actions:
 | `session.export` | `ctrl+x x` |
 | `sidebar.toggle` | `ctrl+x b` (same as `/sidebar`) |
 | `sidebar.search` | `ctrl+x <` (search the left list's sessions, projects and bots; `/` in the focused list does the same; see `sidebar.md`) |
-| `sidebar.active` | `ctrl+x A` (the left list shows only the working and waiting sessions, or all of them again; the Active button on the left list's top row does the same; see `sidebar.md`) |
+| `sidebar.active` | `ctrl+x A` (the left list shows only the sessions working, waiting or active in the last two hours, or all of them again; the Active button on the left list's top row does the same; see `sidebar.md`) |
 | `scratch.edit` | `ctrl+x s` (the dock's scratch note) |
 | `diagram.open` | `ctrl+x i` (the last Mermaid diagram of the session, full screen; same as `/diagram`) |
 | `messages.open` | `ctrl+x k` (Message Actions: copy, revert or fork a message; same as `/messages`; a plain click on the transcript never opens it) |
