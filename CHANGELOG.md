@@ -13,6 +13,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - On Windows, commands run in Git Bash when Git for Windows is installed (set `shell` to keep PowerShell).
 - Command output filters also fold progress lines of `cargo`, `npm`/`pnpm`/`yarn`/`bun` installs, `pip install` and `go build`; errors and summaries stay and the full output remains readable.
 - When the model asks for several reads, searches, code lookups or web fetches in one step, they now run at the same time (up to six), so the step finishes sooner. Edits, commands and anything that asks for approval still run one at a time in order, and results reach the model in the order it asked.
+- Session sync no longer polls: a hub tells the device when it has news, an idle device sends it nothing and does no scanning, and what changes on this machine (a rename, a finished turn) is sent as it happens. Comparing a machine's configuration with its hub for the first time is several times cheaper and gives the thread back as it goes, and a hub checks a remote token once per change instead of once per request. An older hub is still polled as before.
 
 - Typing no longer stalls for a second every few seconds on a machine that syncs with a hub and has workflow runs saved: checking whether a chat is busy no longer reads every saved run.
 

@@ -190,7 +190,30 @@ export function createHub(ports: SyncPorts, state: SyncState) {
    * events by `wake`.
    */
   const tails = new Map<string, { ids: ReadonlySet<string>; push: boolean; wake(): void; end(): void }>()
-  ports.observe((event) => { if (tails.size) for (const entry of tails.values()) if (entry.ids.has(event.sessionId)) entry.wake() })
+  ports.observe((event) => {
+    if (tails.size) for (const entry of tails.values()) if (entry.ids.has(event.sessionId)) entry.wake()
+    if (feeds.size) feedChanged()
+  })
+  /**
+   * Pushed tails that asked for the change feed (`feed` on a `tail`): each tells its device when the change cursors move, so devices
+   * do not ask `changes` and `memories` every few seconds. An event or a write through this hub checks soon (coalesced); a change
+   * nothing announces (a memory saved on the hub) is found by one cheap check every `FEED_PROBE_MS` while any device listens.
+   */
+  const feeds = new Set<() => void>()
+  const FEED_COALESCE_MS = 25
+  const FEED_PROBE_MS = 2_000
+  let feedTimer: ReturnType<typeof setTimeout> | undefined
+  let feedProbe: ReturnType<typeof setInterval> | undefined
+  function feedChanged() {
+    if (feedTimer || !feeds.size) return
+    feedTimer = setTimeout(() => { feedTimer = undefined; for (const check of [...feeds]) check() }, FEED_COALESCE_MS)
+    ;(feedTimer as { unref?(): void }).unref?.()
+  }
+  function listenFeed(check: () => void) {
+    feeds.add(check)
+    if (!feedProbe) { feedProbe = setInterval(feedChanged, FEED_PROBE_MS); (feedProbe as { unref?(): void }).unref?.() }
+    return () => { feeds.delete(check); if (!feeds.size) { clearInterval(feedProbe); feedProbe = undefined } }
+  }
 
   /**
    * Sessions of the connected devices (`roster`, by the device's token name) and the messages hub sessions write to them. Memory only: a
@@ -300,9 +323,23 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         }
       }
       flush()
+      // The newest change cursors go out at once (a device learns the hub has the feed from this first frame) and whenever either moves.
+      let sentFeed = ""
+      const sendFeed = () => {
+        const session = state.latestChange("session")
+        const memory = state.latestChange("memory")
+        const key = `${session}:${memory}`
+        if (key === sentFeed) return
+        sentFeed = key
+        frame({ type: "sync.feed", session, memory })
+      }
+      const unlisten = input.feed ? listenFeed(sendFeed) : undefined
+      if (input.feed) sendFeed()
       let flushTimer: ReturnType<typeof setTimeout> | undefined
       let sentAt = 0
-      await wait(() => { flushTimer ??= setTimeout(() => { flushTimer = undefined; sentAt = ports.now(); flush() }, Math.max(PUSH_COALESCE_MS, sentAt + PUSH_GAP_MS - ports.now())) })
+      try {
+        await wait(() => { flushTimer ??= setTimeout(() => { flushTimer = undefined; sentAt = ports.now(); flush() }, Math.max(PUSH_COALESCE_MS, sentAt + PUSH_GAP_MS - ports.now())) })
+      } finally { unlisten?.() }
       clearTimeout(flushTimer)
       flush()
       return { sessions: [], pushed: true }
@@ -318,6 +355,12 @@ export function createHub(ports: SyncPorts, state: SyncState) {
 
   /** `frame` sends a frame of its own to the asking device's connection (a pushed `tail`). */
   async function handle(holder: string, input: SyncPeerInput, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void, runScope = false): Promise<Record<string, unknown>> {
+    try { return await dispatch(holder, input, gone, frame, runScope) } finally {
+      // What a device wrote may be news for the other devices' feeds (a push is not an event of this hub's own sessions).
+      if (feeds.size && (input.op === "push" || input.op === "meta" || input.op === "memories-put" || input.op === "lease")) feedChanged()
+    }
+  }
+  async function dispatch(holder: string, input: SyncPeerInput, gone: AbortSignal | undefined, frame: ((body: Record<string, unknown>) => void) | undefined, runScope: boolean): Promise<Record<string, unknown>> {
     switch (input.op) {
       case "hello": return { hub: true, leaseMs, now: ports.now() }
       case "changes": {

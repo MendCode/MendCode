@@ -48,6 +48,15 @@ const HELD_MAX_AGE_MS = 10 * 60_000
 const TAIL_WAIT_MS = 20_000
 const TAIL_RETRY_MS = 250
 const TAIL_RETRY_MAX_MS = 5_000
+/**
+ * With a hub that pushes its change feed, a round is only a check: the whole of it (the hub's feeds, the local lists and the leases)
+ * runs this often, and between those rounds only what a signal marked runs (a feed frame, a local rename, a finished turn).
+ */
+const RECONCILE_MS = 60_000
+/** A signal that something changed locally brings the next round this soon (several signals share one round). */
+const KICK_MS = 1_200
+/** Preference settings and the look are compared with the hub's at most this often. */
+const PREFERENCES_MS = 30_000
 /** A hub that does not know `tail` (an older build) is asked again after this long. */
 const TAIL_UNSUPPORTED_MS = 10 * 60_000
 type Meta = { title: string; archived: boolean; pinned: boolean }
@@ -56,6 +65,10 @@ class RoundDone extends Error {}
 class TransportError extends Error {}
 /** Errors that stop the whole round; anything else is about one session, which is noted and skipped. */
 const roundError = (error: unknown) => error instanceof RoundDone || error instanceof TransportError
+
+/** Measuring only: a harness sets it to learn what each step of a round costs. */
+let traceStep: ((label: string) => () => void) | undefined
+export const setSyncTrace = (trace: typeof traceStep) => { traceStep = trace }
 
 /**
  * The device side: mirrors the hub's sessions here, copies this machine's turns of the sessions it holds the lease of back to the
@@ -72,7 +85,6 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   let stopped = false
   let delay = ports.tickMs
   let budget = 0
-  let rounds = 0
   const status = { connected: false, lastOkAt: 0, lastError: "" }
   let lookAt = 0
   let lookNote = ""
@@ -93,6 +105,21 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   /** Asks the wait in flight again with the chats followed now; `tailKey` names the chats it waits on. */
   let retargetTail: (() => void) | undefined
   let tailKey = ""
+  /**
+   * What the hub pushed on the live tail (`sync.feed`): its change cursors move, and this machine asks `changes` or `memories` only then.
+   * `feedSeen` holds while the current tail connection has delivered a frame; a hub that refuses the field is not asked again.
+   */
+  let feedSeen = false
+  let feedUnsupported = false
+  let feedDirty = false
+  /** What changed here since the last round looked: sessions to compare with the hub, the roster to list again, owned chats to push. */
+  const dirty = { roster: true, meta: new Set<string>(), owned: new Set<string>() }
+  let reconcileAt = 0
+  let forceFull = false
+  let askedNow = false
+  let preferencesAt = 0
+  let kicked = false
+  let kickTimer: ReturnType<typeof setTimeout> | undefined
   /** Copies whose chat runs a turn on the hub (its change feed says `busy`), and the copies it changed last (newest first). */
   const busyOnHub = new Set<string>()
   let recent: string[] | undefined
@@ -104,7 +131,39 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
 
   /** A chat this machine runs on the hub (its turn is copied as it happens) is "hot"; one only on screen ("watch") rests between the hub's pushes. */
   const hot = () => { for (const entry of live.values()) if (entry.run) return true; return false }
-  const liveTick = () => (tailHealthy && hot() ? LIVE_PUSHED_TICK_MS : hot() ? LIVE_TICK_MS : tailHealthy ? ports.tickMs : LIVE_PUSHED_TICK_MS)
+  /** Tells the terminals a session changed; the change is this machine's own doing, so it is not taken for a local edit to send. */
+  let announcing = false
+  function announce(sessionId: SessionId) {
+    announcing = true
+    try { ports.changed(sessionId) } finally { announcing = false }
+  }
+  const feedOk = () => tailHealthy && feedSeen
+  /** The wait between rounds while nothing runs live: long when the hub tells this machine about news itself. */
+  const quietTick = () => feedOk() ? Math.max(ports.tickMs, Math.min(RECONCILE_MS, ownedDueIn())) : ports.tickMs
+  const liveTick = () => (tailHealthy && hot() ? LIVE_PUSHED_TICK_MS : hot() ? LIVE_TICK_MS : tailHealthy ? quietTick() : LIVE_PUSHED_TICK_MS)
+  /** An owned chat's lease needs renewing, or it has been idle long enough to hand back: when the nearest of those falls due. */
+  function ownedDueIn(): number {
+    let next = Infinity
+    for (const row of rows.values()) {
+      if (row.role !== "owned" || row.state !== "ok") continue
+      next = Math.min(next, row.leaseUntil - ports.leaseMs / 2 - ports.now(), row.activeAt + ports.idleReleaseMs - ports.now())
+    }
+    return Math.max(next, 1_000)
+  }
+  const ownedDue = (row: SyncSessionRow) => row.leaseUntil - ports.now() < ports.leaseMs / 2 || ports.now() - row.activeAt > ports.idleReleaseMs
+  /** Brings a round soon (one pending signal is enough: the round reads everything that was marked). */
+  let kickDue = Infinity
+  function kick(ms = KICK_MS) {
+    if (stopped) return
+    if (round) { kicked = true; return }
+    const due = performance.now() + ms
+    // A pending signal that is already due sooner is enough; a more urgent one replaces it.
+    if (kickTimer && kickDue <= due) return
+    clearTimeout(kickTimer)
+    kickDue = due
+    kickTimer = setTimeout(() => { kickTimer = undefined; kickDue = Infinity; void now().catch(() => {}) }, ms)
+    ;(kickTimer as { unref?(): void }).unref?.()
+  }
   const save = (row: SyncSessionRow) => { rows.set(row.sessionId, row); state.sessions.put(row) }
   const drop = (sessionId: string) => { rows.delete(sessionId); state.sessions.delete(sessionId) }
 
@@ -153,13 +212,17 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return connecting ??= (async () => {
       const target = syncTarget(ports.dir, config)
       const { createClient } = await import("@mendcode/client")
-      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; rosterKey = ""; hubRuns?.lost() } } })
+      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; rosterKey = ""; dirty.roster = true; hubRuns?.lost() } } })
       await next.connect()
       client = next as unknown as typeof client
       status.connected = true
     })().finally(() => { connecting = undefined })
   }
   async function call(input: SyncPeerInput, counted = true): Promise<Record<string, unknown>> {
+    const traced = traceStep?.(`req:${input.op}`)
+    try { return await callHub(input, counted) } finally { traced?.() }
+  }
+  async function callHub(input: SyncPeerInput, counted: boolean): Promise<Record<string, unknown>> {
     if (counted && budget-- <= 0) throw new RoundDone()
     let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
     try {
@@ -408,9 +471,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     save({ ...row, state: "diverged", note: `continued on ${hub} while this machine was away; this copy stays only here (${why})` })
   }
 
-  async function syncOwned() {
+  async function syncOwned(full: boolean) {
+    const marked = new Set(dirty.owned)
+    dirty.owned.clear()
     for (const row of [...rows.values()]) {
       if (row.role !== "owned" || row.state !== "ok") continue
+      // Between full rounds only a chat that something happened to (a turn ended here) or whose lease is due is looked at.
+      if (!full && !marked.has(row.sessionId) && !ownedDue(row)) continue
       if (!ports.store.hasSession(row.sessionId)) {
         try { await call({ op: "lease", action: "release", sessionId: row.sessionId, epoch: row.epoch }) } catch (error) { if (roundError(error)) throw error }
         drop(row.sessionId)
@@ -460,8 +527,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
 
   /** Title, archive and pin changed here on a copy of the hub's session go to the hub without waiting for the hub to change it too. */
-  async function pushLocalMeta() {
-    for (const row of [...rows.values()]) {
+  async function pushLocalMeta(full: boolean) {
+    const marked = new Set(dirty.meta)
+    dirty.meta.clear()
+    for (const row of full ? [...rows.values()] : [...marked].flatMap((id) => rows.get(id) ?? [])) {
       if (row.role !== "mirror" || row.state !== "ok" || !row.meta) continue
       const head = state.sessionHead(row.sessionId)
       if (!head) continue
@@ -500,7 +569,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (row && row.role === "mirror" && !tail && summary.directory && row.hubDir !== summary.directory) {
       row = { ...row, hubDir: summary.directory }
       save(row)
-      ports.changed(summary.sessionId)
+      announce(summary.sessionId)
     }
     let stored = 0
     let after = row?.remoteSeq ?? 0
@@ -546,7 +615,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           // A batch of streamed text changes nothing about the session's state: only other events refresh it.
           if (added.some((event) => event.type !== "item.delta")) {
             ports.release(summary.sessionId)
-            ports.changed(summary.sessionId)
+            announce(summary.sessionId)
           }
         }
         row = { ...(current ?? { sessionId: summary.sessionId, role: "mirror", epoch: 0, leaseUntil: 0, state: "ok", note: "", meta: "", activeAt: 0 }), remoteSeq: lastSeq, ...(!tail && summary.directory ? { hubDir: summary.directory } : {}) }
@@ -639,7 +708,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function openTail() {
     const target = syncTarget(ports.dir, config)
     const { createClient } = await import("@mendcode/client")
-    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); inboxFrame(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
+    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); feedFrame(body as unknown as Record<string, unknown>); inboxFrame(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
     await next.connect()
     tailClient = next as unknown as typeof client
     attendRefused = false
@@ -656,6 +725,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     tailing = runTail().catch(() => {}).finally(() => {
       tailing = undefined
       tailHealthy = false
+      feedSeen = false
       tailKey = ""
       try { tailClient?.close() } catch {}
       tailClient = undefined
@@ -680,6 +750,15 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       if (!roundError(error)) ports.log(`[SYNC]: a live chat was not copied: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`)
       retargetTail?.()
     })
+  }
+  /** The hub's newest change cursors: news (a cursor past this machine's own) makes the next round ask what changed. */
+  function feedFrame(body: Record<string, unknown>) {
+    if (body.type !== "sync.feed" || typeof body.session !== "number" || typeof body.memory !== "number" || stopped) return
+    feedSeen = true
+    if (body.session > Number(state.meta.get("session-cursor") ?? 0) || (config.memories && body.memory > Number(state.meta.get("memory-cursor") ?? 0))) {
+      feedDirty = true
+      kick(50)
+    }
   }
   /** Answers of messages from the hub's sessions that did not reach it (the link was down): sent again at the start of the next round. */
   const unsentReplies: Array<Extract<SyncPeerInput, { op: "inbox-reply" }>> = []
@@ -710,8 +789,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
   /** What this machine's own root sessions look like to the hub: sent only when it changed (title, folder name, state or permission mode). */
   let rosterKey = ""
-  async function pushRoster() {
-    if (!ports.inbound) return
+  async function pushRoster(full: boolean) {
+    if (!ports.inbound || (!full && !dirty.roster)) return
+    dirty.roster = false
     const sessions = ports.store.listSessions({ limit: SYNC_ROSTER_SESSIONS * 4, roots: true, hideEmpty: true })
       .filter((session) => !rows.has(session.sessionId))
       .slice(0, SYNC_ROSTER_SESSIONS)
@@ -720,7 +800,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (key === rosterKey) return
     try { await call({ op: "roster", sessions }) } catch (error) {
       // A hub built before this refuses the op: it is not asked again until the list changes.
-      if (roundError(error)) throw error
+      if (roundError(error)) { dirty.roster = true; throw error }
     }
     rosterKey = key
   }
@@ -728,13 +808,16 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function runTail() {
     let waiting: Promise<TailReply> | undefined
     let asked: "push" | "poll" = "push"
+    let askedFeed = false
     /** Asks the hub for the followed chats' news after what is stored here. */
     const ask = (connection: NonNullable<typeof client>) => {
       const ids = followed()
       tailKey = ids.join(",")
       const sessions = ids.map((sessionId) => ({ sessionId, after: rows.get(sessionId)?.remoteSeq ?? 0 }))
       asked = pushUnsupported ? "poll" : "push"
-      const sent = connection.send({ type: "sync.peer", input: { op: "tail", sessions, waitMs: TAIL_WAIT_MS, ...(pushUnsupported ? {} : { push: true as const }) } })
+      askedFeed = !pushUnsupported && !feedUnsupported
+      const feed = askedFeed ? { session: Number(state.meta.get("session-cursor") ?? 0), memory: Number(state.meta.get("memory-cursor") ?? 0) } : undefined
+      const sent = connection.send({ type: "sync.peer", input: { op: "tail", sessions, waitMs: TAIL_WAIT_MS, ...(pushUnsupported ? {} : { push: true as const }), ...(feed ? { feed } : {}) } })
       // An answer the loop no longer waits for (the set changed) is dropped; the newer wait gets the same news.
       sent.catch(() => {})
       return sent
@@ -759,6 +842,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         // The followed chats changed: the hub is asked again on the same connection (its older wait ends there).
         if (reply === "retarget") { waiting = undefined; continue }
         waiting = undefined
+        // A hub built before the change feed refuses `feed`: asked again without it, and polled by the rounds.
+        if (!reply.ok && reply.error.code === "invalid_command" && askedFeed) { feedUnsupported = true; continue }
         // An older hub refuses the `push` field: plain long polls from now on. One that refuses `tail` itself is polled by the rounds.
         if (!reply.ok && reply.error.code === "invalid_command" && asked === "push") { pushUnsupported = true; continue }
         if (!reply.ok && reply.error.code === "invalid_command") { tailHealthy = false; tailRetryAt = ports.now() + TAIL_UNSUPPORTED_MS; return }
@@ -768,6 +853,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         if (result.pushed) await pushChain
       } catch {
         tailHealthy = false
+        feedSeen = false
         waiting = undefined
         retargetTail = undefined
         try { tailClient?.close() } catch {}
@@ -810,7 +896,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         if (!change.deleted && change.directory && row?.role === "mirror" && !row.hubDir) {
           save({ ...row, hubDir: change.directory })
           // A terminal that listed the copy before this round shows the hub's folder at once.
-          ports.changed(change.sessionId)
+          announce(change.sessionId)
         }
       }
       if (!page.hasMore) { hubDirCursor = undefined; return }
@@ -925,29 +1011,46 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     lookAt = ports.now()
   }
 
+  /** One named step of a round: the loop watch names it when the loop stalls inside it; `setSyncTrace` (measuring) learns what it cost. */
+  async function step<T>(label: string, work: () => Promise<T>): Promise<T> {
+    const ended = ports.watch?.(`sync.${label}`)
+    const trace = traceStep?.(label)
+    try { return await work() } finally { ended?.(); trace?.() }
+  }
   async function runRound() {
     budget = ports.roundRequests ?? ROUND_REQUESTS
-    rounds++
     // A stall of the event loop during a round names it (loop-watch.ts).
     const watched = ports.watch?.("sync.round")
     try {
-      await pullLive()
+      await step("pullLive", pullLive)
       // While a chat runs on the hub for this machine, rounds are quick and carry only that chat; the full round comes every few.
-      await sendHeld()
+      await step("sendHeld", sendHeld)
       if (hot() && ports.now() - lastFull < LIVE_FULL_ROUND_MS) { delay = liveTick(); status.connected = true; status.lastOkAt = ports.now(); status.lastError = ""; return }
       lastFull = ports.now()
-      await syncOwned()
-      await pullChanges()
-      await backfillHubDirs()
-      await pushLocalMeta()
-      await resendReplies()
-      await pushRoster()
-      if (config.memories) await syncMemories()
-      if (config.settings && rounds % 6 === 1) await syncSettings()
-      if (config.look.length && rounds % 6 === 1) await syncLook()
-      delay = live.size ? liveTick() : ports.tickMs
+      // A hub that pushes its change feed is not asked what changed unless the feed says so; everything is still looked at once a minute.
+      // Without the feed (an older hub, no tail yet) every round is a full one, as it always was.
+      const full = forceFull || !feedOk() || ports.now() - reconcileAt >= RECONCILE_MS
+      if (full) { reconcileAt = ports.now(); forceFull = false }
+      const hubNews = full || feedDirty
+      feedDirty = false
+      await step("syncOwned", () => syncOwned(full))
+      if (hubNews) await step("pullChanges", pullChanges)
+      await step("backfillHubDirs", backfillHubDirs)
+      await step("pushLocalMeta", () => pushLocalMeta(full))
+      await step("resendReplies", resendReplies)
+      await step("pushRoster", () => pushRoster(full))
+      if (config.memories && hubNews) await step("syncMemories", syncMemories)
+      // `sync now` always compares them; otherwise they follow the slow check.
+      const preferences = askedNow || (full && ports.now() - preferencesAt >= PREFERENCES_MS)
+      askedNow = false
+      if (preferences) preferencesAt = ports.now()
+      if (config.settings && preferences) await step("syncSettings", syncSettings)
+      if (config.look.length && preferences) await step("syncLook", syncLook)
+      delay = live.size ? liveTick() : quietTick()
     } catch (error) {
       if (!(error instanceof RoundDone)) throw error
+      // The budget ran out part-way: the next round looks at everything again, from the cursors.
+      forceFull = true
       delay = Math.min(ports.tickMs, 250)
     } finally { watched?.() }
     status.connected = true
@@ -971,14 +1074,20 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (stopped) return
     startTail()
     // A live chat quickens the rounds while the hub answers; while it does not, the round waits its back-off (it doubles up to RECONNECT_MAX_MS) instead of reconnecting three times a second.
-    timer = setTimeout(() => void now().catch(() => {}), live.size ? Math.min(delay, status.connected ? liveTick() : RECONNECT_MAX_MS) : delay)
+    const wait = kicked ? KICK_MS : live.size ? Math.min(delay, status.connected ? liveTick() : RECONNECT_MAX_MS) : delay
+    kicked = false
+    timer = setTimeout(() => void now().catch(() => {}), wait)
     ;(timer as { unref?(): void }).unref?.()
   }
   /** One round now (or the one already running); a failure backs off. */
   function now(): Promise<void> {
     if (round) return round
     clearTimeout(timer)
+    clearTimeout(kickTimer)
+    kickTimer = undefined
+    kickDue = Infinity
     round = runRound().catch((error) => {
+      forceFull = true
       status.lastError = error instanceof Error ? error.message.slice(0, 300) : String(error)
       status.connected = false
       try { client?.close() } catch {}
@@ -1263,7 +1372,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     try { meta = row.meta ? JSON.parse(row.meta) as Partial<Meta> : {} } catch {}
     await pull({ sessionId, cseq: 0, lastSeq: page.lastSeq, updatedAt: ports.now(), ...(row.hubDir ? { directory: row.hubDir } : {}), ...(typeof meta.title === "string" ? { title: meta.title, archived: meta.archived === true, pinned: meta.pinned === true } : {}) }, false, { ...page, sessionId }, false)
     ports.log(`[SYNC]: session ${sessionId}: the copy that stopped (${row.note || row.state}) was copied afresh from ${hub}`)
-    ports.changed(sessionId)
+    announce(sessionId)
     return { sessionId, owner: hub, repaired: true, lastSeq: rows.get(sessionId)?.remoteSeq ?? 0 }
   }
 
@@ -1312,7 +1421,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     await call({ op: "lease", action: "release", sessionId, epoch: current.epoch }, false)
     const head = state.sessionHead(sessionId)!
     save({ ...current, role: "mirror", epoch: 0, leaseUntil: 0, hubDir: hubDirectory ?? projects.toRemote(head.directory), meta: JSON.stringify(metaOf(head)) })
-    ports.changed(sessionId)
+    announce(sessionId)
     return { sessionId, owner: hub, ...(hubDirectory ? { directory: hubDirectory } : {}) }
   }
 
@@ -1332,6 +1441,22 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const directory = live.get(sessionId)!.directory
     void pull({ sessionId, cseq: 0, directory, lastSeq: Number.MAX_SAFE_INTEGER }, true, undefined, false).catch(() => {})
   }
+
+  const TURN_ENDS = new Set(["turn.completed", "turn.failed", "turn.cancelled", "turn.interrupted"])
+  // What this machine does itself marks what the next round has to look at; a machine that is not changing anything costs the rounds nothing.
+  ports.observe((event) => {
+    if (stopped) return
+    const row = rows.get(event.sessionId)
+    if (row) {
+      if (row.role === "owned" && TURN_ENDS.has(event.type)) { dirty.owned.add(event.sessionId); kick() }
+    } else if (event.type === "session.created" || event.type === "turn.started" || TURN_ENDS.has(event.type)) { dirty.roster = true; kick() }
+  })
+  ports.onActivity?.((sessionId) => {
+    if (stopped || announcing) return
+    const row = rows.get(sessionId)
+    if (row?.role === "mirror") { dirty.meta.add(sessionId); kick() }
+    else if (!row) { dirty.roster = true; kick() }
+  })
 
   return {
     guard,
@@ -1363,6 +1488,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     /** A round that starts now, after any one already running (`mendcode sync now`). */
     async fresh() {
       while (round) await round.catch(() => {})
+      forceFull = true
+      askedNow = true
       await now()
     },
     control,
@@ -1382,7 +1509,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     },
     status() {
       return {
-        remote: hub, connected: status.connected, ...(held.length ? { held: held.length } : {}), ...(tailHealthy ? { live: "pushed" } : {}), lastOkAt: status.lastOkAt, ...(status.lastError ? { lastError: status.lastError } : {}),
+        remote: hub, connected: status.connected, ...(held.length ? { held: held.length } : {}), ...(tailHealthy ? { live: "pushed" } : {}), ...(feedOk() ? { feed: true } : {}), lastOkAt: status.lastOkAt, ...(status.lastError ? { lastError: status.lastError } : {}),
         ...(config.follow ? { follow: { at: following.at, ok: following.ok, summary: following.summary } } : {}),
         ...(config.look.length ? { look: { groups: config.look, at: lookAt, ...(lookNote ? { note: lookNote } : {}) } } : {}),
         sessions: [...rows.values()].map((row) => ({ sessionId: row.sessionId, title: state.sessionHead(row.sessionId)?.title ?? "", owner: row.state !== "ok" ? "this machine only" : row.role === "owned" ? "this machine" : hub, role: row.role, state: row.state, ...(row.note ? { note: row.note } : {}), ...(row.role === "owned" ? { leaseUntil: row.leaseUntil } : {}) })),

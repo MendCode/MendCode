@@ -22,18 +22,23 @@ const CAMEL_IDENTIFIER = /^[a-z]+(?:[A-Z][a-z0-9]+)+$/
 const CONSTANT_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
 const LOWERCASE_WORD = /^[a-z]+$/
 
-type TokenRule = { kind: string; pattern: RegExp }
+type TokenRule = { kind: string; pattern: RegExp; /** A literal every match contains: a text without it is not scanned (a plain `includes` is far cheaper than the pattern). */ has: (text: string) => boolean }
+
+const GITHUB_PREFIX = /gh[pousr]_|github_pat_/
+/** What a text must hold, in any case, for the assignment pattern to match anything (its name part is one of these words). */
+const SECRET_WORD_PRESENT = /secret|token|password|passwd|api[_-]?key|apikey|private[_-]?key|access[_-]?key/i
+const AUTHORIZATION_PRESENT = /authorization/i
 
 /** Self-identifying credentials; order matters where prefixes overlap (sk-ant- before sk-). */
 const TOKEN_RULES: readonly TokenRule[] = [
-  { kind: "anthropic-key", pattern: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,512}/g },
-  { kind: "openai-key", pattern: /(?<![A-Za-z0-9])sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,512}|[A-Za-z0-9]{20,512})/g },
-  { kind: "github-token", pattern: /(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})/g },
-  { kind: "aws-access-key-id", pattern: /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g },
-  { kind: "slack-token", pattern: /(?<![A-Za-z0-9])(?:xox[abprs]-[A-Za-z0-9-]{10,255}|xapp-[A-Za-z0-9-]{10,255})/g },
-  { kind: "google-api-key", pattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}/g },
-  { kind: "stripe-key", pattern: /(?<![A-Za-z0-9])(?:sk|rk)_live_[A-Za-z0-9]{16,255}/g },
-  { kind: "jwt", pattern: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096}/g },
+  { kind: "anthropic-key", pattern: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,512}/g, has: (text) => text.includes("sk-ant-") },
+  { kind: "openai-key", pattern: /(?<![A-Za-z0-9])sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,512}|[A-Za-z0-9]{20,512})/g, has: (text) => text.includes("sk-") },
+  { kind: "github-token", pattern: /(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})/g, has: (text) => GITHUB_PREFIX.test(text) },
+  { kind: "aws-access-key-id", pattern: /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g, has: (text) => text.includes("AKIA") || text.includes("ASIA") },
+  { kind: "slack-token", pattern: /(?<![A-Za-z0-9])(?:xox[abprs]-[A-Za-z0-9-]{10,255}|xapp-[A-Za-z0-9-]{10,255})/g, has: (text) => text.includes("xox") || text.includes("xapp-") },
+  { kind: "google-api-key", pattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}/g, has: (text) => text.includes("AIza") },
+  { kind: "stripe-key", pattern: /(?<![A-Za-z0-9])(?:sk|rk)_live_[A-Za-z0-9]{16,255}/g, has: (text) => text.includes("_live_") },
+  { kind: "jwt", pattern: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096}/g, has: (text) => text.includes("eyJ") },
 ]
 
 const PEM_BLOCK =
@@ -98,17 +103,22 @@ export function replaceSecrets(text: string, replace: (finding: SecretFinding) =
   let out = text
   const mark = (kind: string, value: string) => replace({ kind, value })
 
-  out = out.replace(PEM_BLOCK, (match) => mark("private-key", match))
+  // Every pattern below needs a literal (or one of a few words) in the text to match anything: a text without it skips the pattern, which
+  // is most of what is scanned (files, tool output) and what made a first configuration comparison cost seconds of CPU.
+  if (out.includes("-----BEGIN ")) out = out.replace(PEM_BLOCK, (match) => mark("private-key", match))
 
-  out = out.replace(URL_CREDENTIALS, (match, scheme: string, user: string, password: string) =>
+  if (out.includes("://") && out.includes("@")) out = out.replace(URL_CREDENTIALS, (match, scheme: string, user: string, password: string) =>
     isPlaceholder(password) ? match : `${scheme}${user}:${mark("url-password", password)}@`,
   )
 
-  for (const { kind, pattern } of TOKEN_RULES) out = out.replace(pattern, (match) => (/x{8,}/i.test(match) ? match : mark(kind, match)))
+  for (const { kind, pattern, has } of TOKEN_RULES) if (has(out)) out = out.replace(pattern, (match) => (/x{8,}/i.test(match) ? match : mark(kind, match)))
 
-  out = out.replace(AUTH_BEARER, (match, head: string, token: string) => (isPlaceholder(token) ? match : `${head}${mark("bearer-token", token)}`))
-  out = out.replace(AUTH_BASIC, (match, head: string, token: string) => (isPlaceholder(token) ? match : `${head}${mark("basic-auth", token)}`))
+  if (AUTHORIZATION_PRESENT.test(out)) {
+    out = out.replace(AUTH_BEARER, (match, head: string, token: string) => (isPlaceholder(token) ? match : `${head}${mark("bearer-token", token)}`))
+    out = out.replace(AUTH_BASIC, (match, head: string, token: string) => (isPlaceholder(token) ? match : `${head}${mark("basic-auth", token)}`))
+  }
 
+  if (!SECRET_WORD_PRESENT.test(out)) return out
   out = out.replace(
     ASSIGNMENT,
     (match, head: string, name: string, separator: string, quote: string | undefined, quotedValue: string | undefined, bareValue: string | undefined) => {
