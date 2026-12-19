@@ -130,7 +130,21 @@ export function reviewMemoryContext(input: ReviewMemoryInput): ReviewMemoryConte
   const saved = input.reader.memories.list({ directory: input.directory, profile: input.profile, status: "saved" })
   // The personal reviewer reads the area's user profile first, as a chat prompt does; the memories it folds are not listed again.
   const userProfile = input.scope === "personal" ? input.reader.profile?.(input.profile) : undefined
-  const folded = new Set(userProfile?.rules.flatMap((rule) => rule.sources))
+  const budgetChars = Math.max(0, Math.min(input.budgetTokens, settings.memoryMaxPromptTokens ?? 10_000) * 4 - WRAPPER_CHARS)
+  const header = input.scope === "global" ? "Reviewer: global (this repository's memory its owner shared)." : `Reviewer: personal${input.login ? ` (@${escape(input.login)})` : ""}, profile ${escape(input.profile)}.`
+  const lines = [header]
+  const sources: MemoryProvenance[] = []
+  let used = header.length + 1
+  const folded = new Set<string>()
+  for (const rule of userProfile?.rules ?? []) {
+    const text = `- [user/profile · ${rule.sources.length} memories · ${day(userProfile!.at)}] ${escape(redactSecrets(rule.text.replace(/\s+/g, " ").trim()).text)}`
+    // A rule the budget has no room for stands for none of its memories.
+    if (used + text.length + 1 > budgetChars) continue
+    lines.push(text)
+    used += text.length + 1
+    sources.push({ source: "memory", scope: "user", createdAt: userProfile!.at })
+    for (const id of rule.sources) folded.add(id)
+  }
   let projectCount = 0
   let count = 0
   const eligible: MemoryEntry[] = []
@@ -143,25 +157,12 @@ export function reviewMemoryContext(input: ReviewMemoryInput): ReviewMemoryConte
     if (++count > (settings.memoryMaxEntries ?? 50)) { refuse(entry.memoryId, `over memoryMaxEntries (${settings.memoryMaxEntries ?? 50})`); continue }
     eligible.push(entry)
   }
-  if (eligible.length === 0 && !userProfile?.rules.length) return empty(refused)
-
-  const budgetChars = Math.max(0, Math.min(input.budgetTokens, settings.memoryMaxPromptTokens ?? 10_000) * 4 - WRAPPER_CHARS)
-  const header = input.scope === "global" ? "Reviewer: global (this repository's memory its owner shared)." : `Reviewer: personal${input.login ? ` (@${escape(input.login)})` : ""}, profile ${escape(input.profile)}.`
+  if (eligible.length === 0 && !sources.length) return empty(refused)
   const ids = new Set(eligible.map((entry) => entry.memoryId as string))
   const hits = input.query.trim() ? input.reader.memories.related({ text: input.query, directory: input.directory, profile: input.profile, limit: MAX_HITS }).filter((hit) => ids.has(hit.memory.memoryId)) : []
   const ranked = selectMemories({ entries: eligible, hits, links: eligible.length > 1 ? input.reader.memories.links(eligible.map((entry) => entry.memoryId)) : [], now: input.now ?? Date.now(), maxChars: budgetChars, ambient: !input.query.trim() })
 
   // Pinned entries may take up to three times the retrieval budget there; here the review's budget is a hard cut.
-  const lines = [header]
-  const sources: MemoryProvenance[] = []
-  let used = header.length + 1
-  for (const rule of userProfile?.rules ?? []) {
-    const text = `- [user/profile · ${rule.sources.length} memories · ${day(userProfile!.at)}] ${escape(redactSecrets(rule.text.replace(/\s+/g, " ").trim()).text)}`
-    if (used + text.length + 1 > budgetChars) break
-    lines.push(text)
-    used += text.length + 1
-    sources.push({ source: "memory", scope: "user", createdAt: userProfile!.at })
-  }
   const chosen = new Set<string>()
   for (const entry of ranked) {
     const text = line(entry)

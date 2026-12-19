@@ -79,6 +79,10 @@ describe("memory.recall", () => {
     expect(answer.memories.map((entry) => entry.text)).toEqual(["Answer in Spanish", "Deploy to staging with pnpm run deploy"])
     expect(answer.memories[0]).toMatchObject({ scope: "user", reason: "standing rule of the user's profile (1 memory)" })
     expect(answer.omitted).toBe(0)
+    // A rule too long for the budget stands for none of them.
+    h.daemon.store.memoryProfiles.write("personal", { rules: [{ text: `Answer in Spanish ${"always ".repeat(30)}`, sources: [spanish] }], at: Date.now() + 1_000 })
+    const small = await h.recall({ task: "español", budgetTokens: 40 })
+    expect(small.memories.map((entry) => entry.text)).toEqual(["Responde siempre en español"])
   })
 
   test("is refused input outside its schema and never writes", async () => {

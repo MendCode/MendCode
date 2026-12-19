@@ -12,10 +12,10 @@ import { rightBarCells } from "../src/view/right-bar"
 const ids = createIdFactory()
 const plain = (line: Line) => line.map((span) => span.text).join("")
 
-function harness(reply: (command: Record<string, unknown>) => unknown | Promise<unknown>) {
+function harness(reply: (command: Record<string, unknown>) => unknown | Promise<unknown>, width = 110) {
   const frames: Line[][] = []
   const sent: Array<Record<string, unknown>> = []
-  const screen = { size: { width: 110, height: 32 }, draw: (rows: Line[]) => void frames.push(rows) } as unknown as Parameters<typeof createApp>[0]["screen"]
+  const screen = { size: { width, height: 32 }, draw: (rows: Line[]) => void frames.push(rows) } as unknown as Parameters<typeof createApp>[0]["screen"]
   const app = createApp({
     sessionId: ids("session"),
     screen,
@@ -106,8 +106,8 @@ describe("/btw", () => {
 
 describe("side chat buttons and keys", () => {
   const thread = { model: "luna", busy: false, messages: [{ role: "user", text: "which port?" }, { role: "tool", text: "shell: cat vite.config.ts", status: "ok", ms: 20, output: "one\ntwo\nthree\nfour", lines: 4 }, { role: "assistant", text: "Port 3000." }] }
-  const open = async (withThread: boolean) => {
-    const h = harness((command) => command.type === "session.aside.get" ? { ok: true, result: { thread: withThread ? thread : { messages: [], busy: false }, ...(command.history ? { history: [] } : {}) } } : command.type === "session.aside" ? { ok: true, result: { text: "done" } } : undefined)
+  const open = async (withThread: boolean, width?: number) => {
+    const h = harness((command) => command.type === "session.aside.get" ? { ok: true, result: { thread: withThread ? thread : { messages: [], busy: false }, ...(command.history ? { history: [] } : {}) } } : command.type === "session.aside" ? { ok: true, result: { text: "done" } } : undefined, width)
     await h.app.onInput("/btw")
     await h.key("\r")
     await Bun.sleep(5)
@@ -146,8 +146,8 @@ describe("side chat buttons and keys", () => {
     expect(asked(h)).toEqual(["why"])
   })
 
-  test("the header's buttons and the tool row answer a click: size, more output, close", async () => {
-    const h = await open(true)
+  test.each([110, 70])("the header's buttons and the tool row answer a click: more output, close (%i columns)", async (width) => {
+    const h = await open(true, width)
     const click = async (label: string, offset = 0) => {
       const rows = h.text().split("\n")
       const row = rows.findIndex((line) => line.includes(label))

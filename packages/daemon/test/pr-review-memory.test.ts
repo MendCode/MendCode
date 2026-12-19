@@ -322,5 +322,10 @@ describe("the user profile in review memory", () => {
     const global = reviewMemoryContext({ ...base, reader, scope: "global", settings: settings({ memoryUse: true }) })
     expect(global.text).not.toContain("Answer in Spanish")
     expect(global.sources.map((source) => source.id)).toEqual([project])
+    // A rule too long for the budget stands for none of its memories.
+    h.store.memoryProfiles.write("personal", { rules: [{ text: `Answer in Spanish ${"always ".repeat(200)}`, sources: [spanish] }], at: NOW })
+    const small = reviewMemoryContext({ ...base, query: "español", budgetTokens: 250, reader, scope: "personal", settings: settings({ memoryUse: true }) })
+    expect(small.text).toContain("Responde siempre")
+    expect(small.text).not.toContain("always always")
   })
 })

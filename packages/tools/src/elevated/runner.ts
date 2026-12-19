@@ -40,8 +40,11 @@ fi
 same "$run" "$sum" || { echo "[shell_admin] the program changed after it was approved; nothing ran"; end changed; }
 tree() { for child in $(pgrep -P "$1"); do echo "$child"; tree "$child"; done; }
 stop() { for child in $(pgrep -P "$2"); do stop "$1" "$child"; done; kill -"$1" "$2"; }
-set -m
-/usr/bin/env -i PATH="$path" HOME="$home" LANG=C "$run" "$@" < /dev/null 2>&1 &
+# Its own process group: with setsid where there is one (Linux, whose sh may refuse job control without a terminal), else with job control.
+alone=
+for each in /usr/bin/setsid /bin/setsid; do [ -x "$each" ] && alone=$each; done
+[ -n "$alone" ] || set -m
+$alone /usr/bin/env -i PATH="$path" HOME="$home" LANG=C "$run" "$@" < /dev/null 2>&1 &
 pid=$!
 ( n=0
   while /bin/sleep 0.2; do

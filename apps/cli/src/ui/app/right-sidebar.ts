@@ -950,6 +950,21 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       return true
     }
     const currentLayout = layout(input.screen.size.width)
+    const sheet = state.page === "chat" && sideChat(ctx).open ? state.sideSheet : undefined
+    const press = sheet ? mouseEvent(key) : undefined
+    if (sheet && press?.kind === "press") {
+      const point = { row: press.point.row - sheet.top, col: press.point.col - sheet.left }
+      if (point.row >= 0 && point.row < sheet.height && point.col >= 0 && point.col < sheet.width) {
+        // Its buttons and folds answer as in the side bar; its text is not selected there, so any other click gives it the keyboard.
+        const chat = sideChat(ctx)
+        if (!sideChatMouse(chat, { kind: "press", point }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: false, act: sideAct })) {
+          chat.selection = undefined
+          chat.focused = true
+        }
+        requestFrame()
+        return true
+      }
+    }
     if (state.page !== "chat" || !(currentLayout.right || currentLayout.bottom && state.tuiProfile.rightSidebar)) return false
     const mouse = /^\x1b\[<(\d+);(\d+);(\d+)M$/.exec(key)
     const inBar = !!mouse && currentLayout.right > 0 && Number(mouse[2]) > input.screen.size.width - currentLayout.right

@@ -168,6 +168,42 @@ describe("a message for a chat another machine runs never vanishes", () => {
     }
   })
 
+  test("someone else's message takes none of the ones still queued there, whether it or the answer comes first", async () => {
+    for (const theirsFirst of [true, false]) {
+      const h = hubChat()
+      let answer!: (reply: CommandReply) => void
+      h.control.pending = new Promise<CommandReply>((resolve) => { answer = resolve })
+      const sending = h.type("use key abc123\r")
+      await Bun.sleep(5)
+      const turnOf = (queueId: string, text: string) => {
+        h.chat.emit({ type: "turn.started", turnId: `t-${queueId}`, queueId })
+        h.chat.emit({ type: "item.started", turnId: `t-${queueId}`, itemId: `i-${queueId}`, kind: "user_message" })
+        h.chat.emit({ type: "item.completed", itemId: `i-${queueId}`, status: "ok", text })
+      }
+      if (theirsFirst) turnOf("q-theirs", "theirs")
+      answer({ ok: true, result: { queueId: "q-mine" } } as CommandReply)
+      await sending
+      if (!theirsFirst) turnOf("q-theirs", "theirs")
+      expect([shown(h, "theirs"), shown(h, "use key abc123")]).toEqual([1, 1])
+      turnOf("q-mine", "use key [secret]")
+      expect([shown(h, "theirs"), shown(h, "use key [secret]"), shown(h, "use key abc123")]).toEqual([1, 1, 0])
+    }
+  })
+
+  test("joined to the turn that runs there, in other words, it takes its message's place by what the queue says", async () => {
+    const h = hubChat()
+    h.control.next = { ok: true, result: { queueId: "q-mine" } } as CommandReply
+    await h.type("use key abc123\r")
+    h.chat.emit({ type: "turn.started", turnId: "t-other", queueId: "q-theirs" })
+    for (const [itemId, text] of [["i-1", "theirs"], ["i-2", "use key [secret]"]] as const) {
+      if (itemId === "i-2") h.chat.emit({ type: "queue.added", queueId: "q-mine", text, attachments: [] })
+      h.chat.emit({ type: "item.started", turnId: "t-other", itemId, kind: "user_message" })
+      h.chat.emit({ type: "item.completed", itemId, status: "ok", text })
+      expect(shown(h, "use key abc123")).toBe(itemId === "i-1" ? 1 : 0)
+    }
+    expect(shown(h, "use key [secret]")).toBe(1)
+  })
+
   test("refused by the machine that runs the chat, the message says it was not sent and why, and its text is back in the prompt", async () => {
     const h = hubChat()
     h.control.next = { ok: false, error: { code: "forbidden", message: "[SYNC]: vps refused this prompt" } } as CommandReply
