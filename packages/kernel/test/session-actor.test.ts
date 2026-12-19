@@ -338,6 +338,29 @@ describe("SessionActor", () => {
     expect(actor.snapshot().queue).toEqual([])
   })
 
+  test("a turn is attended only when every message in it was typed in the user's own local terminal", async () => {
+    const { h, manual, actor, sessionId, clientId } = setup()
+    const send = (text: string, attended?: boolean) => actor.handle({ id: h.ids("command"), clientId, type: "user.submit", sessionId, text, attachments: [] }, undefined, "tui", attended)
+    await send("local", true)
+    await flush()
+    expect(manual.last().input.authority).toMatchObject({ text: "local", attended: true })
+    // Two messages wait behind the running turn and join the next one: one came from elsewhere, so that turn is not attended.
+    await send("from a peer")
+    await send("local again", true)
+    manual.last().finish()
+    await flush()
+    expect(manual.turns.length).toBe(2)
+    expect(manual.last().input.authority?.text).toContain("from a peer")
+    expect(manual.last().input.authority?.attended).toBeUndefined()
+    manual.last().finish()
+    await flush()
+    // A notice is never the user's word, whoever is watching.
+    await actor.notify("[background task bg_1 exited 0]")
+    await flush()
+    expect(manual.last().input.authority).toMatchObject({ synthetic: true })
+    expect(manual.last().input.authority?.attended).toBeUndefined()
+  })
+
   test("a notice someone waits on (a peer's message) keeps its own turn after a cancel: it never rides", async () => {
     const { h, manual, actor, sessionId, clientId, submit } = setup()
     await submit("uno")

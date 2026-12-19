@@ -521,7 +521,8 @@ export function createResponsesProvider(options: {
   /** One request and its SSE stream, cancelled by the watchdog's signal (the caller tells a stall from a user cancel). */
   async function* streamEvents(body: Record<string, unknown>, routing: Record<string, string>, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean, pluginHeaders?: Record<string, string>, pluginFetch?: Fetch): AsyncIterable<ModelEvent> {
     const { signal } = watchdog
-    // Outside the request's try: a missing or expired login ([AUTH]) stops the turn instead of being retried.
+    // Outside the request's try: a missing or expired login ([AUTH]) stops the turn instead of being retried; a token refresh that
+    // could not reach its server throws a RetryableProviderError of its own, which the engine waits out like any offline call.
     const auth = pluginHeaders?.authorization ? pluginHeaders : { ...await options.headers(), ...pluginHeaders }
     let response: Response
     try {

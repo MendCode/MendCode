@@ -24,6 +24,10 @@ export type ToolContext = {
   shell?: string | undefined
   /** The user typed this call themselves (`!command`): it is theirs, so the agent-origin guard does not apply to it. */
   userInitiated?: boolean | undefined
+  /** Set for `shell_admin` only: the main agent's turn on messages the user typed in their own local terminal. */
+  attended?: boolean | undefined
+  /** `shell_admin`'s elevation runner; tests swap in a fake one. */
+  elevation?: import("./elevated/runner").ElevationLauncher | undefined
   /** Settings `shellCommandPrefix` and `loginShell`: how the shell of the model's commands starts. */
   shellPolicy?: import("./shell-policy").ShellPolicy | undefined
   /** Domain rules for `webfetch` and `websearch` (settings `web`); absent means no rules. */
@@ -141,7 +145,7 @@ export type LoopPort = {
 }
 
 /** What the per-call permission hooks of a tool may look at. */
-export type ToolPermissionContext = { threads?: ThreadPort | undefined; peers?: PeerPort | undefined; bot?: BotPort | undefined; /** The calling session, for a tool whose permission depends on what the user asked in this turn. */ sessionId?: string | undefined }
+export type ToolPermissionContext = { threads?: ThreadPort | undefined; peers?: PeerPort | undefined; bot?: BotPort | undefined; /** The calling session, for a tool whose permission depends on what the user asked in this turn. */ sessionId?: string | undefined; /** The main agent's turn on messages the user typed in their own local terminal (`shell_admin`). */ attended?: boolean | undefined }
 
 export type BotResult = { ok: true; text: string; /** Short facts for the transcript card. */ meta?: Record<string, string | number | boolean> } | { ok: false; message: string }
 export type BotSkillInput = { name: string; description?: string | undefined; body?: string | undefined }
