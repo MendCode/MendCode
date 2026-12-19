@@ -173,7 +173,7 @@ describe("dream revisions in the daemon", () => {
       const reply = await client.send({ type: "memory.list", directory: "/repo", status })
       return (reply.ok ? (reply.result?.memories as MemoryEntry[]) : []) ?? []
     }
-    return { client, add, dream, list, changes, runs, dir, prompts: () => prompts }
+    return { client, add, dream, list, changes, runs, dir, daemon, prompts: () => prompts }
   }
   let prompts: string[] = []
 
@@ -187,7 +187,7 @@ describe("dream revisions in the daemon", () => {
     expect((await h.list("pending")).map((m) => m.kind)).toEqual(["update"])
     expect((await h.list("saved")).map((m) => m.text)).toEqual(["Package manager is npm"])
     text = "Package manager is yarn"
-    await h.client.send({ type: "memory.update", memoryId: (await h.list("pending"))[0]!.memoryId, status: "archived" })
+    await h.client.send({ type: "memory.update", memoryId: (await h.list("pending"))[0]!.memoryId, status: "archived", reason: "test" })
     await h.dream()
     expect(await h.list("pending")).toEqual([])
     expect((await h.list("saved")).map((m) => m.text)).toEqual(["Package manager is yarn"])
@@ -235,10 +235,37 @@ describe("dream revisions in the daemon", () => {
     expect(await h.client.send({ type: "memory.update", memoryId: archive.memoryId, status: "saved" })).toMatchObject({ ok: true, result: { revision: "applied", targetId: stale } })
     expect(await h.list("pending")).toEqual([])
     expect((await h.list("saved")).map((m) => m.text)).toEqual(["Package manager is pnpm"])
-    expect((await h.list("archived")).map((m) => m.text)).toEqual(["Deploys go through Heroku"])
+    const archived = await h.list("archived")
+    expect(archived.map((m) => m.text).sort()).toEqual(["Deploys go through Heroku", "Package manager is npm"])
+    expect(archived.every((m) => (m.reason ?? "").length > 0)).toBe(true)
+    // The accepted update links the kept memory to the archived copy of the replaced text.
+    const replaced = archived.find((m) => m.text === "Package manager is npm")!
+    expect(h.daemon.store.memories.links([npm as never, replaced.memoryId])).toMatchObject([{ from: npm, to: replaced.memoryId, kind: "supersedes" }])
     // Restore from the archive is the ordinary status change.
     expect(await h.client.send({ type: "memory.update", memoryId: stale as never, status: "saved" })).toMatchObject({ ok: true })
     expect((await h.list("saved")).map((m) => m.text).sort()).toEqual(["Deploys go through Heroku", "Package manager is pnpm"])
+  })
+
+  test("a run that fails on a non-transient error is not retried, and memory status shows the failure until a run succeeds", async () => {
+    let calls = 0
+    let fail = true
+    const h = await boot(() => {
+      calls++
+      if (fail) throw new Error("[AUTH]: chatgpt login expired")
+      return JSON.stringify({ proposals: [], notes: "" })
+    })
+    const status = async () => {
+      const reply = await h.client.send({ type: "memory.inspect", directory: "/repo", input: { operation: "status" } })
+      return reply.ok ? (reply.result as { dreamAlert?: { error: string } }) : undefined
+    }
+    expect((await status())?.dreamAlert).toBeUndefined()
+    await h.client.send({ type: "dream.run", directory: "/repo" })
+    await until(() => h.runs.some((run) => run.status === "failed"))
+    expect(calls).toBe(1)
+    expect((await status())?.dreamAlert?.error).toContain("login expired")
+    fail = false
+    await h.dream()
+    expect((await status())?.dreamAlert).toBeUndefined()
   })
 
   test("rejecting a revision drops it and leaves the target; a second run may propose it again", async () => {
@@ -248,7 +275,7 @@ describe("dream revisions in the daemon", () => {
     await h.dream()
     const proposal = (await h.list("pending"))[0]!
     h.changes.length = 0
-    expect(await h.client.send({ type: "memory.update", memoryId: proposal.memoryId, status: "archived" })).toMatchObject({ ok: true, result: { revision: "rejected" } })
+    expect(await h.client.send({ type: "memory.update", memoryId: proposal.memoryId, status: "archived", reason: "test" })).toMatchObject({ ok: true, result: { revision: "rejected" } })
     await until(() => h.changes.length >= 1)
     expect(h.changes).toEqual([{ memoryId: proposal.memoryId, change: "deleted" }])
     expect(await h.list("pending")).toEqual([])
@@ -273,7 +300,7 @@ describe("dream revisions in the daemon", () => {
     npm = await h.add("Package manager is npm")
     await h.dream()
     const proposal = (await h.list("pending"))[0]!
-    await h.client.send({ type: "memory.update", memoryId: npm as never, status: "archived" })
+    await h.client.send({ type: "memory.update", memoryId: npm as never, status: "archived", reason: "test" })
     const reply = await h.client.send({ type: "memory.update", memoryId: proposal.memoryId, status: "saved" })
     expect(reply).toMatchObject({ ok: false, error: { code: "target_mismatch" } })
     expect(await h.list("pending")).toEqual([])

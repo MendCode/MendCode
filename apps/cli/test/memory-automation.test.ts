@@ -23,6 +23,17 @@ describe("B19 automation", () => {
     expect(parse("memory", "edit", "mem_1", "new", "--scope", "global")).toMatchObject({ input: { scope: "user", text: "new" } })
     expect(parse("control-plane", "memory", "search", "old fact")).toMatchObject({ kind: "memory.search", query: "old fact" })
   })
+  test("recall and contribute are the package memory commands, with the same check on their flags", () => {
+    expect(parse("memory", "recall", "fix", "the", "deploy", "--budget", "400")).toMatchObject({ kind: "memory.recall", input: { task: "fix the deploy", budgetTokens: 400 } })
+    expect(parse("memory", "recall")).toMatchObject({ kind: "memory.recall", input: {} })
+    expect(parse("control-plane", "memory", "recall", "x")).toEqual(parse("memory", "recall", "x"))
+    expect(parse("memory", "contribute", "Run the linter first", "--package", "example-package", "--session", "ses_1", "--evidence", "seen twice", "--confidence", "0.6", "--scope", "global", "--category", "conventions"))
+      .toMatchObject({ kind: "memory.contribute", sessionId: "ses_1", input: { package: "example-package", text: "Run the linter first", evidence: "seen twice", confidence: 0.6, scope: "user", category: "conventions" } })
+    for (const bad of [["recall", "--budget", "0"], ["recall", "--budget", "9000"], ["contribute", "text"], ["contribute", "text", "--package", "p", "--session", "s", "--evidence", "e", "--confidence", "2"], ["contribute", "text", "--package", "p", "--session", "s", "--evidence", "e", "--confidence", ""]]) {
+      expect(parseAutomation(["memory", ...bad]).ok).toBe(false)
+    }
+    expect(helpText("memory")).toContain("contribute")
+  })
   test("Dream aliases and consolidation flags keep their literal meaning", () => {
     expect(parse("memory", "dream")).toMatchObject({ kind: "dream.control", input: { operation: "status" } })
     for (const operation of ["status", "tick", "run", "consolidate"]) expect(parse("control-plane", "memory", "dream", operation)).toEqual(parse("memory", "dream", operation))

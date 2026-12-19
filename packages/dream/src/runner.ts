@@ -1,5 +1,6 @@
-import { DREAM_DEFAULT_MAX_TOKENS, redactSecrets, type DreamReport, type EvolutionMode, type MemoryEntry } from "@mendcode/protocol"
+import { DREAM_DEFAULT_MAX_TOKENS, redactSecrets, type DreamReport, type EvolutionMode, type MemoryEntry, type MemoryProfile } from "@mendcode/protocol"
 import { collectEvidence, dreamPrompt, parseDreamOutput, type DreamProposal, type DreamRefusal, type DreamRevision, type DreamSession, type Evidence } from "./dream"
+import { parseProfile, PROFILE_REASON, profileSources, type ProfileTask } from "./profile"
 import type { DigestCache } from "./digest"
 import { runEvolution, type EvolutionPort } from "./evolution"
 import { createMeter, type Completion } from "./meter"
@@ -13,6 +14,28 @@ export type DreamResult =
 export type ProposalOutcome = "pending" | "saved" | "dropped"
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
+/**
+ * Keeps the profile the model wrote (bounded by `parseProfile`) and proposes archiving each saved memory it folds for the first
+ * time: not one the previous profile already folded, one this run revises, or one with a revision already waiting. Undefined
+ * when the answer had no usable profile (the old one stays).
+ */
+function foldProfile(input: { profile: { task: ProfileTask; at: number; save(profile: MemoryProfile): void }; raw: unknown; memories: MemoryEntry[]; revised: Set<string>; revise?: ((entry: { kind: "archive"; targetId: string; text: string; reason: string }) => void) | undefined }) {
+  const next = parseProfile(input.raw, input.profile.task, input.profile.at)
+  if (!next) return undefined
+  input.profile.save(next)
+  const before = new Set(profileSources(input.profile.task.current))
+  const waiting = new Set(input.memories.filter((memory) => memory.status === "pending" && memory.targetId).map((memory) => memory.targetId as string))
+  const shown = new Map(input.profile.task.memories.map((memory) => [memory.memoryId as string, memory]))
+  let folded = 0
+  for (const id of profileSources(next)) {
+    const memory = shown.get(id)
+    if (!memory || !input.revise || before.has(id) || input.revised.has(id) || waiting.has(id)) continue
+    input.revise({ kind: "archive", targetId: id, text: memory.text, reason: PROFILE_REASON })
+    folded++
+  }
+  return { rules: next.rules.length, folded }
+}
 
 /**
  * One Dream run for a project: read-only over sessions and memories, model calls without tools, then proposals handed to
@@ -39,6 +62,11 @@ export async function runDream(input: {
   digests?: DigestCache
   /** What Evolution does in this run (off or absent: nothing) and where it keeps what it learns. */
   evolution?: { mode: EvolutionMode; port: EvolutionPort; runId?: number; workflows?: boolean }
+  /**
+   * Set only when the user profile is due (`profileDue`): the run's one call also rewrites it, `save` keeps it, and every memory it
+   * newly folds gets a pending archive (PROFILE_REASON) through `revise`. `at` is when the memories in `task` were read.
+   */
+  profile?: { task: ProfileTask; at: number; save(profile: MemoryProfile): void }
   /** Why this run does nothing (for example, nothing is new since the project's last run): it is skipped before any session is read or model called. */
   skip?: string
 }): Promise<DreamResult> {
@@ -72,11 +100,11 @@ export async function runDream(input: {
     read.sessions.push({ sessionId: clip(item.sessionId, 64), title: clip(item.title, 80), digest: item.digest ?? "built", messages: item.messages ?? item.lines.length, redactions: item.redactions ?? 0 })
     redactions.evidence += item.redactions ?? 0
   }
-  if (evidence.length === 0) return skipped("no recent conversations in this project")
+  if (evidence.length === 0 && !input.profile) return skipped("no recent conversations in this project")
 
   const memories = input.memories(input.directory)
   await input.checkpoint?.()
-  const prompt = dreamPrompt({ directory: input.directory, evidence, memories })
+  const prompt = dreamPrompt({ directory: input.directory, evidence, memories, ...(input.profile ? { profile: input.profile.task } : {}) })
   read.memories = memories.filter((memory) => memory.status !== "archived" && memory.kind !== "update" && memory.kind !== "archive").length
   read.promptChars += prompt.length
   let reply: { text: string } | { refused: string }
@@ -119,6 +147,13 @@ export async function runDream(input: {
     landed++
   }
 
+  let profileNote = ""
+  if (input.profile) {
+    const folded = foldProfile({ profile: input.profile, raw: parsed.profile, memories, revised: new Set(revisions.map((revision) => revision.targetId)), revise: input.revise })
+    profileNote = folded ? `profile: ${folded.rules} rules, ${folded.folded} memories folded` : "profile not rewritten: no usable rules in the answer"
+    landed += folded?.folded ?? 0
+  }
+
   if (input.evolution && input.evolution.mode !== "off") {
     await input.checkpoint?.()
     try {
@@ -145,6 +180,6 @@ export async function runDream(input: {
   }
 
   const snapshot = meter.snapshot()
-  const notes = [parsed.notes, snapshot.budget.stopped ? snapshot.budget.reason : ""].filter(Boolean).join(" · ")
+  const notes = [parsed.notes, profileNote, snapshot.budget.stopped ? snapshot.budget.reason : ""].filter(Boolean).join(" · ")
   return { status: "done", proposed: landed, notes, proposals: parsed.proposals, revisions, report: report() }
 }

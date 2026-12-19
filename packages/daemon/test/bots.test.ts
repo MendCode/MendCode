@@ -129,6 +129,25 @@ describe("bot.list", () => {
     expect(asked).toEqual(["acp:openbot-otto", "acp:openbot-quiet"])
   })
 
+  test("an external bot works while a session another chat started on its model runs, and that session is listed so its end is followed", async () => {
+    // A chat in one project asks the bot over ACP: the turn runs in a sub-session on the bot's model, never a root chat of its own.
+    const connector: BotConnector = { id: "hermes", list: async () => [{ origin: "hermes", id: "default", name: "Ada", state: "idle", chat: "gpt-6-sol" }] }
+    const h = await start({ steps: [hang], botConnectors: [connector] })
+    const parent = await openSession(h)
+    const child = result<{ sessionId: typeof parent }>(await h.client.send({ type: "session.create", directory: h.project, parentId: parent, choice: { model: "gpt-6-sol" } })).sessionId
+    await h.client.subscribe(child, 0)
+    await h.client.send({ type: "session.permission.set", sessionId: child, mode: "full" })
+    expect((await list(h)).external[0]).toMatchObject({ id: "default", state: "idle" })
+
+    await h.client.send({ type: "user.submit", sessionId: child, text: "go", attachments: [] })
+    await until(() => h.requests.length === 1)
+    const ada = (await list(h)).external[0]!
+    expect(ada).toMatchObject({ id: "default", state: "working", appState: "idle" })
+    expect(ada.projects?.flatMap((project) => project.sessions.map((session) => [session.sessionId, session.status]))).toEqual([[child, "running"]])
+    // The parent chat is not the bot's: it runs on the default model.
+    expect(JSON.stringify(ada)).not.toContain(parent)
+  })
+
   test("an external bot leaves out the chats nobody used, and keeps the ones with a title, a queue, work or more events", async () => {
     const h = await boot({})
     harnesses.push(h)

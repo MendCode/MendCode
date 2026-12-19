@@ -168,6 +168,21 @@ export type DaemonExtensionAPI = {
     userMessages(sessionId: string, options?: { since?: number | string; limit?: number }): UserMessage[]
   }
 
+  /**
+   * MendCode's memory, for an extension that learns (docs/memory.md, "Memory for packages"). Both calls name a session: its project and
+   * the user's profile are the memory in play, and a project extension acts only on sessions of its own project.
+   */
+  readonly memory: {
+    /** The saved memories that apply to `task`, best first, each with the reason it was picked, within `budgetTokens` (default 1500, at most 8000). Read-only; secrets are redacted. */
+    recall(sessionId: string, input?: { task?: string; budgetTokens?: number }): Promise<ExtensionMemoryRecall>
+    /**
+     * Proposes a learning. It is never saved: it waits in the user's Pending list marked as from this extension, with the session, the
+     * `evidence` (up to 500 characters) and the `confidence` (0 to 1). A repeat of an existing memory answers `duplicate`; at most 10 per
+     * session and 30 waiting per extension, then `refused`. `ok: false` for a bad input or an unknown session.
+     */
+    contribute(sessionId: string, input: { text: string; evidence: string; confidence: number; scope?: "user" | "project"; category?: string }): Promise<ExtensionMemoryContribution>
+  }
+
   // ─── Session entries and events between extensions (pi: appendEntry, pi.events) ───
 
   /** Keeps a record about a session in this extension's data folder (never in the model's context or the transcript). `false` when refused (listed in /extensions). */
@@ -205,6 +220,18 @@ export type ExecResult = { stdout: string; stderr: string; code: number | null; 
 
 /** What a session change answered: refused changes say why and change nothing. */
 export type SessionChange = { ok: true } | { ok: false; error: string }
+
+/** What `api.memory.recall` answers: the memories within the budget, and how many applicable ones were left out. */
+export type ExtensionMemoryRecall =
+  | { ok: true; memories: Array<{ memoryId: string; scope: "user" | "project"; category: string; text: string; pinned: boolean; reason: string }>; budgetTokens: number; tokens: number; omitted: number; disabled?: true }
+  | { ok: false; error: string }
+
+/** What `api.memory.contribute` answers: `pending` is the only way a learning enters. */
+export type ExtensionMemoryContribution =
+  | { ok: true; outcome: "pending"; memoryId: string; remaining: number }
+  | { ok: true; outcome: "duplicate"; existing: { id: string; status: "saved" | "pending" | "archived" } }
+  | { ok: true; outcome: "refused"; reason: "disabled" | "session-limit" | "package-limit"; message: string }
+  | { ok: false; error: string }
 
 /** A message the person typed in a session. */
 export type UserMessage = { id: string; text: string; at: number }

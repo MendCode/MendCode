@@ -107,7 +107,7 @@ describe("resolveRevision", () => {
   })
   test("a target that was archived, deleted or already changed makes the proposal stale and unapplied", () => {
     const { store, target, other, propose } = setup()
-    store.memories.update(target, { status: "archived" })
+    store.memories.update(target, { status: "archived", reason: "stale" })
     const first = propose("update", "Package manager is pnpm")
     expect(store.memories.resolveRevision(first, true)).toEqual({ result: "stale", targetId: target, kind: "update" })
     expect(store.memories.get(target)).toMatchObject({ text: "Package manager is npm", status: "archived" })
@@ -131,6 +131,58 @@ describe("resolveRevision", () => {
     const proposal = propose("update", "Package manager is pnpm")
     store.memories.resolveRevision(proposal, true)
     expect(store.memories.resolveRevision(proposal, true)).toEqual({ result: "not_a_revision" })
+    store.close()
+  })
+})
+
+describe("archive reason and supersedes links", () => {
+  function setup() {
+    const store = openStore({ dir: tempDir() })
+    const target = seed(store, "Package manager is npm")
+    const propose = (kind: "update" | "archive", text: string, reason = "newer evidence") => {
+      const memoryId = ids("memory")
+      store.memories.add({ memoryId, scope: "project", directory: "/repo", text, category: "commands", status: "pending", source: "agent", kind, targetId: target, reason })
+      return memoryId
+    }
+    return { store, target, propose }
+  }
+
+  test("archiving without a reason is refused and changes nothing", () => {
+    const { store, target } = setup()
+    expect(() => store.memories.update(target, { status: "archived" })).toThrow("needs a reason")
+    expect(() => store.memories.update(target, { status: "archived", reason: "   " })).toThrow("needs a reason")
+    expect(store.memories.get(target)?.status).toBe("saved")
+    expect(() => store.memories.add({ memoryId: ids("memory"), scope: "user", text: "x".repeat(10), category: "other", status: "archived", source: "user" })).toThrow("needs a reason")
+    store.close()
+  })
+  test("an archive stores its reason, clipped to one short line", () => {
+    const { store, target } = setup()
+    store.memories.update(target, { status: "archived", reason: `no longer\ntrue ${"x".repeat(400)}` })
+    const reason = store.memories.get(target)?.reason ?? ""
+    expect(reason.startsWith("no longer true")).toBe(true)
+    expect(reason.length).toBe(200)
+    store.memories.update(target, { status: "archived", reason: "ignored: already archived" })
+    expect(store.memories.get(target)?.reason).toBe(reason)
+    store.close()
+  })
+  test("accepting an update keeps the memory and links it to an archived copy of the replaced text", () => {
+    const { store, target, propose } = setup()
+    store.memories.resolveRevision(propose("update", "Package manager is pnpm"), true)
+    const archived = store.memories.list({ status: "archived" })
+    expect(archived.map((m) => m.text)).toEqual(["Package manager is npm"])
+    expect(archived[0]?.reason).toBe("newer evidence")
+    const links = store.memories.links([target, archived[0]!.memoryId])
+    expect(links).toMatchObject([{ from: target, to: archived[0]!.memoryId, kind: "supersedes" }])
+    expect(store.memories.search({ query: "npm", directory: "/repo" })).toEqual([])
+    store.close()
+  })
+  test("accepting an archive records the proposal's reason and rejecting writes nothing", () => {
+    const { store, target, propose } = setup()
+    store.memories.resolveRevision(propose("archive", "Package manager is npm", "stale"), false)
+    expect(store.memories.get(target)?.status).toBe("saved")
+    expect(store.memories.links([target])).toEqual([])
+    store.memories.resolveRevision(propose("archive", "Package manager is npm", "stale"), true)
+    expect(store.memories.get(target)).toMatchObject({ status: "archived", reason: "stale" })
     store.close()
   })
 })

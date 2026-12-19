@@ -151,3 +151,9 @@ export function parseEvolutionWorkflow(content: string): WorkflowPlan {
   if (plan.contract.criteria.some((criterion) => criterion.owners?.some((id) => !nodes.has(id)))) throw new Error("Unknown workflow criterion owner")
   return plan
 }
+
+/**
+ * The consolidated profile of one area's user memories: a short list of standing rules Dream writes and the prompt carries
+ * ahead of the relevant memories. `sources` are the memory ids each rule folds; `at` is when Dream wrote it.
+ */
+export type MemoryProfile = { rules: Array<{ text: string; sources: string[] }>; at: number }

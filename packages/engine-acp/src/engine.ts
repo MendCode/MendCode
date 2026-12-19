@@ -15,6 +15,8 @@ export const RELEASED_PROCESS_IDLE_MS = 60_000
 /** How long a cancelled prompt may take to answer before the turn is ended anyway. */
 const CANCEL_GRACE_MS = 5_000
 const INITIALIZE_TIMEOUT_MS = 60_000
+/** An agent that declares this `_meta` capability at `initialize` takes MendCode's guidance as system text in `session/prompt` `_meta`, not as a text the user wrote. */
+export const SYSTEM_CONTEXT_META = "mendcode.dev/systemContext"
 const SESSION_TIMEOUT_MS = 30_000
 const AUTH_REQUIRED = -32000
 
@@ -48,7 +50,7 @@ type Connection = {
   acpSessionId?: string
   /** The agent session was created by `session/new` and has had no prompt yet: the next one carries `appendSystem`. */
   unprompted?: boolean
-  capabilities: { loadSession: boolean; image: boolean; audio: boolean; embedded: boolean; http: boolean }
+  capabilities: { loadSession: boolean; image: boolean; audio: boolean; embedded: boolean; http: boolean; systemContext: boolean }
   /** The command the agent's `authMethods` name for signing in, when it names one. */
   signIn?: string
   /** The agent's `model` config option, when it offers one, and the value in force. */
@@ -335,7 +337,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
     const cwd = options.cwdFor(sessionId)
     const environment = options.environment?.(sessionId)
     const transport = options.transportFactory?.({ agent, config, cwd, env: environment?.values ?? {} }) ?? spawnAcp({ command: config.command, args: config.args ?? [], env: { ...agentAsksEnv(config), ...config.env, ...environment?.values }, cwd })
-    const connection: Connection = { sessionId, agent, envKey: environmentKey(environment), transport, rpc: undefined as unknown as RpcPeer, ready: Promise.resolve(""), capabilities: { loadSession: false, image: false, audio: false, embedded: false, http: false }, closed: false }
+    const connection: Connection = { sessionId, agent, envKey: environmentKey(environment), transport, rpc: undefined as unknown as RpcPeer, ready: Promise.resolve(""), capabilities: { loadSession: false, image: false, audio: false, embedded: false, http: false, systemContext: false }, closed: false }
     connection.rpc = createRpcPeer({
       transport,
       trace: options.trace,
@@ -358,7 +360,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       )) as Json
       const capabilities: Json = init?.agentCapabilities ?? {}
       if (options.mcpServers?.length && capabilities.mcpCapabilities?.http !== true) throw new AcpRpcError("agent does not advertise HTTP MCP support; disable its thread bridge opt-in or use an HTTP-capable agent")
-      connection.capabilities = { loadSession: capabilities.loadSession === true, image: capabilities.promptCapabilities?.image === true, audio: capabilities.promptCapabilities?.audio === true, embedded: capabilities.promptCapabilities?.embeddedContext === true, http: capabilities.mcpCapabilities?.http === true }
+      connection.capabilities = { loadSession: capabilities.loadSession === true, image: capabilities.promptCapabilities?.image === true, audio: capabilities.promptCapabilities?.audio === true, embedded: capabilities.promptCapabilities?.embeddedContext === true, http: capabilities.mcpCapabilities?.http === true, systemContext: capabilities._meta?.[SYSTEM_CONTEXT_META] === true }
       const signIn = signInCommand(init?.authMethods, config)
       if (signIn) connection.signIn = signIn
       return establishSession(connection, cwd)
@@ -506,7 +508,9 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       // A loaded session already holds it in its history.
       const context = connection.unprompted ? options.appendSystem?.(options.cwdFor(input.sessionId), input.sessionId) : undefined
       connection.unprompted = false
-      const prompt = context ? [{ type: "text", text: context }, ...body] : body
+      // An agent that takes system text gets it apart, so its chat neither shows it nor titles the conversation with it.
+      const asSystem = context !== undefined && connection.capabilities.systemContext
+      const prompt = context && !asSystem ? [{ type: "text", text: context }, ...body] : body
       return new Promise<TurnOutcome>((resolve) => {
         let settled = false
         const cancel = () => {
@@ -554,7 +558,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
           },
           { once: true },
         )
-        connection.rpc.request("session/prompt", { sessionId: acpSessionId, prompt }).then(
+        connection.rpc.request("session/prompt", { sessionId: acpSessionId, prompt, ...(asSystem ? { _meta: { [SYSTEM_CONTEXT_META]: context } } : {}) }).then(
           (result) => {
             const reason = (result as Json | undefined)?.stopReason
             // What the turn used, when the agent says it (cancelled and refused turns were paid for too).

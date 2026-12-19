@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from "node:fs"
 import path from "node:path"
 import { FEATURES, effectiveSettings, featureState, type FeatureId, type TierSettings } from "@mendcode/protocol/wire"
 import type { Settings } from "@mendcode/protocol"
-import { effectiveMemoryLine } from "@mendcode/daemon/memory-config"
+import { effectiveMemoryLine } from "@mendcode/protocol/memory-config"
 import type { LiveContext } from "./docs-live"
 
 /**

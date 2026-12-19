@@ -57,6 +57,15 @@ describe("what an agent-origin client may ask", () => {
     expect(gate().check(full, command({ type: "settings.get" }))).toBeUndefined()
   })
 
+  test("memory: a session's shell reads for its project and proposes for sessions within its own authority only", () => {
+    const g = gate()
+    const input = { package: "example-package", text: "A fact", evidence: "seen", confidence: 0.5 }
+    expect(g.check(ask, command({ type: "memory.recall", directory: "/repo", input: {} }))).toBeUndefined()
+    expect(g.check(ask, command({ type: "memory.contribute", sessionId: "ses_ask", input }))).toBeUndefined()
+    expect(g.check(ask, command({ type: "memory.contribute", sessionId: "ses_other_full", input }))).toContain("more authority")
+    expect(g.check(ask, command({ type: "memory.add", text: "x" }))).toContain("refused")
+  })
+
   test("a session cannot drive, configure or raise a session above its own mode", () => {
     const g = gate()
     expect(g.check(ask, command({ type: "user.submit", sessionId: "ses_other_full", text: "go" }))).toContain("more authority")

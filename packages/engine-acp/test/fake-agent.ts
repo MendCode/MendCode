@@ -169,7 +169,7 @@ for await (const chunk of Bun.stdin.stream()) {
         id,
         result: {
           protocolVersion: 1,
-          agentCapabilities: { loadSession: process.env.FAKE_ACP_LOAD === "1", promptCapabilities: { image: process.env.FAKE_ACP_IMAGE === "1", audio: process.env.FAKE_ACP_AUDIO === "1", embeddedContext: process.env.FAKE_ACP_EMBED === "1" }, mcpCapabilities: { http: process.env.FAKE_ACP_HTTP === "1" } },
+          agentCapabilities: { loadSession: process.env.FAKE_ACP_LOAD === "1", promptCapabilities: { image: process.env.FAKE_ACP_IMAGE === "1", audio: process.env.FAKE_ACP_AUDIO === "1", embeddedContext: process.env.FAKE_ACP_EMBED === "1" }, mcpCapabilities: { http: process.env.FAKE_ACP_HTTP === "1" }, ...(process.env.FAKE_ACP_SYSTEM === "1" ? { _meta: { "mendcode.dev/systemContext": true } } : {}) },
           authMethods: process.env.FAKE_ACP_AUTH_METHODS ? JSON.parse(process.env.FAKE_ACP_AUTH_METHODS) : process.env.FAKE_ACP_AUTH === "1" ? [{ id: "login", name: "Sign in" }] : [],
         },
       })
