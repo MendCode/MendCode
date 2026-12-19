@@ -92,6 +92,7 @@ describe("a project extension acts only on its own project's sessions", () => {
     const sessions: ExtensionSessionPort = {
       directory: (id) => (id === "mine" ? directoryOf : id === "theirs" ? other : undefined),
       model: () => ({ model: "fast" }),
+      userMessages: () => [],
       setModel: async (id) => { calls.push(`model:${id}`); return { ok: true } },
       activeTools: () => undefined,
       setActiveTools: (id) => void calls.push(`tools:${id}`),
@@ -119,6 +120,7 @@ describe("the daemon's session port", () => {
     const configured: unknown[] = []
     const port = createExtensionSessions({
       directory: () => "/p",
+      userMessages: () => [],
       current: () => ({ model: "claude-x" }),
       engineOf: () => "claude",
       catalog: async () => ({ selectable: true, list: () => [], defaults: { model: "x" } }),
@@ -140,7 +142,7 @@ describe("a hook waiting on a dialog", () => {
     const asked: string[] = []
     const extensions = createExtensions({
       dataDir: data, layersFor: (directory) => extensionLayers({ userDir: data, directory }), isTrusted: () => true, notify: () => {}, hookTimeoutMs: 150,
-      sessions: { directory: () => project, model: () => undefined, setModel: async () => ({ ok: true }), activeTools: () => undefined, setActiveTools: () => {}, submit: async () => ({ ok: true }) },
+      sessions: { directory: () => project, model: () => undefined, setModel: async () => ({ ok: true }), activeTools: () => undefined, setActiveTools: () => {}, submit: async () => ({ ok: true }), userMessages: () => [] },
       dialogs: { ask: (request) => { asked.push(request.question); return new Promise((resolve) => setTimeout(() => resolve(asked.length === 1 ? "No" : "Yes"), 500)) } },
     })
     const records = (await extensions.ensure(project)).records

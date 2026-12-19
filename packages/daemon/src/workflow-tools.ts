@@ -1,6 +1,7 @@
-import { WORKFLOW_SCRIPT_MAX_BYTES, WorkflowDefinition, WorkflowDefinitionId, WorkflowSlug, WorkflowStaticPlanInput } from "@mendcode/protocol"
+import { WORKFLOW_SCRIPT_MAX_BYTES, workflowApprovalLine, WorkflowDefinition, WorkflowDefinitionId, WorkflowSlug, WorkflowStaticPlanInput } from "@mendcode/protocol"
 import { defineTool, fail } from "@mendcode/tools"
 import { z } from "zod"
+import { userApprovalFor, type TypedMessage } from "./user-approval"
 
 /**
  * Sessions whose latest message asked for a workflow (the word `fanout`, or automatic workflows on): their `workflow_script` call
@@ -14,6 +15,20 @@ export function noteFanout(sessionId: string, on: boolean) {
   asked.add(sessionId)
   // Bounded: the oldest sessions are forgotten first.
   if (asked.size > 500) asked.delete(asked.values().next().value!)
+}
+
+/**
+ * Where the daemon says what the person typed (the store's `userMessages`, origin `tui` only) and where a saved script lives. Set once
+ * at start; without it no start is ever approved in plain words (user-approval.ts).
+ */
+type ApprovalSource = { latest(sessionId: string): TypedMessage | undefined; saved(sessionId: string, name: string): string | undefined }
+let approvalSource: ApprovalSource | undefined
+export const setUserApprovalSource = (source: ApprovalSource | undefined) => { approvalSource = source }
+/** The user's message that approves this script start (the script opted in with `meta.userApproval`), or undefined. */
+export function plainWordsApproval(args: { help?: boolean | undefined; script?: string | undefined; name?: string | undefined }, sessionId: string | undefined): TypedMessage | undefined {
+  if (!approvalSource || !sessionId || args.help === true) return undefined
+  const source = args.script ?? (args.name !== undefined ? approvalSource.saved(sessionId, args.name) : undefined)
+  return source ? userApprovalFor({ source, latest: approvalSource.latest(sessionId) }) : undefined
 }
 
 /**
@@ -79,9 +94,9 @@ export const workflowScriptTool = defineTool({
   // Outside full access every script asks and shows its source, whatever the allow rules or saved grants say. In full access (the user
   // chose to run unattended, and the shell already runs without asking) a script starts like any other tool: it runs isolated, within
   // its caps and the project's trust, and its agents get no more than the session's permission.
-  approvalFor: (args, context) => args.help !== true && context?.mode !== "full" && !fanoutAsked(context?.sessionId),
+  approvalFor: (args, context) => args.help !== true && context?.mode !== "full" && !fanoutAsked(context?.sessionId) && !plainWordsApproval(args, context?.sessionId),
   // The user's own message asked for a workflow (`fanout`): it starts at once and shows its estimate, never a prompt.
-  preApproved: (args, context) => args.help !== true && fanoutAsked(context?.sessionId),
+  preApproved: (args, context) => args.help !== true && (fanoutAsked(context?.sessionId) || plainWordsApproval(args, context?.sessionId) !== undefined),
   async preview(args, context) {
     if (args.help === true || !context.workflows) return undefined
     const checked = await context.workflows.preview(scriptInput(args)).catch(() => undefined)
@@ -94,12 +109,14 @@ export const workflowScriptTool = defineTool({
       return { output: SCRIPT_API_HELP, truncated: false, title: "workflow_script help", isError: false }
     }
     if (!context.workflows) return fail({ title: "workflow_script", message: "workflows are not available here" })
-    const started = await context.workflows.start(scriptInput(args))
+    const approval = plainWordsApproval(args, context.sessionId)
+    const approvedBy = approval ? workflowApprovalLine(approval.text) : undefined
+    const started = await context.workflows.start(scriptInput(args), approvedBy ? { approvedBy } : undefined)
     if (!started.ok) return fail({ title: "workflow_script", message: started.message })
     return {
-      output: `Script workflow "${started.name}" started (${started.workflowId})${started.estimate ? `. Expected: ${started.estimate}` : ""}. It runs on its own; the user follows it in /workflows and can raise its caps there. Do not poll it.`,
+      output: `Script workflow "${started.name}" started (${started.workflowId})${started.estimate ? `. Expected: ${started.estimate}` : ""}. It runs on its own; the user follows it in /workflows and can raise its caps there. Do not poll it.${approvedBy ? `\n${approvedBy}` : ""}`,
       truncated: false,
-      title: `◇ Script workflow ${started.name} · started${started.estimate ? ` · ${started.estimate}` : ""}${started.notice ? ` · large run` : ""} — /workflows`,
+      title: `◇ Script workflow ${started.name} · started${started.estimate ? ` · ${started.estimate}` : ""}${started.notice ? ` · large run` : ""} — /workflows${approvedBy ? `\n${approvedBy}` : ""}`,
       isError: false,
       meta: { workflowId: started.workflowId },
     }

@@ -20,7 +20,7 @@ The list is ranked by the last message you sent in each project's sessions (`las
 
 Nothing starts a chat by accident: a header only folds. A chat starts from a `+`.
 
-- The list's first row is the New chat button, a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text). Enter or a click on it, or `N` anywhere in the list, opens the folder picker.
+- The list's first row is the New chat button, a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens the folder picker.
 - While some session works, a chip ends that row: a spinner and how many (`sidebarWorking` off removes it). The chip also counts the sessions that wait for you (`? 1`), so the New chat row is the list's one top row and no title row sits over it. A click on the chip, or `w` in the focused list, lists just the sessions working now (the list's search, opened on them); Enter opens one and the view stays, with its hint `esc all sessions` (a click on the hint is Esc), and Esc gives the full list back. Idle sessions are not in it, and the chip is absent while nothing works. While the list has the keyboard its key hint (`→ prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
 - A project's row ends in `+`. A click on it, or `n` on the row or on any of its sessions, starts a new chat in that folder at once (a blank chat is reused) and the folder becomes this terminal's.
 - A bot's row ends in `+` too. A click on it, or `n` on the bot, its `chats` row or one of its chats, opens the picker as `Chat with <bot> in…`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
@@ -63,7 +63,8 @@ Once a bot exists the list also holds the bots (hide them with `sidebarSections`
 | Key | Values |
 |---|---|
 | `sidebarLayout` | `bots-first` (the default; a profile that never chose a layout gets it, a saved choice is kept), `projects-first`, `icons-only` (a narrow column of icons; the picked row's name shows under it) and `scratch` (no section until you add them) |
-| `sidebarSections` | the sections shown and their order, a comma list of `projects`, `bots`, `sessions` (the opened folder's sessions with no bot, shown when `projects` is not); `none` hides all; empty takes the layout's own. Choosing a layout clears it |
+| `sidebarSections` | the sections shown and their order, a comma list of `projects`, `bots`, `sessions` (the opened folder's sessions with no bot, shown when `projects` is not) and `sidebar:<id>` (a section an extension draws, see [views](views.md#sidebarid)); `none` hides all; empty takes the layout's own, followed by the sections extensions added. Choosing a layout clears it |
+| `sidebarNewChatLabel` | the words on the New chat button or row; empty keeps `New chat` (at most 24 characters) |
 
 ### Row marks
 
@@ -253,6 +254,7 @@ There are at most 32 widgets. Unsupported types, fields, options and out-of-rang
 | `models` | Token breakdown per provider/model in loaded history, including compaction; balanced/full |
 | `rent` | Top five tools by estimated schema tokens, with observed use counts; fetched through the existing context query |
 | `orbit` | The galaxy: full-tier opt-in interactive disc of the session's code graph (files and symbols it used, lit as they are used); see below. The card keeps its first name |
+| `focus`, `recent`, `top` | The galaxy's own cards, placeable on their own (full tier, like `orbit`): the selected node with its connections, the latest uses of a link, and the busiest nodes, from the same graph. In no preset; add them with `/panel widget focus`. In the galaxy's code mode `recent` has nothing to list |
 | `context` | Current context tokens and compaction limit, with a bar that turns warning at 75% and error at 90%, the model's window when known and a cache-miss hint while `Cache notices` is on |
 | `usage` | Provider quota windows and known reset times; `Limited · resets 2:10 AM (in 3h 12m)` first while a turn is paused by a usage limit ([usage-limit](usage-limit.md)) |
 | `todos` | Latest todo tool result |

@@ -2,7 +2,7 @@ import { z } from "zod"
 import { lazySchema } from "./lazy"
 
 export const SidebarWidget = lazySchema(() => z.strictObject({
-  type: z.union([z.enum(["context", "usage", "todos", "changes", "jobs", "loops", "workflows", "agents", "mcp", "git", "session", "clock", "text", "sidechat", "agent", "activity", "workspace", "tokens", "tools", "alerts", "pace", "savings", "queue", "lineage", "files", "limits", "rent", "orbit", "models", "stats", "atom", "backlog"]), z.string().regex(/^extension:[a-zA-Z0-9_-]+$/)]),
+  type: z.union([z.enum(["context", "usage", "todos", "changes", "jobs", "loops", "workflows", "agents", "mcp", "git", "session", "clock", "text", "sidechat", "agent", "activity", "workspace", "tokens", "tools", "alerts", "pace", "savings", "queue", "lineage", "files", "limits", "rent", "orbit", "models", "stats", "atom", "backlog", "focus", "recent", "top"]), z.string().regex(/^extension:[a-zA-Z0-9_-]+$/)]),
   title: z.string().max(100).optional(),
   options: z.strictObject({ maxRows: z.number().int().min(1).max(100).optional(), text: z.string().max(8_000).optional(), priority: z.enum(["high", "normal", "low"]).optional() }).default({}),
 }).superRefine((widget, ctx) => {

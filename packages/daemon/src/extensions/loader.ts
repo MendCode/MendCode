@@ -58,7 +58,7 @@ export type ExtensionsOptions = {
   /** The user's tier, to tell which extension tools cost context (a tool above the tier is not offered). */
   tier?(): Tier | undefined
   /** A note for the terminal's toast line (`api.toast`): never stored, never sent to the model. */
-  feedback?(event: { extension: string; text: string; level: "info" | "success" | "warning" | "error" }): void
+  feedback?(event: { extension: string; text: string; level: "info" | "success" | "warning" | "error"; action?: { label: string; command: string } }): void
   /** What extensions may do to a session (model, effort, tools, a message); without it those calls answer an error. */
   sessions?: ExtensionSessionPort
   /** Dialogs from daemon hooks (`api.ui`); without it every dialog answers its default. */
@@ -298,8 +298,12 @@ export function createExtensions(options: ExtensionsOptions) {
         else if (window.count >= TOAST_LIMIT) return
         else window.count++
         const level = toastOptions?.level
+        const label = typeof toastOptions?.action?.label === "string" ? plain(toastOptions.action.label).slice(0, 40) : ""
+        const command = typeof toastOptions?.action?.command === "string" ? plain(toastOptions.action.command).trim().slice(0, 200) : ""
+        // Only a slash command or a terminal extension's page, modal or action can be named: never anything else the terminal could be asked to run.
+        const action = label && /^(\/[A-Za-z][\w:.-]*(\s.*)?|(page|modal|action):[\w.:-]+)$/.test(command) ? { label, command } : undefined
         try {
-          options.feedback({ extension: name.slice(0, 64), text: line, level: level === "success" || level === "warning" || level === "error" ? level : "info" })
+          options.feedback({ extension: name.slice(0, 64), text: line, level: level === "success" || level === "warning" || level === "error" ? level : "info", ...(action ? { action } : {}) })
         } catch {
           // A terminal that cannot be reached must not break the extension.
         }

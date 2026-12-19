@@ -1,4 +1,5 @@
 import type { UsageReport, UsageWasteReport, UsageWeatherReport } from "@mendcode/protocol"
+import { glyph } from "../ui/theme"
 import type { UsageWidgetId } from "@mendcode/protocol/wire"
 import { glyphs, type Glyphs, type Line } from "../ui/theme"
 import { fit, spread } from "./deck"
@@ -151,7 +152,7 @@ export function renderUsagePage(input: { report: UsageReport; state: UsagePageSt
     spread(title, [{ text: shown, fg: "muted" }], inner),
     ...(compactScreen ? [] : [spread([{ text: `MendCode · ${state.scope} stats · ${state.mode} · ${state.range}d${state.scope === "global" || !report.scope?.directory ? "" : ` · ${report.scope.directory}`}`, fg: "muted" }], [{ text: `${compact([...days.values()].reduce((sum, day) => sum + dayTokens(day), 0))} tokens`, fg: "text" }], inner)]),
     tabsRow(TABS, state.tab, inner),
-    [{ text: "─".repeat(inner), fg: "border" }],
+    [{ text: glyph("rule").repeat(inner), fg: "border" }],
     ...body.slice(start, start + room),
   ]
   while (rows.length < height) rows.push([])

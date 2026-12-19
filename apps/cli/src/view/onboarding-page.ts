@@ -338,7 +338,9 @@ const focusedWay = (input: Pick<OnboardingInput, "state" | "detected">): WayRow 
 
 /** The state of a way in words: what it is now, before the detail of how. */
 const stateWord = (way: Way): string => way.state === "missing" ? "" : wayStateWord(way)
-const STATE_MARK: Record<Way["state"], { text: string; fg: ColorName }> = { ready: { text: "✓", fg: "success" }, unconfirmed: { text: "?", fg: "warning" }, "sign-in": { text: "·", fg: "warning" }, failed: { text: "!", fg: "error" }, missing: { text: "·", fg: "muted" } }
+const STATE_MARK: Record<Way["state"], { glyph: keyof Glyphs; fg: ColorName }> = { ready: { glyph: "ok", fg: "success" }, unconfirmed: { glyph: "ask", fg: "warning" }, "sign-in": { glyph: "idleDot", fg: "warning" }, failed: { glyph: "warn", fg: "error" }, missing: { glyph: "idleDot", fg: "muted" } }
+/** A way's mark in the running glyph set and its color. */
+const stateMark = (state: Way["state"]): { text: string; fg: ColorName } => ({ text: defaultGlyphs()[STATE_MARK[state].glyph], fg: STATE_MARK[state].fg })
 
 /** `text` after `prefix` on the first line and indented by `indent` on the next ones; every word kept, nothing cut. */
 function wrapped(prefix: Line, text: string, width: number, indent: number, fg: ColorName, bold = false): Line[] {
@@ -365,11 +367,11 @@ function readyLines(input: OnboardingInput, width: number, glyphs: Glyphs): { li
   let focus = 0
   for (const way of detected.ways) {
     if (folded) {
-      const head: Line = [{ text: `${STATE_MARK[way.state].text} `, fg: STATE_MARK[way.state].fg }, { text: way.label.padEnd(READY_LABEL), fg: way.state === "missing" ? "muted" : "text", bold: way.state === "ready" }]
+      const head: Line = [{ text: `${stateMark(way.state).text} `, fg: stateMark(way.state).fg }, { text: way.label.padEnd(READY_LABEL), fg: way.state === "missing" ? "muted" : "text", bold: way.state === "ready" }]
       lines.push(...wrapped(head, [stateWord(way), way.detail].filter(Boolean).join(" · "), width, 2 + READY_LABEL, "muted"))
       continue
     }
-    const mark = STATE_MARK[way.state]
+    const mark = stateMark(way.state)
     const word = stateWord(way)
     const tail = [word, way.detail].filter(Boolean).join(" · ")
     const head: Line = [{ text: `${mark.text} `, fg: mark.fg }, { text: way.label.padEnd(READY_LABEL), fg: way.state === "missing" ? "muted" : "text", bold: way.state === "ready" }]
@@ -392,7 +394,7 @@ function readyLines(input: OnboardingInput, width: number, glyphs: Glyphs): { li
 function readySummary(input: OnboardingInput, width: number): Line[] {
   const { detected } = input
   if (!detected) return [[{ text: input.loading ? "checking this machine…" : "nothing detected", fg: "muted" }]]
-  const ready = detected.ways.filter((way) => way.state === "ready").map((way) => `✓ ${way.label}`)
+  const ready = detected.ways.filter((way) => way.state === "ready").map((way) => `${defaultGlyphs().ok} ${way.label}`)
   const text = [...ready, wayRows(detected).length ? "↑ every way to run" : ""].filter(Boolean).join("   ")
   return wrap(text, Math.max(10, width)).map((row) => [{ text: row, fg: "muted" as ColorName }])
 }

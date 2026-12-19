@@ -1048,8 +1048,10 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const ids = [...block.text.matchAll(/^task_id: (\S+)/gm)].map((match) => match[1]!)
       // Hidden only when the card shows this result: it is the latest call about the task and the child's end is known to the card.
       return ids.length > 0 && ids.every((id) => {
-        const card = blocks.find((entry) => entry.kind === "tool_call" && entry.meta?.taskId === id && entry.args?.background === true && entry.status !== "error")
-        if (!card || latestCallOf(id) !== card.itemId) return false
+        // The card that follows the task now: the latest successful call about it (a resume starts another generation).
+        const latest = latestCallOf(id)
+        const card = blocks.find((entry) => entry.itemId === latest && entry.kind === "tool_call" && entry.args?.background === true && entry.status !== "error")
+        if (!card) return false
         const description = /^task:\s*(.*)$/s.exec(card.title ?? "")?.[1]?.trim() ?? ""
         const child = options.childTask?.({ taskId: id, description })
         return child !== undefined && !CHILD_ACTIVE.has(child.state)

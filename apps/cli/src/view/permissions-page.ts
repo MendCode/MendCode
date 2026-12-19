@@ -1,4 +1,5 @@
 import type { ModelsReport, PermissionGrant, PermissionMode, Settings, ModelRole, PermissionsHistoryReport } from "@mendcode/protocol"
+import { glyph } from "../ui/theme"
 import { glyphs as defaultGlyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { clip, fit, panelGrid, spread, type GridPanel } from "./deck"
 import { relativeTime, truncateEnd } from "./session-list"
@@ -208,7 +209,7 @@ export function renderPermissionsPage(input: {
   const heights = compact ? undefined : [grantHeight, Math.max(7, Math.floor((room - grantHeight - 2) * 0.5)), Math.max(5, room - grantHeight - Math.max(7, Math.floor((room - grantHeight - 2) * 0.5)) - 2)]
   const body = panelGrid({ rows, width, compact, padding: !compact, ...(heights ? { heights } : {}) })
   const start = compact ? Math.min(state.scroll ?? 0, Math.max(0, body.length - room)) : 0
-  return [fit(header, width), fit([{ text: mode === "full" ? "Full access · deny rules still apply" : state.confirmAll ? "Confirm grant revocation" : "─".repeat(width), fg: mode === "full" ? "warning" : "border" }], width), ...Array.from({ length: room }, (_, row) => fit(body[start + row] ?? [], width))]
+  return [fit(header, width), fit([{ text: mode === "full" ? "Full access · deny rules still apply" : state.confirmAll ? "Confirm grant revocation" : glyph("rule").repeat(width), fg: mode === "full" ? "warning" : "border" }], width), ...Array.from({ length: room }, (_, row) => fit(body[start + row] ?? [], width))]
 
 }
 
@@ -256,7 +257,7 @@ function renderPermissionHistory(input: Parameters<typeof renderPermissionsPage>
   const top = Math.max(12, Math.floor((room - 1) * 0.65))
   const body = panelGrid({ rows: compact ? [[list], [causal], [history], [execution]] : [[list, causal], [history, execution]], width, compact: false, padding: true, ...(!compact ? { heights: [top, Math.max(4, room - top - 1)] } : {}) })
   const start = compact ? Math.min(state.scroll ?? 0, Math.max(0, body.length - room)) : 0
-  return [fit(header, width), fit([{ text: "─".repeat(width), fg: "border" }], width), ...Array.from({ length: room }, (_, row) => fit(body[start + row] ?? [], width))]
+  return [fit(header, width), fit([{ text: glyph("rule").repeat(width), fg: "border" }], width), ...Array.from({ length: room }, (_, row) => fit(body[start + row] ?? [], width))]
 }
 
 /** `count` rows of `rows` that include `focus`, scrolled only as far as needed. */

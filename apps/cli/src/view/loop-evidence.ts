@@ -1,5 +1,5 @@
 import type { Loop } from "@mendcode/protocol"
-import type { Line } from "../ui/theme"
+import { glyph, type Line } from "../ui/theme"
 import { clip } from "./deck"
 import { wrap } from "./wrap"
 
@@ -25,7 +25,7 @@ export function evidenceRows(loop: Loop, width: number): Line[] {
   if (!run) return [[{ text: "No runs yet", fg: "muted" }]]
   if (run.checkpointHash) rows.push(row(`Run ${run.run}`, run.checkpointHash.slice(0, 16)))
   for (const gate of run.gates ?? []) {
-    rows.push([{ text: `${gate.status === "pass" ? "✓" : "✗"} `, fg: gate.status === "pass" ? "success" : "error" }, { text: gate.id, fg: "text" }, ...(gate.failureClass ? [{ text: ` · ${gate.failureClass}`, fg: "muted" as const }] : [])])
+    rows.push([{ text: `${gate.status === "pass" ? glyph("ok") : glyph("fail")} `, fg: gate.status === "pass" ? "success" : "error" }, { text: gate.id, fg: "text" }, ...(gate.failureClass ? [{ text: ` · ${gate.failureClass}`, fg: "muted" as const }] : [])])
     if (gate.detail) rows.push(...wrap(gate.detail.replace(/\s+/g, " "), Math.max(1, width - 2)).slice(0, 2).map((text): Line => [{ text: `  ${text}`, fg: "body" }]))
     if (gate.waiver) rows.push(row(gate.waiver.action, `${gate.waiver.actor}: ${gate.waiver.reason}`))
   }

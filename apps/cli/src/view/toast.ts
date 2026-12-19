@@ -11,7 +11,7 @@ export type ToastVariant = "info" | "success" | "warning" | "error"
  * `hint` is what to do next (`/memory undo`): muted after the message, and kept whole when the row has to cut the message.
  * `detail` is the full text behind F4 when the message is a short summary of it. `oneLine` is kept for callers; every notice is one row.
  */
-export type Toast = { variant: ToastVariant; title?: string; message: string; hint?: string; detail?: string; oneLine?: boolean }
+export type Toast = { action?: string; variant: ToastVariant; title?: string; message: string; hint?: string; detail?: string; oneLine?: boolean }
 
 const VARIANT_COLOR: Record<ToastVariant, ColorName> = { info: "info", success: "success", warning: "warning", error: "error" }
 /** The widest a notice gets on a page, where it covers the page's own text. */

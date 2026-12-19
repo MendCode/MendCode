@@ -91,6 +91,20 @@ describe("saved workflows become commands", () => {
     return dir
   }
 
+  test("a later layer's plan replaces an earlier layer's script of the same name, and the other way round", () => {
+    const pkg = temp("wf-pkg-"), project = temp("wf-proj-")
+    const put = (dir: string, file: string, text: string) => {
+      mkdirSync(path.join(dir, "workflows"), { recursive: true })
+      writeFileSync(path.join(dir, "workflows", file), text)
+    }
+    put(pkg, "audit.js", `export const meta = { name: "audit", description: "From the package" }\nawait agent("x")`)
+    put(project, "audit.json", JSON.stringify({ name: "audit", objective: "From the project.", tasks: [{ kind: "agent", id: "a", title: "A", prompt: "go" }] }))
+    put(pkg, "ship.json", JSON.stringify({ name: "ship", objective: "Package plan.", tasks: [{ kind: "agent", id: "a", title: "A", prompt: "go" }] }))
+    put(project, "ship.js", `export const meta = { name: "ship", description: "Project script" }\nawait agent("x")`)
+    const entries = workflowCommandEntries([{ dir: pkg, source: "user", pkg: "shipped" }, { dir: project, source: "project" }])
+    expect(entries.map((entry) => [entry.name, entry.kind, entry.description]).sort()).toEqual([["audit", "plan", "From the project."], ["ship", "script", "Project script"]])
+  })
+
   test("user, package and project files are listed with their description, a later layer replacing a name", () => {
     const pkg = temp("wf-pkg-"), user = temp("wf-user-"), project = temp("wf-proj-")
     const put = (dir: string, file: string, text: string) => {

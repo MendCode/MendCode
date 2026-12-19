@@ -484,6 +484,14 @@ export function appendScriptLog(run: WorkflowRun, n: number, message: string, at
   return { ...run, updatedAt: at, script: { ...run.script, logCount: n + 1, logs: [...run.script.logs, clip(message, 200)].slice(-SCRIPT_LOG_TAIL) } }
 }
 
+/** The user approved in their own words: one line, kept apart from the log tail so it stays visible (the newest 8). */
+export function recordScriptApproval(run: WorkflowRun, line: string, at: number): WorkflowRun {
+  if (!run.script) return run
+  const entry = clip(line, 200)
+  if (run.script.approvals?.includes(entry)) return run
+  return { ...run, updatedAt: at, script: { ...run.script, approvals: [...(run.script.approvals ?? []), entry].slice(-8) } }
+}
+
 /** The host process started: the run is replaying (or running) its script. */
 export function scriptHostStarted(run: WorkflowRun, at: number): WorkflowRun {
   return run.script ? { ...run, updatedAt: at, script: { ...run.script, host: "running", starts: run.script.starts + 1 } } : run

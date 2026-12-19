@@ -68,6 +68,10 @@ export function createPetSlot(input: { dirs: PetDirs; cacheDir: string; now(): n
     setForeground(foreground: ForegroundState, signals?: PetSignals) {
       controller.setForeground(foreground, signals)
     },
+    /** The row the pet shows now (`idle`, `running`, `review`, `sleeping`...), for a `pet` view. */
+    phase(): string {
+      return controller.current().row
+    },
     cheer(row: "waving" | "jumping") {
       if (sprite) controller.cheer(row)
     },

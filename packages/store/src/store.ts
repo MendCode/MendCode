@@ -1682,6 +1682,29 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         .all(sessionId, fromSeq, toSeq ?? Number.MAX_SAFE_INTEGER)
         .map((row) => row.itemId))
     },
+    /**
+     * What a person typed in a session, oldest first (the newest `limit`, at most 200, default 50): the `queue.added` rows the
+     * daemon recorded with origin `tui` (docs/sessions.md). Text an agent, a script, an extension, a workflow or the daemon
+     * queued has another origin or none and never appears; a notice, a compaction and a `!command` are not messages.
+     * `since` is a time (only later messages) or a message id (only the ones after it; an unknown id filters nothing).
+     * Later edits to a queued text are not applied: the text is what was submitted.
+     */
+    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined } = {}): Array<{ id: string; text: string; at: number }> {
+      const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)))
+      const sinceAt = typeof options.since === "number" ? options.since : undefined
+      const rows = db.query<OwnEventRow, [string, number]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND type = 'queue.added' AND at > ? ORDER BY seq").all(sessionId, sinceAt ?? -1)
+      const older = sealedTurns.sealedThrough(sessionId) > 0 && (sinceAt === undefined || (sealedTurns.summary(sessionId).lastAt ?? 0) > sinceAt)
+        ? sealedTurns.all(sessionId).filter((row) => row.type === "queue.added" && (sinceAt === undefined || row.at > sinceAt))
+        : []
+      const decode = ownEvent(sessionId)
+      const typed = older.concat(rows).flatMap((row) => {
+        const event = decode(row)
+        if (event.type !== "queue.added" || event.origin !== "tui" || event.notice || event.compact || event.shell) return []
+        return [{ id: event.messageId ?? event.queueId, text: event.displayText ?? event.authorityText ?? event.text, at: event.at }]
+      })
+      const after = typeof options.since === "string" ? typed.findIndex((entry) => entry.id === options.since) : -1
+      return (after >= 0 ? typed.slice(after + 1) : typed).slice(-limit)
+    },
     lastTurnStatus(sessionId: SessionId) {
       return db.query<{ status: string }, [string]>("SELECT status FROM turns_read WHERE session_id = ? AND reverted = 0 ORDER BY seq DESC LIMIT 1").get(sessionId)?.status
     },

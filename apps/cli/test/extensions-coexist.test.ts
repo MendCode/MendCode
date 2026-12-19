@@ -294,4 +294,52 @@ describe("extension feedback", () => {
       await harness.key("\x03")
     }
   })
+
+  const actionable = { type: "extension.feedback", gseq: 0, at: 0, extension: "autopilot", text: "PR 12 needs a decision", level: "warning", action: { label: "Review", command: "/help" } } as never
+
+  test("an actionable notice names its button, runs nothing when it appears and runs its command on Enter", async () => {
+    const harness = await appHarness()
+    try {
+      await harness.start({ onboarded: true })
+      harness.app.onGlobal(actionable)
+      harness.app.render()
+      expect(harness.text()).toContain("autopilot: PR 12 needs a decision")
+      expect(harness.text()).toContain("enter Review")
+      const before = harness.text()
+      expect(harness.sent.filter((command) => command.type === "user.submit")).toEqual([])
+      await harness.key("\r")
+      harness.app.render()
+      expect(harness.text()).not.toBe(before)
+      expect(harness.text()).not.toContain("enter Review")
+    } finally {
+      await harness.key("\x03")
+      await harness.key("\x03")
+    }
+  })
+
+  test("F6 runs the last actionable notice after its toast is gone; with none it does nothing", async () => {
+    const harness = await appHarness()
+    try {
+      await harness.start({ onboarded: true })
+      const empty = harness.text()
+      await harness.key("\x1b[17~")
+      harness.app.render()
+      expect(harness.text()).toBe(empty)
+      harness.app.onGlobal(actionable)
+      harness.app.render()
+      await harness.type("x")
+      await harness.key("\x7f")
+      // A newer plain notice replaces the toast, the action stays reachable.
+      harness.app.onGlobal({ type: "extension.feedback", gseq: 0, at: 0, extension: "autopilot", text: "idle", level: "info" } as never)
+      harness.app.render()
+      expect(harness.text()).not.toContain("enter Review")
+      const before = harness.text()
+      await harness.key("\x1b[17~")
+      harness.app.render()
+      expect(harness.text()).not.toBe(before)
+    } finally {
+      await harness.key("\x03")
+      await harness.key("\x03")
+    }
+  })
 })

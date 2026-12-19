@@ -285,6 +285,14 @@ export type SessionRow = Readonly<{ sessionId: string; title: string; state: str
  */
 export type SessionsSidebarModel = Readonly<{ sessions: readonly SessionRow[]; current: string; selected?: string; focused: boolean; unread?: readonly string[]; spinner?: string; blink?: boolean; settledOpen?: boolean }>
 
+/**
+ * The left list's top row, the one that starts a chat: `label` is its words (`sidebarNewChatLabel`), `style` the profile's `sidebarNewChat`,
+ * `working` and `waiting` the sessions that work and that wait for you, `spinner` the frame of the running mark, `selected` whether the
+ * keyboard is on the row, `showWorking` whether the profile keeps the chip. The whole row opens the folder picker; a span with the action
+ * `working` lists just the working sessions.
+ */
+export type SidebarTopModel = Readonly<{ label: string; style: "button" | "row"; working: number; waiting: number; spinner: string; selected: boolean; showWorking: boolean }>
+
 export type LimitAction = "resume" | "schedule" | "cancel" | "snooze" | "dismiss"
 export type NoticeModel =
   | Readonly<{ kind: "toast"; variant: "info" | "success" | "warning" | "error"; title?: string; message: string; /** What to do next (`/memory undo`), muted and kept whole when one row has to cut the message. */ hint?: string; /** One row, not a floating box: the notice row above the prompt, or the inline live region. */ inline?: boolean }>
@@ -355,6 +363,39 @@ export type HomeModel = Readonly<{
   look: Readonly<Record<string, unknown>>
   tip?: string
   footer?: Readonly<{ mcp?: Readonly<{ total: number; connected: number; failed: boolean }> }>
+}>
+
+/**
+ * The galaxy card of the right panel (`orbit` widget): the graph it draws, as plain data. A view that returns lines draws the galaxy
+ * in its place (a list, a tree, a counter); `undefined` keeps the built-in sphere. `nodes` are the files and symbols the session
+ * touched (`mode: session`) or the project's most connected files (`mode: code`), at most 96; `edges` pair node ids.
+ */
+export type GalaxyModel = Readonly<{
+  mode: "session" | "code"
+  nodes: readonly Readonly<{ id: string; kind: string; label: string; target: string; activity: number; at?: number; parent?: string; line?: number }>[]
+  edges: readonly (readonly [string, string])[]
+  touches: readonly Readonly<{ from: string; to: string; at: number; tool?: string }>[]
+  /** Index into `nodes` of the node the user selected, and the kind filter when one is on. */
+  selected: number
+  filter?: string
+  running: boolean
+  focused: boolean
+}>
+
+/**
+ * The pet in the corner above the prompt (Mend, or the sprite pack the user chose). A view that returns lines draws the pet itself in
+ * its place, in a box of `width` x `height` cells (at most 24 x 12); `undefined` keeps Mend or the sprite pack. `phase` is what the pet
+ * would show: `idle`, `running`, `thinking`, `waiting` (an approval), `failed`, `compacting`, `agents`, `review` (the few seconds after
+ * a turn), `sleeping`, or a one-pass `waving` / `jumping`.
+ */
+export type PetModel = Readonly<{
+  phase: string
+  /** The session's foreground state (`idle`, `generating`, `tool`, `waiting_approval`, `error`...). */
+  state: string
+  working: boolean
+  /** What the terminal draws when no view answers: Mend, or the sprite pack of the user's choice. */
+  kind: "mend" | "sprite"
+  reduced: boolean
 }>
 
 /** One panel widget of the right bar: the built-in body rows, to restyle or replace. */
@@ -642,11 +683,14 @@ export type ViewModels = {
   transcript: TranscriptModel
   topbar: TopbarModel
   "sessions.sidebar": SessionsSidebarModel
+  "sidebar.top": SidebarTopModel
   notice: NoticeModel
   footer: FooterModel
   "footer.quota": FooterQuotaModel
   home: HomeModel
   "panel.widget": PanelWidgetModel
+  "panel.galaxy": GalaxyModel
+  pet: PetModel
   "file.viewer": FileViewerModel
   "slash.menu": SlashMenuModel
   "page.status": StatusPageModel
@@ -696,11 +740,14 @@ export const VIEW_SLOTS: Readonly<Record<ViewSlot, ViewSlotInfo>> = {
   "prompt.body": { label: "The typed text in the input, restyled row by row (the text itself is the terminal's)", actions: [], kind: "block", maxRows: 40 },
   topbar: { label: "The session top bar", actions: [], kind: "chrome", maxRows: 3 },
   "sessions.sidebar": { label: "The left session list", actions: ["open"], arg: "sessionId", kind: "chrome", maxRows: 200 },
+  "sidebar.top": { label: "The left list's top row: the New chat button and the working chip", actions: ["working"], kind: "chrome", maxRows: 1 },
   notice: { label: "Toasts, the usage-limit bar and the queue rows", actions: ["send", "resume", "schedule", "cancel", "snooze", "dismiss"], kind: "chrome", maxRows: 12 },
   footer: { label: "The row under the input", actions: [], kind: "chrome", maxRows: 4 },
   "footer.quota": { label: "The quota segment of a footer row: the provider windows (the CODEX / CLAUDE bars)", actions: [], kind: "chrome", maxRows: 1 },
   home: { label: "The new-chat home screen", actions: ["open"], arg: "session id", kind: "chrome", maxRows: 200 },
   "panel.widget": { label: "One widget body of the right panel", actions: [], kind: "chrome", maxRows: 40 },
+  pet: { label: "The pet above the prompt, in the corner: draw it yourself from its phase, or keep Mend and the sprite packs", actions: [], kind: "chrome", maxRows: 12 },
+  "panel.galaxy": { label: "The galaxy card of the right panel: the code graph the session touched, drawn from plain nodes and edges", actions: [], kind: "chrome", maxRows: 40 },
   "file.viewer": { label: "The file viewer: the file a click on a path opened, in the right slot or as a page", actions: ["close", "switch", "open", "ask", "copy", "line", "entry"], arg: "a line number (action line) or an entry index (action entry)", kind: "chrome", maxRows: 200 },
   "slash.menu": { label: "The slash command menu", actions: ["select"], arg: "index into items", kind: "chrome", maxRows: 40 },
   "page.status": { label: "The /status page body", actions: [], kind: "page", maxRows: 200 },

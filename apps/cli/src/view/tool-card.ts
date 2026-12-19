@@ -7,7 +7,7 @@ import { fit } from "./deck"
 import { renderSpecLines } from "./render-spec"
 import { formatDuration } from "./time"
 import { textWidth, truncateEnd } from "./wrap"
-import { parseTodoText } from "./dock"
+import { parseTodoText, todoMark } from "./dock"
 import { sessionRecallCard } from "./session-recall-card"
 import { computerCard } from "./computer-card"
 import { markFold } from "./line-meta"
@@ -770,24 +770,24 @@ function diffBlocks({ files: whole, c }: { files: PatchFile[]; c: CardContext })
   return out
 }
 
-const TODO_MARKS: Readonly<Record<string, { glyph: string; fg: ColorName; dim?: true }>> = {
-  "[x]": { glyph: "✓", fg: "success", dim: true },
-  "[~]": { glyph: "▸", fg: "warning" },
-  "[ ]": { glyph: "□", fg: "text" },
-  "[-]": { glyph: "×", fg: "error", dim: true },
+const TODO_MARKS: Readonly<Record<string, { fg: ColorName; dim?: true }>> = {
+  "[x]": { fg: "success", dim: true },
+  "[~]": { fg: "warning" },
+  "[ ]": { fg: "text" },
+  "[-]": { fg: "error", dim: true },
 }
 
 /** v1's todo checklist: `✓ done` (muted), `▸ in progress` (warning), `□ pending` (text). */
 function todoCard(context: { input: ToolCardInput; detail: string; icon: Span; tone: ColorName; output: string[]; running: boolean }): Line[] {
   const { input, detail, icon, tone, output, running } = context
   const marks = { done: "[x]", in_progress: "[~]", pending: "[ ]", cancelled: "[-]" } as const
-  const items = parseTodoText(output.join("\n")).map((item) => ({ mark: TODO_MARKS[marks[item.status]]!, text: `${item.priority ? `${item.priority} · ` : ""}${item.text}` }))
-  const done = items.filter((item) => item.mark.glyph === "✓").length
+  const items = parseTodoText(output.join("\n")).map((item) => ({ status: item.status, mark: TODO_MARKS[marks[item.status]]!, text: `${item.priority ? `${item.priority} · ` : ""}${item.text}` }))
+  const done = items.filter((item) => item.status === "done").length
   const count = detail || (items.length ? `${done}/${items.length}` : "")
   const head: Line = [{ text: INDENT }, icon, { text: "Todos", fg: tone }, ...(count ? [{ text: ` ${count}`, fg: "muted" as const }] : [])]
   if (running || !items.length) return [head]
   const limit = input.expanded ? items.length : TODO_PREVIEW_ROWS
-  const rows = items.slice(0, limit).flatMap((item) => wrapSpans([{ text: item.text, fg: item.mark.dim ? "muted" : item.mark.fg === "warning" ? "warning" : "text", ...(item.mark.dim ? { dim: true } : {}) }], input.width, [{ text: `${INDENT}  ` }, { text: `${item.mark.glyph} `, fg: item.mark.fg }]))
+  const rows = items.slice(0, limit).flatMap((item) => wrapSpans([{ text: item.text, fg: item.mark.dim ? "muted" : item.mark.fg === "warning" ? "warning" : "text", ...(item.mark.dim ? { dim: true } : {}) }], input.width, [{ text: `${INDENT}  ` }, { text: `${todoMark(item.status).glyph} `, fg: item.mark.fg }]))
   const more: Line[] = items.length > limit ? [[{ text: `${INDENT}  … ${items.length - limit} more`, fg: "muted", dim: true }]] : []
   return [head, ...rows, ...more]
 }

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
 import { FULL_OUTPUT_BYTES, parseCheck } from "@mendcode/loops"
-import { WORKFLOW_SCRIPT_MAX_AGENTS, WorkflowAgentTaskSpec, WorkflowCheckTaskSpec, WorkflowHumanTaskSpec, WorkflowEngineId, WorkflowScriptBudget, effectiveScriptBudget, type WorkflowId, type WorkflowRun, type WorkflowTaskSpec } from "@mendcode/protocol"
+import { WORKFLOW_SCRIPT_MAX_AGENTS, workflowApprovalLine, WorkflowAgentTaskSpec, WorkflowCheckTaskSpec, WorkflowHumanTaskSpec, WorkflowEngineId, WorkflowScriptBudget, effectiveScriptBudget, type WorkflowId, type WorkflowRun, type WorkflowTaskSpec } from "@mendcode/protocol"
 import { scriptSpecRegistry } from "./composition"
 import { captureOutput, schemaProblems } from "./outputs"
 import { workflowPlanHash } from "./definitions"
-import { addScriptTask, appendScriptLog, failScript, finishScript, pauseScriptRun, reopenScriptTask, resetScriptHost, scriptHostIdle, scriptHostStarted, setScriptPhase } from "./run"
+import { addScriptTask, appendScriptLog, failScript, finishScript, pauseScriptRun, recordScriptApproval, reopenScriptTask, resetScriptHost, scriptHostIdle, scriptHostStarted, setScriptPhase } from "./run"
 import { parseScript } from "./script-plan"
 import { emptyTaskUsage, totalTaskUsage } from "./routing"
 
@@ -55,8 +55,12 @@ export type ScriptMergePort = {
   apply(input: { directory: string; branch: string }): Promise<MergeOutcome>
 }
 
+/** What a person typed in a session, oldest first: the daemon's record of messages with origin `tui`, never agent, script or extension text. */
+export type ScriptUserMessages = (sessionId: string, query: { since?: number | string | undefined; limit?: number | undefined }) => Array<{ id: string; text: string; at: number }>
+
 type Timer = { cancel(): void }
 type Context = {
+  userMessages?: ScriptUserMessages | undefined
   host?: ScriptHostPort | undefined
   journal?: ScriptJournalPort | undefined
   merge?: ScriptMergePort | undefined
@@ -431,6 +435,41 @@ export function createScriptEngine(ctx: Context) {
     deliver(workflowId)
   }
 
+  /** `userMessages({ since, limit })`: what the person who started the run typed in its session. Journaled, so a replay sees what the first run saw. */
+  function userMessagesCall(workflowId: WorkflowId, runtime: HostRuntime, id: number, message: Record<string, unknown>) {
+    const { since, limit } = message
+    if (since !== undefined && !(typeof since === "number" && Number.isFinite(since) && since >= 0) && !(typeof since === "string" && since.length > 0 && since.length <= 100)) return reply(runtime, id, { ok: false, error: "userMessages({ since }): since is a time in milliseconds or a message id" })
+    if (limit !== undefined && !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1 && limit <= 50)) return reply(runtime, id, { ok: false, error: "userMessages({ limit }): limit is 1 to 50" })
+    const origin = ctx.get(workflowId)?.originSessionId
+    if (!origin || !ctx.userMessages) return reply(runtime, id, { ok: false, error: "userMessages: this run was not started from a session" })
+    const key = nextKey(runtime, { kind: "userMessages", since, limit })
+    const stored = read<{ value: unknown }>(workflowId, `user:${key}`)
+    if (stored) return reply(runtime, id, { ok: true, value: stored.value })
+    const value = ctx.userMessages(origin, { ...(since !== undefined ? { since: since as number | string } : {}), limit: (limit as number | undefined) ?? 20 })
+    write(workflowId, `user:${key}`, { value })
+    reply(runtime, id, { ok: true, value })
+  }
+
+  /**
+   * `userApproval(message)`: records "approved by your message" for one of the user's own messages. Only the id is read from what
+   * the script passes; the host finds the message itself and quotes its real text, so a script cannot invent or reword one.
+   */
+  function userApprovalCall(workflowId: WorkflowId, runtime: HostRuntime, id: number, message: Record<string, unknown>) {
+    const wanted = message.messageId
+    if (typeof wanted !== "string" || !wanted || wanted.length > 100) return reply(runtime, id, { ok: false, error: "userApproval(message): pass a message from userMessages()" })
+    const origin = ctx.get(workflowId)?.originSessionId
+    if (!origin || !ctx.userMessages) return reply(runtime, id, { ok: false, error: "userApproval: this run was not started from a session" })
+    const key = nextKey(runtime, { kind: "userApproval", id: wanted })
+    const stored = read<{ value: unknown }>(workflowId, `user:${key}`)
+    if (stored) return reply(runtime, id, { ok: true, value: stored.value })
+    const found = ctx.userMessages(origin, { limit: 200 }).find((entry) => entry.id === wanted)
+    if (!found) return reply(runtime, id, { ok: false, error: "userApproval: that is not a message the user typed in this session" })
+    const value = { id: found.id, text: found.text, at: found.at }
+    write(workflowId, `user:${key}`, { value })
+    ctx.update(workflowId, (current) => recordScriptApproval(current, workflowApprovalLine(found.text), ctx.clock.now()))
+    reply(runtime, id, { ok: true, value })
+  }
+
   function sleepCall(workflowId: WorkflowId, runtime: HostRuntime, id: number, message: Record<string, unknown>) {
     const ms = message.ms
     if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 || ms > 300_000) return reply(runtime, id, { ok: false, error: "sleep: ms must be between 0 and 300000" })
@@ -494,6 +533,8 @@ export function createScriptEngine(ctx: Context) {
           else if (message.kind === "merge") mergeCall(workflowId, runtime, id, message)
           else if (message.kind === "sleep") sleepCall(workflowId, runtime, id, message)
           else if (message.kind === "memo") memoCall(workflowId, runtime, id, message)
+          else if (message.kind === "userMessages") userMessagesCall(workflowId, runtime, id, message)
+          else if (message.kind === "userApproval") userApprovalCall(workflowId, runtime, id, message)
           else reply(runtime, id, { ok: false, error: `unknown call ${String(message.kind)}` })
         } catch (error) {
           reply(runtime, id, { ok: false, error: error instanceof Error ? error.message : String(error) })

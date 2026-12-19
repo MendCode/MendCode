@@ -3,7 +3,7 @@
  * message to the daemon (`call` for something with an answer, `post` for a notification), so the same code runs in the
  * sandboxed host process and, for tests of the orchestration, in-process. It imports nothing: the host loads it alone.
  *
- * What a script can name: `meta`, `args`, `agent`, `parallel`, `pipeline`, `phase`, `check`, `ask`, `merge`, `memo`, `log`,
+ * What a script can name: `meta`, `args`, `agent`, `parallel`, `pipeline`, `phase`, `check`, `ask`, `merge`, `memo`, `userMessages`, `userApproval`, `log`,
  * `sleep`, `setTimeout`/`clearTimeout` (journaled), a deterministic `Date`, a seeded `Math.random`, and the language's own
  * built-ins. Everything else that a JavaScript host normally offers is shadowed to `undefined`.
  */
@@ -158,6 +158,17 @@ export async function runScriptBody(input: RuntimeInput): Promise<unknown> {
     if (answer !== "merge") return { ...prepared, applied: false }
     return { ...prepared, ...((await call({ kind: "merge", step: "apply", branch: prepared.branch })) as object), applied: true }
   }
+  /** What the person who started the run typed in its session, oldest first: [{ id, text, at }]. Never agent, tool or script text. `since`: a time in ms or a message id. */
+  const userMessages = async (options: { since?: number | string; limit?: number } = {}): Promise<unknown> => {
+    if (options === null || typeof options !== "object" || Array.isArray(options)) throw new TypeError("userMessages(opts): opts must be an object")
+    return call({ kind: "userMessages", ...(options.since !== undefined ? { since: options.since } : {}), ...(options.limit !== undefined ? { limit: options.limit } : {}) })
+  }
+  /** Records "approved by your message" for one message from userMessages() (the host quotes its real text) and returns it; throws for anything else. */
+  const userApproval = async (message: unknown): Promise<unknown> => {
+    const id = typeof message === "string" ? message : message !== null && typeof message === "object" ? (message as { id?: unknown }).id : undefined
+    if (typeof id !== "string" || !id) throw new TypeError("userApproval(message): pass a message from userMessages()")
+    return call({ kind: "userApproval", messageId: id })
+  }
   const memo = async (key: unknown, fn: unknown): Promise<unknown> => {
     if (typeof key !== "string" || !key || key.length > 120) throw new TypeError("memo(key, fn): key must be a short string")
     if (typeof fn !== "function") throw new TypeError("memo(key, fn): fn must be a function")
@@ -192,9 +203,9 @@ export async function runScriptBody(input: RuntimeInput): Promise<unknown> {
     return out.filter((value) => value !== undefined)
   }
 
-  const names = [...SHADOWED_GLOBALS, "meta", "args", "agent", "check", "ask", "merge", "memo", "phase", "log", "sleep", "parallel", "pipeline", "setTimeout", "clearTimeout", "Date", "Math"]
+  const names = [...SHADOWED_GLOBALS, "meta", "args", "agent", "check", "ask", "merge", "memo", "userMessages", "userApproval", "phase", "log", "sleep", "parallel", "pipeline", "setTimeout", "clearTimeout", "Date", "Math"]
   const empty = Object.freeze(Object.create(null))
-  const values = [...SHADOWED_GLOBALS.map((name) => (name === "globalThis" || name === "self" || name === "global" || name === "window" ? empty : name === "console" ? Object.freeze({ log, info: log, warn: log, error: log, debug: log }) : undefined)), deepFreeze(plain(input.meta, "meta")), deepFreeze(plain(input.args ?? {}, "args")), agent, check, ask, merge, memo, phase, log, sleep, parallel, pipeline, virtualSetTimeout, virtualClearTimeout, VirtualDate, Object.freeze(VirtualMath)]
+  const values = [...SHADOWED_GLOBALS.map((name) => (name === "globalThis" || name === "self" || name === "global" || name === "window" ? empty : name === "console" ? Object.freeze({ log, info: log, warn: log, error: log, debug: log }) : undefined)), deepFreeze(plain(input.meta, "meta")), deepFreeze(plain(input.args ?? {}, "args")), agent, check, ask, merge, memo, userMessages, userApproval, phase, log, sleep, parallel, pipeline, virtualSetTimeout, virtualClearTimeout, VirtualDate, Object.freeze(VirtualMath)]
   const script = new AsyncFunction(...names, `"use strict";\n${input.body}`)
   return await script.call(empty, ...values)
 }

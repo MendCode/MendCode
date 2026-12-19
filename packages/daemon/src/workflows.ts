@@ -74,6 +74,8 @@ export function createWorkflowsHost(options: {
   journal?: ScriptJournalPort
   /** The git side of script worktree results (branch and diff summary, reviewed integration branch). */
   merge?: ScriptMergePort
+  /** What a person typed in a session (messages with origin `tui`): a script's `userMessages()`. */
+  userMessages?: Parameters<typeof import("@mendcode/workflows").createWorkflowService>[0]["userMessages"]
   /** Tests: a host other than the sandboxed process one. */
   scriptHost?: ScriptHostPort
   defaultPermission(directory: string): PermissionMode | undefined
@@ -151,6 +153,7 @@ export function createWorkflowsHost(options: {
         ids: options.ids,
         ...(options.journal && scriptHost ? { scriptHost, journal: options.journal } : {}),
         ...(options.merge ? { merge: options.merge } : {}),
+        ...(options.userMessages ? { userMessages: options.userMessages } : {}),
         createSession: options.createSession,
         ...(options.prepareTask ? { prepareTask: options.prepareTask } : {}),
         ...(options.validateAgent ? { validateAgent: options.validateAgent } : {}),
@@ -402,10 +405,11 @@ export function createWorkflowsHost(options: {
           const summary = reply.result?.summary as (ReturnType<typeof summaryOf> & { estimate?: { line: string; notice: string } }) | undefined
           return summary ? { problems, detail: `${previewDetail(summary)}${summary.estimate ? `\nExpected: ${summary.estimate.line}${summary.estimate.notice ? `\n${summary.estimate.notice}` : ""}` : ""}` } : { problems }
         },
-        async start(plan) {
+        async start(plan, extra) {
           const reply = await handle({ type: "workflow.start", directory, plan: plan as WorkflowPlanInput, originSessionId: sessionId }, MODEL)
           if (!reply.ok) return { ok: false, message: reply.message.replace(/^\[WORKFLOWS\]: /, "") }
           const workflow = reply.result!.workflow as WorkflowSummary
+          if (extra?.approvedBy) service?.recordApproval(workflow.workflowId, extra.approvedBy)
           const estimate = reply.result!.estimate as { line: string; notice: string } | undefined
           return { ok: true, workflowId: workflow.workflowId, name: workflow.name, tasks: workflow.tasks.length, ...(estimate ? { estimate: estimate.line, ...(estimate.notice ? { notice: estimate.notice } : {}) } : {}) }
         },

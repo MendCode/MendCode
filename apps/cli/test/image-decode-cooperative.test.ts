@@ -15,9 +15,8 @@ async function turnsDuring<T>(work: Promise<T>): Promise<{ result: T; turns: num
       turns++
     }
   })()
-  const result = await work
-  running = false
-  await ticker
+  let result: T
+  try { result = await work } finally { running = false; await ticker }
   return { result, turns }
 }
 

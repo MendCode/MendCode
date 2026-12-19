@@ -40,7 +40,7 @@ function deps(overrides: Partial<CodeDeps> = {}) {
   const git: CodeDeps["git"] = (cwd, args, options) => { calls.push(args); return runGit(cwd, args, options) }
   const value: CodeDeps = {
     git, out: { write: (text) => { lines.push(String(text)); return true } }, now: () => Date.UTC(2026, 10, 23, 12, 0, 0), device: "laptop",
-    mutagen: async () => ({ code: 127, stdout: "", stderr: "" }), ssh: () => async () => ({ code: 1, stdout: "", stderr: "no ssh in tests" }),
+    home: temp(), mutagen: async () => ({ code: 127, stdout: "", stderr: "" }), ssh: () => async () => ({ code: 1, stdout: "", stderr: "no ssh in tests" }),
     ...overrides,
   }
   return { value, lines, calls, text: () => lines.join("") }
@@ -105,10 +105,7 @@ test("clone searches the --root and the usual folders as well as every --search-
   const elsewhere = path.join(root, "elsewhere")
   mkdirSync(elsewhere)
   const here = deps()
-  const home = process.env.HOME
-  process.env.HOME = root
-  try { expect(await runCode(parse(["clone", url, "--root", root, "--search-root", elsewhere], root, root), here.value)).toBe(0) }
-  finally { if (home === undefined) delete process.env.HOME; else process.env.HOME = home }
+  expect(await runCode(parse(["clone", url, "--root", root, "--search-root", elsewhere], root, root), here.value)).toBe(0)
   expect(here.text()).toContain("Already here")
 })
 
@@ -186,10 +183,8 @@ test("clone is skipped when a clone with the same git remote exists and creates 
   process.env.GIT_CONFIG_KEY_0 = `url.file://${origin}.insteadOf`
   process.env.GIT_CONFIG_VALUE_0 = url
   const fresh = deps()
-  const home = process.env.HOME
-  process.env.HOME = root
   try { expect(await runCode(parse(["clone", url, "--root", target, "--search-root", target], root, root), fresh.value)).toBe(0) }
-  finally { if (home === undefined) delete process.env.HOME; else process.env.HOME = home; delete process.env.GIT_CONFIG_COUNT; delete process.env.GIT_CONFIG_KEY_0; delete process.env.GIT_CONFIG_VALUE_0 }
+  finally { delete process.env.GIT_CONFIG_COUNT; delete process.env.GIT_CONFIG_KEY_0; delete process.env.GIT_CONFIG_VALUE_0 }
   expect(fresh.text()).toContain("Cloned")
   expect(existsSync(path.join(target, "repo", "a.txt"))).toBe(true)
   expect(() => parse(["clone", "--upload-pack=x"], root, root)).toThrow()

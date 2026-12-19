@@ -1,5 +1,5 @@
 import type { QuestionInfo } from "@mendcode/protocol"
-import type { ColorName, Line, Span } from "../ui/theme"
+import { marksFor, type ColorName, type Line, type Span } from "../ui/theme"
 import { clip, lineWidth } from "./deck"
 import { wrapSpans } from "./markdown"
 import { boxRow } from "./panel-box"
@@ -54,12 +54,12 @@ function answerRows(input: { width: number; question: QuestionInfo; draft: Quest
   let cursor: Answers["cursor"]
   let focus = { from: 0, to: 0 }
   const lead = (index: number, on: boolean): Span[] => [
-    { text: on ? (input.ascii ? "> " : "› ") : "  ", fg: "primary", bold: true },
+    { text: on ? `${marksFor(input.ascii).pick} ` : "  ", fg: "primary", bold: true },
     { text: `${index + 1}.`.padEnd(indent - 3), fg: on ? "primary" : "muted" },
     { text: " " },
   ]
-  const box = (mark: boolean) => (multiple ? `[${mark ? (input.ascii ? "x" : "✓") : " "}] ` : "")
-  const tick = (mark: boolean): Span[] => (!multiple && mark ? [{ text: input.ascii ? " *" : " ✓", fg: "success" }] : [])
+  const box = (mark: boolean) => (multiple ? `[${mark ? marksFor(input.ascii).checked : " "}] ` : "")
+  const tick = (mark: boolean): Span[] => (!multiple && mark ? [{ text: ` ${marksFor(input.ascii).tick}`, fg: "success" }] : [])
   question.options.forEach((option, index) => {
     const on = draft.choice === index && !draft.editing
     const mark = picked.includes(option.label)
@@ -136,7 +136,7 @@ function tabRow(input: { room: number; questions: readonly QuestionInfo[]; draft
     const selected = index === draft.tab
     const answered = (draft.answers[index]?.length ?? 0) > 0
     const from = lineWidth(line)
-    line.push({ text: ` ${truncateEnd(label, tabWidth - 3)}${answered ? (input.ascii ? "*" : "✓") : " "} `, fg: selected ? "background" : answered ? "text" : "muted", ...(selected ? { bg: "primary" as const, bold: true } : {}) })
+    line.push({ text: ` ${truncateEnd(label, tabWidth - 3)}${answered ? marksFor(input.ascii).tick : " "} `, fg: selected ? "background" : answered ? "text" : "muted", ...(selected ? { bg: "primary" as const, bold: true } : {}) })
     hits.push({ index: -index - 1, from: LEFT + from, to: LEFT + lineWidth(line) })
   }
   return { line, hits }
@@ -205,7 +205,7 @@ export function renderQuestionBatch(input: { width: number; height: number; ques
   }
   const window = body.slice(first, first + available)
   const below = body.length - first - window.length
-  if (below > 0) window[window.length - 1] = { line: [{ text: `${ascii ? "v" : "↓"} ${below + 1} more rows`, fg: "muted" }] }
+  if (below > 0) window[window.length - 1] = { line: [{ text: `${marksFor(ascii).below} ${below + 1} more rows`, fg: "muted" }] }
   const top = head.length + shownIntro.length + 1
   const rows: Row[] = [...head, ...shownIntro, { line: [] }, ...window, { line: [] }, { line: hintRow({ room, single, review, editing: draft.editing, multiple: question?.multiple === true }) }]
   for (const hit of bodyHits) if (hit.row >= first && hit.row < first + window.length && !(below > 0 && hit.row === first + window.length - 1)) hits.push({ row: top + hit.row - first, index: hit.index })

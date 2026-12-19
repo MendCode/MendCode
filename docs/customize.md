@@ -681,7 +681,7 @@ Look > Glyphs (`glyphs`: `auto` default, `ascii`, `unicode`, `nerd`) is the one 
 
 `ascii` also turns every frame into printable ASCII on its way to the screen (box lines become `+-|`, arrows `<>^v`, accents drop, anything else `?` of the same width), so an extension's rows and tool output follow it too.
 
-`MENDCODE_GLYPHS=ascii|unicode|nerd` overrides the setting for one run.
+`MENDCODE_GLYPHS=ascii|unicode|nerd` overrides the setting for one run. The common standalone marks (the ellipsis, the rule `─`, `↑`, `●`, `◆`, `▶`, `✓`) come from the glyph set of the mode, built once per mode, so a mode change redraws them with no extra work per frame. So do the marks of the session list and the cards that used to hold a literal: the picked row `›`, the fold arrows `▸ ▾`, the child count `↳`, a bot's state (`●` `◌` `…` `!`), a todo's mark (`✓ ▸ × □`), the checks of the setup, sign-in and question pages and the job rows. A tool card's own icons follow the tool design, not the set ([tool design](#tool-design)). The session accent colors and the ink of bot faces and the Mend robot are theme roles (`success`, `info`, `warning`, `secondary`, `error`, and the darker and lighter of `background` and `text`), so a theme file recolors them.
 
 The prompt's `ascii-box` chrome and an ASCII prompt border keep their own ASCII marks without changing the rest of the frame.
 

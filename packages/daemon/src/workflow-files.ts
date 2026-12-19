@@ -63,11 +63,16 @@ export function readWorkflowScripts(layers: readonly ExtensionLayer[]): Workflow
 /** The saved workflows as slash commands (`/name args`): every `workflows/<name>.js|.json` of MendCode's own layers, a later layer replacing a name. No parsing beyond the description line. */
 export function workflowCommandEntries(layers: readonly ExtensionLayer[]): Array<{ name: string; description: string; source: ExtensionSource; pkg?: string; kind: "script" | "plan" }> {
   const own = layers.filter((layer) => !layer.foreign)
-  const plans = readWorkflowPlans(own).filter((entry) => entry.plan).map((entry) => ({ name: entry.name, description: entry.plan!.objective.replace(/\s+/g, " ").slice(0, 120), source: entry.source, ...(entry.pkg ? { pkg: entry.pkg } : {}), kind: "plan" as const }))
-  const scripts = readWorkflowScripts(own).filter((entry) => entry.text !== undefined).map((entry) => ({ name: entry.name, description: /\bdescription\s*:\s*(["'`])((?:\\.|(?!\1).)*)\1/.exec(entry.text!.slice(0, 4_000))?.[2]?.slice(0, 120) ?? "Saved workflow", source: entry.source, ...(entry.pkg ? { pkg: entry.pkg } : {}), kind: "script" as const }))
+  const layerOf = (file: string) => own.findIndex((layer) => file.startsWith(path.join(layer.dir, "workflows") + path.sep))
+  const plans = readWorkflowPlans(own).filter((entry) => entry.plan).map((entry) => ({ name: entry.name, description: entry.plan!.objective.replace(/\s+/g, " ").slice(0, 120), source: entry.source, ...(entry.pkg ? { pkg: entry.pkg } : {}), kind: "plan" as const, layer: layerOf(entry.file) }))
+  const scripts = readWorkflowScripts(own).filter((entry) => entry.text !== undefined).map((entry) => ({ name: entry.name, description: /\bdescription\s*:\s*(["'`])((?:\\.|(?!\1).)*)\1/.exec(entry.text!.slice(0, 4_000))?.[2]?.slice(0, 120) ?? "Saved workflow", source: entry.source, ...(entry.pkg ? { pkg: entry.pkg } : {}), kind: "script" as const, layer: layerOf(entry.file) }))
   const byName = new Map<string, (typeof plans)[number] | (typeof scripts)[number]>(plans.map((entry) => [entry.name, entry]))
-  for (const entry of scripts) byName.set(entry.name, entry)
-  return [...byName.values()]
+  // A later layer replaces a name, whichever kind of file it is; in one layer a script wins over a plan.
+  for (const entry of scripts) {
+    const plan = byName.get(entry.name)
+    if (!plan || plan.layer <= entry.layer) byName.set(entry.name, entry)
+  }
+  return [...byName.values()].map(({ layer: _layer, ...entry }) => entry)
 }
 
 function readScriptFile(file: string, name: string): { text: string } | { problem: string } {

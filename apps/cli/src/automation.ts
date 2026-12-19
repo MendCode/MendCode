@@ -1117,6 +1117,7 @@ export function waitingLines(workflow: Pick<WorkflowSummary, "tasks">) {
 function scriptLines(script: WorkflowRun["script"]) {
   if (!script) return []
   const lines = [`script: ${script.host}${script.phase ? ` · phase ${oneLine(script.phase)}` : ""} · ${script.calls} agent calls`]
+  for (const approval of script.approvals ?? []) lines.push(`  ${oneLine(approval)}`)
   for (const log of script.logs) lines.push(`  log: ${oneLine(log)}`)
   if (script.error) lines.push(`  error: ${oneLine(script.error)}`)
   if (script.result) lines.push(`  returned: ${oneLine(script.result)}`)

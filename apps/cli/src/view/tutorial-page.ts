@@ -1,4 +1,5 @@
 import type { ColorName, Glyphs, Line } from "../ui/theme"
+import { glyph } from "../ui/theme"
 import type { Bindings } from "../ui/keymap"
 import { clip, fit, spread } from "./deck"
 import { wrap } from "./wrap"
@@ -45,7 +46,7 @@ function railLines(input: TutorialInput, width: number): Line[] {
   for (const step of view.steps) wrap(step.label, width - 4).forEach((part, i) => lines.push([{ text: i === 0 ? `${box(step.done, glyphs)} ` : "    ", fg: step.done ? "success" : "muted" }, { text: part, fg: step.done ? "muted" : "text" }]))
   lines.push([])
   for (const part of wrap(view.hint, width)) lines.push(row(part, "muted"))
-  if (view.echo) lines.push([], row(`▶ ${view.echo}`, "primary", true))
+  if (view.echo) lines.push([], row(`${glyph("play")} ${view.echo}`, "primary", true))
   else if (view.complete) lines.push([], ...wrap(`done · enter or ${railNames().next} for the next lesson`, width).map((part) => row(part, "success")))
   return lines
 }
@@ -107,7 +108,7 @@ export function renderTutorialPage(input: TutorialInput): Line[] {
   }
   const lesson = view.lesson
   const progress = view.steps.map((step) => box(step.done, input.glyphs)).join("")
-  const state: Line = view.echo ? [{ text: `▶ ${view.echo}`, fg: "primary", bold: true }] : view.complete ? [{ text: `done · enter or ${railNames().next} for the next lesson`, fg: "success" }] : [{ text: "do ", fg: "muted" }, { text: lesson.action, fg: "text" }, { text: `  ${view.hint}`, fg: "muted" }]
+  const state: Line = view.echo ? [{ text: `${glyph("play")} ${view.echo}`, fg: "primary", bold: true }] : view.complete ? [{ text: `done · enter or ${railNames().next} for the next lesson`, fg: "success" }] : [{ text: "do ", fg: "muted" }, { text: lesson.action, fg: "text" }, { text: `  ${view.hint}`, fg: "muted" }]
   const marker = `─ ${MARKER} ─ ${progress} `
   const keys = keyLines().find((line) => line.length <= width - marker.length - 2)
   const head: Line[] = [

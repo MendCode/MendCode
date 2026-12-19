@@ -40,7 +40,7 @@ export function registerChart(spec: ChartSpec): string {
 
 function rgb(name: ColorName): [number, number, number] {
   const hex = colorOverrides()[name] ?? activeTheme().colors[name]
-  const value = /^#[0-9a-f]{6}$/i.test(hex) ? hex : "#808080"
+  const value = /^#[0-9a-f]{6}$/i.test(hex) ? hex : activeTheme().colors.muted
   return [1, 3, 5].map((at) => Number.parseInt(value.slice(at, at + 2), 16)) as [number, number, number]
 }
 

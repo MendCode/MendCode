@@ -1,6 +1,6 @@
 import type { BotInfo } from "@mendcode/protocol"
 import { BOT_COLORS, BOT_SHAPES, type BotColor, type BotShape } from "../../../../packages/packages/src/agents"
-import type { Line, Span } from "../ui/theme"
+import { marksFor, type Line, type Span } from "../ui/theme"
 import type { ImagePlacement } from "../ui/image-layer"
 import { botFace, CARD_COLS, facePlacement, type BotFace, type FaceCapability } from "./bot-face"
 import { faceLook } from "./bot-look"
@@ -320,7 +320,7 @@ function confirmLines({ form, inner, ascii }: { form: BotFormState; inner: numbe
     [],
     [{ text: "y", fg: "error", bold: true }, { text: " delete    ", fg: "text" }, { text: "m", fg: "primary", bold: true }, { text: ` memory: ${memory ? "remove" : "keep"}    `, fg: "text" }, { text: "esc", fg: "primary", bold: true }, { text: " cancel", fg: "text" }],
     ...(form.busy ? [[], [{ text: form.busy, fg: "muted" } as Span]] as Line[] : []),
-    ...(form.error ? [[], [{ text: truncateEnd(`${ascii ? "x" : "✗"} ${form.error}`, inner), fg: "error" } as Span]] as Line[] : []),
+    ...(form.error ? [[], [{ text: truncateEnd(`${marksFor(ascii).fail} ${form.error}`, inner), fg: "error" } as Span]] as Line[] : []),
   ]
 }
 
@@ -352,7 +352,7 @@ export function renderBotForm({ form, width, height, ascii = false, capability =
     const on = row === focused
     if (row === "buttons") body.push([])
     if (on) focusRow = body.length
-    const marker: Span = on ? { text: ascii ? "> " : "❯ ", fg: "primary", bold: true } : { text: "  " }
+    const marker: Span = on ? { text: `${marksFor(ascii).user} `, fg: "primary", bold: true } : { text: "  " }
     const wrong = problems[row] !== undefined && shown(form, row)
     body.push(clip([marker, { text: LABEL[row].padEnd(LABEL_WIDTH), fg: wrong ? "error" : on ? "primary" : "text", bold: on }, ...valueSpans({ form, row, on, room: valueRoom, ascii }), ...(wrong ? [{ text: ascii ? " x" : " ✗", fg: "error" as const }] : [])], inner))
     if (wrong) body.push(clip([{ text: `  ${" ".repeat(LABEL_WIDTH)}` }, { text: problems[row]!, fg: "error" }], inner))
@@ -360,7 +360,7 @@ export function renderBotForm({ form, width, height, ascii = false, capability =
   const hint = wrap(hintFor(form, focused), Math.max(8, inner - 2)).slice(0, 2)
   body.push([], ...hint.map((text): Line => [{ text: `  ${text}`, fg: "muted", dim: true }]))
   if (form.busy) body.push([{ text: form.busy, fg: "muted" }])
-  else if (form.error) body.push([{ text: truncateEnd(`${ascii ? "x" : "✗"} ${form.error}`, inner), fg: "error" }])
+  else if (form.error) body.push([{ text: truncateEnd(`${marksFor(ascii).fail} ${form.error}`, inner), fg: "error" }])
   const hints = HINTS.find((text) => textWidth(text) <= Math.max(20, width - 2))!
   const scroll = Math.max(0, focusRow + 5 - room)
   if (preview.face.image) {

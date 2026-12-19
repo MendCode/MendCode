@@ -1,4 +1,4 @@
-import type { Line } from "../ui/theme"
+import { marksFor, type Line } from "../ui/theme"
 import { fit, spread } from "./deck"
 import { looksLikePath } from "./new-chat-browse"
 import { lineWidth, truncateEnd } from "./wrap"
@@ -112,7 +112,7 @@ export function renderNewChatPicker({ title, query, choices, selected, width, he
     hits.push({ row: body.length, id: `pick:${index}` })
     body.push({
       line: spread([{ text: truncateEnd(choice.label, Math.max(4, inner - lineWidth(right) - 2)), fg: picked || choice.kind === "open" ? "text" : "muted", bold: picked }], right, inner),
-      lead: picked ? [{ text: ascii ? ">" : "›", fg: "muted" }, { text: " " }] : [{ text: "  " }],
+      lead: picked ? [{ text: marksFor(ascii).pick, fg: "muted" }, { text: " " }] : [{ text: "  " }],
       ...(picked ? { fill: true } : {}),
     })
   }

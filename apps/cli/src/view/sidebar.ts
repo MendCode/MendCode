@@ -1,10 +1,10 @@
 import type { McpServerStatus, SessionSummary } from "@mendcode/protocol"
 import { BREAKPOINTS } from "../ui/breakpoints"
-import { glyphs, type ColorName, type Glyphs, type Line } from "../ui/theme"
+import { glyphs, marksFor, type ColorName, type Glyphs, type Line } from "../ui/theme"
 import type { SidebarMode } from "./tui-profile"
 import { clip, fit, spread } from "./deck"
 import { compact } from "./format"
-import type { TodoItem, TodoStatus } from "./dock"
+import { todoMark, type TodoItem } from "./dock"
 import { relativeTime, shortenMiddle, truncateEnd } from "./session-list"
 import { draftSizeLabel, hubBadge, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt, workflowOf } from "./session-label"
 import { lineWidth, textWidth, wrap } from "./wrap"
@@ -65,12 +65,6 @@ export function sidebarKind(input: { mode: SidebarMode; width: number; minimal: 
 /** Columns left for the chat when the sidebar shows. */
 export const chatColumns = (width: number) => width - SIDEBAR_WIDTH - SIDEBAR_GAP
 
-const TODO_MARK: Record<TodoStatus, { glyph: string; fg: ColorName }> = {
-  done: { glyph: "✓", fg: "muted" },
-  in_progress: { glyph: "▸", fg: "warning" },
-  cancelled: { glyph: "×", fg: "error" },
-  pending: { glyph: "□", fg: "text" },
-}
 const CHANGE_MARK: Record<SidebarChange["status"], { glyph: string; fg: ColorName }> = {
   added: { glyph: "A", fg: "success" },
   modified: { glyph: "M", fg: "warning" },
@@ -104,7 +98,7 @@ function contextRows(context: NonNullable<SidebarInput["context"]>, glyphs: Side
 function todoRows(todos: readonly TodoItem[], width: number, room: number): Line[] {
   const open = todos.filter((todo) => todo.status === "pending" || todo.status === "in_progress").length
   const rows = todos.map((todo): Line => {
-    const mark = TODO_MARK[todo.status]
+    const mark = todoMark(todo.status)
     return clip([{ text: `${mark.glyph} `, fg: mark.fg }, ...(todo.priority ? [{ text: `${todo.priority} · `, fg: todo.priority === "high" ? "warning" as const : "muted" as const }] : []), { text: todo.text, fg: todo.status === "done" ? "muted" : mark.fg === "text" ? "text" : mark.fg }], width)
   })
   return [heading("Todos", `${open} open`, width), ...bounded(rows, Math.min(room, MAX_TODOS))]
@@ -237,7 +231,7 @@ export function markSymbol(mark: SessionMark, { g, spinner, blink, ascii }: { g:
   if (mark === "approval") return { text: g.ask, fg: blink === false ? "muted" : "warning" }
   if (mark === "question") return { text: g.goal, fg: blink === false ? "muted" : "info" }
   if (mark === "plan") return { text: g.done, fg: "accent" }
-  const text = mark === "error" ? g.fail : mark === "unread" ? g.dot : mark === "queued" ? (ascii ? "~" : g.queue) : mark === "settled" ? g.collapsed : ascii ? "." : "·"
+  const text = mark === "error" ? g.fail : mark === "unread" ? g.dot : mark === "queued" ? (ascii ? marksFor(true).pending : g.queue) : mark === "settled" ? g.collapsed : marksFor(ascii).idleDot
   return { text, fg: MARK_FG[mark] }
 }
 
@@ -286,6 +280,7 @@ export function renderSessionSidebar(input: {
   // One gutter cell, the two-cell margin (current bar or selection mark), the row, then a blank and the rule.
   const inner = SIDEBAR_WIDTH - 1 - PAD_X - 2
   const g = input.glyphs ?? glyphs()
+  const mk = marksFor(input.ascii)
   const unread = new Set(input.unread ?? [])
   const children = new Map<string, number>()
   for (const session of input.sessions) if (session.parentId) children.set(session.parentId, (children.get(session.parentId) ?? 0) + 1)
@@ -317,7 +312,7 @@ export function renderSessionSidebar(input: {
     const pr = session.lifecycle?.pr
     // Compacting takes the time's place; sub-agents at work show their live count in the working colour, else the listed children stay dim.
     const clock = isCompacting(session) ? { text: "compacting", fg: "info" as const } : { text: time, fg: "muted" as const }
-    const kids = session.agents ? agentsSpans(session, input.ascii) : childCount ? [{ text: ` ${input.ascii ? "^" : "↳"}${childCount}`, fg: "muted" as const }] : []
+    const kids = session.agents ? agentsSpans(session, input.ascii) : childCount ? [{ text: ` ${mk.child}${childCount}`, fg: "muted" as const }] : []
     const metaOf = (withNumber: boolean): Line => [clock, ...hubBadge(session), ...kids, ...(pr ? prSpans(pr, withNumber) : [])]
     // The PR state word keeps its place; when the title would be left with under ten cells the number goes first.
     const full = metaOf(true)
@@ -326,7 +321,7 @@ export function renderSessionSidebar(input: {
     // The meta sits on the right edge with at least two blanks before it; the title gives way with an ellipsis.
     const titleRoom = Math.max(4, inner - 2 - lineWidth(meta) - 2)
     const title = labelSpans(rowLabel(session, { untitled: "Untitled session", marker: "Draft", ascii: input.ascii }), titleRoom, { fg: current || selected || !quiet ? "text" : "muted", bold: current || selected })
-    const lead: Line = current ? [{ text: "▌", fg: "primary" }, { text: " " }] : selected ? [{ text: input.ascii ? ">" : "›", fg: "muted" }, { text: " " }] : [{ text: "  " }]
+    const lead: Line = current ? [{ text: "▌", fg: "primary" }, { text: " " }] : selected ? [{ text: mk.pick, fg: "muted" }, { text: " " }] : [{ text: "  " }]
     list.push({ line: spread([{ ...symbol(mark), text: `${symbol(mark).text} ` }, ...title], meta, inner), lead, id: session.sessionId, fill: selected })
     if (!selected) return
     const branch = pr?.branch || (current ? input.folder?.branch : undefined)
@@ -345,12 +340,12 @@ export function renderSessionSidebar(input: {
     if (list.length) list.push({ line: [] })
     const urgent = settled.map((session) => marks.get(session.sessionId)!).sort((a, b) => MARK_RANK[a] - MARK_RANK[b])[0]!
     const shown = urgent === "settled" || urgent === "idle" ? symbol("settled") : symbol(urgent)
-    list.push({ line: spread([{ ...shown, text: `${shown.text} ` }, { text: "Settled", fg: "muted" }, { text: ` · ${settled.length}`, fg: "muted" }], [{ text: input.settledOpen ? (input.ascii ? "v" : "▾") : (input.ascii ? ">" : "▸"), fg: "muted" }], inner), lead: [{ text: "  " }], id: SETTLED_ROW, fill: picked === SETTLED_ROW })
+    list.push({ line: spread([{ ...shown, text: `${shown.text} ` }, { text: "Settled", fg: "muted" }, { text: ` · ${settled.length}`, fg: "muted" }], [{ text: input.settledOpen ? mk.unfold : mk.fold, fg: "muted" }], inner), lead: [{ text: "  " }], id: SETTLED_ROW, fill: picked === SETTLED_ROW })
     if (input.settledOpen) {
       const shownCount = input.settledShown ?? SETTLED_FIRST
       for (const session of settled.slice(0, shownCount)) sessionRow(session)
       const left = settled.length - shownCount
-      if (left > 0) list.push({ line: [{ text: `  + ${left} more`, fg: "muted", bold: picked === SETTLED_MORE }], lead: input.focused && picked === SETTLED_MORE ? [{ text: input.ascii ? ">" : "›", fg: "muted" }, { text: " " }] : [{ text: "  " }], id: SETTLED_MORE, fill: picked === SETTLED_MORE })
+      if (left > 0) list.push({ line: [{ text: `  + ${left} more`, fg: "muted", bold: picked === SETTLED_MORE }], lead: input.focused && picked === SETTLED_MORE ? [{ text: mk.pick, fg: "muted" }, { text: " " }] : [{ text: "  " }], id: SETTLED_MORE, fill: picked === SETTLED_MORE })
     }
   }
   // A window over the rows that keeps the selected row (and its detail line) in view; the last row counts what is left out.
@@ -369,7 +364,7 @@ export function renderSessionSidebar(input: {
   }
   if (overflow) {
     const hidden = list.filter((entry, index) => (index < start || index >= start + windowed.length) && entry.id && !entry.detail).length
-    const [up, down] = input.ascii ? ["^", "v"] : ["↑", "↓"]
+    const [up, down] = [mk.up, mk.below]
     body.push({ line: [{ text: `${start > 0 ? `${up} ` : ""}${start + windowed.length < list.length ? `${down} ` : ""}${hidden} more`, fg: "muted" }] })
   }
   while (body.length < input.height) body.push({ line: [] })

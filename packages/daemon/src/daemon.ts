@@ -854,8 +854,8 @@ export async function startDaemon(options: DaemonOptions) {
     isDisabled: (name) => (store.settings.get().disabledExtensions ?? []).includes(name),
     tier: () => store.settings.get().tier,
     // `api.toast`: shown on this machine's terminals only, never stored and never part of the model's context.
-    feedback: ({ extension, text, level }) => {
-      const event: GlobalEvent = { type: "extension.feedback", gseq: 0, at: clock.now(), extension, text, level }
+    feedback: ({ extension, text, level, action }) => {
+      const event: GlobalEvent = { type: "extension.feedback", gseq: 0, at: clock.now(), extension, text, level, ...(action ? { action } : {}) }
       for (const connection of connections) if (connection.clientId && !connection.remoteAddress && !connection.peer) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
     },
     ...(options.extensionHookTimeoutMs ? { hookTimeoutMs: options.extensionHookTimeoutMs } : {}),
@@ -880,6 +880,7 @@ export async function startDaemon(options: DaemonOptions) {
         reasoning.port.manual(sessionId)
       },
       runLimits,
+      userMessages: (sessionId, query) => store.userMessages(sessionId, query),
       submit: async (sessionId, text, delivery) => {
         const actor = actorFor(sessionId)
         if (!actor) return { ok: false, error: "sendUserMessage: unknown session" }
@@ -3031,6 +3032,7 @@ export async function startDaemon(options: DaemonOptions) {
     dataDir: options.dir,
     journal: store.workflowJournal,
     merge: createWorkflowMerge({ dir: options.dir }),
+    userMessages: (sessionId, query) => store.userMessages(sessionId as SessionId, query),
     isTrusted: (directory) => {
       const canonical = canonicalDir(directory)
       return (store.settings.get().trustedToolDirs ?? []).some((trusted) => trusted === canonical || canonicalDir(trusted) === canonical)

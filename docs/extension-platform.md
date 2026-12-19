@@ -9,12 +9,14 @@ One index for everything an extension or a profile can change in MendCode. Each 
 | Redraw a part of the terminal (message, tool card, approval, top bar, footer, home, pages, menus) | `api.view(slot, render)` | [views](views.md), [view slots](extensions-tui.md#view-slots) |
 | Open a new region other extensions can redraw | `api.defineSlot(name, options)`, `api.drawSlot(...)` | [open your own slot](extensions-tui.md#open-your-own-slot) |
 | Add a footer segment, a top bar figure, or draw the quota windows yourself | `api.footerSegment`, `api.stat`, view `footer.quota` | [footer segments](extensions-tui.md#footer-segments-session-figures-and-the-quota-view) |
+| Draw the galaxy card or the corner pet yourself | views `panel.galaxy`, `pet`; widgets `focus`, `recent`, `top` | [views](views.md#panelgalaxy), [panel widgets](sidebar.md) |
 | Restyle with a theme: colors, glyphs, notices, footer rows, top bar | profile settings | [theme authoring](theme-authoring.md) |
 | Add a command, a full-screen page, an overlay card or a named action | `api.command`, `api.page`, `api.modal`, `api.action` | [commands, pages, actions](extensions-tui.md#commands-pages-actions) |
 | Take the place of a built-in command or page | `{ replaces: true }` on `api.command` and `api.page` | [replace a built-in](extensions-tui.md#replace-a-built-in-command-or-page) |
 | Bind a key | `api.key`, `keybindings.json` | [keys](extensions-tui.md#keys), [customize keys](customize-keys.md) |
 | Add rows to the footer, sidebar, prompt or welcome screen | `api.slot("footer.right" ...)`, `api.widget` | [slots](extensions-tui.md#slots) |
 | Add entries to the palette, a section to help, a toggle or choice to `/customize`, a block under a page | `api.palette.provider`, `api.help.section`, `api.settingsRow` (toggle, choice or text), `api.pageSection`, `api.homeSection`, `api.pageLayout` (hide or reorder the help panes and added sections) | [built-in lists](extensions-tui.md#add-to-the-built-in-lists) |
+| Add a section to the left session list, or draw its New chat row | `api.view("sidebar:<id>", render)` placed with `sidebarSections`, view `sidebar.top`, profile key `sidebarNewChatLabel` | [views](views.md#sidebarid), [sidebar](sidebar.md) |
 | Restyle the typed text in the prompt | `api.view("prompt.body", render)` | [views](views.md#promptbody) |
 | Hide, reorder or put separators between transcript blocks | `api.view("transcript", render)` | [views](views.md#transcript) |
 | Restyle the option rows of an approval or a question | `api.view("approval", render, { optionColors })` | [views](views.md#approval) |
@@ -22,6 +24,7 @@ One index for everything an extension or a profile can change in MendCode. Each 
 | Give a tool design its own glyphs, or start one | `glyphs` in `tool-designs/<name>.json`, `mendcode tool-design scaffold <name>` | [tool design](customize.md#tool-design) |
 | Restyle tool cards and assistant text | `api.renderTool`, `api.markdown`, `api.messageStyle` | [tool cards](extensions-tui.md#tool-cards-markdown) |
 | Add a tool, a hook or a model to the agent | the daemon half, `daemon(api)` | [extensions](extensions.md) |
+| Read what the person typed in a chat (an approval in plain words), never model or agent text | `api.session.userMessages(sessionId, { since, limit })` | [extensions](extensions.md#sessions-model-effort-tools-messages) |
 | Package a look, views and extensions to share | profiles | [packages](packages.md), [profiles](profiles.md) |
 | Replace the whole terminal with your own program | `--tui CMD`, `tuiCommand` | [build your own](build-your-own-tui.md) |
 | Build a separate client or app | HTTP and SSE | [client contract](client-contract.md) |
@@ -38,6 +41,8 @@ Older extensions use the slot hooks (`api.slot`, `api.renderTool`, `api.renderMe
 | `renderTool(tool, render)` | `tool.card` | the view, then the legacy renderer for the kinds it leaves alone |
 | `renderMessage(role, render)` | `message.user`, `message.assistant` | the view, then the legacy renderer for what the view leaves alone |
 | `view("slashMenu")` | `slash.menu` | same slot; the old name still works |
+
+Both live in one registry. A legacy hook is registered under an alias name (`@slot:<name>`, `@tool:<name>`, `@message:<role>`), keeps its own rules (a slot or renderer that throws is switched off at the first fault, the last answering extension wins for the replacing slots, tool renderers match by name or prefix), and is listed, owned, switched off and removed with the views of the same extension. The alias table above is the view slot each one stands for.
 
 New work should use the view slots: they have typed input, one circuit breaker and time budget, and `mendcode view list` and `/customize` > Views show them. The slot hooks stay supported.
 

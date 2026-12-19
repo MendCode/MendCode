@@ -1,6 +1,6 @@
 import type { SidebarWidget } from "@mendcode/protocol"
 
-export const WIDGET_TYPES = ["context", "usage", "todos", "changes", "jobs", "loops", "workflows", "agents", "mcp", "git", "session", "clock", "text", "sidechat", "agent", "activity", "workspace", "tokens", "tools", "alerts", "pace", "savings", "queue", "lineage", "files", "limits", "rent", "orbit", "models", "stats", "atom", "backlog"] as const
+export const WIDGET_TYPES = ["context", "usage", "todos", "changes", "jobs", "loops", "workflows", "agents", "mcp", "git", "session", "clock", "text", "sidechat", "agent", "activity", "workspace", "tokens", "tools", "alerts", "pace", "savings", "queue", "lineage", "files", "limits", "rent", "orbit", "models", "stats", "atom", "backlog", "focus", "recent", "top"] as const
 export const WIDGET_PRIORITIES = ["high", "normal", "low"] as const
 
 /** Startup validation without protocol runtime schemas. The daemon validates every tool/command write. */
@@ -33,7 +33,7 @@ export const SIDEBAR_PRESETS: Readonly<Record<PanelPreset, readonly SidebarWidge
   crew: cards("agents", "lineage", "queue", "jobs", "loops"),
   ledger: cards("tokens", "savings", "limits", "models", "rent"),
   focus: cards("context", "todos", "files"),
-  full: cards("agent", "context", "pace", "workspace", "tokens", "limits", ...WIDGET_TYPES.filter((type) => !["agent", "context", "pace", "workspace", "tokens", "limits", "usage", "orbit", "atom", "backlog", "sidechat", "text"].includes(type))).map((widget) => ({ ...widget, options: {} })),
+  full: cards("agent", "context", "pace", "workspace", "tokens", "limits", ...WIDGET_TYPES.filter((type) => !["agent", "context", "pace", "workspace", "tokens", "limits", "usage", "orbit", "atom", "backlog", "sidechat", "text", "focus", "recent", "top"].includes(type))).map((widget) => ({ ...widget, options: {} })),
   // The card's type keeps its first name (`orbit`): saved panel specs name it.
   galaxy: cards("orbit"),
 }

@@ -1,4 +1,5 @@
 import type { ColorName, Glyphs, Line } from "../ui/theme"
+import { glyph } from "../ui/theme"
 import { glyphs as defaultGlyphs } from "../ui/theme"
 import type { ProviderInfo } from "@mendcode/protocol"
 import { panelGrid, clip, deck, deckChrome, fit, spread } from "./deck"
@@ -162,7 +163,7 @@ export function renderProvidersPage(input: ProvidersPageInput): Line[] {
   if (providers?.length === 0) {
     const header = spread([{ text: "Providers", fg: "primary", bold: true }], [{ text: "a add · esc back", fg: "muted" }], inner)
     const grid = panelGrid({ width: inner, compact: false, padding: true, maxColumns: 1, heights: [Math.max(0, height - 4)], rows: [[{ title: "No providers", body: (w) => ["no API-key providers · press a (or /connect) to add one", "", "A key in OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, AI_GATEWAY_API_KEY, GROQ_API_KEY or DEEPSEEK_API_KEY in the daemon's environment enables its provider without any entry."].flatMap((value) => wrap(value, w).map((text): Line => [{ text, fg: "muted" }])) }]] })
-    const rows: Line[] = [header, [{ text: "─".repeat(inner), fg: "border" }], [], ...grid]
+    const rows: Line[] = [header, [{ text: glyph("rule").repeat(inner), fg: "border" }], [], ...grid]
     while (rows.length < height) rows.push([])
     return rows.slice(0, height).map((line) => fit([{ text: " " }, ...line], width))
   }
@@ -223,7 +224,7 @@ export function renderProvidersPage(input: ProvidersPageInput): Line[] {
     const shortHints = confirming ? CONFIRM_HINTS : "↑↓ · enter · e · t · r · esc"
     const header = spread([{ text: "Providers", fg: "primary", bold: true }], [{ text: fullHints.length + 13 <= inner ? fullHints : shortHints, fg: "muted" }], inner)
     const grid = panelGrid({ width: inner, compact: false, padding: true, maxColumns: width >= 110 ? 2 : 1, heights: [Math.max(0, height - 4)], rows: [panels] })
-    const rows: Line[] = [header, [{ text: "─".repeat(inner), fg: "border" }], [], ...grid]
+    const rows: Line[] = [header, [{ text: glyph("rule").repeat(inner), fg: "border" }], [], ...grid]
     while (rows.length < height) rows.push([])
     return rows.slice(0, height).map((line) => fit([{ text: " " }, ...line], width))
   }

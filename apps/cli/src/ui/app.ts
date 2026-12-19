@@ -91,7 +91,7 @@ import { createToasts } from "./toasts"
 const NOTICE_MS = 8_000
 import type { ToastVariant } from "../view/toast"
 import { exitSummary } from "../view/exit-summary"
-import { DEFAULT_BINDINGS, type LeaderState } from "./keymap"
+import { DEFAULT_BINDINGS, type BindingAction, type LeaderState } from "./keymap"
 import { buildBindings, readKeybindings, type KeybindingFile } from "../extensions/keybindings"
 import type { TranscriptHooks } from "../extensions/hooks"
 import { createEditor } from "../view/editor"
@@ -569,17 +569,24 @@ export function createApp(input: AppInput) {
   appState.sendChipArea = undefined!
   appState.limitArea = undefined!
 
-  function say(message: string, variant: ToastVariant = "info", extra: { title?: string; hint?: string; detail?: string; oneLine?: boolean; ms?: number; quiet?: boolean } = {}) {
+  function say(message: string, variant: ToastVariant = "info", extra: { title?: string; hint?: string; detail?: string; oneLine?: boolean; ms?: number; quiet?: boolean; action?: { label: string; run: () => void } } = {}) {
     // Success is silent where the result is already on screen (`quiet`): only what failed or tells something new is said. `confirmNotices` brings those back.
     // The notice it would have replaced goes all the same: it spoke of a state that is over.
     if (extra.quiet && !appState.tuiProfile.confirmNotices) return void toasts.dismiss()
     {
       // Never steal focus from a form or an async command. The complete latest report stays one key away,
       // even after its preview expires; only one string is retained and the page module stays lazy.
-      appState.commandOutput = { title: extra.title ?? (variant === "error" ? "Error" : "Command output"), message: extra.detail ?? message, ...(extra.hint ? { hint: extra.hint } : {}) }
+      appState.commandOutput = { title: extra.title ?? (variant === "error" ? "Error" : "Command output"), message: extra.detail ?? message, ...(extra.hint ? { hint: extra.hint } : {}), ...(extra.action ? { action: extra.action.label } : {}) }
     }
+    if (extra.action) appState.noticeAction = extra.action
     appState.toastPage = appState.page
-    toasts.show({ variant, message, ...(extra.title ? { title: extra.title } : {}), ...(extra.hint ? { hint: extra.hint } : {}), ...(extra.detail ? { detail: extra.detail } : {}), ...(extra.oneLine ? { oneLine: true } : {}) }, extra.ms)
+    toasts.show({ variant, message, ...(extra.action ? { action: extra.action.label } : {}), ...(extra.title ? { title: extra.title } : {}), ...(extra.hint ? { hint: extra.hint } : {}), ...(extra.detail ? { detail: extra.detail } : {}), ...(extra.oneLine ? { oneLine: true } : {}) }, extra.ms)
+  }
+
+  /** The command of an actionable notice, run as if the user had typed it: a slash command (an extension's first) or a key action name. */
+  function runNotice(command: string) {
+    if (command.startsWith("/")) void runExtensionCommand(command).then((ran) => ran || runSlash(command))
+    else void runKeyAction(command as BindingAction)
   }
 
   // One place for a passing notice: what a command reports through `state.notice` shows in the notice slot over the prompt, like
@@ -793,7 +800,7 @@ export function createApp(input: AppInput) {
   const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
   const { openConnect, connectAction, loadProviders, providersAction } = createProviders(ctx, { takeModels, loadPage: (...args) => loadPage(...args), runSlash: (...args) => runSlash(...args), returnFromConnect })
   /** Effective keys: the defaults, `keybindings.json`, then `api.key` of extensions. */
-  appState.bindings = input.bindings ?? (keybindingFile.entries.length > 0 ? buildBindings({ file: keybindingFile.entries }).bindings : DEFAULT_BINDINGS)
+  appState.bindings = input.bindings ?? (keybindingFile.entries.length > 0 || keybindingFile.contexts || keybindingFile.mouse ? buildBindings({ file: keybindingFile.entries, ...(keybindingFile.contexts ? { contexts: keybindingFile.contexts } : {}), ...(keybindingFile.mouse ? { mouse: keybindingFile.mouse } : {}) }).bindings : DEFAULT_BINDINGS)
   appState.extPageId = undefined!
   /** Project extension modules left unloaded because the directory is not trusted (shown in /help). */
   appState.extSkipped = 0
@@ -804,6 +811,7 @@ export function createApp(input: AppInput) {
   // Factories capture these callbacks; cross-feature calls resolve after composition is complete.
   const { slotContext, footerSlots, extPart, promptSlotRows, helpExtensions, syncExtensions, reloadExtensions, runExtensionCommand, openExtensionPage, closeExtensionPage, extensionPageRows, pageSections, openExtensionModal, extensionModalOverlay, extensionModalKey, runExtensionAction, extOn, tuiActions, extensionProblemLines: extensionProblems, reloadKeybindings } = createExtensions(ctx, {
     recordSlash: slashMenu.record,
+    runNotice: (command) => runNotice(command),
     changeProfile: (...args) => changeProfile(...args),
     profileLayers: () => profileLayers,
     refreshThemes: () => refreshThemes(),
@@ -1276,6 +1284,7 @@ export function createApp(input: AppInput) {
     changeProfile: (...args) => changeProfile(...args),
     footerSlots: (...args) => footerSlots(...args),
     extPart: (...args) => extPart(...args),
+    slotContext: (...args) => slotContext(...args),
   })
   const { syncPulse, syncTopbarTick, syncLoopsTick, syncWorkflowsTick, syncUsageTick, syncBackgroundTick, requestFrame: tickFrame } = createTicks(ctx, {
     chatWidth: (...args) => chatWidth(...args),
@@ -1315,6 +1324,7 @@ export function createApp(input: AppInput) {
       if (appState.page === "agents") { void loadAgentMetadata(); void loadBackgroundSessions() }
     },
     reloadExtensions,
+    runNotice: (command) => runNotice(command),
     noteTurnEnded,
     releaseFar,
     openSession: (sessionId) => switchSession(sessionId),

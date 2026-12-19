@@ -156,7 +156,11 @@ export type Page = "file" | "tasks" | "stash" | "drafts" | "queue" | "history" |
 
 /** Mutable bindings shared by the entry point and its feature factories. */
 export type AppState = {
-  commandOutput?: { title: string; message: string; hint?: string }
+  commandOutput?: { title: string; message: string; hint?: string; action?: string }
+  /** The latest actionable notice (`api.toast` with an `action`): it runs only from the user's Enter, click, F6 or the F4 detail's Enter. */
+  noticeAction?: { label: string; run: () => void } | undefined
+  /** The screen row of the actionable notice in the last frame, for a click (0-based). */
+  noticeArea?: { row: number } | undefined
   /** Pages opened from another page, newest last: esc on the child goes back to the parent (ui/app/page-back.ts). */
   pageLinks?: import("./page-back").PageLink[]
   /** The page the last page key ended on, to notice a page an action opened later. */
@@ -734,7 +738,7 @@ export type AppContext = {
   permissionLabels: Record<PermissionMode, string>
   localDay(at: number): string
   /** Shows the app's one notice (docs/commands.md#notices); `detail` is the full text F4 opens when `message` is its short summary. */
-  say(message: string, variant?: ToastVariant, extra?: { title?: string; hint?: string; detail?: string; oneLine?: boolean; ms?: number; quiet?: boolean }): void
+  say(message: string, variant?: ToastVariant, extra?: { title?: string; hint?: string; detail?: string; oneLine?: boolean; ms?: number; quiet?: boolean; action?: { label: string; run: () => void } }): void
   fail(message: string): void
   report(reply: CommandReply): void
   requestFrame(): void

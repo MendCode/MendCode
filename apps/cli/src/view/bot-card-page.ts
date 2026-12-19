@@ -1,6 +1,7 @@
 import type { BotInfo, BotState } from "@mendcode/protocol"
 import type { ImagePlacement } from "../ui/image-layer"
-import type { ColorName, Line, Theme } from "../ui/theme"
+import { marksFor, type ColorName, type Line, type Theme } from "../ui/theme"
+import { botStateMark } from "./bot-state-mark"
 import { botFace, CARD_COLS, facePlacement, faceStateOf, type FaceCapability } from "./bot-face"
 import { createFaceAnimator } from "./bot-face-anim"
 import { botIcon } from "./bot-icon"
@@ -71,7 +72,6 @@ const ACTIONS: ReadonlyArray<Extract<Row, { kind: "action" }>> = [
 ]
 const OPEN_APP = (app: string): Extract<Row, { kind: "action" }> => ({ kind: "action", id: "app", label: `Open in ${app}`, hint: "o" })
 const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
-const STATE_MARK: Record<BotState, readonly [string, string]> = { working: ["●", "*"], idle: ["◌", "o"], waiting: ["…", "~"], problem: ["!", "!"] }
 const UP = new Set(["\x1b[A", "\x1bOA", "\x10", "k"])
 const DOWN = new Set(["\x1b[B", "\x1bOB", "\x0e", "j"])
 const PAGE_UP = new Set(["\x1b[5~"])
@@ -145,7 +145,7 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
   /** The list panel's lines: the actions, then the chats by folder (or, while "New chat" is open, the folders to start in). */
   function listItems({ width, ascii, now }: { width: number; ascii: boolean; now: number }): Item[] {
     const items: Item[] = []
-    const mark = (on: boolean) => ({ text: on ? (ascii ? "> " : "› ") : "  ", fg: "primary" as const })
+    const mark = (on: boolean) => ({ text: on ? `${marksFor(ascii).pick} ` : "  ", fg: "primary" as const })
     if (picking) {
       if (!folders.length) items.push({ line: [{ text: "No folder known yet", fg: "muted" }] })
       folders.forEach((directory, index) => items.push({ line: clip([mark(index === picking!.selected), { text: truncateEnd(directory, Math.max(1, width - 2)), fg: "text", bold: index === picking!.selected }], width), row: index }))
@@ -179,7 +179,6 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
 
   /** The left panel: the face over the name, state, origin, what it is for, and the model and permission. */
   function aboutLines({ width, ascii, theme, withFace }: { width: number; ascii: boolean; theme?: Pick<Theme, "colors"> | undefined; withFace: boolean }): { lines: Line[]; picture?: ImagePlacement } {
-    const [unicodeMark, asciiMark] = STATE_MARK[bot.state]
     const lines: Line[] = []
     let picture: ImagePlacement | undefined
     const faced = face !== undefined && withFace
@@ -196,7 +195,7 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
       lines.push([{ text: ascii ? `${icon.text} ` : icon.text, fg: icon.fg }, { text: truncateEnd(bot.name, Math.max(1, width - 3)), fg: "text", bold: true }])
     }
     if (faced) lines.push([{ text: truncateEnd(bot.name, width), fg: "text", bold: true }])
-    lines.push([{ text: `${ascii ? asciiMark : unicodeMark} ${bot.state}`, fg: STATE_FG[bot.state] }, { text: `  ${truncateEnd(bot.identity.origin, Math.max(1, width - bot.state.length - 4))}`, fg: "muted" }])
+    lines.push([{ text: `${botStateMark(bot.state, marksFor(ascii))} ${bot.state}`, fg: STATE_FG[bot.state] }, { text: `  ${truncateEnd(bot.identity.origin, Math.max(1, width - bot.state.length - 4))}`, fg: "muted" }])
     if (bot.description) lines.push([], ...wrap(bot.description, width).slice(0, 4).map((line): Line => [{ text: line, fg: "muted" }]))
     lines.push([], [{ text: "Model ", fg: "muted" }, { text: truncateEnd(bot.model ?? "default", Math.max(1, width - 6)), fg: "text" }], ...(external ? [] : [[{ text: "Permission ", fg: "muted" as const }, { text: bot.permission ?? "default", fg: "text" as const }] as Line]))
     return { lines, ...(picture ? { picture } : {}) }
@@ -204,8 +203,7 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
 
   function render({ width, height, now, ascii, theme, placements }: { width: number; height: number; now: number; ascii?: boolean; theme?: Pick<Theme, "colors"> | undefined; placements?: ImagePlacement[] }): Line[] {
     const plainAscii = ascii === true
-    const [unicodeMark, asciiMark] = STATE_MARK[bot.state]
-    const summary = `${plainAscii ? asciiMark : unicodeMark} ${bot.state} · ${bot.identity.origin} · ${bot.model ?? "default"}${external ? "" : ` · permission ${bot.permission ?? "default"}`}`
+    const summary = `${botStateMark(bot.state, marksFor(plainAscii))} ${bot.state} · ${bot.identity.origin} · ${bot.model ?? "default"}${external ? "" : ` · permission ${bot.permission ?? "default"}`}`
     const hints = picking ? "↑↓ select · enter start here · esc back" : external ? `↑↓ select · enter open · n new${actionList.length > 1 ? " · o open app" : ""} · esc back` : "↑↓ select · enter open · n new · e edit · m memory · d delete · esc back"
     const room = Math.max(0, height - 2)
     const two = width >= TWO_PANELS

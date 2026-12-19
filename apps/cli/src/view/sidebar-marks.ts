@@ -1,5 +1,5 @@
 import type { SessionSummary } from "@mendcode/protocol"
-import type { ColorName } from "../ui/theme"
+import { marksFor, type ColorName } from "../ui/theme"
 
 /**
  * Small pure helpers of the session rows (docs/sidebar.md): the live time of a running row, the PR state word, a merged or closed
@@ -28,7 +28,7 @@ export const isCompacting = (session: Live) => session.compacting === true || se
 
 /** The sub-agents working for the session right now: `↳2` in the working colour (ASCII `^2`); nothing when none works. */
 export function agentsSpans(session: Live, ascii: boolean | undefined): Array<{ text: string; fg: ColorName }> {
-  return session.agents ? [{ text: ` ${ascii ? "^" : "↳"}${session.agents}`, fg: "primary" }] : []
+  return session.agents ? [{ text: ` ${marksFor(ascii).child}${session.agents}`, fg: "primary" }] : []
 }
 
 /** The selected row's words for its sub-agents: `2 sub-agents working` (compacting is already said on the row itself). */
