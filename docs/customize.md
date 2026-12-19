@@ -1298,7 +1298,7 @@ The thumb is the theme's `primary` (bold) and the track its `border`, so both li
 
 (`jumpHint`, `/jump-to-latest right|center|left|off`, alias `/jump`).
 
-Whenever the view is off the bottom a pill, an accent arrow on a panel fill, is drawn on the row above the prompt's top rule: `↓ latest · End`, or `↓ 12 new · End` when rows arrived below while the reader was away (`· End` only while the prompt is empty, because only then does the key scroll).
+Whenever the view is off the bottom a pill, an accent arrow on a panel fill, is drawn on the row above the prompt's top rule: `↓ latest · End`, or `↓ 3 new · End` when messages or tool calls arrived below while the reader was away (`· End` only while the prompt is empty, because only then does the key scroll). The same pill shows in a sub-agent's thread.
 
 Clicking it or pressing End follows the newest output.
 
@@ -1306,7 +1306,7 @@ Clicking it or pressing End follows the newest output.
 
 It never covers text: when the last line reaches it, the pill takes a row of its own and the transcript shows one row less while it is up.
 
-`Jump text` (`jumpText`) is a template: `{n}` is the rows that arrived below, `{key}` the key while it works (`{n} below · {key}`); empty restores the default.
+`Jump text` (`jumpText`) is a template: `{n}` is the messages and tool calls that arrived below, `{key}` the key while it works (`{n} below · {key}`); empty restores the default.
 #### Tool layout
 
 (Chat > Tool layout): one choice that sets the three tool card rows together.

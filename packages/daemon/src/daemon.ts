@@ -1744,10 +1744,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     today: (sessionId) => (todayModule && isTodaySession(sessionId) ? todayService().port : undefined),
     loops: (sessionId) => createLoopPort({ directory: store.sessionInfo(sessionId)?.directory ?? process.cwd(), sessionId, service: loops, create: createLoop }),
     // Loop runs: report-only runs have no plan tools; reads the loop's creator could make without asking do not ask again.
+    // A workflow task reads what the session that started its run could read without asking, and its package.
     loopRun: { reportOnly: (sessionId) => loops.reportOnlySession(sessionId), inheritedReads: (sessionId) => {
-      const inherited = loopInheritedReads(sessionId)
-      const root = workflowContext(sessionId)?.workflow.packageRoot
-      return root ? { all: inherited?.all ?? false, roots: [...(inherited?.roots ?? []), root] } : inherited
+      const workflow = workflowContext(sessionId)?.workflow
+      if (!workflow) return loopInheritedReads(sessionId)
+      const starter = starterReads(workflow.originSessionId)
+      const roots = [...(starter?.roots ?? []), ...(workflow.packageRoot ? [workflow.packageRoot] : [])]
+      return starter?.all || roots.length ? { all: starter?.all ?? false, roots } : undefined
     } },
     // The project service is built on first use; the `worktree` tool only calls this during turns.
     worktrees: (sessionId) => worktreePort(sessionId),
@@ -3401,12 +3404,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const loop = loops.forSession(sessionId)
     if (!loop) return undefined
     const roots = [...declaredRoots(loop.reads)]
-    const creator = loop.creatorSessionId
-    if (creator && store.hasSession(creator)) {
-      if (livePermission(creator) === "full") return { all: true, roots }
-      roots.push(...declaredRoots(store.settings.get().additionalDirectories, runLimits.get(creator)?.addDirs), ...grants.list(creator).filter((grant) => grant.rulePermission === "external_directory" && grant.pattern).map((grant) => grant.pattern!.replace(/\/\*$/, "")))
-    }
+    const starter = starterReads(loop.creatorSessionId)
+    if (starter?.all) return { all: true, roots }
+    roots.push(...(starter?.roots ?? []))
     return roots.length ? { all: false, roots } : undefined
+  }
+  /** What a session could read without asking: anything in full access, else its extra directories and external-directory grants. */
+  function starterReads(starter: SessionId | undefined): { all: boolean; roots: string[] } | undefined {
+    if (!starter || !store.hasSession(starter)) return undefined
+    if (livePermission(starter) === "full") return { all: true, roots: [] }
+    return { all: false, roots: [...declaredRoots(store.settings.get().additionalDirectories, runLimits.get(starter)?.addDirs), ...grants.list(starter).filter((grant) => grant.rulePermission === "external_directory" && grant.pattern).map((grant) => grant.pattern!.replace(/\/\*$/, ""))] }
   }
 
   /** Workflows: the host loads its package only when a workflow command arrives or a run is still live. */
@@ -3463,6 +3470,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     ledger: (workflowId, category, query) => (store.automationLedger.known("workflow", workflowId) ? store.automationLedger.page("workflow", workflowId, category, query) : undefined),
     emit: (event) => void globalSink.append(event),
     notifyOrigin: (sessionId, text) => { if (store.hasSession(sessionId)) void actorFor(sessionId)?.notify(secrets.mask(sessionId, text), undefined, false, "steer") },
+    // From the starting chat, after the user approved there: only a tool approval, never an answer, and never a command that runs as admin (a terminal of the machine only).
+    answerRequest: async ({ sessionId, requestId, decision }) => {
+      const open = store.pendingRequestsOf(sessionId).filter((request) => !request.async)
+      const request = open.find((entry) => entry.requestId === requestId) ?? open[0]
+      if (!request) return { ok: false, message: "the task no longer waits for an approval" }
+      if (request.kind !== "approval" || request.planReview) return { ok: false, message: "the task asks a question or a plan review: the user answers it in its session (/workflows, enter on the task)" }
+      if (decision.kind === "approve" && request.tool === ADMIN_SHELL_TOOL) return { ok: false, message: "a command that runs as admin is approved only in a terminal on the machine that runs MendCode" }
+      const actor = actorFor(sessionId)
+      if (!actor) return { ok: false, message: "the task's session is not available" }
+      const result = await actor.handle({ id: ids("command"), clientId: workflowClientId, type: "request.resolve", sessionId, requestId: request.requestId, decision })
+      return result.ok ? { ok: true, answered: `${request.tool ? `${request.tool} · ` : ""}${request.title}` } : { ok: false, message: result.message }
+    },
   })
   sessionObservers.push(workflows.observe)
   function workflowContext(sessionId: SessionId) {

@@ -165,33 +165,35 @@ export type DiffRow = { kind: "add" | "remove" | "context" | "hunk" | "file"; te
 /** Unified-diff text (edit and apply_patch output) → rows with line numbers; undefined when it is not a diff. */
 export function parseDiff(text: string): { rows: DiffRow[]; added: number; removed: number } | undefined {
   const lines = text.replace(/\s+$/, "").split("\n")
-  if (!lines.some((line) => /^@@ -\d+(,\d+)? \+\d+(,\d+)? @@/.test(line))) return undefined
+  // `@@ -? +? @@` is a hunk whose place in the file is not known (another engine's edit it could not place): its rows have no numbers.
+  if (!lines.some((line) => /^@@ -(\d+(,\d+)?|\?) \+(\d+(,\d+)?|\?) @@/.test(line))) return undefined
   const rows: DiffRow[] = []
-  let oldLine = 0
-  let newLine = 0
+  let oldLine: number | undefined = 0
+  let newLine: number | undefined = 0
   let added = 0
   let removed = 0
+  const next = (line: number | undefined) => (line === undefined ? undefined : line + 1)
   for (const line of lines) {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line)
+    const hunk = /^@@ -(\d+|\?)(?:,\d+)? \+(\d+|\?)(?:,\d+)? @@(.*)$/.exec(line)
     if (hunk) {
-      oldLine = Number(hunk[1])
-      newLine = Number(hunk[2])
+      oldLine = hunk[1] === "?" ? undefined : Number(hunk[1])
+      newLine = hunk[2] === "?" ? undefined : Number(hunk[2])
       // The line numbers say where a hunk is: its `@@` header is not drawn. A later hunk of the same file is a gap, `⋯`.
       const last = rows.at(-1)
       if (last && last.kind !== "file" && last.kind !== "hunk") rows.push({ kind: "hunk", text: "⋯" })
     } else if (/^(\*\*\* (Update|Add|Delete) File: |--- |\+\+\+ )/.test(line)) rows.push({ kind: "file", text: line.replace(/^\*\*\* /, "") })
     else if (line.startsWith("+")) {
-      rows.push({ kind: "add", text: line.slice(1), number: newLine, new: newLine })
-      newLine++
+      rows.push({ kind: "add", text: line.slice(1), ...(newLine === undefined ? {} : { number: newLine, new: newLine }) })
+      newLine = next(newLine)
       added++
     } else if (line.startsWith("-")) {
-      rows.push({ kind: "remove", text: line.slice(1), number: oldLine, old: oldLine })
-      oldLine++
+      rows.push({ kind: "remove", text: line.slice(1), ...(oldLine === undefined ? {} : { number: oldLine, old: oldLine }) })
+      oldLine = next(oldLine)
       removed++
     } else if (line.startsWith(" ") || line === "") {
-      rows.push({ kind: "context", text: line.slice(1), number: oldLine, old: oldLine, new: newLine })
-      oldLine++
-      newLine++
+      rows.push({ kind: "context", text: line.slice(1), ...(oldLine === undefined ? {} : { number: oldLine, old: oldLine }), ...(newLine === undefined ? {} : { new: newLine }) })
+      oldLine = next(oldLine)
+      newLine = next(newLine)
     } else rows.push({ kind: "context", text: line })
   }
   return { rows, added, removed }

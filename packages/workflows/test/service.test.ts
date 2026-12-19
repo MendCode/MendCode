@@ -187,6 +187,24 @@ describe("workflow service", () => {
     expect(second.submitted.map((entry) => entry.sessionId)).toEqual([sessionId])
   })
 
+  test("a waiting task names the request it waits on (tool, title, a short summary) and drops it once answered", async () => {
+    const h = harness()
+    const run = h.create([agent("audit")])
+    await flush()
+    const sessionId = h.submitted[0]!.sessionId
+    const turnId = h.begin()
+    const requestId = createIdFactory()("request")
+    h.ev(sessionId, { type: "server.request", requestId, turnId, kind: "approval", title: "external directory access", detail: `external_directory: /srv/rules/*\n\n/srv/rules/notes.md ${"x".repeat(400)}`, tool: "read", permission: "read" })
+    const asking = h.state(run).tasks[0]!.asking!
+    expect(h.state(run)).toMatchObject({ state: "needs_input" })
+    expect(asking).toMatchObject({ requestId, tool: "read", title: "external directory access" })
+    expect(asking.detail.startsWith("external_directory: /srv/rules/* /srv/rules/notes.md")).toBe(true)
+    expect(asking.detail.length).toBeLessThanOrEqual(300)
+    h.ev(sessionId, { type: "server.request.resolved", requestId, resolution: "approved" })
+    expect(h.state(run).tasks[0]).toMatchObject({ state: "running" })
+    expect(h.state(run).tasks[0]!.asking).toBeUndefined()
+  })
+
   test("FC-19: a hung auditor times out, the run blocks, and resume verifies again", async () => {
     const h = harness()
     const run = h.create([agent("docs")], { contract: { criteria: [{ id: "doc", text: "docs updated", owners: ["docs"] }] } })

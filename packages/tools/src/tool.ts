@@ -313,10 +313,12 @@ export type WorkflowPort = {
   /** A bounded receipt of one run, or of this project's recent runs. */
   status(workflowId?: string): Promise<string>
   previewControl?(workflowId: string): Promise<string>
+  /** What a waiting task asks for, as the user sees it before approving it from the starting chat. */
+  previewAnswer?(workflowId: string, taskId: string): Promise<string>
   /** A bounded, redacted page of one run's event or artifact ledger (same project only); `before` pages backwards. */
   ledger?(workflowId: string, kind: "events" | "artifacts", query?: { before?: number | undefined; limit?: number | undefined }): Promise<string>
   save?(plan: unknown, extra?: { definitionId?: string | undefined; name?: string | undefined; description?: string | undefined; source?: import("@mendcode/protocol").WorkflowDefinition["source"] | undefined }): Promise<{ ok: true; receipt: import("@mendcode/protocol").WorkflowRevisionReceipt } | { ok: false; message: string }>
-  control?(workflowId: string, action: "pause" | "resume" | "stop" | "retry" | "delete", extra?: { taskId?: string | undefined; reason?: string | undefined }): Promise<{ ok: true; output: string } | { ok: false; message: string }>
+  control?(workflowId: string, action: "pause" | "resume" | "stop" | "retry" | "delete" | "approve" | "deny", extra?: { taskId?: string | undefined; reason?: string | undefined }): Promise<{ ok: true; output: string } | { ok: false; message: string }>
 }
 
 export type ToolResult = {

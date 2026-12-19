@@ -212,7 +212,7 @@ export type TuiProfile = {
   scrollbarGlyphs: string
   /** The "jump to latest" button drawn while the view is off the bottom. */
   jumpHint: "right" | "center" | "left" | "off"
-  /** Its text; `{n}` is the rows that arrived while scrolled up, `{key}` the End hint. Empty is the default text. */
+  /** Its text; `{n}` is the messages and tool calls that arrived while scrolled up, `{key}` the End hint. Empty is the default text. */
   jumpText: string
   /** Seconds an info or success notice stays (a warning 1.6 times as long); 0 keeps every notice until dismissed. */
   toastSeconds: number

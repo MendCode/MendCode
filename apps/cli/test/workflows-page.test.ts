@@ -108,6 +108,16 @@ describe("the page frame", () => {
     expect(text(render([sample[4]!], inside("flaky"))[1]!)).toMatch(/t retry/)
   })
 
+  test("an agent step waiting on an approval shows what it asks for (tool, request, arguments) above how to answer it", () => {
+    const asking = { requestId: "req_1", tool: "read", title: "external directory access", detail: "external_directory: /srv/rules/* /srv/rules/notes.md" }
+    const run = workflow({ state: "needs_input", tasks: tasksOf([["survey", { state: "needs_input", over: { mode: "read", asking } }]]) })
+    const out = screen(render([run], inside("api rewrite", {}, [run]), 200))
+    expect(out).toContain("survey needs your approval for read · external directory access · enter opens its session")
+    const step = out.slice(out.indexOf("? survey"))
+    expect(step).toContain("read · external directory access: external_directory: /srv/rules/* /srv/rules/notes.md")
+    expect(step.indexOf("read · external directory access")).toBeLessThan(step.indexOf("needs your approval · enter opens the session"))
+  })
+
   test("a run the sync hub owns carries the same @hub mark as its chats, in the list and in its own header", () => {
     const run = workflow({ name: "api rewrite", hub: "vps" })
     const listed = screen(render([run], at("api rewrite"), 100))
