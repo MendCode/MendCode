@@ -5,7 +5,7 @@ import path from "node:path"
 import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
-import { hubLacksFolders } from "./run-peer"
+import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
 import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex } from "./projects"
@@ -33,6 +33,7 @@ const MIN_SHRINK_BYTES = 256 * 1024
 
 type Summary = { sessionId: SessionId; cseq: number; deleted?: true; title?: string; directory?: string; project?: SyncProjectRef; lastSeq?: number; createdAt?: number; updatedAt?: number; archived?: boolean; pinned?: boolean; busy?: boolean; lease?: { holder: string; epoch: number; until: number } }
 /** Commands of a chat the hub owns that run there: the prompt, the cancel, an approval, and the queue's actions (send now, steer, drop, edit, move). */
+const FOLDER_READS: ReadonlySet<string> = new Set(FOLDER_READS_LIST)
 export const HUB_COMMANDS: ReadonlySet<string> = new Set(["user.submit", "turn.cancel", "request.resolve", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder"])
 /** What the hub's `tail` answers: new events per session. */
 type TailPage = { sessionId: SessionId; events: SessionEvent[]; hasMore: boolean; lastSeq: number }
@@ -104,11 +105,14 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   function guard(sessionId: SessionId, type: string): string | undefined {
     const row = rows.get(sessionId)
     if (!row || row.state !== "ok") return undefined
-    if (row.role === "mirror") return `[SYNC]: this session is owned by ${hub}; continue it there, or take it here with \`mendcode sync take ${sessionId}\``
+    if (row.role === "mirror") return isChild(sessionId) ? `[SYNC]: this sub-agent or workflow task runs on ${hub} and is read-only here; ask its chat, or cancel it from the task list` : `[SYNC]: this session is owned by ${hub}; continue it there, or take it here with \`mendcode sync take ${sessionId}\``
     if ((type === "queue.added" || type === "turn.started") && row.leaseUntil <= ports.now()) return `[SYNC]: this machine's lease on this session ran out (is ${hub} reachable?); it continues on ${hub}, or here once \`mendcode sync take ${sessionId}\` succeeds`
     row.activeAt = ports.now()
     return undefined
   }
+
+  /** A sub-agent or workflow task a device opened (read-only copy of a session below a hub chat). */
+  const isChild = (sessionId: SessionId | undefined) => sessionId !== undefined && rows.get(sessionId)?.role === "mirror" && Boolean(ports.store.sessionInfo(sessionId)?.parentId)
 
   /** The folder is a project of the hub (missing here, known from the hub's mirrored chats): a chat started in it runs on the hub. */
   function remoteFolder(directory: string): boolean {
@@ -120,6 +124,11 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (command.type === "session.create") return !command.parentId && (command.hub === true || remoteFolder(command.directory))
     // Folders asked with no chat are the hub's: the terminal browsing them to start a chat there.
     if (command.type === "session.dirs" && !command.sessionId) return true
+    // A sub-agent's own cancel is the task's cancel on its parent chat; its tasks and children are asked of the hub.
+    if (command.type === "turn.cancel" && isChild(command.sessionId)) { const row = rows.get(command.sessionId); return row?.role === "mirror" && row.state === "ok" }
+    // An approval inside a sub-agent is answered on the hub like a chat's own; nothing else of a sub-agent is done from here.
+    if (command.type !== "request.resolve" && isChild((command as { sessionId?: SessionId }).sessionId)) return false
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || FOLDER_READS.has(command.type)) { const row = rows.get((command as { sessionId: SessionId }).sessionId ?? ""); return row?.role === "mirror" && row.state === "ok" }
     if (HUB_COMMANDS.has(command.type) || command.type === "session.cd" || command.type === "session.dirs" || command.type === "session.model.set") { const row = rows.get((command as { sessionId: SessionId }).sessionId); return row?.role === "mirror" && row.state === "ok" }
     return false
   }
@@ -133,7 +142,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     return connecting ??= (async () => {
       const target = syncTarget(ports.dir, config)
       const { createClient } = await import("@mendcode/client")
-      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onConnection: (value) => { if (value === "closed" && client === next) client = undefined } })
+      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; hubRuns?.lost() } } })
       await next.connect()
       client = next as unknown as typeof client
       status.connected = true
@@ -460,7 +469,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         const lastSeq = Math.max(storedSeq, complete ? Math.max(page.lastSeq, ready.at(-1)!.seq) : ready.at(-1)!.seq)
         if (events.length) {
           const first = events[0]!
-          const create = ports.store.hasSession(summary.sessionId) ? undefined : first.type === "session.created" ? { directory: first.directory, title: summary.title ?? first.title, createdAt: first.at } : undefined
+          const create = ports.store.hasSession(summary.sessionId) ? undefined : first.type === "session.created" ? { directory: first.directory, title: summary.title ?? first.title, createdAt: first.at, ...(first.parentId ? { parentId: first.parentId } : {}) } : undefined
           if (!create && !ports.store.hasSession(summary.sessionId)) throw new SyncRefusal("invalid", "the hub's history of this session does not start with its creation")
           const added = ports.store.projectSync.ingest({ sessionId: summary.sessionId, events, messages: syncedMessages(events), lastSeq, ...(create ? { create } : {}) })
           stored += added.length
@@ -519,7 +528,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   /** Copies most recently changed on the hub, newest first: read once from the store, then kept by the change feed. */
   function recentCopies(): string[] {
     if (recent) return recent
-    const mirrors = [...rows.values()].filter((row) => row.role === "mirror" && row.state === "ok").map((row) => ({ id: row.sessionId, at: state.sessionHead(row.sessionId)?.updated_at ?? 0 }))
+    const mirrors = [...rows.values()].filter((row) => row.role === "mirror" && row.state === "ok" && !isChild(row.sessionId)).map((row) => ({ id: row.sessionId, at: state.sessionHead(row.sessionId)?.updated_at ?? 0 }))
     return recent = mirrors.sort((a, b) => b.at - a.at).slice(0, SYNC_TAIL_SESSIONS).map((entry) => entry.id)
   }
   function noteChange(change: Summary) {
@@ -539,7 +548,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function openTail() {
     const target = syncTarget(ports.dir, config)
     const { createClient } = await import("@mendcode/client")
-    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => pushedPage(body as unknown as Record<string, unknown>), onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
+    const next = createClient({ name: "sync-tail", remote: target, reconnect: false, timeoutMs: TAIL_WAIT_MS + 15_000, onGlobal: (body) => { pushedPage(body as unknown as Record<string, unknown>); void hubRuns?.changed(body as never) }, onConnection:(value) => { if (value === "closed" && tailClient === (next as unknown as typeof client)) tailClient = undefined } })
     await next.connect()
     tailClient = next as unknown as typeof client
     return tailClient!
@@ -679,6 +688,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         if (change.deleted) {
           const row = rows.get(change.sessionId)
           if (row?.role === "mirror" && !ports.busy(change.sessionId)) {
+            // The sub-agents opened here go with their chat.
+            for (const kid of ports.store.sessionChildren(change.sessionId)) if (rows.get(kid)?.role === "mirror") drop(kid)
             if (ports.store.hasSession(change.sessionId)) ports.deleteSession(change.sessionId as SessionId)
             drop(change.sessionId)
           }
@@ -839,6 +850,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    * through the mirror. Only what the hub's `sync-run` token allows goes through; the hub's own refusal is passed on as it is.
    */
   async function forward(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
+    if (command.type === "task.list" || command.type === "task.status" || command.type === "session.children" || command.type === "session.control" || FOLDER_READS.has(command.type) || command.type === "turn.cancel" && isChild(command.sessionId)) return forwardRead(command)
     const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
     // A prompt that may have reached the hub whose answer was lost is sent again after reconnecting: the hub answers a repeat of the same request key with the first answer instead of queueing a second message.
     if (bare.type === "user.submit" && !bare.clientRequestId) bare.clientRequestId = randomUUID()
@@ -903,6 +915,89 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       }
       return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
     })
+  }
+  /** The hub's workflow runs as `/workflows` lists them: built the first time the list is asked for with sync on. */
+  let hubRuns: import("./hub-workflows").HubWorkflows | undefined
+  const workflows = {
+    async merge(command: { directory?: string | undefined }, local: Parameters<import("./hub-workflows").HubWorkflows["merge"]>[1]) {
+      hubRuns ??= (await import("./hub-workflows")).createHubWorkflows({
+        hub, now: ports.now,
+        send: async (command) => { await connect(); return (client as unknown as { send(command: unknown): Promise<Awaited<ReturnType<NonNullable<typeof client>["send"]>>> }).send(command) },
+        hasChats: () => [...rows.values()].some((row) => row.role === "mirror" && row.state === "ok"),
+        local: async (directory) => { const found = await projects.resolve({ directory }); return found.mapped ? found.directory : undefined },
+        toRemote: projects.toRemote,
+        emit: (event) => ports.workflowChanged(event),
+      })
+      return hubRuns.merge(command, local)
+    },
+    forward: (command: Parameters<import("./hub-workflows").HubWorkflows["forward"]>[0]) => hubRuns?.has(command.workflowId) ? hubRuns.forward(command) : Promise.resolve(undefined),
+  }
+  /**
+   * Reads and cancels of what runs around a hub chat (its tasks and children, a sub-agent's cancel): asked of the hub when the screen asks,
+   * answered as the hub gave them. Not held while the hub is away (a list of the past is no use) and they never make a chat "live", so
+   * nothing here speeds the rounds up. A hub that refuses them (plain token, older build) is not asked again for ten minutes.
+   */
+  let readsRefusedUntil = 0
+  let readsRefusal = ""
+  async function forwardRead(command: Command): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }> {
+    const { id: _id, clientId: _clientId, ...bare } = command as Command & { id: string; clientId: string }
+    const what = FOLDER_READS.has(bare.type) ? `reading ${bare.type}` : bare.type === "session.control" ? `a ${bare.action}` : bare.type === "task.list" ? "the task list" : bare.type === "session.children" ? "the list of its sub-agents" : "a cancel"
+    if (ports.now() < readsRefusedUntil) return { ok: false as const, code: "forbidden", message: readsRefusal }
+    // A sub-agent's own cancel is its parent's `task.cancel` for it.
+    const parent = bare.type === "turn.cancel" ? ports.store.sessionInfo(bare.sessionId)?.parentId : undefined
+    // A read of the chat's folder is made in the hub's folder for it, never in the path this machine maps it to.
+    const hubFolder = FOLDER_READS.has(bare.type) ? rows.get((bare as { sessionId: SessionId }).sessionId)?.hubDir : undefined
+    if (FOLDER_READS.has(bare.type) && (!hubFolder || hubFolder === ".")) return { ok: false as const, code: "forbidden", message: `[SYNC]: ${hub}'s folder for this chat is not known yet; try again in a moment` }
+    const outgoing = hubFolder && "directory" in bare ? { ...bare, directory: hubFolder } : bare.type === "turn.cancel" ? { type: "task.status" as const, sessionId: parent as SessionId, taskId: bare.sessionId, action: "cancel" as const } : bare
+    let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
+    try {
+      await connect()
+      reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(outgoing)
+      if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
+    } catch {
+      status.connected = false; try { client?.close() } catch {} ; client = undefined
+      return { ok: false as const, code: "forbidden", message: unreachable(what) }
+    }
+    if (!reply.ok) {
+      const message = folderRefusal(hub, what, reply.error)
+      if (hubLacksFolders(reply.error)) { readsRefusal = message; readsRefusedUntil = ports.now() + 10 * 60_000 }
+      return { ok: false as const, code: "forbidden", message }
+    }
+    return { ok: true as const, ...(reply.result ? { result: reply.result } : {}) }
+  }
+
+  /**
+   * Opens a sub-agent or workflow task of a hub chat here, read-only, the first time someone asks for it (its card, `/tree`, a workflow task):
+   * its events are copied once and followed while a terminal holds it open, like a chat the hub runs. Only the ones opened are kept; the
+   * hub's token must allow it (a run token), and a session the hub does not give is not asked for again for a minute.
+   */
+  const unknownKids = new Map<string, number>()
+  const opening = new Map<string, Promise<boolean>>()
+  function openChild(sessionId: SessionId): Promise<boolean> {
+    if (stopped || ports.store.hasSession(sessionId)) return Promise.resolve(false)
+    if ((unknownKids.get(sessionId) ?? 0) > ports.now()) return Promise.resolve(false)
+    const running = opening.get(sessionId)
+    if (running) return running
+    const work = (async () => {
+      try {
+        await pull({ sessionId, cseq: 0, directory: "", lastSeq: Number.MAX_SAFE_INTEGER }, true, undefined, false)
+      } catch (error) {
+        unknownKids.set(sessionId, ports.now() + (roundError(error) ? 5_000 : 60_000))
+        return false
+      }
+      const row = rows.get(sessionId)
+      if (!row || !ports.store.hasSession(sessionId)) { unknownKids.set(sessionId, ports.now() + 60_000); return false }
+      // The change feed never names a child, so it has no folder of the hub's to wait for: it takes its parent's.
+      if (!row.hubDir) save({ ...row, hubDir: rows.get(ports.store.sessionInfo(sessionId)?.parentId as SessionId)?.hubDir ?? ports.store.sessionDirectory(sessionId) ?? "." })
+      return true
+    })().finally(() => { opening.delete(sessionId) })
+    opening.set(sessionId, work)
+    return work
+  }
+  /** Sub-agent progress the hub sent on the connection this device keeps: this machine's terminals refresh their task list as for a local chat. */
+  function taskChanged(body: { type?: string; sessionId?: SessionId; parentId?: SessionId }) {
+    if (body.type !== "task.changed" || !body.parentId || !body.sessionId || rows.get(body.parentId)?.role !== "mirror") return
+    ports.relay({ type: "task.changed", sessionId: body.sessionId, parentId: body.parentId })
   }
   /** Commands to the hub go out one at a time in the order given, beside the background rounds (they share the connection). */
   let commandChain: Promise<unknown> = Promise.resolve()
@@ -1042,6 +1137,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     },
     routes,
     forward,
+    openChild,
+    workflows,
     upload,
     stage,
     /** A round that starts now, after any one already running (`mendcode sync now`). */

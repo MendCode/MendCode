@@ -260,6 +260,8 @@ export const Loop = lazySchema(() => z.strictObject({
   /** Review rules changed after the last claim; only a new run can clear this. */
   reviewInvalidatedAt: z.number().int().nonnegative().optional(),
   reason: z.string().max(500).optional(),
+  /** Set when a remote client made or edited this loop and its runs hold that client's tool limits ("limited: edited from <token>"); the machine's own edit or confirmation clears it. */
+  limitedBy: z.string().max(200).optional(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
   /** A draft is paused until activated; optional for older records. */

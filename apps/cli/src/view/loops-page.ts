@@ -302,6 +302,8 @@ function scheduleRows(loop: Loop, width: number, now: number): Line[] {
 
 function detailRows(loop: Loop, width: number, now: number): Line[] {
   const rows: Line[] = [[{ text: shortenMiddle(loop.directory, width), fg: "muted", dim: true }]]
+  // A remote client made or edited this loop and its runs hold that client's tool limits: said here so nobody wonders why a run lacks tools.
+  if (loop.limitedBy) rows.push([{ text: truncateEnd(loop.limitedBy, width), fg: "warning" }])
   rows.push([{ text: "objective", fg: "muted" }], ...wrapped(loop.objective, width, MAX_OBJECTIVE_LINES, "  ", "body"))
   if (loop.criteria) rows.push([{ text: "until", fg: "muted" }], ...wrapped(loop.criteria, width, 2, "  ", "body"))
   rows.push(...scheduleRows(loop, width, now))

@@ -23,6 +23,7 @@ export function createLazyLoops(create: () => Promise<LoopService>, start = true
     reportOnlySession: (id) => loaded?.reportOnlySession(id) ?? false,
     observe: (event) => loaded?.observe(event),
     update: (id, patch) => ready().update(id, patch),
+    mark: (id, text) => loaded?.mark(id, text),
     pause: (id) => loaded?.pause(id),
     accept: (id, reason) => ready().accept(id, reason),
     review: (id, input) => ready().review(id, input),

@@ -1,5 +1,5 @@
 import type { Clock, TimerHandle } from "@mendcode/kernel"
-import { startedQueueIds, type LoopGate, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
+import { startedQueueIds, type LoopGate, type LoopId, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
 import { runChecks, type CheckRunner } from "./checks"
 
 /**
@@ -34,6 +34,10 @@ export type VerifyInput = {
   directory: string
   /** Title of the auditor's session. */
   title: string
+  /** The loop being verified: its auditor's session is made as that loop's own. */
+  loopId?: LoopId
+  /** The session the auditor's belongs under (a workflow's root), which lends it the limits the work started with. */
+  parentId?: SessionId
   checks: readonly string[]
   keepOutput?: boolean
   onUsage?(event: Extract<SessionEvent, { type: "usage.recorded" }>): void
@@ -77,7 +81,7 @@ const auditCapMs = (idleMs: number) => Math.max(60 * 60_000, idleMs * 6)
 
 export function createVerifier(options: {
   /** `readOnly` sessions start in plan mode: the auditor can read and search, never change anything. */
-  createSession(input: { directory: string; title: string; readOnly?: boolean }): SessionId
+  createSession(input: { directory: string; title: string; readOnly?: boolean; loopId?: LoopId; parentId?: SessionId }): SessionId
   submit(input: { sessionId: SessionId; text: string }): Promise<{ queueId: QueueId } | { error: string }>
   runCheck?: CheckRunner
   /** A digest of the workspace, or undefined when it cannot tell. */
@@ -96,7 +100,7 @@ export function createVerifier(options: {
   async function audit(input: VerifyInput, gates: LoopGate[]): Promise<VerifyOutcome> {
     const before = await options.fingerprint?.(input.directory).catch(() => undefined)
     if (input.signal.aborted) return { kind: "aborted" }
-    const sessionId = options.createSession({ directory: input.directory, title: input.title, readOnly: true })
+    const sessionId = options.createSession({ directory: input.directory, title: input.title, readOnly: true, ...(input.loopId ? { loopId: input.loopId } : {}), ...(input.parentId ? { parentId: input.parentId } : {}) })
     let finish!: (outcome: "completed" | "failed" | "cancelled" | "interrupted") => void
     const finished = new Promise<"completed" | "failed" | "cancelled" | "interrupted">((resolve) => (finish = resolve))
     const watch: AuditWatch = { started: new Map(), answerItems: new Set(), toolItems: new Set(), answer: "", inspections: 0, onUsage: input.onUsage, done: finish }

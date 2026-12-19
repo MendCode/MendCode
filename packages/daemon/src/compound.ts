@@ -78,7 +78,7 @@ export function createCompoundHost(options: Dependencies) {
   }
   const update = (run: CompoundRun, phase: string) => { run.phase = phase; save(run) }
 
-  async function pipeline(run: CompoundRun, input: CompoundRunInput, budget: ReturnType<typeof createCompoundBudget>, signal: AbortSignal, sessions: Set<SessionId>) {
+  async function pipeline(run: CompoundRun, input: CompoundRunInput, budget: ReturnType<typeof createCompoundBudget>, signal: AbortSignal, sessions: Set<SessionId>, onSession?: (sessionId: SessionId) => void) {
     const profile = run.profile
     const snapshot = options.snapshot ?? compoundSnapshot
     let primarySession: SessionId | undefined
@@ -90,6 +90,7 @@ export function createCompoundHost(options: Dependencies) {
     const leg = async (role: string, choice: ResolvedCompoundProfile["primary"], prompt: string, critic = false): Promise<LegResult> => {
       if (signal.aborted || budget.ledger.blocked) return { state: "blocked", text: "", reason: budget.ledger.blocked ?? "cancelled" }
       const sessionId = critic || !primarySession ? options.createSession(run.workspace!, `${input.profile} · ${role}`, input.originSessionId) : primarySession
+      if (sessionId !== primarySession) onSession?.(sessionId)
       if (!critic) primarySession = sessionId
       sessions.add(sessionId)
       const receipt = { role, sessionId, model: choice.model, state: "running" }
@@ -164,7 +165,8 @@ export function createCompoundHost(options: Dependencies) {
   return {
     report,
     configure(config: CompoundConfig, expectedHash: string) { writeCompoundConfig(options.dir, config, expectedHash); return report() },
-    start(input: CompoundRunInput) {
+    /** `onSession` is called with every session the run makes, before it runs a turn: how a remote client's tool limits reach it. */
+    start(input: CompoundRunInput, onSession?: (sessionId: SessionId) => void) {
       if (!options.supported) throw new Error("Compound execution requires the native engine")
       if (active.size) throw new Error("A compound run is already active")
       if (runs.size >= 100) throw new Error("Compound receipt limit reached (100); archive old receipts explicitly")
@@ -184,7 +186,7 @@ export function createCompoundHost(options: Dependencies) {
       const sessions = new Set<SessionId>()
       const entry = { controller, sessions, budget, completion: Promise.resolve() }
       active.set(runId, entry)
-      entry.completion = pipeline(run, structuredClone(input), budget, AbortSignal.any([controller.signal, budget.signal]), sessions)
+      entry.completion = pipeline(run, structuredClone(input), budget, AbortSignal.any([controller.signal, budget.signal]), sessions, onSession)
       return structuredClone(run)
     },
     cancel(runId: string) {

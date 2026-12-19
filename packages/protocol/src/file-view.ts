@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { ClientId, CommandId } from "./ids"
+import { ClientId, CommandId, SessionId } from "./ids"
 import { lazySchema } from "./lazy"
 import { FILE_VIEW_MAX_ROWS } from "./file-view-data"
 
@@ -16,6 +16,8 @@ export const FileViewCommand = lazySchema(() => z.strictObject({
   clientId: ClientId,
   type: z.literal("file.view"),
   directory: z.string().min(1).max(4096),
+  /** On a device, the hub chat the screen belongs to: the read is then made on the hub, in that chat's folder (docs/sync.md). */
+  sessionId: SessionId.optional(),
   path: z.string().min(1).max(4096),
   from: z.number().int().min(1).max(100_000_000).optional(),
   count: z.number().int().min(1).max(FILE_VIEW_MAX_ROWS).optional(),

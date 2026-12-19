@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { ClientId, CommandId } from "./ids"
+import { ClientId, CommandId, SessionId } from "./ids"
 import { lazySchema } from "./lazy"
 
 const text = z.string().max(4096)
@@ -25,7 +25,7 @@ export const FileEditInput = lazySchema(() => z.discriminatedUnion("operation", 
   z.strictObject({ operation: z.literal("write"), path: text.min(1), content: z.string().max(120_000), expected: z.string().regex(/^[a-f0-9]{64}$/).nullable() }),
 ]))
 export type FileEditInput = z.infer<typeof FileEditInput>
-export const FileEdit = lazySchema(() => z.strictObject({ id: CommandId, clientId: ClientId, type: z.literal("file.edit"), directory: z.string().min(1).max(4096), input: FileEditInput }))
+export const FileEdit = lazySchema(() => z.strictObject({ id: CommandId, clientId: ClientId, type: z.literal("file.edit"), directory: z.string().min(1).max(4096), input: FileEditInput, sessionId: SessionId.optional() }))
 /** `sha256` is null when the file does not exist yet; pass it back as `expected` to create it. */
 export const FileEditResult = lazySchema(() => z.strictObject({ path: z.string(), content: z.string().optional(), sha256: z.string().regex(/^[a-f0-9]{64}$/).nullable(), bytes: z.number().int().nonnegative() }))
 export type FileEditResult = z.infer<typeof FileEditResult>

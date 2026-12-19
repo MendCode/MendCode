@@ -37,6 +37,31 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     if (!head || head.parent_id) throw new SyncRefusal("invalid", "no such root session on the hub")
     return head
   }
+  /** Whether a child session may be followed by this token (a boolean for `readable`, for the tail's per-session loop). */
+  function childReadable(sessionId: SessionId, runScope: boolean) {
+    try { readable(sessionId, runScope); return true } catch { return false }
+  }
+  /**
+   * A session a run token may read: a root chat, or a sub-agent or workflow task below a root chat that no device holds (the
+   * device opens it read-only when someone opens it there). A plain sync token reads roots only, as before.
+   */
+  function readable(sessionId: SessionId, runScope: boolean) {
+    const head = state.sessionHead(sessionId)
+    if (!head) throw new SyncRefusal("invalid", "no such root session on the hub")
+    if (!head.parent_id) return head
+    if (!runScope) throw new SyncRefusal("invalid", "no such root session on the hub")
+    let id: string = head.parent_id
+    for (let depth = 0; depth < 8; depth++) {
+      const up = state.sessionHead(id as SessionId)
+      if (!up) break
+      if (!up.parent_id) {
+        if (live(leases.get(id as SessionId))) break
+        return head
+      }
+      id = up.parent_id
+    }
+    throw new SyncRefusal("invalid", "no such session on the hub")
+  }
 
   async function summary(sessionId: SessionId) {
     const head = state.sessionHead(sessionId)
@@ -135,7 +160,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   const PUSH_COALESCE_MS = 4
   const PUSH_GAP_MS = 80
 
-  async function tail(holder: string, input: Extract<SyncPeerInput, { op: "tail" }>, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void) {
+  async function tail(holder: string, input: Extract<SyncPeerInput, { op: "tail" }>, runScope: boolean, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void) {
     const cursors = new Map(input.sessions.map((item) => [item.sessionId, item.after]))
     /** `oneReply`: the pages share one answer frame, so a page that would take it past the frame's room waits for the next ask (a pushed tail sends a frame per page). */
     const collect = (oneReply = true) => {
@@ -143,7 +168,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       let bytes = 0
       for (const [sessionId, after] of cursors) {
         const head = state.sessionHead(sessionId)
-        if (!head || head.parent_id || head.last_seq <= after) continue
+        if (!head || head.last_seq <= after) continue
+        if (head.parent_id && !childReadable(sessionId, runScope)) continue
         const page = store.projectSync.sessionHistory(sessionId, after)!
         if (!page.events.length) continue
         if (oneReply) {
@@ -193,7 +219,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   }
 
   /** `frame` sends a frame of its own to the asking device's connection (a pushed `tail`). */
-  async function handle(holder: string, input: SyncPeerInput, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
+  async function handle(holder: string, input: SyncPeerInput, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void, runScope = false): Promise<Record<string, unknown>> {
     switch (input.op) {
       case "hello": return { hub: true, leaseMs, now: ports.now() }
       case "changes": {
@@ -206,11 +232,11 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         return { changes: out, cursor: changes.at(-1)?.cseq ?? input.after, hasMore: changes.length === SYNC_CHANGES_PAGE }
       }
       case "history": {
-        root(input.sessionId)
+        readable(input.sessionId, runScope)
         const page = store.projectSync.sessionHistory(input.sessionId, input.after)!
         return { events: page.events, hasMore: page.hasMore, lastSeq: page.lastSeq }
       }
-      case "tail": return tail(holder, input, gone, frame)
+      case "tail": return tail(holder, input, runScope, gone, frame)
       case "push": return push(holder, input)
       case "lease": return lease(holder, input)
       case "meta": {

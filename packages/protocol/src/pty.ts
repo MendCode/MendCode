@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { ClientId, CommandId } from "./ids"
+import { ClientId, CommandId, SessionId } from "./ids"
 import { lazySchema } from "./lazy"
 
 export const PtyId = z.string().regex(/^pty_[a-f0-9]{32}$/)
@@ -35,7 +35,7 @@ export type PtyConnectToken = z.infer<typeof PtyConnectToken>
 const base = { id: CommandId, clientId: ClientId, directory: z.string().min(1).max(4096) }
 export const PtyShells = lazySchema(() => z.strictObject({ ...base, type: z.literal("pty.shells") }))
 export const PtyList = lazySchema(() => z.strictObject({ ...base, type: z.literal("pty.list") }))
-export const PtyCreate = lazySchema(() => z.strictObject({ ...base, type: z.literal("pty.create"), input: PtyCreateInput }))
+export const PtyCreate = lazySchema(() => z.strictObject({ ...base, type: z.literal("pty.create"), input: PtyCreateInput, sessionId: SessionId.optional() }))
 export const PtyGet = lazySchema(() => z.strictObject({ ...base, type: z.literal("pty.get"), ptyId: PtyId }))
 export const PtyUpdate = lazySchema(() => z.strictObject({ ...base, type: z.literal("pty.update"), ptyId: PtyId, input: PtyUpdateInput }))
 export const PtyRemove = lazySchema(() => z.strictObject({ ...base, type: z.literal("pty.remove"), ptyId: PtyId }))

@@ -10,11 +10,19 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ## Unreleased
 
 ### New
+- With a chat the sync hub owns open, loops, PR watch, side chats, forks, usage, tier, permissions and the skills, agents, MCP and command lists say in one line that they work on this machine's own data.
+- On a device with a run token, a hub chat's changes and diff, git status, file search and viewer, background tasks and context report come from the hub's folder for that chat instead of this machine's copy.
+- On a device with a run token, `/stop`, `/pause` and `/resume` of a hub chat act on the hub, and an approval asked inside one of its sub-agents or workflow tasks is answered from the device (once only, no saved rules).
+- A sync token now hears only what a device follows (a chat's live tail, workflow and sub-agent progress); loop prompts, settings, usage and other chats' activity are no longer sent to it, and remote clients no longer receive a terminal's dictation, toasts or control requests.
+- On a device, git commit, push, PR, publish and init, file edits, new terminals and an agent switch for a chat the sync hub owns are refused with a line saying they would act on this machine's copy, instead of doing it.
+- On a device, stop, pause and resume of a chat the sync hub owns, and stopping its background work, say they are done on the hub instead of answering ok and changing nothing.
 
 - Extensions' older hooks (`api.slot`, `api.renderTool`, `api.renderMessage`) and their views now live in one registry: they are listed, switched off and removed together, and existing extensions work unchanged.
 
 - More of the screen follows the glyph set: the session list's picked row, fold arrows, child counts and bot states, the todo marks, the checks on the setup, sign-in and question pages, and the job rows now draw with the ASCII, Unicode or Nerd set you chose.
 
+- On a device with a `--run` sync token, a hub chat's sub-agents and workflow tasks show their tasks and progress, open read-only from their cards the first time (nothing is copied before), follow live while open, and cancel on the hub.
+- On a device with a `--run` sync token, `/workflows` lists the workflows a chat the hub owns started, marked `@<hub>`, with their tasks and evidence, live; pause, resume, stop, retry and approve or reject a task go to the hub. A plain sync token no longer receives the hub's workflow updates, and the page says when the token or the hub's build cannot show them.
 - Extensions can add sections to the left session list (`api.view("sidebar:<id>")`, placed and ordered with `sidebarSections`), draw its New chat row (the `sidebar.top` view), and the New chat words are a setting (`sidebarNewChatLabel`).
 
 - `keybindings.json` takes `contexts` (keys for the chat, the open file, vim normal mode, the Changes page and extension pages: an action, another key or nothing) and `mouse` (right and middle click, the sideways wheel, a click on the top or last row, each bound to an action).
@@ -64,6 +72,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - A saved workflow of a later layer replaces one of the same name of an earlier layer whichever kind of file it is (script or plan), instead of scripts always winning.
 - The completion notice of a resumed background task is hidden once the latest task card shows its result.
 - Pet image generation says what its own credential check requires instead of advising a ChatGPT sign-in it cannot use.
+- A turn that has no sub-agents (its tool limits remove `task`) tells the model so in one sentence, so a request to launch one is answered at once instead of costing tool searches.
+
+- A prompt sent from a device to a chat the hub owns can launch sub-agents again, and what it starts (sub-agents, workflow agents, loop runs) now holds the same tool limits as the prompt itself, including after a retry or a restart. A sub-agent on another engine is refused while limits hold. The `tell` tool is no longer offered to a device's prompt.
+- What a remote client starts or edits by command now holds the same tool limits as its own prompts: a loop or workflow it creates or edits (marked `limited: edited from <token>` in `/loops` and `/workflows` until your own edit clears it), the one run it fires, the sessions of a run it retries, a sub-agent it runs, a compound run, and the chat or prompt a session's own shell starts. Pausing, resuming, stopping and approving from your own app limit nothing. A limited sub-agent is freed only by your own prompts, a client clearing its limits does not free it, and a fork of a limited chat keeps them.
+
 - On a chat running on a sync hub, a prompt whose answer was lost with the connection is not queued twice when it is sent again, and a held command is kept when the connection drops while it is sent.
 - A live follow of several large chats on a hub no longer overflows the answer frame: what does not fit comes on the next ask.
 - Two devices finishing an upload with the same file name at the same moment no longer overwrite each other's file.

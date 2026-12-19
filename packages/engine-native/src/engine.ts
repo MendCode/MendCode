@@ -227,7 +227,7 @@ export function hostedWithinLimits(tool: HostedTool, limits: RunLimits | undefin
   return !named(limits?.excludeTools) && !named(turnExcluded)
 }
 
-type Toolset = { tools: Map<string, Tool>; specs: ToolSpec[]; main: boolean; allowTask: boolean; agent?: AgentProfile; subagents?: Map<string, AgentProfile>; extras?: ProjectTool[]; codeCatalog?: Toolset; codeActive?: Set<string>; /** Set by `withDiscovery`: what is listed and what waits behind `tool_search`. */ catalog?: ToolCatalog }
+type Toolset = { tools: Map<string, Tool>; specs: ToolSpec[]; main: boolean; allowTask: boolean; agent?: AgentProfile; subagents?: Map<string, AgentProfile>; extras?: ProjectTool[]; codeCatalog?: Toolset; codeActive?: Set<string>; /** Set by `withDiscovery`: what is listed and what waits behind `tool_search`. */ catalog?: ToolCatalog; /** This turn's run limits removed `task`, which the tier and the agent would have offered. */ taskLimited?: true }
 
 /** Handled by the engine itself (it needs the loop), offered only when `subagents` is on. */
 /** Plan mode: the agent submits a plan; approval leaves plan mode and the agent implements it. */
@@ -750,7 +750,11 @@ export function createNativeEngine(options: {
     return { ...base, agent, tools: new Map([...base.tools].filter(([name]) => allowed(name))), specs: base.specs.filter((spec) => allowed(spec.name)), allowTask: base.allowTask && allowed(TASK_TOOL.name) }
   }
 
-  /** A scripted run can only narrow: the allow-list intersects what the agent and rules allow, and sub-agents (whose tools it cannot bound) are off. */
+  /**
+   * A scripted run can only narrow: the allow-list intersects what the agent and rules allow. `task` follows the same rules as any tool: its
+   * children inherit the limits (the daemon sets them on each child session, and refuses an engine that cannot hold them), so a child never
+   * holds a tool its parent could not call.
+   */
   function withoutHidden(base: Toolset, directory: string): Toolset {
     const hidden = options.hiddenTools?.(directory) ?? []
     if (!hidden.length) return base
@@ -763,8 +767,9 @@ export function createNativeEngine(options: {
     if (!limits || !scripted && limits.activeTools === undefined) return base
     // An extension's `setActiveTools` only narrows what the rest already offers; a scripted run's limits also keep `task` out.
     const active = (name: string) => !limits.activeTools || limits.activeTools.some((pattern) => permissionMatch(name, pattern))
-    const allowed = (name: string) => !(scripted && name === TASK_TOOL.name) && active(name) && (!limits.tools || limits.tools.some((pattern) => permissionMatch(name, pattern))) && !limits.excludeTools?.some((pattern) => permissionMatch(name, pattern)) && !(limits.offline && OFFLINE_TOOLS.has(name))
-    return { ...base, tools: new Map([...base.tools].filter(([name]) => allowed(name))), specs: base.specs.filter((spec) => allowed(spec.name)), allowTask: base.allowTask && !scripted && active(TASK_TOOL.name) }
+    const allowed = (name: string) => active(name) && (!limits.tools || limits.tools.some((pattern) => permissionMatch(name, pattern))) && !limits.excludeTools?.some((pattern) => permissionMatch(name, pattern)) && !(limits.offline && OFFLINE_TOOLS.has(name))
+    const allowTask = base.allowTask && allowed(TASK_TOOL.name)
+    return { ...base, tools: new Map([...base.tools].filter(([name]) => allowed(name))), specs: base.specs.filter((spec) => allowed(spec.name)), allowTask, ...(base.allowTask && !allowTask ? { taskLimited: true as const } : {}) }
   }
 
   const policy = () => options.permissionPolicy?.() ?? {}
@@ -833,7 +838,7 @@ export function createNativeEngine(options: {
     const discovery = discoveryOn()
     const planDeferred = planToolsDeferred()
     const deferred = (name: string) => name === "profiles" || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
-    const allListed = (specs: ToolSpec[]): Toolset => ({ ...eligible, specs, catalog: { listed: specs.map((spec) => spec.name), deferred: [] } })
+    const allListed = (specs: ToolSpec[]): Toolset => ({ ...eligible, specs, catalog: { listed: specs.map((spec) => spec.name), deferred: [], ...(eligible.taskLimited ? { noTask: true as const } : {}) } })
     if (!eligible.specs.some((spec) => deferred(spec.name))) return allListed(eligible.specs)
     // Without permission to search, keep the allowed catalog usable directly.
     if (toolDisabled(TOOL_SEARCH_NAME, rulesFor(base)) || base.agent && !agentAllows(base.agent, TOOL_SEARCH_NAME)
@@ -851,7 +856,7 @@ export function createNativeEngine(options: {
       tools: new Map([...eligible.tools, [search.name, search]]),
       specs: [...listed, toSpec(search), ...discovered],
       // A found tool stays in `deferred`: the catalogue, not the conversation, decides the line the system prompt carries.
-      catalog: { listed: [...listed.map((spec) => spec.name), search.name], deferred: eligible.specs.filter((spec) => spec.name !== search.name && deferred(spec.name)).map((spec) => spec.name) },
+      catalog: { listed: [...listed.map((spec) => spec.name), search.name], deferred: eligible.specs.filter((spec) => spec.name !== search.name && deferred(spec.name)).map((spec) => spec.name), ...(eligible.taskLimited ? { noTask: true as const } : {}) },
     }
   }
 
@@ -2400,7 +2405,10 @@ export function createNativeEngine(options: {
     }
     const messages: ModelMessage[] = fork ? [...fork.messages, { role: "user", content: forkPrompt(args.prompt, profile) }] : [{ role: "user", content: args.prompt }]
     // The sub-agent gets the same project (MCP) tools the parent had this turn.
-    const { outcome, answer } = await runLoop(child, messages, withPolicy(withAgent(withProjectTools(subagentToolset, parent.extras ?? []), profile)), { maxSteps: options.maxTaskSteps ?? DEFAULT_TASK_STEPS, trackContext: false, fork: fork?.prefix })
+    // An in-process child (no daemon registry) holds the limits of the turn that launched it as well.
+    const sessionLimits = options.runLimits?.(input.sessionId), turnExcluded = input.turnOptions?.excludeTools ?? []
+    const childLimits: RunLimits | undefined = turnExcluded.length ? { ...sessionLimits, excludeTools: [...(sessionLimits?.excludeTools ?? []), ...turnExcluded] } : sessionLimits
+    const { outcome, answer } = await runLoop(child, messages, withRunLimits(withPolicy(withAgent(withProjectTools(subagentToolset, parent.extras ?? []), profile)), childLimits), { maxSteps: options.maxTaskSteps ?? DEFAULT_TASK_STEPS, trackContext: false, fork: fork?.prefix })
     // For the card's summary line (v1: `└ 7 toolcalls · 1m 5s`).
     const meta = { toolCalls: childItems.size, durationMs: Date.now() - startedAt }
     if (outcome.status === "error") return { output: `${forkLine}task failed (${outcome.code}): ${outcome.message}${answer ? `\n\nLast answer:\n${answer}` : ""}`, truncated: false, title, isError: true, meta }
@@ -2510,7 +2518,7 @@ export function createNativeEngine(options: {
       const child = options.tasks?.isChild(input.sessionId) === true || input.workflow !== undefined
       const base = baseToolset(input.sessionId, child)
       const limits = options.runLimits?.(input.sessionId)
-      // A prompt's own tool exclusions stack on the session's limits: they only remove tools (and sub-agents, whose tools they cannot bound).
+      // A prompt's own tool exclusions stack on the session's limits: they only remove tools, and the sub-agents it launches inherit them.
       const turnExcluded = input.turnOptions?.excludeTools ?? []
       const turnLimits: RunLimits | undefined = turnExcluded.length ? { ...limits, excludeTools: [...(limits?.excludeTools ?? []), ...turnExcluded] } : limits
       let toolset = withoutHidden(withRunLimits(withPolicy(withAgent(withSubagents({ ...withProjectTools(base, extra), extras: extra }, subagents), agent)), turnLimits), cwd)

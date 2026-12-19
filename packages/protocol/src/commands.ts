@@ -807,6 +807,8 @@ export const FilesSearch = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("files.search"),
   directory: z.string().min(1).max(4096),
+  /** On a device, the hub chat the screen belongs to: the read is then made on the hub, in that chat's folder (docs/sync.md). */
+  sessionId: SessionId.optional(),
   query: z.string().max(300),
   limit: z.number().int().positive().max(200).optional(),
 }))
@@ -877,6 +879,8 @@ export const ChangesQuery = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("changes.query"),
   directory: z.string().min(1).max(4096),
+  /** On a device, the hub chat the screen belongs to: the read is then made on the hub, in that chat's folder (docs/sync.md). */
+  sessionId: SessionId.optional(),
 }))
 
 /** Session-scope memories in a listing or search: one session's (its id) or every session's of the directory (`all`, for management views). Absent = none, so user and project views are unchanged. */
@@ -1011,6 +1015,8 @@ export const ChangesFile = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("changes.file"),
   directory: z.string().min(1).max(4096),
+  /** On a device, the hub chat the screen belongs to: the read is then made on the hub, in that chat's folder (docs/sync.md). */
+  sessionId: SessionId.optional(),
   path: z.string().min(1).max(4096),
 }))
 
@@ -1427,7 +1433,7 @@ export const DreamStart = lazySchema(() => z.strictObject({
  */
 export const AsideGet = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.aside.get"), sessionId: SessionId, history: z.boolean().optional() }))
 export const AsideClear = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.aside.clear"), sessionId: SessionId }))
-export const GitStatus = lazySchema(() => z.strictObject({ ...base, type: z.literal("git.status"), directory: z.string().min(1).max(4096) }))
+export const GitStatus = lazySchema(() => z.strictObject({ ...base, type: z.literal("git.status"), directory: z.string().min(1).max(4096), sessionId: SessionId.optional() }))
 /**
  * The Galaxy panel's code mode: the project's most connected files and the import edges among them. An explicit request for the code
  * graph, so it builds or refreshes the index of `directory`; the home folder and above are refused without indexing. Ack: `CodegraphOverview`.
@@ -1586,6 +1592,8 @@ export const WorkflowList = lazySchema(() => z.strictObject({
   directory: z.string().max(4096).optional(),
   /** The newest this many runs; a store with hundreds of runs is otherwise larger than one reply frame. */
   limit: z.number().int().min(1).max(500).optional(),
+  /** A device (docs/sync.md): also list the runs of the sync hub's chats, marked with `hub`. Asked by `/workflows`, never at start-up. */
+  hubs: z.boolean().optional(),
 }))
 
 /** Read-only. Ack: `{ workflow: WorkflowRun }`. */

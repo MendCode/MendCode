@@ -4,6 +4,7 @@ import type { Store } from "@mendcode/store"
 import type { BlobRef, ModelChoice, PermissionMode, QueueId, SessionEvent, SessionId, TaskInput, TaskRecord } from "@mendcode/protocol"
 import { featureOn } from "@mendcode/protocol/wire"
 import { worktreeFooter, type TaskWorktrees } from "./task-worktree"
+import type { ToolLimits } from "./tool-inheritance"
 
 const ACTIVE = new Set(["queued", "running", "needs_input"])
 /** Tools whose successful call wrote a file; a task's `stats.files` lists what they named. */
@@ -47,6 +48,13 @@ export function createChildTasks(options: {
   bare(session: SessionId): void
   /** Why a bare child cannot run on `model`'s engine (one that takes no run limits), or undefined. */
   bareRefused?(parent: SessionId, model: ModelChoice | undefined): string | undefined
+  /**
+   * Gives a child, for this generation, the tool limits its parent's current turn has (a peer's exclusions, a scripted run's limits), or
+   * lifts the ones an earlier generation had: a child never holds a tool its parent turn could not call.
+   */
+  inherit?(child: SessionId, parent: SessionId, bare: boolean, extra?: ToolLimits): void
+  /** Why a child cannot run on `model`'s engine under the parent turn's tool limits (an engine that would ignore them), or undefined. */
+  limitsRefused?(parent: SessionId, model: ModelChoice | undefined, extra?: ToolLimits): string | undefined
   submit(session: SessionId, text: string, mode: PermissionMode, command?: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }): Promise<void>
   cancel(session: SessionId): Promise<void>
 }) {
@@ -110,7 +118,8 @@ export function createChildTasks(options: {
     isChild: (sessionId) => get(sessionId) !== undefined,
     nests: (sessionId) => lineage(sessionId).depth < (store.settings.get().subagentDepth ?? 1),
     forkOf: (sessionId) => { const task = get(sessionId); return task?.fork ? task.parentId : undefined },
-    async run(parentId, input, signal, command?: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }) {
+    /** `limits` are what the command that starts the task adds to its parent's (a peer's `task.run` on a chat whose own turn has none). */
+    async run(parentId, input, signal, command?: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }, limits?: ToolLimits) {
       if (!store.hasSession(parentId)) throw new Error("unknown parent session")
       const requestKey = input.clientRequestId ? `orchestration.task-request:${parentId}:${createHash("sha256").update(input.clientRequestId).digest("hex")}` : undefined
       const digest = createHash("sha256").update(JSON.stringify([Object.fromEntries(Object.entries(input).sort(([a], [b]) => a.localeCompare(b))), command])).digest("hex")
@@ -150,6 +159,9 @@ export function createChildTasks(options: {
       const model = command?.model ?? options.model(parentId, input)
       const bareRefusal = (input.bare || previous?.bare) ? options.bareRefused?.(parentId, model ?? (previous ? store.sessionModel(previous.taskId) : undefined)) : undefined
       if (bareRefusal) throw new Error(bareRefusal)
+      // A resumed child keeps the model it has; the limits of this parent turn decide whether that engine may run.
+      const limitsRefusal = options.limitsRefused?.(parentId, model ?? (previous ? store.sessionModel(previous.taskId) : undefined), limits)
+      if (limitsRefusal) throw new Error(limitsRefusal)
       // Logical admissions, not active concurrency. Deleting old task rows cannot reset this tree's budget.
       const taskId = previous?.taskId ?? options.id()
       // A resumed child stays where it is; only a new one gets a worktree, made before it counts against the budget.
@@ -178,6 +190,8 @@ export function createChildTasks(options: {
       }
       // Run limits live in daemon memory: a resumed bare child gets them again, after a restart too.
       if (task.bare) options.bare(taskId)
+      // After `bare`: the parent turn's limits are added to the daemon's own, and replace what an earlier generation had.
+      options.inherit?.(taskId, parentId, task.bare === true, limits)
       const run = options.describe?.(parentId, model ?? store.sessionModel(taskId))
       if (run) task.run = run
       store.tasks.put(task)
