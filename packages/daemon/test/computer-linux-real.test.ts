@@ -86,6 +86,61 @@ test.skipIf(!real)("a real GTK app on X11 is listed, observed through AT-SPI and
   }
 }, 120_000)
 
+/** A window of another app kept over everything, which never takes the focus. */
+const COVER = `import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+window = Gtk.Window(title="Cover")
+window.set_accept_focus(False)
+window.set_focus_on_map(False)
+window.set_keep_above(True)
+window.set_decorated(False)
+window.set_default_size(1280, 800)
+window.move(0, 0)
+window.show_all()
+Gtk.main()
+`
+
+test.skipIf(!real)("a click is refused while another app's window covers the point, and a key while the app tells nothing of its fields", async () => {
+  const app = path.join(dir, "probe-covered.py"), cover = path.join(dir, "probe-cover.py"), mute = path.join(dir, "probe-mute.py")
+  writeFileSync(app, PROBE)
+  writeFileSync(cover, COVER)
+  writeFileSync(mute, PROBE)
+  const children = [Bun.spawn(["python3", app], { stdout: "ignore", stderr: "ignore" })]
+  const { createComputerControl } = await import("../src/computer")
+  const control = createComputerControl({ hasSession: () => true } as never, dir, { enabled: true, platform: "linux" })
+  const run = async (bundleID: string, code: string) => {
+    const port = control.port(`session-${bundleID}` as never)
+    const started = await port.session!({ action: "start", mode: "control", bundleID }, AbortSignal.timeout(30_000), { sourceId: "real", text: "drive it", approve: async () => true })
+    const computerSessionID = JSON.parse(started.output).computerSessionID as string
+    const ran = await port.code!({ computerSessionID, code }, AbortSignal.timeout(30_000))
+    await port.session!({ action: "stop", computerSessionID } as never, AbortSignal.timeout(30_000), { sourceId: "real", text: "", approve: async () => true }).catch(() => undefined)
+    return JSON.parse(ran.output).value as Record<string, string>
+  }
+  const click = `const list = await tools.observe({}); const node = list.nodes.find((item) => item.name.startsWith('Clicks'))
+    let click; try { click = JSON.stringify(await tools.click({ nodeID: node.id })) } catch (error) { click = 'error: ' + error.message }
+    const after = (await tools.observe({})).nodes.find((item) => item.name.startsWith('Clicks')).name
+    return { click, after }`
+  try {
+    await Bun.sleep(2500)
+    expect(await run("probe-covered.py", click)).toMatchObject({ after: "Clicks: 1" })
+    children.push(Bun.spawn(["python3", cover], { stdout: "ignore", stderr: "ignore" }))
+    await Bun.sleep(2000)
+    const covered = await run("probe-covered.py", click)
+    expect(covered.click).toContain("covers this point")
+    expect(covered.after).toBe("Clicks: 1")
+    for (const child of children.splice(0)) { child.kill(); await child.exited }
+    children.push(Bun.spawn(["python3", mute], { stdout: "ignore", stderr: "ignore", env: { ...process.env, NO_AT_BRIDGE: "1" } }))
+    await Bun.sleep(2500)
+    const key = await run("probe-mute.py", `const list = await tools.observe({})
+      try { return { key: JSON.stringify(await tools.key({ nodeID: list.nodes[0].id, key: 'end' })) } } catch (error) { return { key: 'error: ' + error.message } }`)
+    expect(key.key).toContain("does not say which field has it")
+  } finally {
+    control.stop()
+    for (const child of children) { child.kill(); await child.exited }
+  }
+}, 120_000)
+
 test.skipIf(!real)("with another app in front, real input to the bound app is refused with nothing sent, and setValue still works behind", async () => {
   const back = path.join(dir, "probe-behind.py"), front = path.join(dir, "probe-front.py")
   writeFileSync(back, PROBE)

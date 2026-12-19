@@ -85,7 +85,8 @@ export const joinSystemParts = (parts: SystemPart[]) => parts.map((part) => part
  * What a system prompt may depend on besides the project: which session asks, what the user just said (memory relevance) and the
  * tools of the call, listed and deferred (`capabilityIndex`), when the engine is composing a model call or reporting one.
  */
-export type SystemContext = { sessionId: SessionId; prompt: string; tools?: ToolCatalog }
+/** `turn`: the turn the text is for, whatever number of requests ask for it; empty when it is only looked at (a report, a compaction). */
+export type SystemContext = { sessionId: SessionId; prompt: string; turn?: string | undefined; tools?: ToolCatalog }
 export { capabilityIndex, type ToolCatalog } from "./tool-discovery"
 
 /** The user's latest message text, empty when there is none (a turn always starts with one). */
@@ -143,7 +144,7 @@ type ForkStart = { prefix: ForkPrefix; messages: ModelMessage[] }
  * A turn's start: the history length once its user message was appended, and that message's text
  * (`prompt`: what the system prompt is built for during the whole turn, however many prompts and notices join it).
  */
-type TurnStart = { start: number; prompt: string }
+type TurnStart = { start: number; prompt: string; turn: string }
 const historyDigest = (messages: readonly ModelMessage[]) => {
   const hash = createHash("sha256")
   for (const message of messages) hash.update(JSON.stringify(message)).update("\n")
@@ -1389,7 +1390,7 @@ export function createNativeEngine(options: {
         // A compaction call names no tools of its own: it carries the line of the session's last main call, so its prompt stays the main one.
         const catalog = input.catalog ?? lastCatalog.get(input.sessionId)
         // The prompt is the turn's own: a prompt or notice that joins the turn must not change the system prompt (memory is chosen by it), which every cached token after it depends on.
-        const systemContext: SystemContext = { sessionId: input.sessionId, prompt: turnStarts.get(input.sessionId)?.prompt ?? lastPrompt(messages), ...(catalog ? { tools: catalog } : {}) }
+        const systemContext: SystemContext = { sessionId: input.sessionId, prompt: turnStarts.get(input.sessionId)?.prompt ?? lastPrompt(messages), turn: turnStarts.get(input.sessionId)?.turn ?? input.turnId, ...(catalog ? { tools: catalog } : {}) }
         let system = share ? share.last.system : fork ? fork.system : options.system(cwd, systemContext)
         if (!share && !fork) {
           const agentText = agentPrompt(input.sessionId, agent)
@@ -2528,9 +2529,17 @@ export function createNativeEngine(options: {
         previous = signature
         // Every call gets a result so the history stays valid for the next model request.
         if (!final && !input.signal.aborted && !failedWrite && !started.has(call.callId)) startBatch(reply.toolCalls.indexOf(call))
-        const { result, stop } = input.signal.aborted
+        let ran: { result: ToolResult; stop: boolean }
+        try { ran = input.signal.aborted
           ? { result: { output: "cancelled", truncated: false, title: call.name, isError: true }, stop: true }
           : final ? { result: { output: "agent step limit reached; tools are disabled", truncated: false, title: call.name, isError: true }, stop: false } : await (started.get(call.callId) ?? runCall(input, call, PLAN_TOOL_NAMES.has(call.name) ? toolset : available, false, loadedInstructions, repeats >= 3, false, undefined, messages))
+        } catch (error) {
+          // The turn ends with this error: the calls started beside it stop and end first.
+          batchEnded.abort()
+          await Promise.allSettled(started.values())
+          throw error
+        }
+        const { result, stop } = ran
         closeEarly(call, input.signal.aborted ? "cancelled" : "error", result.output)
         if (PLAN_TOOL_NAMES.has(call.name)) planSettled = !result.isError
         if (!final && result.isError && FILE_WRITE_TOOLS.has(call.name)) failedWrite = call.name
@@ -2789,7 +2798,7 @@ export function createNativeEngine(options: {
       if (!compound && !input.turnOptions?.noReply && options.tasks?.isChild(input.sessionId) !== true) recallPackedTurns(input, messages)
       // Old tool output is pruned on each request's copy only (`sessionPrune`): the store keeps what is appended, so a prune made on this
       // loaded copy came undone at the next turn, which then sent every old result again.
-      turnStarts.set(input.sessionId, { start: messages.length, prompt: lastPrompt(messages) })
+      turnStarts.set(input.sessionId, { start: messages.length, prompt: lastPrompt(messages), turn: input.turnId })
       await options.history.save(input.sessionId, messages)
       // `noReply`: the message is in the transcript and the history; the model is not called.
       if (input.turnOptions?.noReply) return { status: "ok" }
@@ -2871,7 +2880,7 @@ export function createNativeEngine(options: {
       const fresh = lastSpecs.has(sessionId) && lastCatalog.has(sessionId) ? undefined : withDiscovery(withAgent(withSubagents(withProjectTools(mainToolset, await options.projectTools?.(cwd, sessionId) ?? []), subagents), agent), messages, false, sessionId)
       const toolSpecs = lastSpecs.get(sessionId) ?? fresh!.specs
       const catalog = lastCatalog.get(sessionId) ?? fresh?.catalog
-      const context: SystemContext = { sessionId, prompt: lastPrompt(messages), ...(catalog ? { tools: catalog } : {}) }
+      const context: SystemContext = { sessionId, prompt: lastPrompt(messages), turn: "", ...(catalog ? { tools: catalog } : {}) }
       const parts = options.systemParts?.(cwd, context) ?? [{ id: "system", label: "system prompt", text: options.system(cwd, context) }]
       const system = [...parts, ...(agentText ? [{ id: "agent", label: `agent ${agent!.name}`, text: agentText, count: 1 }] : [])].map((part) => section(`system:${part.id}`, `system · ${part.label}`, part.text.length, part.count))
       const choice = choiceFor(modelFor(sessionId, "main"), agent)
@@ -3066,7 +3075,7 @@ export function createNativeEngine(options: {
           const fallback = lastSpecs.has(input.sessionId) && lastCatalog.has(input.sessionId) ? undefined : withDiscovery(mainToolset, [])
           const tools = lastSpecs.get(input.sessionId) ?? fallback!.specs
           const catalog = lastCatalog.get(input.sessionId) ?? fallback?.catalog
-          let system = options.system(cwd, { sessionId: input.sessionId, prompt: lastPrompt(messages), ...(catalog ? { tools: catalog } : {}) })
+          let system = options.system(cwd, { sessionId: input.sessionId, prompt: lastPrompt(messages), turn: "", ...(catalog ? { tools: catalog } : {}) })
           const agent = lastAgent.get(input.sessionId)
           const agentText = agentPrompt(input.sessionId, agent)
           if (agentText) system += `\n\n${agentText}`

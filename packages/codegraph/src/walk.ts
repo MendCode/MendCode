@@ -52,6 +52,9 @@ function ignored({ rules, rel, name, isDir }: { rules: Ignore[]; rel: string; na
   return result
 }
 
+/** Files of one directory stated at once. */
+const STAT_BATCH = 256
+
 const under = (path: string, root: string) => {
   const from = relative(root, path)
   return from === "" || (!from.startsWith("..") && !isAbsolute(from))
@@ -200,10 +203,11 @@ export async function walkProject({ cwd, signal, maxFiles, scope: rawScope }: { 
       if (ignored({ rules, rel, name: entry.name, isDir: false })) continue
       sources.push({ rel, language })
     }
-    // One directory's files are stated together: the walk's time is mostly these calls, one after another before.
-    const infos = await Promise.all(sources.map(({ rel }) => stat(join(cwd, rel)).catch(() => undefined)))
+    // One directory's files are stated together, some at a time: the walk's time is mostly these calls, and a huge folder stops at the limit.
+    let infos: Array<{ size: number; mtimeMs: number; ctimeMs: number } | undefined> = []
     for (const [index, { rel, language }] of sources.entries()) {
-      const info = infos[index]
+      if (index % STAT_BATCH === 0) infos = await Promise.all(sources.slice(index, index + STAT_BATCH).map((source) => stat(join(cwd, source.rel)).catch(() => undefined)))
+      const info = infos[index % STAT_BATCH]
       if (!info || info.size > MAX_FILE_BYTES) { partial = true; continue }
       if (found >= stopAt) { foundMore = true; partial = true; break walk }
       found++
