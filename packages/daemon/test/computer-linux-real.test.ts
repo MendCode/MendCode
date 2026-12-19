@@ -56,12 +56,27 @@ print(v[2].value, v[3].value)`
   return Bun.spawnSync(["python3", "-c", code]).stdout.toString().trim()
 }
 
+/** Waits until the app's window is on the screen: on a busy machine a GTK app takes more than a couple of seconds. */
+async function shown(bundleID: string) {
+  const { createComputerControl } = await import("../src/computer")
+  const control = createComputerControl({ hasSession: () => true } as never, dir, { enabled: true, platform: "linux" })
+  const port = control.port("session-waiting" as never)
+  try {
+    for (const until = Date.now() + 20_000; Date.now() < until; await Bun.sleep(200)) {
+      const apps = await port.session!({ action: "apps" }, AbortSignal.timeout(10_000))
+      if (!apps.isError && (JSON.parse(apps.output).apps as { bundleID: string }[]).some((app) => app.bundleID === bundleID)) break
+    }
+  } finally { control.stop() }
+  // Drawn, in front and known to the accessibility bus.
+  await Bun.sleep(1000)
+}
+
 test.skipIf(!real)("a real GTK app on X11 is listed, observed through AT-SPI and driven by text, presses, pointer and keys", async () => {
   const script = path.join(dir, "mendcode-probe.py")
   writeFileSync(script, PROBE)
   const probe = Bun.spawn(["python3", script], { stdout: "ignore", stderr: "inherit" })
   try {
-    await Bun.sleep(2500)
+    await shown("mendcode-probe.py")
     expect(pointer([5, 5])).toBe("5 5")
     const report = await driveProbe({ dir, platform: "linux", bundleID: "mendcode-probe.py" })
     // Every click went through the user's own pointer, and it is back where it was.
@@ -103,12 +118,14 @@ window.show_all()
 if through:
     import ctypes
     gi.require_version("GdkX11", "3.0")
-    from gi.repository import GdkX11
+    from gi.repository import Gdk, GdkX11
     x11, xext = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXext.so.6")
     x11.XOpenDisplay.restype = ctypes.c_void_p
     display = ctypes.c_void_p(x11.XOpenDisplay(None))
     xext.XShapeCombineRectangles(display, ctypes.c_ulong(window.get_window().get_xid()), 2, 0, 0, None, 0, 0, 0)
-    x11.XFlush(display)
+    x11.XSync(display, 0)
+    Gdk.Display.get_default().sync()
+    print("visible" if window.get_window().is_viewable() else "hidden", flush=True)
 Gtk.main()
 `
 
@@ -117,7 +134,7 @@ test.skipIf(!real)("a click is refused while another app's window covers the poi
   writeFileSync(app, PROBE)
   writeFileSync(cover, COVER)
   writeFileSync(mute, PROBE)
-  const children = [Bun.spawn(["python3", app], { stdout: "ignore", stderr: "ignore" })]
+  const children: Bun.Subprocess[] = [Bun.spawn(["python3", app], { stdout: "ignore", stderr: "ignore" })]
   const { createComputerControl } = await import("../src/computer")
   const control = createComputerControl({ hasSession: () => true } as never, dir, { enabled: true, platform: "linux" })
   const run = async (bundleID: string, code: string) => {
@@ -133,13 +150,16 @@ test.skipIf(!real)("a click is refused while another app's window covers the poi
     const after = (await tools.observe({})).nodes.find((item) => item.name.startsWith('Clicks')).name
     return { click, after }`
   try {
-    await Bun.sleep(2500)
+    await shown("probe-covered.py")
     expect(await run("probe-covered.py", click)).toMatchObject({ after: "Clicks: 1" })
-    const through = Bun.spawn(["python3", cover, "--through"], { stdout: "ignore", stderr: "ignore" })
+    const through = Bun.spawn(["python3", cover, "--through"], { stdout: "pipe", stderr: "inherit" })
     children.push(through)
-    await Bun.sleep(2000)
+    expect(new TextDecoder().decode((await through.stdout.getReader().read()).value)).toBe("visible\n")
+    // Past the double-click time, or GTK reports this click and the one before as a double click too.
+    await Bun.sleep(1000)
     // A window that clicks pass through covers nothing.
     expect(await run("probe-covered.py", click)).toMatchObject({ after: "Clicks: 2" })
+    expect(through.exitCode).toBe(null)
     through.kill()
     await through.exited
     children.push(Bun.spawn(["python3", cover], { stdout: "ignore", stderr: "ignore" }))
@@ -149,7 +169,7 @@ test.skipIf(!real)("a click is refused while another app's window covers the poi
     expect(covered.after).toBe("Clicks: 2")
     for (const child of children.splice(0)) { child.kill(); await child.exited }
     children.push(Bun.spawn(["python3", mute], { stdout: "ignore", stderr: "ignore", env: { ...process.env, NO_AT_BRIDGE: "1" } }))
-    await Bun.sleep(2500)
+    await shown("probe-mute.py")
     const key = await run("probe-mute.py", `const list = await tools.observe({})
       try { return { key: JSON.stringify(await tools.key({ nodeID: list.nodes[0].id, key: 'end' })) } } catch (error) { return { key: 'error: ' + error.message } }`)
     expect(key.key).toContain("does not say which field has it")
@@ -164,12 +184,12 @@ test.skipIf(!real)("with another app in front, real input to the bound app is re
   writeFileSync(back, PROBE)
   writeFileSync(front, PROBE)
   const first = Bun.spawn(["python3", back], { stdout: "ignore", stderr: "ignore" })
-  await Bun.sleep(2000)
+  await shown("probe-behind.py")
   const second = Bun.spawn(["python3", front], { stdout: "ignore", stderr: "ignore" })
   const { createComputerControl } = await import("../src/computer")
   const control = createComputerControl({ hasSession: () => true } as never, dir, { enabled: true, platform: "linux" })
   try {
-    await Bun.sleep(2000)
+    await shown("probe-front.py")
     const port = control.port("session-behind" as never)
     const started = await port.session!({ action: "start", mode: "control", bundleID: "probe-behind.py" }, AbortSignal.timeout(30_000), { sourceId: "real", text: "drive it", approve: async () => true })
     const computerSessionID = JSON.parse(started.output).computerSessionID as string
