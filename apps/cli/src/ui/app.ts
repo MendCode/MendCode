@@ -59,6 +59,7 @@ import { createThemePicker } from "./app/theme-picker"
 import { createModel } from "./app/model"
 import { createProviders } from "./app/providers"
 import { createContext, type AppContext, type AppInput, type AppState } from "./app/context"
+import type { RelaunchView } from "../relaunch"
 import { withHubChat, type HubChat } from "../view/hub-reads"
 import { HELD_FOR_HUB } from "../view/hub-away"
 import { createUsage } from "./app/usage"
@@ -1385,7 +1386,7 @@ export function createApp(input: AppInput) {
   function requestFrame() {
     // The held first frame goes out as soon as the history is on the transcript, not a frame's wait later.
     // Released here, not by the hold's own check: older pages may be loading by the time the sub-agents' answer lands.
-    if (firstFrameHeldUntil && appState.paging?.ready === true && openingTasks === undefined) {
+    if (firstFrameHeldUntil && appState.paging?.ready === true && openingTasks === undefined && !appState.placingReader) {
       firstFrameHeldUntil = 0
       if (heldFrame) clearTimeout(heldFrame)
       heldFrame = undefined
@@ -1403,7 +1404,7 @@ export function createApp(input: AppInput) {
   function firstFrameHeld() {
     if (!firstFrameHeldUntil) return false
     const left = firstFrameHeldUntil - performance.now()
-    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || openingTasks !== undefined && appState.paging !== undefined)) {
+    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || appState.placingReader === true || openingTasks !== undefined && appState.paging !== undefined)) {
       appState.frameScheduled = false
       heldFrame ??= setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
       return true
@@ -1488,7 +1489,7 @@ export function createApp(input: AppInput) {
       // The sub-agents are asked for with the history (main.ts sends both at launch) and the held first frame waits for both: the
       // Agents strip comes with the chat, not a frame later pushing the prompt down.
       if (!input.remote) openWithTasks()
-      await openTranscript()
+      await openTranscript(input.reopened)
       await applyStartup()
       // A project with hooks, tools or extensions waiting for trust asks before anything of it runs; never blocks the start.
       void checkStartupTrust().catch(() => undefined)
@@ -1518,6 +1519,18 @@ export function createApp(input: AppInput) {
     /** Extensions stop what they started (a helper process): a closed window, a quit or a restart into a new build leaves no orphan. */
     stopExtensions() {
       return appState.ext?.dispose() ?? Promise.resolve()
+    },
+    /** Where the reader is in the chat, for the process `/restart` starts (relaunch.ts): at the bottom, or on a row of a block. */
+    relaunchView(): RelaunchView {
+      const local = view.get(appState.sessionId)
+      const height = appState.lastBodyHeight
+      // A sub-agent's thread or a chat still opening is not the conversation's own scroll: the new process opens it at the bottom.
+      if (local.follow || appState.agentRoot || !appState.paging?.ready) return { scroll: { follow: true }, ...(height ? { height } : {}) }
+      const rows = appState.transcript.viewport(transcriptWidth(), height, local.offset)
+      const screenRow = rows.findIndex((line) => line.itemId !== undefined && line.row !== undefined)
+      const line = rows[screenRow]
+      const anchor = line?.itemId !== undefined && line.row !== undefined ? { anchor: { itemId: line.itemId, row: line.row, screenRow } } : {}
+      return { scroll: { follow: false, offset: local.offset, unseen: local.unseen, ...anchor }, ...(height ? { height } : {}) }
     },
     /** Saves the prompt now and settles once the daemon has it: a quit or a closing terminal waits for this before the socket goes. */
     saveDrafts() {

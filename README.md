@@ -41,11 +41,11 @@ pull requests.
 
 ## Contents
 
-- [Why MendCode](#why-mendcode)
+- [Why MendCode](#why-mendcode) · [Benchmarks](#benchmarks)
 - [Install](#install) · [First run](#first-run)
 - [What it does](#what-it-does): [sessions](#sessions-that-outlive-the-terminal), [/env and /privacy](#credentials-with-env-private-chats-with-privacy), [pull request reviews](#pull-request-reviews), [memory](#memory-you-can-read-and-edit), [profiles and areas](#profiles-and-areas), [long work](#goals-loops-and-sub-agents), [/changes](#review-the-diff-before-you-commit), [engines](#one-screen-several-engines)
 - [Status](#status) · [Build from source](#build-from-source)
-- Reference: [views](#replaceable-views), [script workflows](#script-workflows), [Markdown](#markdown-renderer), [process modes](#process-modes), [terminal details](#terminal-details), [tiers](#tiers), [measurements](#measurements), [engines](#engines), [embedding](#embedding), [security](#security-model), [docs](#docs-and-development)
+- Reference: [views](#replaceable-views), [script workflows](#script-workflows), [Markdown](#markdown-renderer), [process modes](#process-modes), [terminal details](#terminal-details), [tiers](#tiers), [engines](#engines), [embedding](#embedding), [security](#security-model), [docs](#docs-and-development)
 
 ## Why MendCode
 
@@ -59,6 +59,41 @@ pull requests.
 | A whole setup you can swap and share | One profile carries a theme, home screen, prompt, keys, views, skills and commands; turning it off puts everything back ([profiles](docs/profiles.md)) |
 | Work kept apart from personal | An area is a set of folders with its own user memories, model roles and default permission, applied without switching ([areas](docs/areas.md)) |
 | As much or as little as you like | Three tiers, minimalist, balanced and full, from a plain prompt to every panel ([tiers](#tiers)) |
+
+## Benchmarks
+
+<details><summary>Benchmarks</summary>
+
+Measured 2026-12-11 on a MacBook Pro M4 Pro (24 GB, macOS 27.2.1), compiled build of `a4e99726`, temporary HOME and data
+directories. Every number, its method and the script that repeats it are in [benchmarks](docs/benchmarks.md).
+
+**A real turn, logged in.** Each tool in a pseudo-terminal with only its own login, the same read-only question on
+`gpt-6-luna`, five alternating rounds, medians. Memory is the physical footprint of the whole process tree.
+
+| | At the prompt | After the reply | Peak | Turn CPU | CPU over 30 s at rest | Disk per session |
+|---|---|---|---|---|---|---|
+| MendCode minimalist | 65 MB | 77 MB | 80 MB | 0.97 s | 0.19 s | 2.60 KB |
+| MendCode balanced | 66 MB | 79 MB | 80 MB | 0.99 s | 0.26 s | 2.70 KB |
+| MendCode full | 67 MB | 78 MB | 84 MB | 0.99 s | 0.20 s | 2.68 KB |
+| Codex CLI 0.166.0 | 94 MB | 443 MB | 545 MB | 6.67 s | 1.12 s | 110 KB |
+| pi 0.85.1 | 81 MB | not measured (its login was refused) | | | | |
+
+**Everything else.**
+
+| Measure | Result |
+|---|---|
+| Install | one binary, 73.6 MB (Codex CLI 0.166.0: 426.8 MB) |
+| Start-up | 243 modules evaluated at the prompt; everything else loads on first use |
+| Daemon, idle / with a terminal attached | 53 / 55 MB footprint, the same at 0 and 10,000 messages |
+| Disk, 2,000 synthetic sessions of 8 turns | 221.0 MiB (116 KB a session); a fork shares its parent's rows (25% of a copy) |
+| A worktree for a task, on a pnpm monorepo with a 726 MB `node_modules` | 13 MB with `node_modules` ready, against 81 MB for a plain `git worktree add` without it |
+| Streaming frame p95, one process, 0 / 10,000 messages | 3.8 / 2.5 ms |
+
+The machine was shared with other builds during the run (load average around 60), so times are slower than on an idle machine
+for every tool alike; [benchmarks](docs/benchmarks.md) gives today's start-up and frame times beside the latest idle record, and
+what was not measured and why.
+
+</details>
 
 ## Install
 
@@ -420,7 +455,7 @@ The `full` message renderer (balanced and full views) draws code blocks with a l
 
 ## Process modes
 
-`processMode` (`--process`, `MENDCODE_PROCESS`) is `auto` by default in every tier (same as `solo`): the terminal hosts the daemon in its own process and hands it to a detached daemon when something needs one, such as a second terminal or standing work. `daemon` keeps the terminal and the daemon as two processes. The trade-off, as the [design](docs/design/memory-single-process.md) states it: less RAM, a hard-killed terminal interrupts its running turn, slower first frame. Measured with the real CLI in a pseudo-terminal, empty session: 124 MB against 167 MB (see [measurements](#measurements)), first frame 194 ms against 105 ms with a daemon already running (load 2.4 to 2.7). Run `bun scripts/perf.ts --mode daemon,solo` to repeat it ([performance](docs/performance.md)).
+`processMode` (`--process`, `MENDCODE_PROCESS`) is `auto` by default in every tier (same as `solo`): the terminal hosts the daemon in its own process and hands it to a detached daemon when something needs one, such as a second terminal or standing work. `daemon` keeps the terminal and the daemon as two processes. The trade-off, as the [design](docs/design/memory-single-process.md) states it: less RAM, a hard-killed terminal interrupts its running turn, slower first frame. Measured with the real CLI in a pseudo-terminal, empty session: 124 MB against 167 MB (see [benchmarks](docs/benchmarks.md)), first frame 194 ms against 105 ms with a daemon already running (load 2.4 to 2.7). Run `bun scripts/perf.ts --mode daemon,solo` to repeat it ([performance](docs/performance.md)).
 
 ## Terminal details
 
@@ -531,30 +566,6 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [What's new for you](docs/whats-new.md) (`whats_new`) | — | Included | Included | /whatsnew · /whatsnew all · /tier whats_new off |
 | [image_gen without configuration](docs/attachments.md) (`image_default`) | — | Included | Included | /tier image_default off · image_generation.enabled |
 <!-- tiers:end -->
-
-## Measurements
-
-Measured 2026-11-25 on a MacBook Pro (Mac16,8), Apple M4 Pro, 24 GB RAM, macOS 27.0 (26A428), Bun 1.4.5, arm64; source revision `aca4e43b`. Synthetic offline workloads, temporary stores and HOME, no real providers or other coding tools, except the two real-CLI rows. Load average 1.0–1.5 for the synthetic rows, 0.5–9.7 (median 1.2) during the real-CLI rows (shared machine). The Bun 1.3.13 to 1.4.5 comparison is in [performance](docs/performance.md#bun-1313--145-2026-11-24).
-
-| Measure | Result | Method |
-|---|---|---|
-| Compiled CLI `help` startup | 34.1–34.3 ms | `compiledTarget` + `measureCliStartup` from [perf.ts](scripts/perf.ts) |
-| Bytes per session, 60-session batch | 154,010 | Rounded batch total / 60 after checkpoint, compression and sharing |
-| Bytes for 2,000 sessions | 231,784,448 (221.0 MiB) | Database + WAL + blobs after checkpoint; 115,892 bytes/session rounded |
-| Real CLI, one process: at the prompt / after a first reply | 103–106 / 121–122 MB RSS, 48–49 / 53–54 MB physical footprint | Compiled build in a pseudo-terminal 160×45, clean HOME with only the login copied, minimalist, balanced and full tiers, one read-only question on gpt-6-luna, the prompt after 12 s, five alternating launches each, medians (pi the same way: 133 / 141 MB RSS, 81 / 89 MB footprint) |
-| Real session on disk | 2.6–2.7 KB | Same run: every stored byte of that session's rows plus its session row, read after the daemon's idle step (pi: 2.9 KB session file) |
-| Daemon RSS, idle / with a client attached | 71–72 MB / 97–107 MB | `bun scripts/perf.ts --mode daemon,solo`, compiled daemon, 0 / 1,000 / 10,000 messages, two runs |
-| Client RSS, idle / after scrolling and streaming | 57–64 MB / 109–154 MB | Same run, compiled client |
-| First frame | 115–127 ms / 125–129 ms / 140 ms | Same run, `daemon` mode, 0 / 1,000 / 10,000 messages |
-| Scroll frame p95 | 2.1 ms / 3.1 ms / 3.0 ms | Same run, the larger of page up and page down, mean of the two runs |
-| Streaming frame p95 | 2.6 ms / 3.7 ms / 3.8 ms | Same command, three runs on `48c5ee58` (after the change that made a streamed frame in a long chat cost less CPU), load 2.6 to 3.1, mean of the three runs |
-| One process (`processMode: auto`, the default in every tier, or `solo`; `daemon` keeps two processes and is what the rows above measure), RSS idle / after use | 94 / 170 MB (0 messages), 110 / 218 MB (10,000) | Same run; this rig starts the process without the launcher's compile options, so it differs from the real-CLI row. [Design](docs/design/memory-single-process.md) |
-| One process, frame p95, scroll / stream | 3.2 to 5.2 ms / 3.4 to 5.5 ms | Same run as the one-process RSS row |
-| One process, first frame | 199–205 ms / 206–207 ms / 212 ms | Same run as the one-process RSS row, 0 / 1,000 / 10,000 messages ([performance](docs/performance.md#solo-mode-one-process)) |
-
-Disk command: `MEND_DISK_REPORT=1 bun test packages/store/test/disk-budget.test.ts` (5 passed). Each [synthetic session](packages/store/test/synthetic-data.ts) has eight turns, three tool calls/turn, streamed text, model history and file snapshots. Batch sizes share different amounts of data; these are not predictions for arbitrary transcripts or Git worktrees. The [disk test](packages/store/test/disk-budget.test.ts) enforces 210 KiB/session for the small batch and 350 MiB for 2,000 sessions. See [storage](docs/storage.md).
-
-[Performance](docs/performance.md) documents `bun scripts/perf.ts`: compiled client and daemon, faux engine, 0/1,000/10,000 messages, RSS, startup and frame p95. The [budget rules](scripts/perf-budgets.ts) and [tests](scripts/perf.test.ts) fail on regression. Numbers vary with machine load; no historical or competitor measurements are presented here.
 
 ## Engines
 

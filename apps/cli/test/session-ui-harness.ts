@@ -77,6 +77,8 @@ export type HarnessOptions = {
   launchDirectory?: string
   safeMode?: boolean
   daemon?: Parameters<typeof createApp>[0]["daemon"]
+  /** The view a terminal `/restart` replaced handed over (relaunch.ts). */
+  reopened?: Parameters<typeof createApp>[0]["reopened"]
   /** The terminal profile in use, as a host that has no data dir hands it in. */
   hostProfile?: Parameters<typeof createApp>[0]["profile"]
   /** Terminal profile keys written to the data dir before the app starts (a page tested at the whole width passes `sidebar: "hidden"`; the list beside a page has its own test). */
@@ -135,6 +137,7 @@ export function appHarness(options: HarnessOptions = {}) {
     ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
     ...(options.remote ? { remote: options.remote } : {}),
     ...(options.daemon ? { daemon: options.daemon } : {}),
+    ...(options.reopened ? { reopened: options.reopened } : {}),
     ...(options.hostProfile ? { profile: options.hostProfile } : {}),
     exit() {},
     schedule: (fn) => fn(),
