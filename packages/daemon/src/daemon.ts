@@ -4285,6 +4285,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     store.deleteSession(sessionId)
     // What this chat's prompts copied to this machine (a hub) goes with it.
     if (existsSync(path.join(options.dir, "uploads", sessionId))) void import("./sync/uploads").then(({ dropUploads }) => dropUploads(options.dir, sessionId))
+    // The summary written ahead for its next Claude Code compaction, if one was waiting.
+    const readySummary = path.join(options.dir, "claude-ahead", "ready", `${sessionId}.json`)
+    if (existsSync(readySummary)) rmSync(readySummary, { force: true })
     // A blank chat no terminal heard of (`quietEmpties`) is not announced: no list holds it.
     if (!quietEmpties.has(sessionId)) globalSink.append({ type: "session.removed", sessionId })
     secrets.drop(sessionId)
@@ -7661,7 +7664,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const rebuilt = switchedTo === "native" && idle ? importForeign(command.sessionId!, resolveModel({ role: "main", session, roles, catalog })) : undefined
         const handoff = rebuilt ? { from: rebuilt.from, to: resolveModel({ role: "main", session, roles, catalog }).model, turns: rebuilt.turns, omitted: rebuilt.omitted, tokens: rebuilt.tokens, rebuilt: true as const } : switchedTo ? portable.preview({ sessionId: command.sessionId!, key: switchedTo }) : undefined
         // A session on an agent that names a model runs on that one (the engine gives the agent's model priority), so that is the model the report shows as in force.
-        const bound = sessionId && catalog.selectable ? agentModelOf(sessionId, catalog) : undefined
+        const agentChoice = sessionId && catalog.selectable ? agentModelOf(sessionId, catalog) : undefined
+        const bound = agentChoice && usableEffort(agentChoice, catalog)
         const listed = modelsReport({ engine: options.info?.engine ?? "unknown", catalog, roles, session, sessionKnown: sessionId !== undefined, resolve: modelResolutions.apply })
         // Where the native engine packs a session on each model under the settings in force; a model another engine runs has none.
         const compactProviders = catalog.selectable ? options.providers?.list(true) ?? [] : []

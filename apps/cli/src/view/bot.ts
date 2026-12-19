@@ -32,7 +32,7 @@ export function parseBotWords(args: string): BotWords {
     const [name, ...text] = rest
     // No words: an empty form. A name: the form with the name filled in. A description too: the model drafts it (the plain template when that fails) and the form shows the draft.
     if (!name) return { kind: "new", description: "", generate: false }
-    if (!NAME.test(name)) return bad(nameError(name))
+    if (!NAME.test(name) && (name.length > 40 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name))) return bad(nameError(name))
     const description = text.join(" ")
     if (description.length > 300) return bad(`a description takes at most 300 characters (this one has ${description.length})`)
     return { kind: "new", name, description, generate: description !== "" }
@@ -69,7 +69,7 @@ export function botListText(report: BotListReport): string[] {
   const lines: string[] = []
   for (const bot of report.bots) {
     const look = [bot.identity.shape, bot.identity.color].filter(Boolean).join(" ")
-    lines.push(`- ${bot.name} · ${STATE_MARK[bot.state]}${look ? ` · ${look}` : ""}${bot.identity.origin === "mendcode" ? "" : ` · from ${bot.identity.origin}`} · ${bot.description}`)
+    lines.push(`- ${bot.identity.displayName ?? bot.name} · ${STATE_MARK[bot.state]}${look ? ` · ${look}` : ""}${bot.identity.origin === "mendcode" ? "" : ` · from ${bot.identity.origin}`} · ${bot.description}`)
     for (const project of bot.projects) lines.push(`    ${project.directory} · ${STATE_MARK[project.state]} · ${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`)
   }
   for (const bot of report.external) lines.push(`- ${bot.name} · ${STATE_MARK[bot.state]} · from ${bot.origin}${bot.description ? ` · ${bot.description}` : ""}`)

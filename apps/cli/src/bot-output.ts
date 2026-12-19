@@ -3,6 +3,7 @@ import type { BotInfo, BotListReport, BotProject, BotSchedule, ExternalBotInfo }
 /** One bot as `bot list` and `bot show` print it: a MendCode bot, or one another app reaches MendCode through (Hermes). */
 export type BotView = {
   name: string
+  displayName?: string | undefined
   /** `mendcode`, or the connector id of the app the bot lives in. */
   origin: string
   state: BotInfo["state"]
@@ -17,7 +18,7 @@ const clean = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
 const STATE_WORDS: Record<BotInfo["state"], string> = { working: "working", waiting: "waiting for you", idle: "idle", problem: "problem" }
 
 function ownView(bot: BotInfo): BotView {
-  return { name: bot.name, origin: bot.identity.origin, state: bot.state, ...(bot.description ? { description: bot.description } : {}), ...(bot.model ? { model: bot.model } : {}), ...(bot.permission ? { permission: bot.permission } : {}), projects: bot.projects, schedules: bot.schedules ?? [] }
+  return { name: bot.name, displayName: bot.identity.displayName, origin: bot.identity.origin, state: bot.state, ...(bot.description ? { description: bot.description } : {}), ...(bot.model ? { model: bot.model } : {}), ...(bot.permission ? { permission: bot.permission } : {}), projects: bot.projects, schedules: bot.schedules ?? [] }
 }
 
 function externalView(bot: ExternalBotInfo): BotView {
@@ -72,7 +73,7 @@ export function botListText(report: BotListReport, now: number): string {
       ...(bot.schedules.length ? [plural(bot.schedules.length, "schedule")] : []),
       ...(bot.origin !== "mendcode" ? [`from ${clean(bot.origin)}`] : []),
     ]
-    lines.push(`${clean(bot.name).padEnd(width)}  ${STATE_WORDS[bot.state].padEnd(15)}  ${parts.join(" · ")}`)
+    lines.push(`${clean(bot.displayName ?? bot.name).padEnd(width)}  ${STATE_WORDS[bot.state].padEnd(15)}  ${parts.join(" · ")}`)
   }
   for (const problem of report.problems) lines.push(`problem: ${clean(problem.file)}: ${clean(problem.message)}`)
   return lines.join("\n") + "\n"
@@ -81,7 +82,7 @@ export function botListText(report: BotListReport, now: number): string {
 /** One bot: what it runs on, then each folder with its chats (newest first) and the bot's schedules. */
 export function botShowText(bot: BotView, now: number): string {
   const head = [STATE_WORDS[bot.state], ...(bot.model ? [clean(bot.model)] : []), ...(bot.permission ? [`permission ${bot.permission}`] : []), ...(bot.origin !== "mendcode" ? [`from ${clean(bot.origin)}`] : [])]
-  const lines = [`${clean(bot.name)}  ${head.join(" · ")}`]
+  const lines = [`${clean(bot.displayName ?? bot.name)}  ${head.join(" · ")}`, ...(bot.displayName ? [`  identifier: ${bot.name}`] : [])]
   if (bot.description) lines.push(`  ${clean(bot.description)}`)
   if (!bot.projects.length) lines.push("", "No chats yet.")
   for (const project of bot.projects) {

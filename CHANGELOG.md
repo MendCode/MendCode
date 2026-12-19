@@ -9,12 +9,19 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+### New
+
+- Bots can have a display name with capitals, spaces and accents, separate from their command identifier.
+- Bot chats in Projects show their bot's icon, color and name. Every bot row has a new-chat `+` and the `n` shortcut.
+
 ### Changed
 
 - The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
 
 ### Fixed
 
+- Chats on Claude Code wait less at a compaction: the summary written ahead is kept between turns, and one still being written is no longer thrown away.
+- A bot's chat shows the model you picked in it when you come back, and the default effort of a model whose bot names none instead of nothing.
 - An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
 
 ## v0.0.22 - 2026-12-18

@@ -35,7 +35,7 @@ import { spawnClaude, type ClaudeTransport } from "./transport"
 import { createEnvironmentRefresh, environmentDelta } from "./environment-refresh"
 import { createClaudePlan, type ClaudePlan } from "./plan"
 import { claudePlanFile } from "./plan-file"
-import { aheadProcess, aheadPromptFile, ensureAheadPlugin } from "./compaction-ahead"
+import { aheadProcess, aheadPromptFile, aheadReadyFile, ensureAheadPlugin } from "./compaction-ahead"
 
 /** A session's `claude` process is stopped after this long without a turn; the next turn resumes it. */
 export const DEFAULT_PROCESS_IDLE_MS = 10 * 60_000
@@ -1108,8 +1108,8 @@ export function createClaudeEngine(options: {
     const policy = claudeAheadPolicy(ahead.config(), compactWindow({ ...options.env?.(sessionId, model), ...options.environment?.(sessionId)?.values }))
     if (!policy) return undefined
     try {
-      const [plugin, promptFile] = await Promise.all([ensureAheadPlugin(ahead.dir), aheadPromptFile(ahead.dir, ahead.prompt(options.cwdFor(sessionId)))])
-      return aheadProcess({ plugin, promptFile, policy, languageFile: options.replyLanguage ? languageFile(sessionId) : undefined })
+      const [plugin, promptFile, readyFile] = await Promise.all([ensureAheadPlugin(ahead.dir), aheadPromptFile(ahead.dir, ahead.prompt(options.cwdFor(sessionId))), aheadReadyFile(ahead.dir, sessionId)])
+      return aheadProcess({ plugin, promptFile, readyFile, policy, languageFile: options.replyLanguage ? languageFile(sessionId) : undefined })
     } catch {
       return undefined
     }

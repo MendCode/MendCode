@@ -5,6 +5,7 @@ import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, t
 import { markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
 import { mergeActivity, type ActivityEvent } from "../../view/session-activity"
+import { botChoice } from "../../view/model-label"
 import { sessionOrderAt } from "../../view/session-label"
 import { sidebarListsAll, sidebarSectionsWith } from "../../view/tui-profile"
 import { readFile, stat } from "node:fs/promises"
@@ -416,13 +417,13 @@ export function createSidebarBots(ctx: AppContext) {
   }
 
   /** Whose chat a session is, with the look its bot carries (a MendCode bot's identity, or the generated one of an external bot); undefined for any other session. */
-  function chatLook(sessionId: string, known?: SessionSummary): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined {
+  function chatLook(sessionId: string, known?: Pick<SessionSummary, "agent" | "model">): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined {
     if (!botsOn() || !report) return undefined
     const session = known ?? sessions().find((candidate) => candidate.sessionId === sessionId)
     const named = chatHosts.get(sessionId) ?? botOfSession.get(sessionId) ?? (session?.agent !== undefined && report.bots.some((bot) => bot.name === session.agent) ? session.agent : undefined)
     const bot = named === undefined ? undefined : report.bots.find((candidate) => candidate.name === named)
-    if (bot) return { name: bot.name, shape: bot.identity.shape, color: bot.identity.color }
-    const external = report.external.find((candidate) => externalBotId(candidate) === named || (session?.model !== undefined && candidate.chat === session.model.model) || candidate.projects?.some((project) => project.sessions.some((member) => member.sessionId === sessionId)))
+    if (bot) return { name: bot.identity.displayName ?? bot.name, shape: bot.identity.shape, color: bot.identity.color }
+    const external = report.external.find((candidate) => externalBotId(candidate) === named || (session?.model !== undefined && candidate.chat === session.model.model))
     return external ? { name: external.name, shape: external.identity?.shape, color: external.identity?.color } : undefined
   }
 
@@ -482,6 +483,7 @@ export function createSidebarBots(ctx: AppContext) {
       revealed,
       // Remembered ownership only places chats under a Bots section; without the flag there is none, so the chats stay under Projects.
       ...(botsOn() ? { chatBots: chatHosts } : {}),
+      ...(botsOn() ? { chatLook } : {}),
       projects: { isProject: probe.isProject, eligible: probe.eligible, canonical: probe.canonical, count: state.tuiProfile.sidebarProjectCount, from: state.tuiProfile.sidebarProjectsFrom, hidden: hiddenSet() },
       visits: noteVisit(),
       projectsRevealed,
@@ -623,7 +625,7 @@ export function createSidebarBots(ctx: AppContext) {
     state.sidebarPicker ??= (await import("./new-chat-picker")).createNewChatPicker(ctx)
     const recent = await recentSessions()
     await state.sidebarPicker.show({
-      title: host === undefined ? "New chat" : `Chat with ${external?.name ?? host}`,
+      title: host === undefined ? "New chat" : `Chat with ${external?.name ?? report?.bots.find((bot) => bot.name === host)?.identity.displayName ?? host}`,
       folders: knownFolders(recent),
       base: openedDirectory() || home,
       home,
@@ -817,8 +819,8 @@ export function createSidebarBots(ctx: AppContext) {
     noteChat(sessionId, name)
     // The blank chat it reuses may be the one already open (the home screen's), so no session switch reloads the model: the row
     // under the prompt names the bot's model now.
-    const model = report?.bots.find((bot) => bot.name === name)?.model
-    if (model && state.sessionId === sessionId) { state.effectiveModel = { model }; requestFrame() }
+    const choice = botChoice<ModelChoice>(report?.bots.find((bot) => bot.name === name), { models: state.modelReport?.models })
+    if (choice && state.sessionId === sessionId) { state.effectiveModel = choice; requestFrame() }
     return sessionId as SessionId
   }
 

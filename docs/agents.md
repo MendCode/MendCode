@@ -142,6 +142,22 @@ agents. Files are read at each turn, so an edit applies to the next turn without
 
 Anything that could not be honoured appears as a `warning:` in the `problems` of `agents.list`, with the file.
 
+### Bot display names and chats
+
+A bot's optional `bot.displayName` is its visible name (up to 40 characters,
+without line breaks or control characters). It appears in the sidebar, bot card,
+home screen and `mendcode bot list` and `show`. Its lowercase `name` still
+identifies files, memory and commands. Existing bots without it look unchanged.
+Set or clear Display name in `/bot new` or `/bot edit <name>`.
+Creating a bot with capitals or accents derives its identifier and keeps the
+original spelling as its display name.
+
+When the Bots section is not shown (for example in Active), bot chats appear
+in Projects with the bot's icon and a colored name after
+the title. The name gives way before the title when space is short; working and
+waiting marks remain visible. A bot row's `+`, or `n` while selected, opens the
+folder picker for a new chat with that bot, including chat-capable external bots.
+
 ## Sub-agents
 
 The native engine delegates through the daemon. Every task owns a durable child session and transcript, with a `task_id` (the child session id), parent/root ids, depth, generation and lifecycle state.

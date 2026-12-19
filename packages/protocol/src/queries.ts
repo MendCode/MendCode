@@ -1535,10 +1535,12 @@ export { InteractionReport, MemorySideChatResponse } from "./interaction-http"
  * test. Everything is built on first use, and it lives here (not in a module of its own) so start-up loads no extra module.
  */
 const botName = lazyValue(() => z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/))
+const botDisplayName = () => z.string().min(1).max(40).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
 
 const botParts = lazyValue(() => {
   const state = z.enum(["working", "waiting", "idle", "problem"])
   const identity = z.strictObject({
+    displayName: botDisplayName().optional(),
     shape: z.enum(BOT_SHAPES).optional(),
     color: z.enum(BOT_COLORS).optional(),
     avatar: z.string().min(1).max(4096).optional(),
@@ -1653,7 +1655,8 @@ export const BotCreate = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.create"),
   directory: z.string().min(1).max(4096),
-  name: botName().optional(),
+  name: z.union([botName(), botDisplayName()]).optional(),
+  displayName: botDisplayName().optional(),
   description: z.string().trim().min(1).max(300),
   generate: z.boolean().optional(),
   model: z.string().min(1).max(100).regex(/^\S+$/).optional(),
@@ -1674,6 +1677,7 @@ export const BotSave = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.save"),
   name: botName(),
+  displayName: botDisplayName().optional(),
   create: z.boolean(),
   description: z.string().trim().min(1).max(300).optional(),
   /** The personality: the markdown body of the agent file. */
@@ -1694,7 +1698,7 @@ export const BotDraft = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.draft"),
   directory: z.string().min(1).max(4096),
-  name: botName().optional(),
+  name: z.union([botName(), botDisplayName()]).optional(),
   description: z.string().trim().min(1).max(300),
   model: z.string().min(1).max(100).regex(/^\S+$/).optional(),
 }))

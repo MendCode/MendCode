@@ -117,7 +117,7 @@ describe("projects", () => {
     const groups = rows.slice(rows.findIndex((row) => row.includes("▾ app")), rows.findIndex((row) => row.includes("calm")))
     expect(groups.some((row) => row.includes("Chrome"))).toBe(false)
     expect(rows.find((row) => row.includes("▾ app"))).toMatch(/▾ app +1 \+ │$/)
-    expect(rows.find((row) => row.includes("Client reconnect"))).toMatch(/ {2}Client reconnect/)
+    expect(rows.find((row) => row.includes("Client reconnect"))).toMatch(/• Client reconnect/)
     // A session whose own `agent` names a bot is left out the same way, even when the report does not list it yet.
     const named = text({ sessions: [...sessions, session("s6", "Agent named", "/work/app", { agent: "scout" })] as never, current: "s6" })
     expect(named.find((row) => row.includes("▾ app"))).toMatch(/▾ app +1 \+ │$/)
@@ -165,7 +165,7 @@ describe("projects", () => {
   test("sessions without a bot are their own section when projects is not shown", () => {
     const only = text({ sections: ["sessions"] })
     expect(only.some((row) => row.includes("Client reconnect"))).toBe(true)
-    expect(only.some((row) => row.includes("Chrome"))).toBe(false)
+    expect(only.some((row) => row.includes("Chrome"))).toBe(true)
     expect(only.some((row) => row.includes("Other project"))).toBe(false)
   })
 

@@ -192,9 +192,9 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
       picture = facePlacement({ face: drawn, slot: "bot-card", ...FACE_AT })
     } else {
       const icon = botIcon({ name: bot.name, shape: bot.identity.shape, color: bot.identity.color, ascii })
-      lines.push([{ text: ascii ? `${icon.text} ` : icon.text, fg: icon.fg }, { text: truncateEnd(bot.name, Math.max(1, width - 3)), fg: "text", bold: true }])
+      lines.push([{ text: ascii ? `${icon.text} ` : icon.text, fg: icon.fg }, { text: truncateEnd(bot.identity.displayName ?? bot.name, Math.max(1, width - 3)), fg: "text", bold: true }])
     }
-    if (faced) lines.push([{ text: truncateEnd(bot.name, width), fg: "text", bold: true }])
+    if (faced) lines.push([{ text: truncateEnd(bot.identity.displayName ?? bot.name, width), fg: "text", bold: true }])
     lines.push([{ text: `${botStateMark(bot.state, marksFor(ascii))} ${bot.state}`, fg: STATE_FG[bot.state] }, { text: `  ${truncateEnd(bot.identity.origin, Math.max(1, width - bot.state.length - 4))}`, fg: "muted" }])
     if (bot.description) lines.push([], ...wrap(bot.description, width).slice(0, 4).map((line): Line => [{ text: line, fg: "muted" }]))
     lines.push([], [{ text: "Model ", fg: "muted" }, { text: truncateEnd(bot.model ?? "default", Math.max(1, width - 6)), fg: "text" }], ...(external ? [] : [[{ text: "Permission ", fg: "muted" as const }, { text: bot.permission ?? "default", fg: "text" as const }] as Line]))
@@ -219,7 +219,7 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
       picture = about.picture
       panels.unshift({ title: "Bot", active: false, scroll: 0, body: () => about.lines, weight: 2 })
     }
-    const frame = pickerFrame(`Bot · ${bot.name}`, hints, width, height, panelGrid({ width, padding: true, compact: false, maxColumns: two ? 2 : 1, heights: [room], rows: [panels] }), summary)
+    const frame = pickerFrame(`Bot · ${bot.identity.displayName ?? bot.name}`, hints, width, height, panelGrid({ width, padding: true, compact: false, maxColumns: two ? 2 : 1, heights: [room], rows: [panels] }), summary)
     if (picture && placements) placements.push(picture)
     return frame
   }

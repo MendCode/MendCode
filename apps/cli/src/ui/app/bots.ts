@@ -180,7 +180,7 @@ export async function runBotCommand(ctx: AppContext, args: string, options: { fr
       say("writing the bot…")
       const drafted = await input.send({ type: "bot.draft", directory, ...(words.name ? { name: words.name } : {}), description: words.description })
       if (!drafted.ok) return fail(strip(drafted.error.message))
-      const draft = drafted.result as { name: string; description: string; prompt: string; shape?: BotShape; color?: BotColor; fallback?: string }
+      const draft = drafted.result as { name: string; displayName?: string; description: string; prompt: string; shape?: BotShape; color?: BotColor; fallback?: string }
       if (draft.fallback) say(`the model's draft was not used: ${draft.fallback} · the plain template is in the form`, "warning")
       return openBotForm(ctx, newBotForm({ ...common, draft }))
     }

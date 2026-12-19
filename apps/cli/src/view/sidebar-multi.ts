@@ -74,6 +74,7 @@ export type MultiInput = {
   revealed?: ReadonlyMap<string, number>
   /** Chats this terminal knows belong to a bot before any list says so (a blank chat started from the bot, a first message just sent): session id to the bot's name, or an external bot's row id. */
   chatBots?: ReadonlyMap<string, string>
+  chatLook?: ((id: string, session: MultiSession) => { name: string; shape?: import("./bot-icon").BotShape | undefined; color?: import("./bot-icon").BotColor | undefined } | undefined) | undefined
   unread?: readonly string[]
   spinner?: string
   blink?: boolean
@@ -350,7 +351,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const host = hostOf(session)
     if (host !== undefined) byHost.set(host, [...(byHost.get(host) ?? []), session])
   }
-  const projectInput: MultiInput = botNames.size || externalHost.size || input.chatBots?.size ? { ...input, sessions: input.sessions.filter((session) => !ofBot(session)) } : input
+  const projectInput: MultiInput = shown(input).includes("bots") && (botNames.size || externalHost.size || input.chatBots?.size) ? { ...input, sessions: input.sessions.filter((session) => !ofBot(session)) } : input
   const mark = (session: MultiSession) => sessionMark(session as never, unread.has(session.sessionId) && session.sessionId !== input.current)
   const symbol = (value: SessionMark): Span => markSymbol(value, { g, spinner: input.spinner, blink: input.blink, ascii: input.ascii })
   const names = new Map<string, string>()
@@ -368,7 +369,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   /** The `+` that ends a row a chat can be started from; its cells (and the blank before the rule) are the row's own hit zone. */
   const plus: Line = [{ text: " +", fg: "muted" }]
   /** Quiet: a bot's or external bot's `+` shows (and takes clicks) only while the keyboard is on it, a project's always; classic: on every row that can start a chat. */
-  const plusFor = (id: string): { line: Line; on: boolean } => !quiet || id === picked ? { line: plus, on: true } : { line: [], on: false }
+  const plusFor = (_id: string): { line: Line; on: boolean } => ({ line: plus, on: true })
   const blankBetween = () => { if (entries.length) entries.push({ line: [] }) }
   const heading = (title: string, count: number, stale = false) => { push(spread([{ text: title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
     entries.at(-1)!.heading = title
@@ -387,12 +388,14 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
 
   /** `iconed` false is a bot's own chat list: every row there is that bot's, so none repeats the icon and none leaves a blank for it. */
   const sessionRows = (list: readonly MultiSession[], indent: string, iconed = true) => {
+    const looks = list.map((session) => iconed ? input.chatLook?.(session.sessionId, session) : undefined)
     // Quiet: the icon column is kept only when a row of this list has a bot's icon. The remote mark goes on every remote chat's row and never on a project's header.
-    const roomed = !quiet || (iconed && list.some((session) => botOf.has(session.sessionId)))
-    for (const session of list) {
+    const roomed = iconed && list.some((session, at) => looks[at] !== undefined || botOf.has(session.sessionId))
+    for (const [at, session] of list.entries()) {
       const value = mark(session)
-      const bot = iconed ? botOf.get(session.sessionId) : undefined
-      const room = iconed && input.bots && roomed ? gap : 0
+      const look = looks[at]
+      const bot = look ? { name: look.name, identity: { shape: look.shape, color: look.color, origin: "mendcode" } } : iconed ? botOf.get(session.sessionId) : undefined
+      const room = iconed && (input.bots || look) && roomed ? gap : 0
       names.set(session.sessionId, session.title || "Untitled session")
       const made = iconSpan(bot, session.sessionId)
       if (input.icons) {
@@ -420,10 +423,12 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const title = quiet
         ? labelSpans({ ...label, text: truncateWords(label.text, titleRoom - (label.glyph ? textWidth(`${label.glyph} `) : label.marker ? textWidth(`${label.marker} · `) : 0)) }, titleRoom, { fg: strong || !idle ? "text" : "body", bold: strong })
         : labelSpans(label, titleRoom, { fg: strong || !idle ? "text" : "muted", bold: strong })
+      const nameRoom = look ? titleRoom - lineWidth(title) - 1 : 0
+      const suffix: Line = look && nameRoom > 0 ? [{ text: ` ${truncateEnd(look.name, nameRoom)}`, fg: made.span.fg ?? "primary" }] : []
       // Quiet: an idle row has no mark at all; only a state worth seeing (working, waiting, unread, failed) takes the cell.
       const markCells: Span = quiet && value === "idle" ? { text: "  " } : { ...symbol(value), text: `${symbol(value).text} ` }
       const before: Line = [{ text: indent }, markCells]
-      push(spread([...before, ...(room ? [made.span] : []), ...title], meta, inner), session.sessionId, made.image ? { col: lineWidth(before), at: made.image } : undefined)
+      push(spread([...before, ...(room ? [made.span] : []), ...title, ...suffix], meta, inner), session.sessionId, made.image ? { col: lineWidth(before), at: made.image } : undefined)
     }
   }
 
@@ -536,7 +541,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       else blankBetween()
       if (!bots.bots.length && !bots.external.length && !input.icons) push([{ text: "No bots · /bot new <name>", fg: "muted" }])
       for (const bot of bots.bots) {
-        names.set(`${BOT}${bot.name}`, bot.name)
+        names.set(`${BOT}${bot.name}`, bot.identity.displayName ?? bot.name)
         const made = icon(bot, `${BOT}${bot.name}`)
         const stateMark = botStateMark(bot.state, mk)
         const fg = STATE_FG[bot.state]
@@ -546,7 +551,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         const botPlus = plusFor(`${BOT}${bot.name}`)
         const right: Line = [{ text: `${stateMark} ${STATE_WORD[bot.state]}`, fg }, ...botPlus.line]
         const room = inner - lineWidth(right) - 2 - lineWidth([iconCells])
-        const name = truncateEnd(bot.name, Math.max(3, room))
+        const name = truncateEnd(bot.identity.displayName ?? bot.name, Math.max(3, room))
         const originRoom = room - lineWidth([{ text: name }]) - 2
         const origin = originRoom >= 3 ? [{ text: `  ${truncateEnd(bot.identity.origin, originRoom)}`, fg: "muted" as const }] : []
         push(spread([iconCells, { text: name, fg: "text", bold: quiet || `${BOT}${bot.name}` === picked }, ...origin], right, inner), `${BOT}${bot.name}`, picture, undefined, { plus: botPlus.on })

@@ -180,12 +180,14 @@ export async function createBot(input: {
   /** The daemon's own `createAgentFile`, passed in so this lazy module shares no chunk with the start-up graph. */
   write: typeof createAgentFile
 }): Promise<AgentCreateReport> {
-  const { command } = input
+  const original = input.command
+  const command = { ...original, ...(original.name ? { name: /^[a-z0-9][a-z0-9_-]{0,63}$/.test(original.name) ? original.name : agentName(original.name) } : {}) }
+  const displayName = original.displayName ?? (original.name !== command.name ? original.name : undefined)
   if (command.name !== undefined && (input.exists(command.name) || ["build", "plan"].includes(command.name))) throw new Error(`[BOT]: ${command.name} is already an agent name`)
   const look = lookFromText(command.description)
   const shape = command.shape ?? look.shape
   const color = command.color ?? look.color
-  const extraFrontmatter = ["permission: smart", "bot:", ...(shape ? [`  shape: ${shape}`] : []), ...(color ? [`  color: ${color}`] : []), "  origin: mendcode"]
+  const extraFrontmatter = ["permission: smart", "bot:", ...(displayName ? [`  displayName: ${JSON.stringify(displayName)}`] : []), ...(shape ? [`  shape: ${shape}`] : []), ...(color ? [`  color: ${color}`] : []), "  origin: mendcode"]
   return input.write(input.dir, {
     id: command.id, clientId: command.clientId, type: "agent.create", directory: command.directory, scope: "user",
     ...(command.name ? { name: command.name } : {}), description: command.description, mode: "primary",
@@ -250,7 +252,7 @@ function splitFile(text: string): { blocks: Array<{ key: string; lines: string[]
  * The agent file with the form's fields applied: description (when given), model, permission and the `bot:` block are rewritten,
  * every other frontmatter block is kept as it was, and the body becomes the personality.
  */
-export function applyBotFields(text: string, fields: Pick<Extract<Command, { type: "bot.save" }>, "description" | "prompt" | "shape" | "color" | "avatar" | "model" | "permission">): string | undefined {
+export function applyBotFields(text: string, fields: Pick<Extract<Command, { type: "bot.save" }>, "displayName" | "description" | "prompt" | "shape" | "color" | "avatar" | "model" | "permission">): string | undefined {
   const parts = splitFile(text)
   if (!parts) return undefined
   const old = parts.blocks.find((block) => block.key === "bot")
@@ -265,6 +267,7 @@ export function applyBotFields(text: string, fields: Pick<Extract<Command, { typ
     ...(fields.model ? [`model: ${JSON.stringify(fields.model)}`] : []),
     ...(fields.permission !== undefined ? [`permission: ${fields.permission}`] : parts.blocks.some((block) => block.key === "permission") ? [] : ["permission: smart"]),
     "bot:",
+    ...(fields.displayName ? [`  displayName: ${JSON.stringify(fields.displayName)}`] : []),
     ...(fields.shape ? [`  shape: ${fields.shape}`] : []),
     ...(fields.color ? [`  color: ${fields.color}`] : []),
     ...(fields.avatar ? [`  avatar: ${JSON.stringify(fields.avatar)}`] : []),
@@ -322,11 +325,11 @@ export function draftBot(input: {
   exists(name: string): boolean
 }): { name: string; description: string; prompt: string; shape?: (typeof BOT_SHAPES)[number]; color?: (typeof BOT_COLORS)[number]; generation: "model" | "deterministic"; callsProviders: boolean; fallback?: string } {
   const { command, outcome } = input
-  const name = outcome?.generated?.name ?? command.name ?? agentName(command.description)
+  const name = command.name ? (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(command.name) ? command.name : agentName(command.name)) : outcome?.generated?.name ?? agentName(command.description)
   if (command.name !== undefined && (input.exists(name) || ["build", "plan"].includes(name))) throw new Error(`[BOT]: ${name} is already an agent name`)
   const look = lookFromText(command.description)
   return {
-    name, description: outcome?.generated?.description ?? command.description, prompt: outcome?.generated?.prompt ?? command.description,
+    name, ...(command.name && command.name !== name ? { displayName: command.name } : {}), description: outcome?.generated?.description ?? command.description, prompt: outcome?.generated?.prompt ?? command.description,
     ...look, generation: outcome?.generated ? "model" : "deterministic", callsProviders: outcome?.calledProvider ?? false, ...(outcome?.fallback ? { fallback: outcome.fallback } : {}),
   }
 }

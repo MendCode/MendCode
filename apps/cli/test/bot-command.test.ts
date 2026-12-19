@@ -31,7 +31,7 @@ describe("/bot words", () => {
 
   test("what does not parse says why", () => {
     const why = (text: string) => { const parsed = parseBotWords(text); return parsed.kind === "error" ? parsed.message : "" }
-    expect(why("new Calm Bot")).toContain("is not a bot name")
+    expect(parseBotWords("new Calm Bot")).toMatchObject({ kind: "new", name: "Calm", description: "Bot" })
     expect(why("delete")).toContain("one bot name")
     expect(why("delete a b")).toContain("one bot name")
     expect(why("new -d")).toContain("needs a description")

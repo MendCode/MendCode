@@ -140,3 +140,16 @@ export function servedByProvider(id: string | undefined, catalog: (Catalog & { e
 
 /** A `[model, effort]` pair as the human surfaces join it. */
 export const modelWithEffort = (id: string, effort: string | undefined, catalog?: Catalog) => [modelLabel(id, catalog), effort].filter(Boolean).join(" · ")
+
+type BotModel = { model?: string | undefined; effort?: string | undefined; variant?: string | undefined }
+type ReportLike = { session?: unknown; models?: ReadonlyArray<{ id: string; defaultEffort?: string | undefined }> | undefined }
+
+/**
+ * The model a bot's chat runs on, as the row under the prompt names it: the bot's own, at the model's default effort when the bot names
+ * none. Undefined when the bot names no model, or when the user picked another one in this chat (`report.session`): that one runs.
+ */
+export function botChoice<Choice extends { model: string }>(bot: BotModel | undefined, report: ReportLike | undefined): Choice | undefined {
+  if (!bot?.model || report?.session) return undefined
+  const effort = bot.effort ?? report?.models?.find((model) => model.id === bot.model)?.defaultEffort
+  return { model: bot.model, ...(effort ? { effort } : {}), ...(bot.variant ? { variant: bot.variant } : {}) } as unknown as Choice
+}
