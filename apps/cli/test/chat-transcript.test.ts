@@ -496,8 +496,9 @@ describe("compaction", () => {
     expect(view(compaction("running"), { mode: "minimal" }).text.join("\n")).not.toContain("Write memory")
     const summary = "The session moved the footer fix forward. " + "More detail. ".repeat(30)
     const done = view(compaction("ok", summary))
-    expect(done.text[0]).toContain("┌─ Context packed")
-    expect(done.text.join("\n")).toContain("▸ Compacted memory · packed")
+    // A settled compaction is one divider, like the goal's: no box, the memory folded under it.
+    expect(done.text[0]).toMatch(/─ Context packed · manual · \/compaction ─/)
+    expect(done.text.join("\n")).not.toContain("┌─")
     expect(done.text.join("\n")).not.toContain("The session moved")
     done.t.toggleTools()
     expect(done.t.viewport(100, 40).some((l) => l.text.includes("More detail. More detail."))).toBe(true)

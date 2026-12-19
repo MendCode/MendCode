@@ -25,6 +25,7 @@ import { refreshLiveTasks } from "./live-tasks"
 import { paced } from "./paced"
 import { configureKeyLabels } from "../key-labels"
 import { keyboardWanted } from "../keyboard-protocol"
+import { childNoticeToast } from "../../view/child-done"
 
 /** Sub-agent parents remembered from `task.changed`, newest kept. */
 const AGENT_PARENTS_KEPT = 256
@@ -171,7 +172,8 @@ export function createEvents(ctx: AppContext, actions: {
       if (state.sidebarMcpAsked) void loadSidebarMcp()
     }
     // A finished background task arrives as a system notice message: say so in a toast, like v1.
-    if (event.type === "queue.added" && event.notice) say(event.text.split("\n")[0]!.slice(0, 200), "info")
+    // A sub-agent's end is said by who ended and how: the daemon's notice is written for the model.
+    if (event.type === "queue.added" && event.notice) say((childNoticeToast(event.text) ?? event.text.split("\n")[0]!).slice(0, 200), "info")
     // A /compact that did nothing says why; with no card in the transcript it would otherwise just vanish.
     if (event.type === "compaction.updated" && event.state === "skipped" && event.reason === "manual") say(event.note ?? "Nothing to compact", "info")
     if (measured) view.onGrowth(state.sessionId, state.transcript.totalLines(chatWidth()) - before)

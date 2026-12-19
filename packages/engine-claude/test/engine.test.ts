@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
@@ -2751,6 +2751,81 @@ describe("claude engine background tasks", () => {
     expect(h.spawned).toHaveLength(2)
     expect((h.spawned[1] as any).env).toMatchObject({ INSTABOX_KEY: "ib-rotated" })
     h.engine.stop()
+  })
+
+  test("an /env save reaches a running Claude Code process's next Bash command without a restart; a removal unsets it; nothing stays on disk", async () => {
+    const answer = (api: any) => {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      streamText(api, 0, "ok")
+      api.push(result())
+    }
+    const folder = mkdtempSync(path.join(tmpdir(), "mend-claude-env-test-"))
+    const updates = path.join(folder, "updates")
+    let environment: { values: Record<string, string>; note: string } | undefined
+    let listener: (() => void) | undefined
+    const h = engineWith([fakeClaude({ onUser: answer })], { environment: () => environment, environmentDir: updates, onEnvironmentChange: (next) => { listener = next; return () => void (listener = undefined) } })
+    // What Claude Code does before each Bash command: source CLAUDE_ENV_FILE in the shell that runs it.
+    const bash = (env: Record<string, string>, command: string) => {
+      const run = Bun.spawnSync(["/bin/sh", "-c", `. "$CLAUDE_ENV_FILE"; ${command}`], { env: { PATH: "/usr/bin:/bin", ...env } })
+      return run.stdout.toString()
+    }
+    try {
+      // The session was open before the credential existed: its process started with none.
+      const first = turnInput()
+      expect(await h.engine.runTurn(first.input)).toEqual({ status: "ok" })
+      const env = (h.spawned[0] as any).env as Record<string, string>
+      expect(env.CLAUDE_ENV_FILE).toStartWith(updates)
+      expect(bash(env, `printf '%s' "\${FIXTURE_TOKEN-unset}"`)).toBe("unset")
+      // Saved while the process runs: its next command has it, with quotes and newlines intact, and the process was not replaced.
+      environment = { values: { FIXTURE_TOKEN: "pk.fixture'with\"quotes $HOME\nline" }, note: "names" }
+      listener!()
+      expect(bash(env, `printf '%s' "$FIXTURE_TOKEN"`)).toBe("pk.fixture'with\"quotes $HOME\nline")
+      expect(h.spawned).toHaveLength(1)
+      // Removed again: the process is back to what it started with, so its next command has no value and no update file is left.
+      environment = undefined
+      listener!()
+      expect(bash(env, `printf '%s' "\${FIXTURE_TOKEN-unset}"`)).toBe("unset")
+      expect(existsSync(env.MENDCODE_ENV_DELTA!)).toBe(false)
+      // Every file the updates folder holds is private to the user.
+      environment = { values: { FIXTURE_TOKEN: "pk.second" }, note: "names" }
+      listener!()
+      expect(statSync(env.MENDCODE_ENV_DELTA!).mode & 0o077).toBe(0)
+      expect(statSync(updates).mode & 0o077).toBe(0)
+      h.engine.stop()
+      expect(listener).toBeUndefined()
+      expect(existsSync(updates)).toBe(false)
+    } finally {
+      h.engine.stop()
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  test("a credential the process started with and the user removed is unset in its next command", async () => {
+    const answer = (api: any) => {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      streamText(api, 0, "ok")
+      api.push(result())
+    }
+    const folder = mkdtempSync(path.join(tmpdir(), "mend-claude-env-test-"))
+    let environment: { values: Record<string, string>; note: string } | undefined = { values: { OLD_TOKEN: "old-fixture", KEPT_TOKEN: "kept-fixture" }, note: "names" }
+    let listener: (() => void) | undefined
+    const h = engineWith([fakeClaude({ onUser: answer })], { environment: () => environment, environmentDir: path.join(folder, "updates"), onEnvironmentChange: (next) => { listener = next; return () => {} } })
+    try {
+      expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+      const env = (h.spawned[0] as any).env as Record<string, string>
+      const bash = (command: string) => Bun.spawnSync(["/bin/sh", "-c", `. "$CLAUDE_ENV_FILE"; ${command}`], { env: { PATH: "/usr/bin:/bin", ...env } }).stdout.toString()
+      expect(bash(`printf '%s' "$OLD_TOKEN"`)).toBe("old-fixture")
+      environment = { values: { KEPT_TOKEN: "kept-fixture" }, note: "names" }
+      listener!()
+      expect(bash(`printf '%s|%s' "\${OLD_TOKEN-unset}" "$KEPT_TOKEN"`)).toBe("unset|kept-fixture")
+      // Back to what the process started with: no update file is left.
+      environment = { values: { OLD_TOKEN: "old-fixture", KEPT_TOKEN: "kept-fixture" }, note: "names" }
+      listener!()
+      expect(existsSync(env.MENDCODE_ENV_DELTA!)).toBe(false)
+    } finally {
+      h.engine.stop()
+      rmSync(folder, { recursive: true, force: true })
+    }
   })
 
   test("an undo cuts Claude Code's own conversation before the undone message, named by the uuid its turn gave it", async () => {

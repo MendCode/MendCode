@@ -534,8 +534,10 @@ export type CompactionCardModel = Readonly<{
   presentation: string
   progress: boolean
   scratchpad: boolean
-  /** The reader opened the card (ctrl+o): the summary shows. */
+  /** The reader opened the card (a click on it, the details key or ctrl+o): the summary shows. */
   expanded: boolean
+  /** The context before the compaction and at the first model call after it, in tokens, and the point the session packs at; absent until both are known. */
+  shift?: Readonly<{ before: number; after: number; limit?: number }>
   /** The summary as rows, 4 cells narrower than `width`. Only on a custom view's input. */
   summaryRows?: readonly ViewLine[]
 }>

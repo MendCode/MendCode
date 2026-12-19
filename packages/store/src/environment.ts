@@ -16,6 +16,8 @@ export function createEnvironment(dir: string, now: () => number) {
   const file = path.join(dir, "environment.enc")
   const sealed = createSealedFiles(dir, "environment", () => existsSync(file))
   let entries: EnvironmentEntry[] | undefined
+  // Told after every save, so a value reaches processes that are already running (Claude Code's next Bash command) without a restart.
+  const listeners = new Set<() => void>()
   function load() {
     if (!entries) {
       if (!existsSync(file)) entries = []
@@ -32,6 +34,9 @@ export function createEnvironment(dir: string, now: () => number) {
   function save(next: EnvironmentEntry[]) {
     atomicPrivateWrite(file, sealed.seal(Buffer.from(JSON.stringify(next)), "environment"))
     entries = next
+    for (const listener of listeners) {
+      try { listener() } catch { /* A listener's failure never undoes or fails the save. */ }
+    }
   }
   function applicable(sessionId: string, directory: string) {
     return load().filter((entry) => entry.scope === "global" || entry.owner === (entry.scope === "session" ? sessionId : directory))
@@ -48,12 +53,22 @@ export function createEnvironment(dir: string, now: () => number) {
   }
   return {
     setMany,
+    /** Calls `listener` after each saved change (set, import, remove, a session's drop); returns how to stop. */
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
     list(sessionId: string, directory: string): EnvironmentInfo[] {
       return applicable(sessionId, directory).map(({ name, scope, updatedAt }) => ({ name, scope, updatedAt })).sort((a, b) => a.name.localeCompare(b.name))
     },
     values(sessionId: string, directory: string): Record<string, string> {
       const order = { global: 0, project: 1, session: 2 }
       return Object.fromEntries(applicable(sessionId, directory).sort((a, b) => order[a.scope] - order[b.scope]).map((entry) => [entry.name, entry.value]))
+    },
+    /** Global and project-scope values of `directory`, project winning: what something shared by the project's sessions (an MCP server) may use. */
+    directoryValues(directory: string): Record<string, string> {
+      const own = load().filter((entry) => entry.scope === "global" || (entry.scope === "project" && entry.owner === directory))
+      return Object.fromEntries(own.sort((a, b) => (a.scope === "global" ? 0 : 1) - (b.scope === "global" ? 0 : 1)).map((entry) => [entry.name, entry.value]))
     },
     set(input: { name: string; value: string; scope: EnvironmentScope; sessionId: string; directory: string }) {
       setMany({ [input.name]: input.value }, input)

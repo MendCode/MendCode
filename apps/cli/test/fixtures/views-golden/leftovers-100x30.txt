@@ -1,6 +1,12 @@
-d256ef6609afb0fe
+8408675a6ef5960a
   git /work/app
-  › ls -la src
+
+     $ ls -la src                                                                        11:50 AM
+
+  ◆ plan ✓ approved
+    Plan
+
+    1. Read the store
     2. Fix the key
     3. Run the suite
 
@@ -15,13 +21,7 @@ d256ef6609afb0fe
    ┃
     took 9s · ended 11:50 AM
 
-  ┌─ Context packed ───────────────────────────────────────────────────────────────────────────────┐
-  │                                                                                                │
-  │ manual                                                                        /compaction open │
-  │                                                                                                │
-  │ ▸ Compacted memory · packed                                                                    │
-  │                                                                                                │
-  └────────────────────────────────────────────────────────────────────────────────────────────────┘
+    ─────────────────────────── Context packed · manual · /compaction ────────────────────────────
 
     took 5s · ended 11:50 AM
 

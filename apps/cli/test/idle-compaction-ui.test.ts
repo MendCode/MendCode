@@ -15,12 +15,13 @@ const packed = (idle: boolean, state: Compaction["state"] = "packed"): Compactio
 
 describe("the transcript says a compaction ran while idle, in the card's muted line", () => {
   for (const style of ["cockpit", "minimal", "quiet"] as const) for (const width of [48, 100]) {
-    test(`${style} at ${width} columns: one muted line with the sentence, inside the width`, () => {
+    test(`${style} at ${width} columns: one muted span with the sentence (or idle where it does not fit), inside the width`, () => {
       const lines = renderCompactionPanel({ data: packed(true), profile: { ...DEFAULT_TUI_PROFILE, compactionStyle: style }, width, expanded: false, summaryRows: [] })
-      const muted = lines.flatMap((line) => line.filter((span) => span.text.includes("Compacted while idle")))
+      const muted = lines.flatMap((line) => line.filter((span) => span.text.includes(style !== "quiet" && width < 60 ? "idle" : "Compacted while idle")))
       expect(muted).toHaveLength(1)
       expect(muted[0]).toMatchObject({ fg: "muted" })
-      expect(text(lines).join("\n")).toContain(width >= 60 ? IDLE_COMPACT_NOTE : "Compacted while idle")
+      // The divider says the whole sentence when it fits and `idle` when it does not; the quiet rule keeps its muted line under it.
+      expect(text(lines).join("\n")).toContain(width >= 60 ? IDLE_COMPACT_NOTE : style === "quiet" ? "Compacted while idle" : "Context packed · idle ·")
       expect(text(lines).join("\n")).toContain("Context packed")
       expect(text(lines).every((line) => textWidth(line) <= width)).toBe(true)
     })
@@ -40,7 +41,7 @@ describe("the transcript says a compaction ran while idle, in the card's muted l
   })
 
   test("the card model carries it to the built-in view", () => {
-    const rows = compactionRows({ itemId: "item_1", turnId: TURN, state: "packed", reason: "auto", idle: true, summary: "s", followUp: "", style: "cockpit", presentation: "mendcode", progress: true, scratchpad: true, expanded: false, width: 90 } as Parameters<typeof compactionRows>[0])
+    const rows = compactionRows({ itemId: "item_1", turnId: TURN, state: "packed", reason: "auto", idle: true, summary: "s", followUp: "", style: "cockpit", presentation: "mendcode", progress: true, scratchpad: true, expanded: false, width: 100 } as Parameters<typeof compactionRows>[0])
     expect(text(rows).join("\n")).toContain(IDLE_COMPACT_NOTE)
   })
 

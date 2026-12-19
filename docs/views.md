@@ -401,6 +401,7 @@ cached, and have no clickable regions (actions: none). Return `undefined` for a 
 | `idle?` | Ran while idle, before the prompt cache expired |
 | `cachedPrefix?` | Summary request repeated the session's last request |
 | `expanded` | Reader opened it |
+| `shift?` | `before` and `after` context tokens and the `limit?` the session packs at; absent until both are known |
 | `summaryRows` | Summary already rendered as Markdown rows |
 | Other fields | `state`, `reason`, `summary`, `followUp`, `method?`, `tailTurns?`, `tailTokens?`, `fallbackReason?`, resolved `style`/`presentation`, `progress`, `scratchpad` |
 
