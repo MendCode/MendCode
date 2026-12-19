@@ -119,6 +119,8 @@ Long conversations and chats that run on another machine get most of this releas
 
 ### Fixed
 
+- A message waiting for a hub that is out of reach no longer holds back your messages to other chats, and reading older history never takes it off the screen.
+- The side chat made large leaves the chat its room when the session list is open, `/profiles` left during an install comes back to its list, and `mendcode emoji list` also names empty packs.
 - An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
 - The approval for changes to your browser tabs names every tab and where it goes, and a plan too long to show whole is refused. Undoing one reopens the windows that closed with it, and works once.
 - With the sandbox on, your login shell's profile runs inside it too. Variables your profile removes stay removed, and a profile with very large functions keeps them.

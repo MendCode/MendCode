@@ -41,7 +41,7 @@ Yes. Automatic cleanup removes a worktree only when all four hold:
 - It runs plain `git worktree remove` and `git branch -d`, never `--force`: git refuses anything unsafe, and an unmerged branch is never deleted.
 - A worktree with changes or unmerged commits stays; only its rebuildable folders (`node_modules`, `target`, `dist` and the like) go once it is idle.
 - When running processes cannot be read, nothing is removed.
-- Worktrees MendCode did not make are never touched by the daily pass.
+- The daily pass never touches worktrees MendCode did not make, except those right under a repository's `.mend/worktrees`: that folder is for item worktrees, so one your own script made there follows the same rules.
 - `mendcode worktrees gc` only previews; it removes with `--yes`.
 
 Details in [storage.md](storage.md#what-cleaning-removes).

@@ -39,6 +39,14 @@ describe("converting a completed :name:", () => {
     expect(complete("`code` and :fire:")).toEqual({ start: 11, glyph: "🔥" })
   })
 
+  test("a span of several backticks and a fence with another marker inside it are still code", () => {
+    expect(complete("run ``a ` b :fire:")).toBeUndefined()
+    expect(complete("``a ` b`` :fire:")).toMatchObject({ glyph: "🔥" })
+    expect(complete("```\n~~~\n:fire:")).toBeUndefined()
+    expect(complete("````\n```\n:fire:")).toBeUndefined()
+    expect(complete("````\n```\n````\n:fire:")).toMatchObject({ glyph: "🔥" })
+  })
+
   test("URLs, paths and times with colons are not shortcodes", () => {
     for (const text of ["http://fire:", "see https://host:fire:", "C:\\fire:", "12:fire:", "a::fire:", "std::fire:", "word:fire:"]) expect(complete(text)).toBeUndefined()
     expect(endsInShortcode("http://example.com:8080:")).toBe(false)

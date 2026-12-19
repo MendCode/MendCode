@@ -193,3 +193,14 @@ test("the environment page, which shows values, does not come back", async () =>
   await switchTo(a)
   expect(inChat("alpha")).toBe(true)
 })
+
+test("/profiles left while it installs comes back to its list, not to an install that shows as running for ever", async () => {
+  const { a, b, screen, switchTo, press, command } = await terminal((command) => command.type === "profiles.install" ? new Promise<CommandReply>(() => undefined) : undefined)
+  await command("/profiles install ./somewhere")
+  await press("\r")
+  expect(screen()).toContain("installing…")
+  await switchTo(b)
+  await switchTo(a)
+  expect(screen()).toContain("Profiles")
+  expect(screen()).not.toContain("installing…")
+})

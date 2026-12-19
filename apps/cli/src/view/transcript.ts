@@ -1486,15 +1486,20 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   let textDeltas = 0
   const TEXT_KINDS: ReadonlySet<string> = new Set(["agent_message", "reasoning"])
 
+  /** A user message begins in a live event: which one, and the queue id its turn started with. */
+  function noteArrival(event: SessionEvent) {
+    if ((sendingBlocks.length || opening) && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, ...(opening ? { queueId: opening } : {}) }
+    if (event.type === "turn.started") opening = event.queueId
+    else if (event.type === "item.started") opening = undefined
+    else if (sendingBlocks.length && event.type === "queue.added") queuedTexts.set(event.queueId, event.displayText ?? event.text)
+  }
   function apply(event: SessionEvent) {
     if (event.seq <= lastSeq) return
     firstSeq ??= event.seq
     lastSeq = event.seq
     revision++
-    if (sendingBlocks.length && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, ...(opening ? { queueId: opening } : {}) }
-    if (event.type === "turn.started") opening = event.queueId
-    else if (event.type === "item.started") opening = undefined
-    else if (sendingBlocks.length && event.type === "queue.added") queuedTexts.set(event.queueId, event.displayText ?? event.text)
+    // Read again for an older page (`replayed`), the history brings no message that was on its way.
+    if (replayed === undefined) noteArrival(event)
     project(event)
     if (arriving !== undefined && event.type === "item.completed" && event.itemId === arriving.itemId) {
       const { itemId: _itemId, ...known } = arriving

@@ -35,11 +35,20 @@ const CLOSED = new RegExp(`(${BEFORE}):(${NAME}{1,32}):$`, "iu")
 
 /** True when `lines[row]` at grapheme `col` sits inside an inline code span or a fenced code block. */
 export function insideCode(lines: readonly string[], row: number, col: number, from = col): boolean {
-  let fenced = false
-  for (let index = 0; index < row; index++) if (/^\s*(```|~~~)/.test(lines[index] ?? "")) fenced = !fenced
-  if (fenced || /^\s*(```|~~~)/.test(lines[row] ?? "")) return true
+  // A fence ends only at its own marker, as long as the one that opened it or longer, with nothing after it.
+  let fence: string | undefined
+  for (let index = 0; index < row; index++) {
+    const line = lines[index] ?? ""
+    const marker = /^\s*(`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[1]
+    if (!fence) fence = marker
+    else if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined
+  }
+  if (fence || /^\s*(```|~~~)/.test(lines[row] ?? "")) return true
   const before = graphemes(lines[row] ?? "").slice(0, Math.max(0, from)).join("")
-  return (before.match(/`/g)?.length ?? 0) % 2 === 1 && col >= 0
+  // A code span ends at a run of as many backticks as opened it; other runs inside it are text.
+  let span: string | undefined
+  for (const [run] of before.matchAll(/`+/g)) span = span === undefined ? run : span === run ? undefined : span
+  return span !== undefined && col >= 0
 }
 
 /** The `:query` being typed at the cursor (`:fi`, `:thumb`), when it names something worth suggesting: two or more characters, outside code. */

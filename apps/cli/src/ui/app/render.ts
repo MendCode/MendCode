@@ -184,8 +184,9 @@ export function createRender(ctx: AppContext, actions: {
     const modal = modalBuilt?.rows.length ? card(modalBuilt.title ?? "", modalBuilt) : undefined
     const layered = (rows: Line[]) => (paint ? composeOverlay(rows, paint, width) : modal ? overlayLines(rows, modal.rows, { row: modal.top, col: modal.left }, width) : rows)
     // A toast floats over everything, the palette included (v1: z 4000 over the dialogs' 3000).
-    const right = state.page === "chat" ? actions.rightLayout(width) : { right: 0, bottom: false }
     const leftWidth = sidebarShown(width) ? sidebarCells(width) + SIDEBAR_GAP : 0
+    if (state.page === "chat") state.leftListCells = leftWidth
+    const right = state.page === "chat" ? actions.rightLayout(width) : { right: 0, bottom: false }
     const chatCols = width - leftWidth - (right.right ? right.right + 1 : 0)
     const sessionsSide = right.right ? "left" : state.tuiProfile.sidebarSide
     const chatOffset = sessionsSide === "left" ? leftWidth : 0

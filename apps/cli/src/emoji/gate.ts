@@ -26,6 +26,8 @@ export function createEmojiGate(options: { dataDir?: string | undefined; /** The
   let ready: import("./render").EmojiScene | undefined
   let timer: ReturnType<typeof setInterval> | undefined
   let drawnAt = 0
+  /** Whether the last frame drew names as pictures. */
+  let drawing = false
   let placed: (top: number) => ImagePlacement[] = () => []
 
   function refresh() {
@@ -56,6 +58,7 @@ export function createEmojiGate(options: { dataDir?: string | undefined; /** The
     /** `lines` with the `:name:` of custom emoji replaced; the same array when there is none to draw. */
     lines(lines: Line[]): Line[] {
       placed = () => []
+      drawing = false
       if (options.enabled && !options.enabled()) { stopTimer(); return lines }
       refresh()
       if (!names.size) { stopTimer(); return lines }
@@ -68,10 +71,17 @@ export function createEmojiGate(options: { dataDir?: string | undefined; /** The
       }
       drawnAt = now()
       const protocol = options.protocol()
-      const drawn = ready.lines({ lines, names, version, pictures: protocol === "kitty" || protocol === "iterm2", at: now() })
+      drawing = protocol === "kitty" || protocol === "iterm2"
+      const drawn = ready.lines({ lines, names, version, pictures: drawing, at: now() })
       placed = drawn.placements
       if (drawn.animated) startTimer(); else stopTimer()
       return drawn.lines
+    },
+    /** The cells of a row, as laid out, that the last `lines` call drew as a picture of two cells; undefined when there is none. */
+    pictures(line: Line): ReadonlyArray<{ from: number; to: number }> | undefined {
+      if (!ready || !drawing) return undefined
+      const found = ready.pictures(line, { names, version })
+      return found.length ? found : undefined
     },
     /** The pictures of the last `lines` call, `top` rows down the screen. */
     placements: (top: number): ImagePlacement[] => placed(top),

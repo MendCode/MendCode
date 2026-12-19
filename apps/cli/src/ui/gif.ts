@@ -50,6 +50,7 @@ export function decodeGif(data: Uint8Array): PetImage {
       for (let i = 1; i <= length && pos + i < data.length; i++) bytes.push(data[pos + i]!)
       pos += length + 1
     }
+    if (frameWidth > MAX_GIF_SIDE || frameHeight > MAX_GIF_SIDE) throw new RangeError(`[IMAGES]: GIF frame ${frameWidth}x${frameHeight} is out of range`)
     const indices = lzw(bytes, minimum, frameWidth * frameHeight)
     const rgba = new Uint8Array(width * height * 4)
     const rows = flags & 0x40 ? interlaced(frameHeight) : Array.from({ length: frameHeight }, (_, y) => y)
