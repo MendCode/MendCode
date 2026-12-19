@@ -262,31 +262,35 @@ export function createSlash(ctx: AppContext, actions: {
     if (state.notice === "loading…") state.notice = ""
   }
 
-  async function runSlash(text: string) {
+  /** Opens a page again on the way back to its chat: the prompt, the notices on screen and the command history stay as they are. */
+  const reopenPage = (command: string) => runSlash(command, true)
+
+  async function runSlash(text: string, reopening = false) {
+    const clearPrompt = () => { if (!reopening) editor.clear() }
     const invocation = parseSlash(text)
-    if (invocation) actions.recordSlash?.(invocation.command.name)
-    if (await actions.diagnosticsCommand(text)) { editor.clear(); return true }
-    if (await actions.worktreesCommand(text)) { editor.clear(); return true }
-    if (await actions.compoundCommand(text)) { editor.clear(); return true }
-    if (await actions.releaseCommand(text)) { editor.clear(); return true }
-    if (await actions.tsmCommand(text)) { editor.clear(); return true }
-    if (await actions.quickCommand(text)) { editor.clear(); return true }
-    if (await actions.importCommand(text)) { editor.clear(); return true }
-    if (await actions.shareStaticCommand(text)) { editor.clear(); return true }
-    if (await actions.sandboxCommand(text)) { editor.clear(); return true }
-    if (await actions.addDirCommand(text)) { editor.clear(); return true }
-    if (/^\/ports(?:\s|$)/.test(text.trim())) { editor.clear(); await (await portsFor(ctx)).command(text); return true }
-    if (await actions.remoteControlCommand(text)) { editor.clear(); return true }
-    if (await actions.voiceCommand(text)) { editor.clear(); return true }
-    if (await actions.consoleCommand(text)) { editor.clear(); return true }
-    if (await actions.mflowCommand(text)) { editor.clear(); return true }
+    if (invocation && !reopening) actions.recordSlash?.(invocation.command.name)
+    if (await actions.diagnosticsCommand(text)) { clearPrompt(); return true }
+    if (await actions.worktreesCommand(text)) { clearPrompt(); return true }
+    if (await actions.compoundCommand(text)) { clearPrompt(); return true }
+    if (await actions.releaseCommand(text)) { clearPrompt(); return true }
+    if (await actions.tsmCommand(text)) { clearPrompt(); return true }
+    if (await actions.quickCommand(text)) { clearPrompt(); return true }
+    if (await actions.importCommand(text)) { clearPrompt(); return true }
+    if (await actions.shareStaticCommand(text)) { clearPrompt(); return true }
+    if (await actions.sandboxCommand(text)) { clearPrompt(); return true }
+    if (await actions.addDirCommand(text)) { clearPrompt(); return true }
+    if (/^\/ports(?:\s|$)/.test(text.trim())) { clearPrompt(); await (await portsFor(ctx)).command(text); return true }
+    if (await actions.remoteControlCommand(text)) { clearPrompt(); return true }
+    if (await actions.voiceCommand(text)) { clearPrompt(); return true }
+    if (await actions.consoleCommand(text)) { clearPrompt(); return true }
+    if (await actions.mflowCommand(text)) { clearPrompt(); return true }
     const parsed = parseSlash(text)
     if (!parsed) return false
     if (parsed.command.custom) return false
     // `/pr comments` is the daemon's `pr-comments` template: the prompt path expands it (prompt.ts expandCustom).
     if (parsed.command.name === "pr" && /^comments(?:\s|$)/i.test(parsed.args)) return false
-    editor.clear()
-    ctx.toasts.dismiss()
+    clearPrompt()
+    if (!reopening) ctx.toasts.dismiss()
     state.notice = ""
     await loadPage(slashPage(parsed.command.name))
     // With a hub chat open, what the command still does on this machine's own data says so in one line.
@@ -993,5 +997,5 @@ export function createSlash(ctx: AppContext, actions: {
     return true
   }
 
-  return { openFromPage, loadPage, runSlash }
+  return { openFromPage, loadPage, reopenPage, runSlash: (text: string) => runSlash(text) }
 }

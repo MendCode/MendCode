@@ -86,6 +86,13 @@ Only `tui` counts as a person: `api.session.userMessages()` for extensions and `
 
 What a client says can only move a local `cli` client to `agent`; nothing makes a script look like a person. An editor over ACP counts as `cli` and so does a message sent from a script with a remote-less local client, so only the terminal UI and the web UI count as a person typing. The all-projects sidebar uses this ([sidebar.md](sidebar.md)).
 
+## An open page stays with its chat
+
+Switch to another chat with a page open (`/settings`, `/usage`, `/changes`, `/reviews`, `/loops`…) and the other chat shows its
+messages; back on the first, the page is there with its tab, row and filter, its data read again. Esc closes it for good. A chat opened
+from a page's own row shows the chat. `/env`, `/connect`, `/setup` and the session list do not come back, and a revealed secret is
+hidden again. The last 16 chats left with a page keep it, until the terminal closes.
+
 ## Empty chats
 
 A terminal's new chat sends `session.create` with `reuseEmpty: true`. This applies at start-up without a session, through `/new`, `ctrl+x n`, the palette, and `tui` control `session.new`.

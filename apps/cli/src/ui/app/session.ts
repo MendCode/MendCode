@@ -53,6 +53,8 @@ export function createSession(ctx: AppContext, actions: {
   checkResume(options?: { detail?: Promise<import("@mendcode/client").CommandReply> }): Promise<void>
   /** The terminal now shows another session: what slash commands showed or hid follows it (session-look.ts). */
   sessionLookSwitched(previous: SessionId): void
+  /** The open page stays with the chat it was opened in (kept-pages.ts): told before a switch, after it, and when a chat is deleted. */
+  keptPages: { leave(sessionId: SessionId): void; comeBack(sessionId: SessionId): void; forget(sessionId: SessionId): void }
   /** `/fork pick`: the tree on the messages, where enter forks. */
   openTree(options: { filter: "messages"; pick: true }): Promise<void>
 }) {
@@ -270,11 +272,11 @@ export function createSession(ctx: AppContext, actions: {
   /** A deleted chat is not kept: nothing could catch it up. */
   function forget(sessionId: SessionId) {
     kept.drop(sessionId)
+    actions.keptPages.forget(sessionId)
   }
 
   async function switchSession(next: SessionId) {
     if (next === state.sessionId) return
-    state.changesSource = undefined
     // A comment being typed ends with the prompt back as it was, so the draft saved below holds the pending comments and the prompt.
     ctx.comments.switching()
     // The prompt is the leaving session's draft: saved now (a pending save goes out too), and emptied below so the next one starts with its own.
@@ -315,6 +317,8 @@ export function createSession(ctx: AppContext, actions: {
     actions.resetAudio()
     const previousSession = state.sessionId
     leaveChat(ctx, previousSession)
+    actions.keptPages.leave(previousSession)
+    state.changesSource = undefined
     const left = keptOnLeave(previousSession)
     const back = kept.take(next)
     if (left) kept.keep(previousSession, left)
@@ -382,6 +386,7 @@ export function createSession(ctx: AppContext, actions: {
     state.shellMode = false
     state.placeholder = placeholderFor(random())
     state.page = "chat"
+    actions.keptPages.comeBack(next)
     void loadEffectiveModel()
     // A sub-agent of the family in the same folder changes nothing the folder's list shows: it is not read again either.
     void loadTitle({ detail, listed: !moved && (family !== undefined || state.sessions.some((listed) => listed.sessionId === next)) })

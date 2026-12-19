@@ -10,6 +10,7 @@ import { createAddDir } from "./app/add-dir"
 import { createChannels } from "./app/channels"
 import { createMflow } from "./app/mflow"
 import { createReviews } from "./app/reviews"
+import { createKeptPages } from "./app/kept-pages"
 import { createKeymapEditor } from "./app/keymap-editor"
 import { createTerminalSetup } from "./app/terminal-setup"
 import { createTutorial } from "./app/tutorial"
@@ -784,6 +785,7 @@ export function createApp(input: AppInput) {
     checkResume: (options) => returnFlow.checkResume(options),
     sessionLookSwitched: (previous) => { if (switchSessionLook(ctx, previous, (patch) => changeProfile(patch, { layer: true }))) void rightBar.loadSpec({ known: true }) },
     openTree: (options) => sessionTree.open(options),
+    keptPages: { leave: (sessionId) => keptPages.leave(sessionId), comeBack: (sessionId) => keptPages.comeBack(sessionId), forget: (sessionId) => keptPages.forget(sessionId) },
   })
   const sessionNav = createSessionNav(ctx)
   // `/whatsnew` loads its controller on first use: a terminal that never opens it pays nothing at start-up.
@@ -800,6 +802,20 @@ export function createApp(input: AppInput) {
   const sessionTree = createSessionTree(ctx, { loadPage: (...args) => loadPage(...args), sessionTitle: (...args) => sessionTitle(...args), switchSession: (id) => switchSession(id), jumpTo: (entry) => jumpTo(entry), forkAt: (entry) => forkAt(entry), mergeFork: (id) => mergeFork(id), openMessageActions: (...args) => openMessageActions(...args) })
   const composer = createComposerRecovery(ctx, { chipped, composedAttachments, attachmentsOf, syncMentions, syncDraft, recallEntriesOf, keepDiscarded, openBacktrack: () => openMessageActions(false, undefined, undefined, true) })
   const { loadLoops, saveLoop, fireLoop, resolveLoopRequest, setLoopMode, confirmLoopDraft, controlLoop, createLoop, loadLiveLoops, noteLoop } = createLoops(ctx, { switchSession: (sessionId) => switchSession(sessionId) })
+  const keptPages = createKeptPages(ctx, {
+    reopen: (command) => reopenPage(command),
+    reviews,
+    reload: {
+      usage: () => loadUsage(),
+      loops: () => loadLoops(),
+      workflows: () => loadWorkflows(),
+      changes: () => { if (appState.changesSource) return loadChanges() },
+      memory: () => {
+        const { tab } = appState.memoryState
+        return tab === "sharing" ? loadSharing() : tab === "graph" ? loadMemoryGraph() : tab === "dream" ? loadDreamRuns() : tab === "policies" ? loadMemoryCategories() : tab === "evolution" ? loadEvolution() : undefined
+      },
+    },
+  })
   const { loadWorkflows, openWorkflows, openWorkflowOf, controlWorkflow, workflowCommand, runSavedWorkflow, loadLiveWorkflows, noteWorkflow } = createWorkflows(ctx)
   const automationLedger = createAutomationLedger(ctx)
   const { openPermissions, revokeGrant, approveRetry } = createPermissions(ctx)
@@ -825,8 +841,8 @@ export function createApp(input: AppInput) {
     }
     else await runSlash("/tools")
     requestFrame()
-  }, (patch, panel) => changeProfile(patch, { session: true, panel }))
-  const { askAside, openFetch, scrollAside, asideKey, loadAside } = createAside(ctx)
+  }, (patch, panel) => changeProfile(patch, { session: true, panel }), (action) => sideAct(action))
+  const { askAside, openFetch, scrollAside, asideKey, loadAside, sideAct } = createAside(ctx)
   const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
   const { openConnect, connectAction, loadProviders, providersAction } = createProviders(ctx, { takeModels, loadPage: (...args) => loadPage(...args), runSlash: (...args) => runSlash(...args), returnFromConnect })
   /** Effective keys: the defaults, `keybindings.json`, then `api.key` of extensions. */
@@ -851,7 +867,7 @@ export function createApp(input: AppInput) {
     syncMentions,
     openFile: (...args) => fileOpen.openFile(...args),
   })
-  const { openFromPage, loadPage, runSlash } = createSlash(ctx, {
+  const { openFromPage, loadPage, reopenPage, runSlash } = createSlash(ctx, {
     openGit: git.openGit,
     openEnvironment: environmentPanel.open,
     recordSlash: slashMenu.record,
