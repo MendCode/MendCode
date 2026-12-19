@@ -439,6 +439,8 @@ OpenAI offers ChatGPT browser/device OAuth and API key methods. `chatgpt` offers
 
 Credentials stay in `<dataDir>/chatgpt-auth.json`, mode 0600, atomically replaced. The native subscription prefers them and refreshes expiring access tokens once per concurrent group of calls.
 
+A refresh that gets no answer (no network, DNS failure, a dropped connection, its 15 s limit) or a 408, 429 or 5xx keeps the login: the turn shows `Offline` (or a retry) and tries again with the usual backoff. Only the token endpoint's refusal ends it: a 401 or 403, or a dead refresh token (`invalid_grant` and the like). The turn then fails and says to sign in again. GitHub Copilot's refresh follows the same rule.
+
 Logout clears only v2's credentials. The existing read-only Codex fallback remains, without copying or writing Codex data. A corrupt v2 store fails explicitly.
 
 `MENDCODE_OPENAI_OAUTH_ISSUER` may override the issuer with HTTPS or loopback HTTP for a local test service.

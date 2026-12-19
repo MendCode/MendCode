@@ -25,31 +25,26 @@ Enabling, disabling, installing or removing a profile applies at once. It needs 
 
 Every mutation requires the normal approval card, including full permission mode. The preview includes source, version, content fingerprint, overlay keys, keybindings, resource collisions and current look. A changed preview invalidates approval.
 
-The fingerprint hashes every byte of every file. The preview's `tree` gives a bounded summary:
+The fingerprint hashes every byte of every file, at any size or depth. The preview starts with a `summary`: action, name, version, the installed version it `replaces`, `from` (the source folder), `to` (the profile's key), the counts of files, tools, hooks, servers, skills and runnable files, and the fingerprint. The preview's `tree` adds:
 
 - File and byte totals.
 - Files and bytes per top-level folder, twelve at most.
 - The five largest files.
-- Every file that can run or configure something, listed in full with the reason.
+- The files that can run or configure something, with the reason: all of them up to 150, then the first 150 and `moreRunnable`, the count of the rest.
 
 That last group includes an executable bit, a script or binary extension, `hooks.json`, `mcp.json`, `statusline.json`, and anything under `hooks/`, `bin/`, `scripts/`, `tools/` or `extensions/`.
 
-The static capability scan reads only part of a large profile. In that case, the preview says `capabilityScan: partial`; the `runnable` list is the complete one.
+The static capability scan reads only part of a large profile. In that case, the preview says `capabilityScan: partial`; the `runnable` list and `moreRunnable` count what can run.
 
-| Tree limit | Maximum |
-| --- | --- |
-| Files | 2,000 files |
-| Size | 20 MB |
-| Folder depth | 12 folder levels |
-| Runnable files | 150 runnable files, so approval can list them one by one |
-
-The file and size limits are the installer's own limits. A tree over a hard limit is refused with the limit, measured value and shell command to run instead (`mendcode profile enable <name>`). Links stay refused.
+Size alone never refuses a profile in chat, and the tool never asks the user to run a command instead. Only the installer's own limits refuse a tree, the same ones `mendcode profile install` applies everywhere: 2,000 files, 20 MB, links and files that look like secrets. A precedence report past its 2,000 claims keeps the collisions it found, up to 200, and the claims counted per surface.
 
 Project mutations require trust. Remote/peer sessions cannot read or mutate profiles. Removal always uses Trash.
 
-Chat installation requires an exact name and configured source ID with a complete local directory preview. Remote npm/git entries remain available for manual `/profiles` review, not chat installation.
+### Install or update from a folder
 
-This tool adds no source and performs no refresh/network. The tool and `/profiles` call the same daemon handlers.
+`install` takes an exact name and, as `sourceId`, either a configured source ID or a local folder path: absolute, `~/…`, or relative to the project. A folder install is `mendcode profile install <folder>` behind the approval card; the folder's profile must have that name. To update an installed profile to a newer version from the same folder, add `replace: true`; the summary shows the version it replaces. A session that runs on another machine's daemon, such as a hub you reach over ssh, uses that daemon's tool for that machine's profiles; a prompt sent from a remote client does not get the tool.
+
+Remote npm/git/URL entries remain available for manual `/profiles` review, not chat installation. This tool adds no source and performs no refresh/network. The tool and `/profiles` call the same daemon handlers.
 
 Several skill profiles can coexist. `switch-look` uses the existing explicit switch rule; disabling the owner restores the previously enabled look.
 
@@ -108,6 +103,24 @@ One surface's look is one small file in `extensions/`. A view is a pure synchron
 | --- | --- |
 | Error | Manifest does not match the schema; `compatibility` rules out this MendCode; forbidden `activate` key; missing view module; invalid JSON in a resource file; code uses an undeclared capability; profile exceeds 2,000 files or 20 MB |
 | Warning | Declared capability never used by code; environment variable read by code; unknown top-level entry |
+
+### Install from the terminal
+
+Press `i` on `/profiles`, or type `/profiles install [source]`. The source is what `mendcode profile install` takes: a folder, `npm:name@x.y.z`, `github:owner/repo#ref` or `git:URL`. While you type a folder, Tab completes it and the arrows pick a folder from the list.
+
+Enter checks a folder first and shows its name, version, description and what it adds, with any problem in plain words; npm and git sources are fetched only when you install, and the same checks run then. Enter again installs it for you (it turns on), and the list shows it. A profile with that name already installed is replaced only after you press Enter on the notice that says so; the old copy goes to the Trash for 30 days.
+
+### Update, remove and the Trash from the terminal
+
+| Key on `/profiles` | Does |
+| --- | --- |
+| `u` | Update the selected profile from its own source (a folder, npm or git); the preview shows `old → new` version, and Enter installs over it. The old copy goes to the Trash |
+| `v` | Mark the profile; marks let `d` remove several at once |
+| `d` | Remove the selected (or every marked) profile after one confirmation; it moves to the Trash for 30 days |
+| `z` | Undo the last removal: they come back from the Trash and turn on again if they were on |
+| `t` | Open the Trash: removed profiles with the days left; Enter restores one (it stays off until you turn it on) |
+
+The same steps open from the prompt: `/profiles update [name]`, `/profiles remove <name...>` (asks once), `/profiles restore [name]` and `/profiles trash`. `/profile` works like `/profiles`. The detail panel shows each profile's description and what it adds (skills, commands, themes...); `c` switches single resources on or off.
 
 ### Inspect overrides
 

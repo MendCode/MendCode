@@ -786,6 +786,8 @@ footer's agents segment (`reviewing shop-api#25`). The daemon sends these steps 
 the spinner and the time move with the activity status's own clock, which stops with the run. `showActivity` and
 `activityPlacement off` hide the status as they do for a turn.
 
+The page stays with the chat it was opened in: switch to another chat and back, and it returns with its tab, row and filter; esc closes it.
+
 `/reviews` lists one row per pull request: the job at work when there is one, else the newest, with `· N runs` when the PR had
 earlier ones. On GitHub each row also shows the pull request's own state (`merged`, `closed`, `draft`, `open · ready`,
 `open · CI ✗`, `open · CI …`, `open · conflict`, `open · findings` for an open critical or major finding) and the detail a

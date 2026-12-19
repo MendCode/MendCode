@@ -25,7 +25,7 @@ Never use sudo, never edit shell startup files (.bashrc, .zshrc, .profile, fish,
 
 ## 1. Already installed?
 
-Run `mendcode --version`. If it prints a version, MendCode is installed: say so, run `mendcode upgrade --check` (it changes nothing), and if a newer release is out, offer `mendcode upgrade`. Run it only once the user confirms. Then skip to step 3.
+Run `mendcode --version`. If it prints a version, MendCode is installed: say so, run `mendcode upgrade --check` (it changes nothing), and if a newer release is out, offer `mendcode upgrade`, or the package manager's command when the check names one (npm, Homebrew, Scoop, winget, Nix or the system's). Run it only once the user confirms. Then skip to step 3.
 
 `mendcode upgrade` keeps the channel the user picked before. Don't switch channels on your own.
 

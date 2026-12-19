@@ -220,7 +220,7 @@ Daemon admission limits come from `settings.set`:
 | `subagentDepth` | 1 | 0 disables |
 | `subagentMaxChildren` | 4 | `/settings` → Subagents → `at once` |
 | `subagentMaxDescendants` | 16 | `/settings` → Subagents → `whole tree` |
-| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a terminal or paired phone that has the session open keeps it waiting; 0 waits for ever |
+| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a terminal or paired phone that has the session open keeps it waiting, and so does a device synced with a run token that has the hub's chat open (it tells the hub with `attend`; see [sync](sync.md)); 0 waits for ever |
 | `subagentApprovalTimeout` | 10 | `settings.set` only; minutes a background sub-agent's approval waits before it is rejected as timed out (0 waits for ever) |
 
 The last two are also in `/settings` under Subagents; the limit error names the current number and that row.
@@ -363,7 +363,18 @@ Rows have no spinner of their own, so they never read as more working lines, and
 
 While the session rests and its sub-agents still work, a head line takes the working line's place: `Agents  2 running · 1 needs you`, with the key that opens one (`ctrl+x ↓`).
 
-One that ends stays 8 seconds with its outcome (`done`, `failed`, `cancelled`, `interrupted`) and the time it took.
+One that ends stays 3 seconds with its outcome (`done`, `failed`, `cancelled`, `interrupted`) and the time it took, then leaves the tree: it lists what still runs or waits, and goes away when nothing does. The finished child stays reachable from its row in the chat and from `/tasks`.
+
+### Finished row in the chat
+
+When a background child ends, its parent's chat gets one row at that moment, in time order among the tool calls: `✓ Task Audit the settings page  GPT-6.1-Sol  Found two unused exports…  1m 12s`.
+
+- The mark says how it ended: `✓` done, `✗` failed, `!` stalled, `×` stopped. A failed or stalled child shows why instead of its answer.
+- A child the parent wrote to again ends once per generation, and each later generation gets its own row (`run 2`).
+- The `full` tier adds the engine to the model; `minimal` draws its tool row's form, `◆ Task Audit the settings page ✓ · 1m 12s`, with the reason when one failed or stalled.
+- A click on the row opens the child, as its row in the tree does.
+
+The row is drawn from the daemon's notice to the parent, which is kept in the session's log, so it is the same when the session is opened again. The notice itself is for the model and is never shown as a message; its toast says `Sub-agent done: <title>`.
 
 Sub-agents and background commands share seven rows, then `+N more · /tasks` (or `/ps` when commands are left out). When both lists are long, sub-agents keep four rows and commands three; a short list gives its rows to the other. The sub-agent open in the chat always keeps its row. Under 60 columns the mode is dropped.
 
@@ -416,6 +427,8 @@ A completion the owner's model already read with `task_status` (`get` or `wait`)
 Cancelling the owner dismisses pending notifications and suppresses late ones until the user resumes.
 
 Child results are quoted as untrusted evidence and secrets are redacted before crossing sessions.
+
+Each child in the notice also says what that generation ran on and for how long (`Ran: native · gpt-6.1-sol · 72s`), which the chat's finished row reads.
 
 `subagentOwnerWake` defaults on and can be disabled in `/settings` or `settings.set`; foreground completion never creates a notice.
 

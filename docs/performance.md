@@ -4,8 +4,8 @@ Use the isolated benchmarks to measure terminal and daemon startup, memory and f
 
 ## Run a benchmark
 
-The [README measurement record](../README.md#measurements) is a dated checkout-specific run,
-not the historical baseline below. On 2026-10-04 the restricted host refused `ps` with `EPERM`,
+The published numbers, with their machine, method and the command for each, are in [benchmarks](benchmarks.md); they are
+dated runs, not the historical baseline below. On 2026-10-04 the restricted host refused `ps` with `EPERM`,
 so `bun scripts/perf.ts --check` could not collect RAM or frame results. A separate call to
 the exported `compiledTarget` and `measureCliStartup` measured compiled help startup (five
 launches, temporary HOME/data); it does not establish the remaining performance budgets.
@@ -211,7 +211,66 @@ Peak footprint over the run: MendCode 59 to 60 MB, pi 98, Claude Code 179 (its t
 
 Install size (`du -sk` of what the installer put on disk, in decimal MB): MendCode 98.8 (one binary, 25.8 MB more than on Bun 1.3.13), OpenCode 144.8 (the `opencode-ai` package), pi 171.2 (the package and its dependencies in the pnpm store, without Node), Claude Code 363.8 (one version of the binary), Codex CLI 426.8 (the 0.166.0 release directory, binary 269.0). `--help`, median of seven alternating runs, temporary HOME: MendCode 34 ms, pi 21 ms, Claude Code 61 ms, OpenCode 256 ms, Codex CLI 12 ms.
 
+Help and version answers (2026-12-10). `scripts/build.ts` runs the program from source once for `--help`, `help`, `--version` and each command's `<command> --help` and `help <command>`, and the binary carries the answers that printed to stdout alone and exited 0 (`scripts/help-table.ts`, packed as gzip: about 33 KB more binary). `apps/cli/src/entry.ts` prints those for exactly those arguments (`-h`/`-v` included) before anything else loads, writing to the descriptor rather than through `process.stdout`, whose stream costs more than the rest of such a start; every other argument list, including help with global options such as `--dir`, runs the full program. A cross-build carries no table. Medians of 40 alternating warm runs, temporary HOME, Bun 1.4.5 build, Apple silicon: `--help` 33–38 ms before, 7.2–7.8 ms after (`--version`, `session --help`, `daemon --help`, `run -h` the same), Codex CLI 0.166.0 `--help` 9.2–10.8 ms in the same runs. A Bun 1.3.13 build starts at about 12 ms before any of its code runs, so its help takes 13–15 ms. The first start of a freshly copied binary is dominated by the system's check of the new file (about 1.1 s for MendCode, 2.8 s for Codex CLI's larger binary), the same with or without this path. A `--bytecode` build was 30.4 MB larger (129.6 MB), so it was not adopted.
+
 Real CLI in a pseudo-terminal against a running daemon on the faux engine (`perf-real.ts --scenario startup --runs 8`, empty session, `--no-pure`): first frame 138 ms [133–149], 145 ms until a typed key shows. One process with no daemon running (balanced tier, temporary HOME, eight cold launches): first frame 251 ms [245–254]. These are new measurements with this method; earlier first-frame figures from the real CLI used a different rig and are not comparable with them.
+
+### MendCode's tools inside Claude Code and pi (2026-12-11)
+
+The same five tasks on a small fixture project (find a function's callers, what breaks on a rename, how a computation works, a file's exports and calls, remember a project fact), each a fresh session on a fresh copy, run headless (`mendcode dev run --format json --dangerously-skip-permissions`) on a temporary data directory. Counts come from the recorded tool-call items and token usage of each run; one run per task and harness. Before: the build before `0f6a12b3`; after: `0f6a12b3`.
+
+| | Before | After |
+|---|---|---|
+| Claude Code (claude-sonnet-5-5, `claudeContext` lean): tokens per run | 165k | 114k |
+| Claude Code: wall time for the five tasks | 141 s | 50 s |
+| Claude Code: ToolSearch calls (to find MendCode's tools) | 5 | 0 |
+| pi (gpt-5-mini through a gateway): MendCode tool calls | 0 | 15 |
+| pi: text searches (grep, rg, find) | 6 | 1 |
+
+Claude Code saw the graph lookups and `remember` from the start instead of behind its tool search, and pi had no MendCode tools before. pi's wall time is not compared: its after runs waited on the gateway's per-minute rate limit.
+
+### Code graph on a large monorepo (2026-12-11)
+
+Measured read-only on a private monorepo (worktrees and vendored copies inside it), revision `92a18292`: the old walk counted 77,669 files and `auto` refused the project as too large; the new walk counts 4,255 real source files (no worktrees, second clones or vendored folders) and `auto` indexes them in 1.3 s. Method: the index gate's verdict and `walkProject` run from a script on that folder, nothing written to it.
+
+### Daemon start on a large data directory (2026-12-11)
+
+A copy of a long-used data directory (a 1 GB database with 3,000 sessions, 9,350 attachment files, a 10 MB PR reviewer ledger, a sync device configured) took seconds to answer after a start, so `/restart` into a new build sat on "switching to the new build…". The daemon ran on the copy in a macOS sandbox with no network and no write access outside the copy; phases were timed with markers in a source run and a 20 ms loop-lag probe.
+
+| Phase (before) | Cost | Now |
+|---|---|---|
+| Header check of every attachment file (open, read 8 bytes) at store open | 0.3 s warm, 1.8–3.6 s on a busy disk | after listening, one shard folder per loop turn; `privacy.get` runs it first |
+| Recovery reads at start: open permission reviews, unfinished agent commands, live sub-agent tasks (parsing all of them), open turns, running dream runs | 0.1–1.4 s each with a cold cache | partial indexes hold only the open rows (none, normally) |
+| Automation ledger seed: every workflow payload read and parsed | 0.7 s cold | only the ids are read; a payload only for a workflow the ledger lacks |
+| PR reviewer ledger parsed and validated whole, between listening and the first answer | about 0.1 s | after listening; `daemon.status` loads it when asked first |
+| A stop with a sync hub out of reach: the live tail's back-off or a connection still opening | 5.7 s (up to the 35 s connect timeout) | the stop ends those waits at once |
+
+Compiled binaries, same copy (each side its own copy of the database after one start), alternating rounds, medians, load 15–30 from other work on the machine:
+
+| | Base | Candidate |
+|---|---|---|
+| Daemon spawn to socket / to `hello` answered (5 rounds) | 2,102 / 2,221 ms | 312 / 357 ms |
+| `daemon.shutdown` to exit, hub unreachable (5 rounds) | 5,731 ms | 49 ms |
+| A terminal of the new build opening a 6,000-event chat over an older daemon, to the first frame of the chat (5 rounds) | 849 ms | 527 ms |
+| Daemon at rest 30 s after start: footprint / RSS / CPU (3 rounds) | 112–115 / 265–272 MB / 1.08–1.37 s | 104 / 252–256 MB / 0.99–1.29 s |
+| Binary | 73,603,808 B | 73,603,808 B |
+
+Ten seconds after start the candidate's footprint is 8–12 MB above the base's: the deferred work (the PR reviewer's ledger, the header check) runs at 2 s instead of during start; by 30 s it is below. The partial indexes cost one database page each (five pages per data directory) and add nothing per session. With the database file's pages not cached (a fresh copy, 2 rounds), spawn to `hello` was 1,159–1,173 ms on the base and 546–558 ms on the candidate.
+
+### Empty-chat cleanup at daemon start (2026-12-12)
+
+At start the daemon removes the empty chats earlier runs left (`packages/store/src/empty-sessions.ts`). The query asked every untitled root chat about each of the 54 tables with a `session_id` column, in creation order. Its plan showed why it read so much: the root step scanned all of `sessions`, the child check scanned `sessions` again per chat (no index on `parent_id`), and 10 tables (the usage tables, keyed by day first) were scanned whole per chat. On a long-used data directory most untitled chats are kept by a Dream digest, the 9th table asked, and one by a sync record, the 52nd, so every start probed them again.
+
+Now the check runs in two steps. The first starts from a partial index of untitled root chats (`sessions_blank`) and asks the tables a session's key reaches, the ones keyed by the session alone (drafts, digests, sync records) first. Only the chats still empty after that are compared with the child sessions and the day-keyed usage tables, each read once into a set. The result is the same set of chats: on the copy, `list`, `has` and `hideEmpty` agreed with the old query for every option, every one of 836 directories and every session (9,374 checks), with and without the chat the start removes. `has` for one chat keeps the per-chat form.
+
+A read-only `.backup` of the 1 GB database (3,013 sessions, 27 untitled root chats), the query alone, each round on an APFS clone so the first run reads from disk (cold) and a second process on the same clone finds the file cached (warm); 7 alternating rounds, medians:
+
+| | Base cold | Candidate cold | Base warm | Candidate warm | Pages read (base / candidate) |
+|---|---|---|---|---|---|
+| One empty chat to remove | 126.8 ms | 101.4 ms | 9.8 ms | 5.8 ms | 859 / 757 |
+| Nothing to remove (the next start) | 116.1 ms | 22.4 ms | 8.8 ms | 1.9 ms | 830 / 144 |
+
+With a chat to remove, most of the remaining reads are the usage tables and `sessions` read whole to prove that chat has nothing there; an index on those would remove them but costs bytes on every usage row and child session, so it is not added. The new index holds untitled root chats only: one page per data directory, nothing for a titled chat (the real-session disk test: 2,480 / 2,525 B per session before, 2,479–2,483 / 2,523–2,533 B after, within its run-to-run spread).
 
 ### Chat switches on a large data directory (2026-11-22)
 
@@ -444,6 +503,111 @@ Nothing before the first frame is waiting on work that could move behind it with
 
 Left as it is.
 
+### Fixed, `/restart` (2026-12-07)
+
+Measured end to end in a pseudo-terminal of 200 by 55 against a daemon of its own: a session of 400 turns (reasoning, three shell
+calls with output and a markdown answer each), the session list and the right panel on, five footer and panel extensions; three
+restarts per run, five alternating runs per build (`dist/probe/restart-probe.ts`, not committed). Medians, base → change:
+
+| | base | change |
+|---|---:|---:|
+| Enter to the screen painted with the history (long session, extensions) | 220 ms | 146 ms |
+| Enter to a typed key shown (long session, extensions) | 256 ms | 208 ms |
+| Enter to the screen painted (600 plain messages, default profile) | 179 ms | 124 ms |
+| Enter to a typed key shown (600 plain messages) | 201 ms | 154 ms |
+| Terminal CPU for the restart (long session) | 315 ms | 263 ms |
+
+Where the time went, and what changed:
+
+- The new process restarted itself a second time. `forgetLeanJit` drops the lean JIT options from the environment, so the
+  process `/restart` started found none and ran the lean `execve` again (about 70 ms: a second runtime start). The options are
+  now kept and passed with the restart (`startedLean`, apps/cli/src/main.ts).
+- Enter on a slash command built the slash menu again at each read: the key's handler, the menu's own keys and the frame ask for
+  it at different sizes, and one build sorts and matches the whole catalog (about 17 ms each without the DFG tier). The menu of a
+  bare command word is now built once while nothing it reads changes (`apps/cli/src/ui/app/slash-menu.ts`); Enter to the old
+  process handing over went from 41 to 20 ms (median, long session).
+- The chat's opening window is asked for as soon as the session is known (main.ts `openingWindow`), so the daemon reads it while
+  the app is built instead of after.
+- The first frame waits for that window (at most `FIRST_FRAME_HOLD_MS`, 400 ms): a redraw asked for earlier (an extension
+  loading, the sidebar's cards) could draw the chrome around an empty chat over the previous process's frame, a blank flash
+  that depended on which answer came first. Once the window is applied the frame goes out at once, not a frame's wait later.
+- The window title stays through the handover: the old process no longer pops it (the shell's title showed in the tab for the
+  length of the restart) and the new one does not push another.
+- Two `Intl.DateTimeFormat` objects made at load (view/time.ts, view/usage-limit.ts) set up ICU's date data at every start, a few
+  ms before the first frame; the clock and the day are written by hand, with the same text.
+
+Left: the runtime start itself (about 50 ms) and the terminal's modules (about 40 ms) are the floor of any `execve`; the first
+frame lays out the window's 400 blocks (about 20 ms without the DFG tier), which the scrollbar needs.
+
+### Fixed, `/restart` into a new build (2026-12-07)
+
+The path the first fix did not cover: a build installed under an open terminal, then `/restart`. The terminal starts the new
+binary, which finds the older daemon, stops it (idle, nobody else attached) and starts its own. Measured in a pseudo-terminal of
+160 by 45 against a separate daemon (`--process daemon`), a session of 400 messages, the binary replaced at its path the way an
+install does and `/restart` typed once "New build installed" showed; three restarts per run, compiled builds
+(`dist/probe/restart-nb.ts`, not committed). Milliseconds from Enter, medians:
+
+| | base | change |
+|---|---:|---:|
+| old daemon gone (its lock released) | 1,195 | 197 |
+| new daemon listening | 1,373 | 363 |
+| new process enters the screen | 1,525 | 513 |
+| Enter to a typed key shown | 1,589 | 578 |
+| same build, Enter to a typed key shown | 257 | 261 |
+
+Where the time went, and what changed:
+
+- About a second was macOS checking an executable it had never run at that path (the first run of a freshly copied binary takes
+  1.05 s, the second 0.06 s; copying it elsewhere first does not help, the path counts). The terminal now runs the new binary once
+  with `--version`, in the background, when it notices the install (relaunch.ts `warmBinary`), so `/restart` finds it checked.
+- The new daemon started only after the old one had removed its socket, and the client gave that wait 3 s: an old daemon that
+  took longer to stop met a new one that failed on the data directory's lock, waited, was started again without the lean JIT
+  options, and after 5 s the start was retried with "the daemon is slow to start; still waiting…" written to stderr, over the
+  previous frame, in the prompt row. Now the new daemon is started at once with `--after-pid <old>`: it loads while the old one
+  stops and opens the store the moment the lock is let go (packages/program/src/handover.ts); the client counts only a daemon that
+  is not the old one, and the old one's stop does not count against the new one's start (at most 30 s).
+- A wait the start still reports goes on the last row of the frame, dimmed, with the cursor put back (connect-patiently.ts
+  `startNoteWriter`); an error after it leaves the alternate screen first, so it is read on the shell's screen.
+- The old process drew one last frame before handing over: the slash menu closed and "switching to the new build…" over the
+  prompt. Before, the menu stayed drawn over the chat until the new process painted.
+- The same lock fight without a restart: a terminal opened while the previous daemon was stopping (or frozen mid-exit by the
+  computer's sleep) failed after 5 s with "the daemon exited with code 1". A start that loses the lock to a daemon that neither
+  answers nor lets go now waits for it (at most 30 s, said once on screen) and starts again with the same environment; a
+  daemon whose start throws writes why to `logs/daemon-start-failure.txt`, and the error quotes it.
+- A restart into a new build kept the screen like a plain restart does (`keepFrame`) instead of clearing it and pushing the
+  window title once more.
+
+Left: about 165 ms from the lock released to the new daemon listening (opening the store and starting the daemon's services),
+and about 150 ms from there to the new terminal entering the screen (its handshake and the chat's window), measured on a small
+data directory; a large one adds the store's open time to the first part.
+
+### Fixed, `/restart` while the chat answers (2026-12-11)
+
+Measured in a pseudo-terminal of 120 by 40, faux engine, a session of 400 messages, a separate daemon, the binary replaced at its
+path the way an install does and `/restart` typed once "New build installed" showed; per-phase marks written by a traced build
+(`dist/probe/restart.ts`, not committed). Milliseconds from Enter to the new process's first frame, medians of 3 alternating runs:
+
+| | base | change |
+|---|---:|---:|
+| the chat answering (a 6 s tool running) | 5,871 | 164 |
+| same build, daemon kept | 202 | 188 |
+| new build, idle daemon replaced | 382 | 327 |
+
+Where the time went, and what changed:
+
+- `/restart` waited for the chat's running answer, however long, though the answer runs in the daemon. It now goes at once unless
+  this terminal hosts the daemon (solo), where the answer would end with the process (apps/cli/src/ui/app/daemon.ts `whenIdle`).
+  The new process opens the chat with the answer still streaming.
+- The chat reopened at its bottom. The old process hands the row the reader was on (relaunch.ts `RELAUNCH_VIEW_ENV`), and the new
+  one places it before its first frame, reading the pages back to it when it is older than the opening window.
+- A new build that could not start left no terminal (the process had already been replaced). The build is now run once with
+  `--version` before anything is torn down (the run that warms macOS's check, relaunch.ts `createBuildCheck`); one that fails
+  is refused with a notice and the terminal keeps running.
+
+Where the rest goes (new build, idle daemon): old process 15 ms, `execve` and runtime start 15 ms, the terminal's start-up up to
+the connection 70 ms, the daemon replaced 110-280 ms (daemon side), session and app 30 ms, the first frame 25-50 ms after raw
+mode. Weight: binary bytes equal; perf-attrib shows no rise in JS objects at the prompt (+33 objects, +3 KB heap).
+
 ### Fixed, solo terminal
 
 start-up garbage. A fresh prompt held 41 MB of JS heap of which 24 survived a full collection, and nothing collected it, because the daemon's idle collection only followed a finished turn and the screen's every eighth frame.
@@ -487,6 +651,8 @@ Footprint at the prompt 72 → 65 MB, after a turn 77 → 68. Three alternating 
 ### Fixed, solo terminal
 
 the DFG tier. A terminal that hosts the daemon now restarts with the terminal's own JIT profile (no DFG, no FTL; `leanClientEnv`, apps/cli/src/launcher.ts). The one hot loop of the daemon that needed DFG is scanning files for the code graph (this repository, 3,288 files: 1.7 s with it, 2.3 s without).
+
+Large repositories (2026-12-11): the code graph's walk skips worktrees and second clones and keeps the newest files past its cap instead of refusing the folder ([code graph](code-graph.md#cap)). A/B on a synthetic 20,000-file repository, one build each, base then candidate: JS heap 346 / 341 MB, cache 57.02 / 57.02 MB, first build 39 / 35 s, refresh 0.67 / 0.47 s; RSS is the same (891 / 892 MB) and moves by hundreds of MB between runs with macOS reclaim. The index gate no longer walks a folder when a session opens there.
 
 A refresh with at least 256 files to scan now scans them in a process of its own, the binary with `__codegraph-scan` under the user's environment, every tier on (`packages/codegraph/src/scan-host.ts`); its records come back one line per file, in order, and a host that cannot start or dies leaves the files left to the daemon.
 
@@ -692,6 +858,170 @@ Base 5053c3db4 against the change, solo, from source with `nice -n 10`, 400 keys
 frame 437-445 / 429-446 ms, stream frame p95 6.5-7.0 / 2.0-2.1 ms. The change draws about 7% more frames while typing (each key gets
 its own) and the prune takes longer because it yields to the keys. The longest key is still about 100 ms: daemon command handlers
 on a large store (the session list, the bot list) run in one piece; they are next.
+
+### Fixed, solo terminal: CPU of a turn (2026-12-10)
+
+A first turn of the weigh-in question (`real.ts`: the prompt typed key by key on the home, a read of one file, a short answer)
+cost about 1 s of CPU against pi's 0.16 s. Profiled with `BUN_OPTIONS=--cpu-prof` on a build that keeps function names, the
+turn's main-thread samples were: drawing about 280 ms (the home's logo measured again on every key, about 40 ms), the daemon's
+command handler about 110 ms, the engine and the session actor about 120 ms; the memory governor's full collections run on the
+collector's threads besides.
+
+- The handler was one function of 280 KB of source. With the terminal's lean JIT settings it stays in the interpreter, and the
+  runtime throws away an interpreted function's compiled form a few seconds after compiling it, at the next full collection: the
+  first command after a pause (`draft.set` at Enter, `background.list` at the end of the turn, `daemon.status`) compiled the whole
+  handler again, about 40 ms each time (logged per command; `BUN_JSC_forceCodeBlockToJettisonDueToOldAge=1` makes every command
+  pay it). It is now thirteen functions of about 20 KB (`commands1` to `commands13` in `packages/daemon/src/daemon.ts`), and a
+  command goes to the one whose source holds its `case` (`command-routes.ts`), so it pays for 20 KB.
+- The home's identities are built once per look, density and width (`logoArt` in `apps/cli/src/view/home.ts`).
+- Tried, no gain: every JIT tier (`MENDCODE_JIT=1`, 1.13 s against 1.01, 11 MB more after the turn) and the DFG tier without the
+  raised thresholds (1.11 s).
+- Tried, not kept: no governor at all (`MENDCODE_GC_FRAMES=0`: 0.14 s less, but 3 MB more footprint after the turn and 5 MB more
+  peak), and young-generation collections with a full one every fourth (about 2 MB more footprint after a faux turn).
+
+Measured on an M-series Mac shared with other work (load 3 to 4 during the runs), 5 alternating rounds of `real.ts
+mendcode-balanced 1` per side and of pi, `chatgpt/gpt-6-luna` at low effort, medians [range]:
+
+| | base 98b7d1ecd | change | pi |
+|---|---:|---:|---:|
+| turn CPU | 1.61 s [1.55-1.87] | 1.37 s [1.27-1.69] | 0.21 s [0.15-0.23] |
+| footprint ready / after / rest | 63 / 68 / 67 MB | 64 / 68 / 66 MB | 81 / 74 / 74 MB |
+| peak footprint | 76 MB | 75 MB | 98 MB |
+| frames in the turn | 164 | 158 | 93 |
+| binary | 73,406,816 B | 73,406,816 B | |
+
+The whole machine was slower than in the morning's runs (the same base measured 1.0 s then); the difference between the columns is
+what counts.
+
+On the faux engine (`fauxturn.ts MODE=real`, not committed: the same prompt typed on the home, then a 4 s tool and a short answer),
+the turn's main-thread profile samples went from 274 to 174 (drawing 140 → 81, commands 43 → 15), and the process CPU of that turn from 1,060 to 932 ms (medians of 6
+alternating rounds). What is left is spread thin:
+laying out the running block, the working row and the panels on each spinner tick (about 1 ms a frame), the engine's stream
+parsing and the store, and the collector's own threads. pi's turn stays well below.
+
+### Measured, overlap notes (2026-12-11)
+
+[Overlap notes](overlap.md) add no start-up work: the tracker (`repo-overlap.ts`) is outside the start-up graph and loads with
+the first shell or edit call while `overlap_notes` is on; `git status` runs only while calls overlap. `real.ts mendcode-balanced`,
+3 alternating rounds of the base build against the change, medians:
+
+| | Base | Change |
+|---|---|---|
+| Footprint at the prompt | 66 MB | 65 MB |
+| Footprint after the reply | 76 MB | 75 MB |
+| Peak footprint | 80 MB | 79 MB |
+| Footprint at rest | 71 MB | 70 MB |
+| Turn CPU | 1.07 s | 0.87 s |
+| Disk per session | 2,702 B | 2,692 B |
+| Binary | 73,554,560 B | 73,570,976 B |
+
+Every difference is inside the spread of the runs; the binary grows by the new code (16 KB).
+
+### Measured, syntax check after an edit (2026-12-18)
+
+The [syntax check](syntax-check.md) adds no start-up work: `packages/tools/src/syntax-check.ts` is a chunk of its own (2.5 KB),
+outside the start-up graph (guarded in `startup-graph.test.ts`), loaded with the first write while `syntax_check` is on. Start-up
+chunks grew by 796 bytes (the option and the call in the engine). `perf-attrib.ts`, 3 faux-engine rounds a side: nothing above the
+measured noise (footprint ready 59.3 / 59.5 MB, after 63.7 / 63.1 MB, binary bytes equal).
+
+A real edit turn (`real.ts` with the prompt changed to one `edit` of `src/theme.ts`, minimalist tier, GPT-6-Luna, 3 alternating
+rounds, medians):
+
+| | Base | Change |
+|---|---|---|
+| Footprint at the prompt | 65 MB | 65 MB |
+| Footprint after the reply | 68 MB | 68 MB |
+| Peak footprint | 76 MB | 76 MB |
+| Footprint at rest | 67 MB | 67 MB |
+| Resident size after the reply | 147 MB | 148 MB |
+| Turn CPU | 1.03 s | 1.06 s |
+
+Every difference is inside the spread of the runs (turn CPU 0.87 to 1.46 s). Per check, in process (Bun 1.3.13, M-series Mac):
+loading the module 0.7 ms and the first TypeScript parse 0.6 ms once; then a median of 0.07 ms for a 2.4 KB file, 0.11 ms for
+8 KB, 0.21 ms for 19 KB and 0.05 ms for a 1 KB JSON file. Bun's parser keeps the memory of the largest file it parsed: about
+1.5 MB after a 19 KB file, 5 MB after 280 KB and 13 MB after 680 KB; files over 256 KiB are skipped to keep that below about 5 MB.
+
+### Measured, new models and free quota reads (2026-12-12)
+
+Model discovery (`model-discovery.ts`), the usage-page readers (`chatgpt-usage.ts`, `claude-usage.ts`, engine-claude's
+`usage-command.ts`) are outside the start-up graph: the discovery loads with its first sweep a minute after start, the readers
+with their first read. The start-up chunks grow by 368 bytes (387,929 to 388,297, minified) of glue in modules already loaded.
+At rest there is one more timer (the hourly sweep, unref'd); the free reads ride the quota schedule's existing tick and run
+only while a terminal is attached: a 2 KB request every 5 minutes for ChatGPT, and a `claude` process (about 8 s, outside
+MendCode's own process) every 15 minutes once a Claude turn ran here, skipped when a real turn gave a newer reading.
+`real.ts mendcode-balanced`, 3 alternating rounds of the base build against the change, medians:
+
+| | Base | Change |
+|---|---|---|
+| Footprint at the prompt | 65 MB | 65 MB |
+| Footprint after the reply | 70 MB | 68 MB |
+| Peak footprint | 75 MB | 75 MB |
+| Footprint at rest | 68 MB | 69 MB |
+| Turn CPU | 0.88 s | 0.78 s |
+| Disk per session | 2,689 B | 2,689 B |
+| Binary | 73,587,392 B | 73,603,808 B |
+
+Every difference is inside the spread of the runs; the binary grows by the new code (16 KB).
+
+### Fixed, client: many sub-agents at work (2026-12-11)
+
+Measured with a probe (not committed) that drives the real app and screen (160 by 48, orbit panel on) with 16 sub-agents, each
+starting, printing and ending a tool four times a second, as an engine's own sub-agents (items in the chat) or as child sessions
+(`task.changed`); 5 s per scenario, 5 alternating rounds, medians. CPU is the process's, in ms per 5 s.
+
+| scenario | CPU | frames | daemon requests |
+|---|---:|---:|---:|
+| idle chat, another session busy | 17 → 15 | 0 → 0 | 0 → 0 |
+| viewing another session: engine sub-agents | 253 → 256 | 19 → 19 | 19 → 1 |
+| viewing another session: child sessions | 346 → 220 | 38 → 19 | 38 → 1 |
+| the busy chat, following the bottom | 1,137 → 518 | 28 → 28 | 19 → 1 |
+| the busy chat, scrolled up | 1,172 → 654 | 29 → 28 | 19 → 1 |
+| the busy chat, child sessions | 546 → 528 | 77 → 76 | 55 → 37 |
+| inside a sub-agent's thread | 759 → 637 | 49 → 43 | 19 → 1 |
+| switching threads (key to frame, median / max) | 2.2 / 11.2 → 2.4 / 12.7 ms | | |
+
+What changed: a sub-agent's step re-laid out every block of the chat (`routeAgent` invalidated all counts); now only its call's
+count is redone, and every block only when the sub-agent ends. Every non-delta event measured the chat twice even for a reader at
+the bottom, where `onGrowth` ignores it; now only a scrolled-up reader is measured. The running block's rows kept for a frame had one
+slot, so concurrent running calls each laid out up to three times a frame; they are kept per block. A `task.changed` of another
+session's sub-agent bumped the panel's tree (a `session.tree` and a frame each); now only the open session's tree does. A session
+moving from tool to tool asked for `background.list`; now a change of state does (the list's own changes arrive as
+`session.background.changed`). In the daemon, `session.tree` parsed every task record of the data directory (9.6 of its 13 ms on a
+data directory of 471 records) even for a chat with no sub-agent sessions; it now reads them only once the tree reaches one.
+
+### Fixed, client and daemon: switching between a session and its sub-agents (2026-12-12)
+
+Measured with a probe (not committed) that drives the real app and screen (160 by 48) against a source daemon on a copy of a
+long-used data directory (a parent of 66,000 events with ten child sessions of 600 to 3,600 events, each one long turn of tool
+calls), read-only and settled first. Ten switches per run: parent to a child, child to sibling, back to a kept child, `↑` to the
+parent, through five children. Time is from the switch to the first frame equal to the settled screen; an intermediate frame is
+one that differs from it before then (a placeholder name, a half-filled chat). 5 alternating rounds, medians; load average 20 to 35.
+
+| | base | candidate |
+|---|---:|---:|
+| switch to a sub-agent not kept, median / p90 | 198 / 291 ms | 76 / 102 ms |
+| switch to a kept chat, median / p90 | 25 / 39 ms | 26 / 34 ms |
+| intermediate frames, 25 uncached switches | 63 | 0 |
+| intermediate frames, 25 kept switches | 0 | 0 |
+| client CPU per switch | 94 ms | 68 ms |
+| footprint after the ten switches | 147 MB | 85 MB |
+| while all five children stream: first frame of the chat, not kept, median / max | 36 / 462 ms (then grows) | 47 / 198 ms (whole) |
+| while all five children stream: kept, median / max | 23 / 1,120 ms | 23 / 45 ms |
+
+`real.ts` (compiled, balanced, 5 alternating rounds, base → candidate): RSS at the prompt 101 → 98 MB, footprint at the prompt
+67 → 67 MB, after the reply 78 → 77 MB, peak 78 → 78 MB, turn CPU 1.0 → 1.0 s, CPU in the second idle 30 s 0.1 → 0.1 s, disk per
+session 2,692 → 2,687 B; binary 73,620,224 B both.
+
+What changed: a sub-agent's session is usually one turn, so its newest window begins inside that turn and the terminal read every
+page back to the turn's start (up to eight, serially) to draw its closing line, which also made the chat too large to keep. The
+newest window now carries that turn's `turn.started` (`EventsWindow.turnStarted`, one indexed read in the daemon) and the closing
+line is drawn from it; with the message meta on, which counts the turn's calls, the pages are still read. Each page back laid out
+every loaded block to keep a scroll anchor even for a reader at the bottom; only a reader scrolled up does now. The first frame
+of an opening chat waited for its window only, then grew a page a frame; it now waits (at most `FIRST_FRAME_HOLD_MS`) for the
+pages that fill the screen too. A switch within one family (a parent and its sub-agents share the Agents strip's list) sets the
+parent and the list before the first frame, so the name no longer shows as `sub-agent` first, and it no longer reads the folder's
+session list, a second task list or a second session detail. The opening window is asked right after the session's detail, ahead
+of the model and the lists.
 
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 

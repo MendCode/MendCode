@@ -30,7 +30,7 @@ These rows remove a part outright:
 | `showTopbar` | the row above the session |
 | `panelHeader` | the right panel's first row |
 | `sidebarHeader` | the session list's title row |
-| `sidebarWorking` | the live count and spinner on the Active button |
+| `sidebarWorking` | the live count and colored mark on the Active button |
 | `showStatus` | the footer under the prompt |
 | `showTasks` | running sub-agents and background commands over the prompt |
 | `homeHeader` | the home screen's first row: folder, product, version |
@@ -123,6 +123,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `promptLead` | Prompt lead |
 | `promptStatus` | Status line |
 | `attachmentChips` | Attachments |
+| `imagePreview` | Image preview |
 
 #### Footer
 
@@ -281,6 +282,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | Key | Row label |
 |---|---|
 | `sidebar` | Sidebar |
+| `sidebarStyle` | Sidebar look |
 | `sidebarProjects` | Sidebar projects |
 | `sidebarPreviewCount` | Sessions per project |
 | `sidebarProjectCount` | Projects shown |
@@ -336,6 +338,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 |---|---|
 | `copyOnSelect` | Copy on select |
 | `rightClickPaste` | Right-click paste |
+| `emojiShortcodes` | Emoji shortcodes |
 | `wheelLines` | Wheel lines |
 | `altLabel` | Alt key label |
 | `keyProtocol` | Key reports |

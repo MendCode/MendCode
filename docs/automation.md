@@ -326,6 +326,8 @@ When that work has ended, or after `--grace S` (0–3600 seconds, 120 by default
 
 The session that runs the restart command itself is not waited for.
 
+The next daemon can take a while to answer on a large data directory. While it holds the data directory it counts as starting: the command waits for it, up to a minute, saying `Daemon process N is starting…`, and terminals that lost the old daemon wait for it too instead of starting one of their own. A terminal that finds a daemon which took the data directory moments ago and does not answer yet attaches to it the same way.
+
 A session that only waits for you (an approval or a question card, with no tool running yet) is not waited for either: the command lists it under "Waiting for you", the stop interrupts its turn, and the turn resumes after the restart like any other, so the model can ask again.
 
 Keep the command running until it is done: if it goes away during the wait, the daemon lets the wait go, the sessions it paused go on and nothing is interrupted; a session held by your cancel stays held.
@@ -386,6 +388,10 @@ Any other keyword (`$ref`, `pattern`, `oneOf`, `minimum`, ...) makes the schema 
 
  `0` completed, `1` failed (turn error, daemon error, unwritable `-o` file), `2` stopped (cancelled or interrupted), `3` answer rejected by `--output-schema`, `4` `--max-turns` reached, `5` the turn completed but an approval was denied for lack of `--approve` and nothing ran after it, `64` usage error (bad flag, unreadable or unsupported schema file) before any session exists. `--json` keeps streaming the raw event lines and uses the same exit codes; with `--compat` the `session.completed` line of an exit-5 turn carries `"approvalDenied": true`.
 
+A turn paused at a usage limit with its resume armed keeps the run waiting, and the run exits with the resumed turn's code ([usage limit](usage-limit.md#resuming)).
+
+`run`, `session send --wait` and `session wait` end with `129` when the process that started them dies (an agent's shell killed, a closed script): the turn goes on in the daemon. If the daemon stops while they wait, they never start one; they wait up to 30 seconds for a daemon someone else starts (a `daemon restart`), then exit `1`.
+
 ### Shell environment
 
  Every `shell` call gets `MENDCODE_SESSION_ID`, `MENDCODE_MODEL` and `MENDCODE_PROJECT_DIR`.
@@ -441,7 +447,7 @@ been verified on a Windows machine.
   Unix socket. Elsewhere it is opt-in: `MENDCODE_LOCAL_TRANSPORT=tcp` (or `--local-transport tcp` on the daemon);
   `unix` forces sockets on Windows. The launcher finds a running daemon on either transport. `--socket` still means a Unix
   socket attach. Anything that can read the daemon directory has full daemon authority, as with the socket.
-- **Shell tool.** `shell`, background tasks and `!command` run in `pwsh`, else `powershell`, else `%ComSpec%`, unless the
+- **Shell tool.** `shell`, background tasks and `!command` run in Git Bash (Git for Windows, found in its install folders, next to `git`, or at `MENDCODE_GIT_BASH`), else `pwsh`, else `powershell`, else `%ComSpec%`, unless the
   `shell` setting names another (`bash`/`sh` keep `-c`; `cmd` gets `/d /s /c`). PowerShell runs with `-NoLogo -NoProfile
   -NonInteractive`, UTF-8 output, and a native command's exit code is restored. Timeouts and cancel stop the whole tree
   with `taskkill /T` (no console window opens). POSIX hosts keep `/bin/sh -c`.
@@ -478,6 +484,8 @@ mendcode memory search "query" [--limit N]
 mendcode memory propose "text" [--scope global|project] [--tags a,b] [--category C]
 mendcode memory edit|delete|apply|reject <id> [--scope global|project]
 mendcode memory preview [query] [--mode request|after-compaction|manual]
+mendcode memory recall [task] [--budget TOKENS]          # what applies to a task, ranked, with reasons
+mendcode memory contribute "text" --package NAME --session ID --evidence TEXT --confidence 0..1 [--scope global|project] [--category C]   # a Pending proposal
 mendcode memory index                          # rebuild the memory index
 mendcode memory dream [status|tick|run|consolidate] [--preview|--auto]
 
@@ -755,7 +763,7 @@ Synchronous Dream gets a one-hour client deadline to allow foreground yielding; 
 
 Closing the client or daemon still settles pending requests.
 
-The additive `memory.control` and `dream.control` protocol commands and typed client helpers own these operations.
+The additive `memory.control` and `dream.control` protocol commands and typed client helpers own these operations. `memory status` and `memory preview` travel as `memory.inspect`, a read-only command that never writes and calls no provider: a session's own shell may run them, for its own project only. Everything else here is for the user's terminal.
 
 Neither is allowed to remote read-only peers, since they can expose input files, call providers or mutate state.
 

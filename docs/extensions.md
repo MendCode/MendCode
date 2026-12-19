@@ -380,6 +380,20 @@ export default { name: "modes", daemon(api) {
   call, and a model change counts against the same budgets. A project extension acts only on sessions of its own project; a user
   extension on any session.
 
+## Memory
+
+```ts
+export default { name: "example-package", daemon(api) {
+  api.registerCommand({ name: "learn", description: "propose what the last run taught", run: async (_args, { sessionId }) => {
+    const known = await api.memory.recall(sessionId, { task: "how this project runs its tests", budgetTokens: 600 })
+    const sent = await api.memory.contribute(sessionId, { text: "Integration tests need the local database running", evidence: "failed twice without it", confidence: 0.7 })
+    return { notice: `${known.ok ? known.memories.length : 0} known, ${sent.ok ? sent.outcome : sent.error}` }
+  } })
+} }
+```
+
+`api.memory.recall(sessionId, { task?, budgetTokens? })` answers the saved memories that apply to the task, best first, each with `reason`, within the budget, secrets redacted. `api.memory.contribute(sessionId, { text, evidence, confidence, scope?, category? })` proposes a learning: it is never saved, it waits in the user's Pending list marked as from this extension (its name is the package name), and a repeat of an existing memory answers `duplicate`. At most 10 per session and 30 waiting per extension; see [Memory for packages](memory.md#memory-for-packages).
+
 ## Session entries and events between extensions
 
 ```ts

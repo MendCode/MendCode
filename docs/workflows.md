@@ -262,8 +262,8 @@ Waiting follows pushed events, with the same completion/failure/input/timeout ex
 | `workflow_events`, `workflow_artifacts` | Read project workflow events/artifacts: redacted, 12k characters, `before` cursor |
 | `workflow_save` | Saves/revises |
 | `workflow_start` | Accepts inline plans, layer names or definition/revision refs |
-| `workflow_control` | Pause/resume/stop/retry/delete through normal execution approval |
-| `workflow_status` | Includes revision identity |
+| `workflow_control` | Pause/resume/stop/retry/delete through normal execution approval; `approve`/`deny` with `taskId` answer the approval a waiting agent task asks for, and an approval always asks you in the starting chat first |
+| `workflow_status` | Includes revision identity; a waiting task names the tool, the request and a short summary of its arguments, and how to answer it |
 
 Resume/retry approval shows every frozen check command. Smart permissions always ask for autonomous controls. All model access stays in the current project.
 
@@ -307,7 +307,7 @@ Workflow, task and agent restrictions compose; nothing increases the user's gran
 
 Approval-required actions still ask in full mode. In custom mode, side effects outside `approvedActions` ask; approved actions remain subject to session grants and global rules.
 
-Read-only tasks cannot exit plan mode, delegate, send through MCP/custom tools or run host checks; an MCP tool whose server marks it read-only (`readOnlyHint`) is the one exception, and its approval still applies. The session that started a run is told when it completes, fails or blocks. Restrictions also apply to delegated child sessions. No remote read-only command is added.
+Read-only tasks cannot exit plan mode, delegate, send through MCP/custom tools or run host checks; an MCP tool whose server marks it read-only (`readOnlyHint`) is the one exception, and its approval still applies unless the run has full access. A task reads outside the project when the session that started the run could without asking, and a repeated identical call is refused for the model to adapt instead of waiting for you. When a task does wait, `/workflows`, `workflow_status` and `workflow_events` show what it asks for; a human step is answered only by you in `/workflows`. The session that started a run is told when it completes, fails or blocks. Restrictions also apply to delegated child sessions. No remote read-only command is added.
 
 ### Choose a workspace
 
@@ -436,7 +436,7 @@ The `/workflows` page shows phase progress, map child counts and queue status, w
 
 ## Ask for a workflow
 
-Write `fanout` (or `ultracode`) in a prompt and the model may write a workflow script for the request and start it. The word is your consent: the script starts right away, with no approval prompt (deny rules and plan mode still apply), and you follow it in `/workflows`. A word inside backticks or after a backslash is only a mention, and `--no-fanout` skips the trigger for one prompt.
+Write `fanout` (or `ultracode`) in a prompt and the model may write a workflow script for the request and start it. The word is your consent: the script starts right away, with no approval prompt (deny rules and plan mode still apply), and you follow it in `/workflows`. A word inside backticks or after a backslash is only a mention, and `--no-fanout` skips the trigger for one prompt. It works where the `workflow_script` tool is offered (balanced and full, `script_workflows`); in minimalist the word adds nothing to the message unless `/tier script_workflows on` or `tools.workflow_script: true`.
 
 `/autoflow on` makes every prompt eligible (the `workflows.auto` setting); `/autoflow off` turns it off. `/autoflow small|medium|large|unrestricted` sets the size guideline (`workflows.size`, default medium) that the model is told: small is about 6 agents in 2 phases, medium 20 in 4, large 60 in 6, unrestricted has no limit.
 

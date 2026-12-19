@@ -1,12 +1,12 @@
 {
   "cards": {
     "agents": "tool:bot_note tool:bot_skill tool:bot_schedule command:bot command:agent command:agents setting:default_agent setting:agent setting:defaultAgent",
-    "attachments": "feature:voice command:voice command:attach setting:image_generation setting:voice tool:image_gen",
+    "attachments": "feature:voice feature:image_default command:voice command:attach setting:image_generation setting:voice tool:image_gen",
     "automation": "setting:resumeAfterRestart",
     "backlog": "feature:backlog command:backlog",
     "whats-new": "command:today doc:today tool:today file:today.json file:today-past.json feature:whats_new command:whatsnew file:whats-new-cache.json",
     "plans": "feature:plan_files setting:plan_files_location",
-    "one-tree": "feature:one_tree",
+    "one-tree": "feature:one_tree feature:overlap_notes feature:syntax_check",
     "background": "setting:processLimits flag:async_tools flag:async_questions command:bg command:ps tool:question_start tool:question_status tool:shell_monitor tool:shell_session tool:sleep tool:tool_cancel tool:tool_start tool:tool_status tool:tool_wait",
     "budgets": "feature:usage_resume setting:claudeContext command:usage command:limit command:stats-project file:spend.json",
     "cache-ttl": "feature:wait_cache feature:cache_countdown feature:message_threads setting:promptCacheTtl setting:claudeCacheTtl setting:zeroDataRetention",
@@ -15,6 +15,7 @@
     "comments": "command:comments group:Comments",
     "compaction": "feature:claude_compact feature:snip flag:auto_recall feature:limit_checkpoint feature:idle_compact feature:compact_notice flag:snip command:compact command:context command:files command:context-window command:compaction setting:compactAtTokens setting:defaultContextWindow setting:idleCompactAtTokens setting:compactNoticePercent setting:cacheLifetimeMinutes setting:handoffTokenCap setting:promptCache setting:compaction setting:cache setting:cacheProjects tool:snip",
     "computer": "feature:computer feature:browser feature:browser_extension tool:browser tool:computer_capture tool:computer_code tool:computer_key tool:computer_observe tool:computer_session tool:screenshot",
+    "change": "tool:shell_admin",
     "customize": "command:view command:customize group:Look group:Home group:Top_&_side group:Input_&_keys group:Notifications group:Advanced tool:customize_ui file:journal.json file:pending.json file:report.json",
     "engines": "feature:pi feature:thread_mcp feature:acp_registry command:acp setting:acpAgents setting:threadMcp setting:ownLogins file:acp-agents.json file:acp-models.json file:pi.json",
     "extensions": "feature:extensions command:extensions tool:sidebar",
@@ -24,12 +25,12 @@
     "goals": "feature:plan_tools feature:visible_plan command:plan command:goal command:plan-review command:ultraplan setting:planExitAgent tool:create_goal tool:get_goal tool:plan_exit tool:plan_review tool:plan_submit tool:todo tool:update_goal",
     "pr-review": "feature:pr_review flag:pr_review flag:pr_review_prompts file:watches.json file:outbox.json file:held.json command:reviews tool:review_config tool:pr_review file:jobs.json file:accounting.json file:device.json file:ownership.json file:effects.json setting:prReview",
     "hooks": "feature:hooks command:hooks setting:allowedHttpHookUrls file:hooks.json",
-    "keys": "command:editor command:vim command:multiline command:shortcuts command:keymap command:help file:keybindings.json",
+    "keys": "command:editor command:vim command:multiline command:shortcuts command:keymap command:help file:keybindings.json command:emoji file:pack.json feature:emoji_shortcodes feature:custom_emoji",
     "layout": "feature:panel command:sidebar command:panel file:session-look.json",
     "loops": "feature:autoresearch command:loops tool:loop",
     "mcp": "feature:mcp command:mcps file:auth.json file:mcp-auth.json file:mcp.json",
     "memory": "feature:memory_ux feature:memory_auto feature:resume_context command:remember command:memory command:dream command:wiki setting:dreamAt setting:dreamMaxTokens setting:evolution setting:memoryMaintenance setting:memoryEnabled setting:memoryUse setting:memoryGenerate setting:memoryRequireApproval setting:memoryMaxPromptTokens setting:memoryMaxEntries setting:memoryProjectMaxEntries setting:memoryPolicies setting:memoryGlobalCompactionMaxEntries setting:memoryPendingDays setting:memoryReviewEveryTurns setting:memoryReviewIdleMinutes setting:memoryReviewDailyCap setting:dreamConsolidationPolicy setting:memoryProjects setting:evolutionWorkflows tool:memory tool:memory_graph tool:remember",
-    "models": "feature:panel_models command:model command:connect command:providers command:variants command:fast command:ai-config setting:models setting:serviceTier setting:disabled_models setting:enabled_providers setting:subagent_variant setting:plan_exit_agent setting:provider setting:modelContext tool:ai_config file:models.json file:providers.json file:models-dev-cache.json file:chatgpt-models.json",
+    "models": "feature:panel_models command:model command:connect command:providers command:variants command:fast command:ai-config setting:models setting:serviceTier setting:disabled_models setting:enabled_providers setting:subagent_variant setting:plan_exit_agent setting:provider setting:modelContext tool:ai_config file:models.json file:providers.json file:models-dev-cache.json file:chatgpt-models.json file:known-models.json",
     "profiles": "feature:profiles feature:profile_tools feature:profile_capabilities feature:official_profiles command:profiles command:marketplace setting:disabledProfiles setting:disabledProfileResources tool:profiles file:activation.json file:mendcode-profile.json file:mendcode-package.json file:package.json",
     "permissions": "flag:continue_loop_on_deny command:permissions command:approve command:approvals command:sandbox command:trust setting:defaultPermission setting:syncRunPermission setting:permissionAllow setting:smartSandboxTrust setting:engineSafetyPrompts setting:permission setting:permissionReviewerRole setting:sandbox setting:additionalDirectories",
     "pet": "feature:pets feature:pet_generator command:pet command:mascot setting:pet file:pet.json",
@@ -43,7 +44,7 @@
     "subagents": "feature:subagents feature:task_worktree feature:task_fork feature:task_bare feature:cheap_subagents setting:subagentCatalog setting:subagentApprovalTimeout setting:unattendedApprovalTimeout setting:agentMentions feature:orchestration_receipts feature:panel_orbit command:scratch command:tasks command:pause command:unpause command:stop command:relaunch setting:subagentDepth setting:subagentMaxChildren setting:subagentMaxDescendants setting:subagentOwnerWake tool:task tool:task_status file:agent-mentions.json",
     "theme": "command:theme setting:theme setting:projectThemes",
     "threads": "feature:threads feature:handoff flag:thread_tools command:handoff command:btw tool:tell tool:threads",
-    "sync": "file:sync.json file:sync-hub.json",
+    "sync": "file:sync.json file:sync-hub.json command:ports",
     "gateway": "file:gateway.json file:accounts.json",
     "tiers": "feature:script_workflows feature:aux_tools feature:harness_tools feature:codex_engine command:tier setting:features",
     "tools": "feature:code_mode feature:output_filters feature:tool_discovery feature:lean_tools feature:find_tools feature:ui_tool flag:tool_discovery flag:code_mode command:tools setting:tools setting:tool_output tool:code tool:notebook_edit tool:tool_define",
@@ -62,6 +63,10 @@
     {
       "reason": "Claude Code's own settings file, not MendCode's: only its effortLevel is read, as the default level of a Claude Code model (docs/claude-code.md)",
       "items": "file:settings.json"
+    },
+    {
+      "reason": "the manifest of the compaction-ahead hooks module MendCode writes for Claude Code processes in its data folder and rewrites when it changes; no user edit path (docs/compaction.md#claude-code-sessions)",
+      "items": "file:plugin.json"
     },
     {
       "reason": "the user_browser tool is listed only when the user opted in (/tier browser_extension on) and its own description carries the usage; the files are written by the bridge in its own folder, not edited by the user (docs/browser.md)",
@@ -88,8 +93,8 @@
       "items": "file:file-frecency.json file:global.json file:http-workspaces.json file:latest-backup.json file:marketplace-index.json file:mcp-pending-budget.json file:model-resolutions.json file:package-authoring.json file:package-sources.json file:plugin-metadata.json file:pr-watch.json file:preview.json file:project-rest.json file:release-index.json file:restore.json file:rooms.json file:runtime-pack.json file:session-permissions.json file:session-rest.json file:session-shares.json file:slash-recents.json file:stash.json file:state.json file:static-shares.json file:upgrade-recovery.json"
     },
     {
-      "reason": "maintainer records (security audit, half-done audit, performance budgets, release pipeline, PTY smoke harness), not user-facing",
-      "items": "doc:security-2026-10-04 doc:halfdone-audit doc:performance doc:release doc:pty-smoke"
+      "reason": "maintainer records (security audit, half-done audit, performance budgets, benchmark records, release pipeline, PTY smoke harness), not user-facing",
+      "items": "doc:security-2026-10-04 doc:halfdone-audit doc:performance doc:benchmarks doc:release doc:pty-smoke"
     },
     {
       "reason": "contributor workflow (programming MendCode from a checkout with mendcode dev), not something a session helps a user configure; a card would add to every prompt",

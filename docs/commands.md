@@ -28,6 +28,7 @@ The latest full text stays one key away after the notice has gone. The same rule
   dictation without recording; missing credentials, recorder or OS permissions remain visible with recovery guidance.
 - `/graph setup` (balanced): one confirmation enables indexing for this project and builds or refreshes its local code graph.
   Global defaults, autopilot and model settings stay unchanged; protected folders remain excluded.
+  `/graph scope <dir>…` limits this project's graph to those folders; `/graph scope all` indexes the whole folder again.
 
 Setup uses the existing scrollable page and keyboard controls; Escape cancels before applying. Existing feature subcommands
 continue to work. No setup silently changes tiers or installs dependencies.
@@ -354,6 +355,10 @@ The line comes from a fixed table of removed names, never a guess. A command fil
 Set `aliases` on an entry of `slashCommands` in terminal settings. `{ "name": "changes", "aliases": ["d"] }` makes `/d` run `/changes`, with the arguments following.
 
 `/customize` > Advanced > Edit commands shows them; see [customize](customize.md#aliases-of-your-own).
+
+## Ports of a hub chat
+
+`/ports` lists the loopback addresses a chat that another machine runs has named (`http://localhost:5173/`) and the forwards open; `/ports open PORT` forwards one of the hub's ports to this machine, and `/ports close [PORT]` ends one or all. Clicking such a link forwards it first and then opens it. See [session sync](sync.md#ports-of-a-hub-chat). On a chat of this machine it says there is nothing to forward.
 
 ## Stop background work
 

@@ -122,6 +122,7 @@ By default a remote client cannot run turns on engines that execute tools on the
 | Queue (`queue.list`, edit, reorder, steer, promote, remove) | no | no | yes, root chats of the hub | yes |
 | Saved attachments of a session (`attachment.read`, by hash) | no | no | yes, root chats of the hub | yes |
 | Terminals (`pty.*`) | no | no | yes, in known project folders | yes, in registered workspaces or known project folders |
+| Forward a loopback port a chat named ([ports](sync.md#ports-of-a-hub-chat)) | no | no | yes, root chats of the hub no device holds | no |
 | Commit (`git.commit`) | no | no | no | yes, in a folder the daemon already works in |
 | Push, publish, pull requests, `git.init` | no | no | no | no |
 | Memory (`memory.*`), bot making and editing (`bot.*` but `bot.list`) | no | no | no | no |
@@ -134,7 +135,9 @@ A prompt from a device (a `--run` or full token) runs on the hub with host-local
 
 - **Sub-agents (`task`)** are offered in that turn. Each child, foreground or background, new, resumed with `task_id`, nested or forked, holds the exclusions of the turn that starts or resumes it. A later prompt without limits lifts them on resume; a restricted prompt that resumes a child made by an unrestricted one applies them.
 - **Workflows (`workflow_start`)** and **loops (`loop`)** made in that turn keep the limits in every agent, audit and run, in later phases, after a retry and after a daemon restart: they are stored with the session each one makes.
-- **Another engine** (a Claude Code, Codex, pi, ACP, OpenCode or Cursor sub-agent) is refused while limits hold, with the reason, because those engines run their own tools and would ignore them. Delegate to one of MendCode's own models instead.
+- **Another engine** (a Claude Code, Codex, pi, ACP, OpenCode or Cursor sub-agent) is refused while limits hold, with the reason, because those engines run their own tools and would ignore them. Delegate to one of MendCode's own models instead. The limits follow the chat's latest prompt: continuations the daemon starts on its own (a sub-agent's completion notice) keep them until your next prompt from this machine lifts them.
+
+Your own app on this machine is not a remote client: an HTTP client with a full token that reaches the loopback port directly and sends the header `x-mendcode-local` with the key in the data folder's `http-local.key` (owner-only, new at each daemon start) gets no limits on its prompts, like the terminal. A desktop or web app that omits the key, a tunnel and every other token keep them.
 
 - **Commands a client sends** hold the same limits, not only prompts. Only a full token reaches them (read-only, plain sync and bot tokens are refused; a `--sync --run` token reaches only `workflow.list`/`get`, `workflow.control` on a hub chat's workflows, `task.status cancel` and the chat commands). Your own app (your terminal, or the web app on the loopback port with its full token) adds no limits. What a remote client's command does:
   - **Creating or editing content** (`loop.create`, `loop.draft`, `loop.update`, `workflow.start`, `task.run`) limits what it makes. A loop it created or edited shows `limited: edited from <token>` in `/loops` and its runs hold the limits until your own edit (`loop.update`) or `loop.activate` clears it; a workflow it started shows `limited: started from <token>` in `/workflows`.

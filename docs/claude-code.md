@@ -136,10 +136,12 @@ Text, thinking and tool calls stream into the transcript. Chats saved before too
 | Tool call | Card |
 |---|---|
 | Command | shell card |
-| Read | its lines |
+| Read | its lines; a picture's card shows the picture |
 | Search | grouped by file |
-| Write | what it did |
-| Edit | the diff Claude Code made, with line numbers and added and removed rows in colour |
+| Write | what it put in the file, as added rows |
+| Edit, MultiEdit | the diff, with line numbers and added and removed rows in colour |
+
+A sub-agent's calls get the same cards in its thread. Claude Code sends no diff with a sub-agent's edit, so MendCode makes it from the call and places it in the file; an edit it cannot place for sure (its new text repeats in the file, or it replaced every match) shows its old and new text without line numbers. At most 50 KB of one edit's diff is kept.
 
 Claude Code leaves out thinking text unless asked. Each process starts with `--thinking-display summarized`; what streams is the API's summary of the thinking.
 
@@ -224,7 +226,7 @@ A message you send before that notice runs goes as usual. Only a task of the run
 A task killed when MendCode ends its process, or left by an earlier process and reported on resume, is not queued: Claude Code does not answer it.
 ### Use MendCode's tools
 
-Feature `harness_tools` is available in balanced and full; use `/tier harness_tools on|off`. Claude Code keeps its tools and also gets MendCode's as `mcp__mendcode__<tool>`:
+Feature `harness_tools` is on in balanced, full and installs with no tier, the same way native sessions get the code graph; minimalist leaves it off. Use `/tier harness_tools on|off`. Claude Code keeps its tools and also gets MendCode's as `mcp__mendcode__<tool>`:
 
 - the [code graph](code-graph.md): `graph_find`, `graph_callers`, `graph_file_api`, `graph_map`;
 - [computer use](computer.md), when on;
@@ -246,7 +248,7 @@ The daemon serves a loopback MCP server (`127.0.0.1`, random port, no browser or
 
 One bearer per session is kept in memory and a `0600` temporary file. It runs nothing unless that session has a running turn. Your Claude settings are never edited.
 
-Claude Code lists MCP tools through its own tool search, so their schemas cost nothing until used.
+The code graph's `graph_find`, `graph_callers` and `graph_file_api` and `remember` are listed with their schemas from the start (`_meta` `anthropic/alwaysLoad`), as a native session always lists the graph's lookups. Behind Claude Code's tool search, a model asked who calls a function searched for the tool first or grepped instead. The other tools stay behind its tool search, so their schemas cost nothing until used.
 
 #### Sub-agent instructions
 
@@ -267,7 +269,7 @@ With [graph autopilot](code-graph.md#autopilot) on (full tier; nightly, dev and 
 
 Native ChatGPT sessions use the provider's hosted image tool instead. Claude Code has none, so `image_gen` works here without an `image_generation` setting, through your ChatGPT login (MendCode's own or the Codex CLI's) or a saved OpenAI provider key.
 
-It uses model `gpt-image-2.6-sunburst` and saves images under `<dataDir>/generated_images`. `image_generation.enabled: false`, `MENDCODE_IMAGE_GEN=0` or `--offline` remove it.
+It uses model `gpt-image-2.6-flare` through the ChatGPT login and saves images under `<dataDir>/generated_images`. `image_generation.enabled: false`, `MENDCODE_IMAGE_GEN=0` or `--offline` remove it.
 
 Images attached to the message are the "recent images" an edit can take. One line of server instructions tells the model it can make images.
 
@@ -346,6 +348,8 @@ Use `/relaunch`, or `/relaunch <words of its description>`, to ask Claude to sta
 
 An agent Claude Code backgrounds on its own without `run_in_background`, whose result says `async_launched`, counts as a background agent too.
 
+Background agents run inside the session's Claude Code process. When that process ends (it was killed, crashed, or its bridged turn closed), every agent it still ran ends with it: its row under the call and in the Agents strip says `interrupted · engine exited`, the left list stops counting it and the daemon no longer lists it as background work. An agent the daemon never heard end, because the daemon itself was killed, gets the same end when the daemon starts again.
+
 **Send now** on a queued message (`ctrl+s`, its `SEND` button) does not stop agents. The message enters the running turn like Claude Code's own send-now:
 
 1. The step at hand ends; a command it was waiting on moves to the background.
@@ -377,6 +381,14 @@ Toggling it restarts the process like an effort change. On other models the foot
 Your Claude subscription's 5h and 7d windows appear in `/usage` and the footer, from Claude Code's rate-limit events.
 
 Tokens are counted under provider `claude`. No cost is shown because the subscription has no per-token charge.
+
+A turn counts every call Claude Code made for it: the main thread's, every sub-agent's (foreground and background) and its compactions'. It is the growth of Claude Code's own running total by model since the last counted turn, one record per model, so a Sonnet or Haiku sub-agent shows under its own model. Reasoning is part of output.
+
+- A background agent that ends between turns counts with the process's next turn.
+- The first turn after Claude Code is resumed (a new process for an existing chat) counts the calls its stream showed, sub-agents included; a compaction in that one turn is not in the stream and stays out.
+- A turn cut before Claude Code's end counts its calls as they were reported; the rest counts with the next turn.
+- Claude Code reports usage only when a turn ends, so a turn that runs past midnight is booked whole on the day it ends.
+- Turns recorded before this counted only the main thread, except fresh-process turns that compacted. `mendcode usage recover` can add their sub-agents from Claude Code's logs ([recover usage](usage-recovery.md)).
 
 During a turn, the working row updates its output-token count live. That count is not stored; the exact figure arrives with the turn's usage record.
 
@@ -466,6 +478,10 @@ With `claude_compact` (balanced and full; `/tier claude_compact off`), Claude Co
 
 Claude Code compacts a summary's room before that point. A value already in the daemon's environment is kept.
 
+With `compaction.mode` `ahead` (the default) and that window known, the summary is written in the background before the point, and
+Claude Code's compaction installs it without stopping the turn: a hooks module MendCode passes with `--plugin-dir` ([Compaction ahead,
+Claude Code sessions](compaction.md#claude-code-sessions)). `/compaction mode classic` starts new Claude Code processes without it.
+
 Without the feature, Claude Code waits for its own window, 1M for Opus. Every tool call re-reads the whole context from cache: 400k costs twice 200k on each call.
 
 ### Delegate beyond Claude
@@ -493,7 +509,9 @@ A quiet turn is not cut while it may be working. Claude Code times out and retri
 
 A `claude` that stopped making progress is ended and the turn resumes in a fresh process of the same session, as after a dropped connection. It is checked every 30 s once it has been silent for 2 minutes, and only while the Anthropic API answers: then a process with no internet connection open (it is waiting on nothing), or one silent for 20 minutes (twice Claude Code's own request timeout), is taken for hung. While the network is down it is left alone and the API is probed again at each check, so the turn moves on within about half a minute of the network coming back.
 
-A turn that failed because the network was down is resumed for as long as the outage lasts (a night, a closed lid), with the native engine's backoff (up to 30 s between attempts, cut short as soon as the API answers). Provider errors (5xx, overloaded) stop after 20 attempts.
+A hung `claude` is restarted once, and so is one that drops the turn's message without answering it. The working row shows it as retrying, never as offline. If the restarted process is stuck again, the turn fails and says why. A sub-agent's parent is told, as it is for any failed sub-agent.
+
+A turn that failed because the network was down is resumed for as long as the outage lasts (a night, a closed lid), with the native engine's backoff (up to 30 s between attempts, cut short as soon as the API answers). Network errors that go on for 5 minutes while the API answers MendCode's own probe are no outage: Claude Code is taken for stuck and restarted once, as above. Provider errors (5xx, overloaded) stop after 20 attempts.
 
 Esc stops it. The working row shows no `no response for` hint either.
 
