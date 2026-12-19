@@ -1630,6 +1630,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
         const reply = await daemon(submission)
         if (!reply.ok) return fail(reply.code === "unknown_session" ? `unknown session ${command.id}` : reply.message)
         if (reply.result.handled) return result({ sessionId: command.id, handled: true }, reply.result.notice ? `${reply.result.notice}\n` : "")
+        if (reply.result.held === true) return result({ sessionId: command.id, held: true }, "held: the hub is not connected; the message is sent once when it is back (mendcode sync status)\n")
         const task = reply.result.task as import("@mendcode/protocol").TaskRecord | undefined
         const steered = reply.result.steered === true
         return result({ sessionId: task?.taskId ?? command.id, queueId: reply.result.queueId, ...(command.mode ? { steered } : {}), ...(task ? { task } : {}) }, `${steered ? "steered" : "queued"} ${reply.result.queueId}${task ? ` · ${task.taskId}` : ""}\n`)
@@ -1831,6 +1832,8 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       if (!activeTurn) return result({ sessionId: command.id, cancelled: false }, "no active turn\n")
       const reply = await daemon({ type: "turn.cancel", sessionId: command.id as SessionId, turnId: activeTurn as never })
       if (!reply.ok) return fail(reply.message)
+      // A chat on a hub that cannot be reached: the daemon keeps the cancel and sends it once, when the link is back. It is not done yet.
+      if (reply.result?.held === true) return result({ sessionId: command.id, turnId: activeTurn, cancelled: false, held: true }, `NOT cancelled yet: the hub is not connected; the cancel of ${activeTurn} is kept and sent once when it is back (mendcode sync status)\n`)
       return result({ sessionId: command.id, turnId: activeTurn, cancelled: true }, `cancelled ${activeTurn}; queued messages wait for session resume\n`)
     }
 

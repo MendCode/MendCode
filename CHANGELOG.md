@@ -9,6 +9,14 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- The HTTP `/provider` list now counts OpenAI and ChatGPT as connected when a ChatGPT login (MendCode's own or one Codex left on the machine) runs the models, so apps reading it show the real model instead of falling back to the default.
+- A chat on a sync hub that cannot be reached now says so: a line over the prompt ("vps offline since 1:33 AM · retrying"), a note in the queue box, "hub offline" in the footer, and the working line reads "last seen working" instead of looking live.
+- Send now, steer, cancel and approval answers on a hub chat that cannot be reached are kept and sent once when the hub is back, and say so on screen; a stop is refused at once with the reason.
+- `/restart` and `/reload` no longer wait for the turn of a hub chat whose hub cannot be reached.
+- `mendcode session cancel` and `session send` on such a chat say the command was kept, not done.
+- `mendcode sync status` shows since when the hub is offline and how many commands wait, and both it and the hub warn when the hub's data or temp disk is nearly full.
+- With Nerd Font glyphs, a chat that runs on another machine is marked with a cloud instead of `@` in the session list and on the workflows page.
+
 ## v0.0.22 - 2026-12-10
 
 Sync, chats on another machine and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so; `/ports` forwards a port of a remote chat to this one, and session sync no longer polls. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions. Long chats stay fast and light, independent reads and searches in one step run at the same time, `/restart` into a new build is faster and an open terminal only switches when you ask, and commands run in Git Bash on Windows. The items are listed under v0.0.22-beta.2 and v0.0.22-beta.1.

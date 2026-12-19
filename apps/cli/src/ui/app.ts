@@ -60,6 +60,7 @@ import { createModel } from "./app/model"
 import { createProviders } from "./app/providers"
 import { createContext, type AppContext, type AppInput, type AppState } from "./app/context"
 import { withHubChat, type HubChat } from "../view/hub-reads"
+import { HELD_FOR_HUB } from "../view/hub-away"
 import { createUsage } from "./app/usage"
 import { createChanges } from "./app/changes"
 import { createMemory } from "./app/memory"
@@ -176,7 +177,13 @@ export function createApp(input: AppInput) {
   // A read of the open hub chat's folder (changes, git, files, background work) carries the chat, so this machine's daemon asks the hub instead of reading its own copy.
   const sendRaw = input.send
   let openHubChat: () => HubChat | undefined = () => undefined
-  input = { ...input, send: (command) => sendRaw(withHubChat(command, openHubChat())) }
+  // A reply that says the daemon kept the command for a hub that cannot be reached is said once, here, for every command but a prompt (the outbox shows those).
+  const announcedHeld = new WeakSet<object>()
+  input = { ...input, send: async (command) => {
+    const reply = await sendRaw(withHubChat(command, openHubChat()))
+    if (command.type !== "user.submit" && reply.ok && reply.result?.held === true) { announcedHeld.add(reply); say(HELD_FOR_HUB, "info") }
+    return reply
+  } }
   const now = input.now ?? Date.now
   const schedule = input.schedule ?? pacedFrames()
   /** Until when the first frame waits for the chat's history (`firstFrameHeld`); 0 once it is drawn. */
@@ -630,7 +637,7 @@ export function createApp(input: AppInput) {
     appState.notice = ""
     if (!reply.ok) fail(reply.error.message)
     // The hub that runs this chat is out of reach: the device holds the action and sends it when the link is back.
-    else if (reply.result?.held === true) say("sending when reconnected", "info")
+    else if (reply.result?.held === true && !announcedHeld.has(reply)) say(HELD_FOR_HUB, "info")
   }
 
   // `keybindings.json` is read once here (one existsSync without it); extension modules load after the first settings

@@ -572,6 +572,23 @@ describe("session wait, events and cancel", () => {
     expect(lines(idle.out)[0]).toMatchObject({ data: { cancelled: false } })
   })
 
+  test("cancel of a chat whose hub is not connected says it was only kept, and never claims it was cancelled", async () => {
+    seq = 0
+    const turnId = ids("turn")
+    const running = [ev({ type: "turn.started", turnId, queueId: ids("queue") })]
+    const held = harness({ send: (command) => command.type === "turn.cancel" ? { ok: true, result: { held: true } } : windows(running)(command) })
+    expect(await runAutomation(parsed("session", "cancel", sessionId), held.deps)).toBe(0)
+    expect(held.out.join("")).toContain("NOT cancelled yet")
+    expect(held.out.join("")).not.toContain(`cancelled ${turnId};`)
+    seq = 0
+    const json = harness({ send: (command) => command.type === "turn.cancel" ? { ok: true, result: { held: true } } : windows(running)(command) })
+    expect(await runAutomation(parsed("session", "cancel", sessionId, "--json"), json.deps)).toBe(0)
+    expect(lines(json.out)[0]).toMatchObject({ data: { cancelled: false, held: true } })
+    seq = 0
+    const refused = harness({ send: (command) => command.type === "turn.cancel" ? { ok: false, error: { code: "forbidden", message: "[SYNC]: vps is not connected, so a cancel cannot run there now" } } : windows(running)(command) })
+    expect(await runAutomation(parsed("session", "cancel", sessionId), refused.deps)).not.toBe(0)
+  })
+
   test("cancel of a turn with a long log reads windows back from the end and never replays the session whole", async () => {
     seq = 0
     const turnId = ids("turn")

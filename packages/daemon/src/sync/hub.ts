@@ -5,6 +5,7 @@ import { existsSync } from "node:fs"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { createBlobStaging } from "../sync-blobs"
 import { blobRefs, canonical, parseSyncEvents, settledPrefix, startsInsideTurn, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
+import { createHubHealth } from "./health"
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex, homeCodeRoots } from "./projects"
 import type { SyncPorts } from "./index"
@@ -29,6 +30,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   const leases = new Map<string, SyncLease>(state.leases.list().map((lease) => [lease.sessionId, lease]))
   const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: [], now: ports.now, codeRoots: () => ports.codeRoots?.() ?? homeCodeRoots() })
   const staging = createBlobStaging(ports.store)
+  /** This hub's own disks (its data folder and its temp folder): devices are told when one is nearly full, with the feed. */
+  const health = createHubHealth({ dataDir: ports.dir, now: ports.now, ...(ports.diskFree ? { free: ports.diskFree } : {}) })
   /** The opening pages of long turns devices are handing over (see `holdPart`). */
   const heldParts = new Map<SessionId, HeldPart>()
   let uploads: ReturnType<typeof import("./uploads").createUploads> | undefined
@@ -331,10 +334,11 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       const sendFeed = () => {
         const session = state.latestChange("session")
         const memory = state.latestChange("memory")
-        const key = `${session}:${memory}`
+        const disks = health.note()
+        const key = `${session}:${memory}:${disks}`
         if (key === sentFeed) return
         sentFeed = key
-        frame({ type: "sync.feed", session, memory })
+        frame({ type: "sync.feed", session, memory, ...(disks ? { health: disks } : {}) })
       }
       const unlisten = input.feed ? listenFeed(sendFeed) : undefined
       if (input.feed) sendFeed()
@@ -503,6 +507,6 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   }
   /** Whether a device that is connected now has the chat open: it answers the chat's approvals, so the chat is not unattended. */
   const attended = (sessionId: SessionId) => { for (const [holder, ids] of attending) if (ids.has(sessionId) && connected(holder)) return true; return false }
-  return { guard, handle, remote, attended, stopPorts: () => hubPorts?.stop(), leases: () => [...leases.values()].filter(live) }
+  return { guard, handle, remote, attended, stopPorts: () => hubPorts?.stop(), leases: () => [...leases.values()].filter(live), health: () => health.note() }
 }
 export type Hub = ReturnType<typeof createHub>
