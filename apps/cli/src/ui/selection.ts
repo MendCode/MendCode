@@ -9,8 +9,14 @@ import { graphemes, rowLimit } from "../view/editor"
 
 export type Point = { row: number; col: number }
 
+/** Cells `[from, to)` of a row's text that are drawn as a picture two cells wide. */
+export type Pictures = ReadonlyArray<{ from: number; to: number }>
+
+/** Where cell `col` of a row's text is drawn when the pictures before it take two cells each. */
+export const drawnCol = (pictures: Pictures | undefined, col: number) => pictures?.reduce((at, { from, to }) => col >= to ? at - (to - from - 2) : col > from ? at - (col - from) : at, col) ?? col
+
 /** A transcript row as the selection reads it: its text, how many leading cells are chrome and how a wrap joined it to the row above. */
-export type BodyLine = { text: string; gutter: number; /** The message the row belongs to (comments on passages, docs/editor.md). */ itemId?: string; soft?: "space" | "none"; fold?: { itemId: string; ordinal: number }; /** `copy` buttons in the row: the cells `[from, to)` put `text` on the clipboard. */ copy?: ReadonlyArray<{ from: number; to: number; text: string; label: string; open?: "image" | "folder" | "child" }> }
+export type BodyLine = { text: string; gutter: number; /** Cells of `text` drawn as a picture of two cells (a custom emoji's `:name:`): the rest of the row sits that much to the left. */ pictures?: Pictures; /** The message the row belongs to (comments on passages, docs/editor.md). */ itemId?: string; soft?: "space" | "none"; fold?: { itemId: string; ordinal: number }; /** `copy` buttons in the row: the cells `[from, to)` put `text` on the clipboard. */ copy?: ReadonlyArray<{ from: number; to: number; text: string; label: string; open?: "image" | "folder" | "child" }> }
 
 /** Where the last frame put the transcript and the prompt, so a screen position can be turned into text. */
 export type SelectionMap = {
@@ -96,8 +102,8 @@ const isWordCell = (text: string) => /^[\p{L}\p{N}_]$/u.test(text)
 const isJoinCell = (text: string) => /^[-./:@~]$/.test(text)
 
 /** The word under cell `col` of `text` as `[from, to)` cells (a double click); undefined on a space or a lone symbol. */
-export function wordSpan(text: string, col: number): [number, number] | undefined {
-  const all = cellsOf(text)
+export function wordSpan(text: string, col: number, pictures?: Pictures): [number, number] | undefined {
+  const all = cellsOf(text, pictures)
   const at = all.findIndex((cell) => cell.from <= col && col < cell.to)
   if (at < 0 || !isWordCell(all[at]!.text)) return undefined
   let first = at
@@ -108,8 +114,8 @@ export function wordSpan(text: string, col: number): [number, number] | undefine
 }
 
 /** The cells of a prompt or transcript row that hold text, as `[0, end)`; undefined for a blank row. */
-export function lineSpan(text: string): [number, number] | undefined {
-  const end = textEnd(text.trimEnd())
+export function lineSpan(text: string, pictures?: Pictures): [number, number] | undefined {
+  const end = textEnd(text.trimEnd(), pictures)
   return end > 0 ? [0, end] : undefined
 }
 
@@ -124,6 +130,8 @@ export function wrappedRows(map: SelectionMap, row: number): [number, number] {
 
 /** The text of transcript row `row`, as drawn; empty when nothing is drawn there. */
 export const rowText = (map: SelectionMap, row: number) => lineOf(map, row)?.text ?? ""
+/** The cells of transcript row `row` drawn as pictures. */
+export const rowPictures = (map: SelectionMap, row: number) => lineOf(map, row)?.pictures
 
 /**
  * The text of the wrapped line under screen position `point` (its rows joined the way the wrap split them, the chrome cells left out)
@@ -140,7 +148,7 @@ export function wrappedTextAt(map: SelectionMap, point: Point): { text: string; 
     if (row > top && line.soft === "space") text += " "
     let piece = ""
     let hit: number | undefined
-    for (const cell of cellsOf(line.text)) {
+    for (const cell of cellsOf(line.text, line.pictures)) {
       if (cell.from < line.gutter) continue
       if (row === pressed.row && pressed.col >= cell.from && pressed.col < cell.to) hit = piece.length
       piece += cell.text
@@ -212,16 +220,28 @@ function ordered(map: SelectionMap, selection: Selection): [Point, Point] {
 }
 
 type Cell = { text: string; from: number; to: number }
-const cellsOf = (text: string): Cell[] => {
+/** The cells of a row as drawn; a picture is one cell two wide that stands for its whole `:name:`. */
+const cellsOf = (text: string, pictures?: Pictures): Cell[] => {
   const out: Cell[] = []
+  let at = 0
   let col = 0
+  let next = 0
   for (const cell of cells(text)) {
+    const picture = pictures?.[next]
+    if (picture && at >= picture.from) {
+      if (at === picture.from) { out.push({ text: "", from: col, to: col + 2 }); col += 2 }
+      out.at(-1)!.text += cell.text
+      at += cell.width
+      if (at >= picture.to) next++
+      continue
+    }
     out.push({ text: cell.text, from: col, to: col + cell.width })
+    at += cell.width
     col += cell.width
   }
   return out
 }
-const textEnd = (text: string) => cellsOf(text).at(-1)?.to ?? 0
+const textEnd = (text: string, pictures?: Pictures) => cellsOf(text, pictures).at(-1)?.to ?? 0
 
 /** The transcript row `row`: from the screen's rows when it is drawn, else from the whole window. */
 function lineOf(map: SelectionMap, row: number): BodyLine | undefined {
@@ -233,7 +253,7 @@ function lineOf(map: SelectionMap, row: number): BodyLine | undefined {
 function bodyCovered(line: BodyLine | undefined, row: number, start: Point, end: Point): [number, number] | undefined {
   if (!line || row < start.row || row > end.row) return undefined
   const from = row === start.row ? start.col : 0
-  const to = row === end.row ? Math.min(end.col + 1, textEnd(line.text)) : textEnd(line.text)
+  const to = row === end.row ? Math.min(end.col + 1, textEnd(line.text, line.pictures)) : textEnd(line.text, line.pictures)
   return to > from ? [from, to] : undefined
 }
 
@@ -266,7 +286,7 @@ export function bodyText(map: SelectionMap, selection: Selection): string {
     const line = lineOf(map, row)
     if (!line) continue
     const covered = bodyCovered(line, row, start, end)
-    const drawn = covered ? cellsOf(line.text).filter((cell) => cell.to > Math.max(covered[0], line.gutter) && cell.from < covered[1]).map((cell) => cell.text).join("").trimEnd() : ""
+    const drawn = covered ? cellsOf(line.text, line.pictures).filter((cell) => cell.to > Math.max(covered[0], line.gutter) && cell.from < covered[1]).map((cell) => cell.text).join("").trimEnd() : ""
     // A table row loses its bars: the cells come out tab-separated.
     const slice = /^│.*│$/.test(drawn) ? drawn.slice(1, -1).trim().split(/\s*│\s*/).join("\t") : drawn
     // A row of nothing is the gap between paragraphs; a row of only chrome (a table rule, a code block's label) is not there at all.

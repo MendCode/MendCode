@@ -163,11 +163,14 @@ describe("side chat buttons and keys", () => {
   })
 
   test("ctrl+g gives the side chat more of a wide terminal and back, and the chat keeps its least width", () => {
-    const cells = (columns: number, wide: boolean) => rightBarCells({ columns, setting: 0, collapsed: false, wide }).cells
+    const cells = (columns: number, large: boolean, list = 0) => rightBarCells({ columns, setting: 0, collapsed: false, wide: large ? list : undefined }).cells
     expect(cells(200, false)).toBe(56)
     expect(cells(200, true)).toBe(120)
     expect(cells(120, true)).toBe(58)
     expect(cells(100, true)).toBe(0)
+    // The left list beside it comes out of the side chat, not out of the chat.
+    expect(cells(160, true, 38)).toBe(60)
+    expect(cells(150, true, 38)).toBe(56)
   })
 })
 

@@ -86,10 +86,13 @@ const WAYS: Partial<Record<Page, Way>> = {
 /** At most this many chats keep a page; past it, the one left longest ago opens on its chat. */
 const MAX_KEPT = 16
 
-/** A question waiting for an answer is not asked again later. */
+/** A question waiting for an answer is not asked again later, and a check or an install that ran meanwhile does not show as still running. */
 function settled(value: unknown) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value
   const { confirm: _confirm, confirmAll: _all, confirmBatch: _batch, ...rest } = value as Record<string, unknown>
+  const install = rest.install as { step?: string } | undefined
+  if (install?.step === "installing") delete rest.install
+  else if (install?.step === "checking") rest.install = { ...install, step: "source" }
   return "confirmDelete" in rest ? { ...rest, confirmDelete: false } : rest
 }
 

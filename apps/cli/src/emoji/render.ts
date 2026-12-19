@@ -11,7 +11,8 @@ const TOKEN = /:([a-z0-9_]{2,32}):/g
 export const MAX_ANIMATED_ON_SCREEN = 8
 const MAX_LOADED = 128
 
-type Site = { col: number; emoji: EmojiImage }
+/** `col` is where the picture is drawn; `from` and `to` are the cells its `:name:` takes in the row as it was laid out. */
+type Site = { col: number; from: number; to: number; emoji: EmojiImage }
 type Entry = { version: number; pictures: boolean; line: Line; sites: Site[] }
 
 export type EmojiScene = ReturnType<typeof createEmojiScene>
@@ -44,6 +45,7 @@ export function frameAt(emoji: EmojiImage, at: number): number {
  */
 export function createEmojiScene(options: { dataDir: string }) {
   const loaded = new Map<string, EmojiImage | null>()
+  let loadedVersion: number | undefined
   const seen = new WeakMap<Line, Entry>()
   const emojiOf = (name: string): EmojiImage | undefined => {
     if (!loaded.has(name)) {
@@ -58,6 +60,8 @@ export function createEmojiScene(options: { dataDir: string }) {
     const out: Span[] = []
     const sites: Site[] = []
     let col = 0
+    /** Cells of the names the pictures replaced so far, over the two each picture takes. */
+    let dropped = 0
     let changed = false
     for (const span of line) {
       let at = 0
@@ -71,8 +75,10 @@ export function createEmojiScene(options: { dataDir: string }) {
           if (before) { out.push({ ...span, text: before }); col += textWidth(before) }
           if (pictures) {
             out.push({ ...span, text: "  " })
-            sites.push({ col, emoji })
+            const from = col + dropped
+            sites.push({ col, from, to: from + match[0].length, emoji })
             col += 2
+            dropped += match[0].length - 2
           } else {
             out.push({ ...span, text: match[0], fg: "muted" })
             col += textWidth(match[0])
@@ -87,16 +93,25 @@ export function createEmojiScene(options: { dataDir: string }) {
     return changed ? { line: out, sites } : undefined
   }
 
+  const entryOf = (line: Line, input: { names: ReadonlySet<string>; version: number; pictures: boolean }): Entry => {
+    // The folder changed: a picture removed and added again under its name is read again, and so is one that could not be read.
+    if (loadedVersion !== input.version) { loadedVersion = input.version; loaded.clear() }
+    let entry = seen.get(line)
+    if (!entry || entry.version !== input.version || entry.pictures !== input.pictures) {
+      const made = transform(line, input.names, input.pictures)
+      entry = { version: input.version, pictures: input.pictures, line: made?.line ?? line, sites: made?.sites ?? [] }
+      seen.set(line, entry)
+    }
+    return entry
+  }
+
   return {
+    /** The cells of `line` (as laid out) that pictures stand for, each drawn as two cells. */
+    pictures: (line: Line, input: { names: ReadonlySet<string>; version: number }): ReadonlyArray<{ from: number; to: number }> => entryOf(line, { ...input, pictures: true }).sites,
     lines(input: { lines: Line[]; names: ReadonlySet<string>; version: number; pictures: boolean; at: number }): { lines: Line[]; placements: (top: number) => ImagePlacement[]; animated: boolean } {
       const found: Array<{ row: number; site: Site }> = []
       const lines = input.lines.map((line, row) => {
-        let entry = seen.get(line)
-        if (!entry || entry.version !== input.version || entry.pictures !== input.pictures) {
-          const made = transform(line, input.names, input.pictures)
-          entry = { version: input.version, pictures: input.pictures, line: made?.line ?? line, sites: made?.sites ?? [] }
-          seen.set(line, entry)
-        }
+        const entry = entryOf(line, input)
         for (const site of entry.sites) found.push({ row, site })
         return entry.line
       })
@@ -118,9 +133,7 @@ const keys = new WeakMap<PetImage, string>()
 function imageKey(image: PetImage): string {
   let key = keys.get(image)
   if (!key) {
-    let hash = 2166136261
-    for (let i = 0; i < image.rgba.length; i += 7) hash = Math.imul(hash ^ image.rgba[i]!, 16777619)
-    key = (hash >>> 0).toString(36)
+    key = `${image.width}x${image.height}:${Bun.hash(image.rgba).toString(36)}`
     keys.set(image, key)
   }
   return key
