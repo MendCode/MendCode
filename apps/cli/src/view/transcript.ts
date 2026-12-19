@@ -37,6 +37,7 @@ import { generatedImagePath, imageActionRow, shownImagePath } from "./image-acti
 import { carryMeta, copyOf, foldOf, gutterOf, markFold, pictureOf, softWrapOf, type CopyRegion } from "./line-meta"
 import { createUsageNotes, type CompactNoticeConfig, type UsageNote } from "./usage-notes"
 import { modelLabel } from "./model-label"
+import { childDoneRows, parseChildNotice } from "./child-done"
 import { compactionFacts, compactionStyle, legacyCompaction, type Compaction } from "./compaction-panel"
 
 /** Tools whose whole result is one line worth reading collapsed (a web search's queries), instead of a line count. */
@@ -102,6 +103,8 @@ export type Block = {
   note?: UsageNote
   /** On a separator a `transcript` view put above a block (docs/views.md): its rows, drawn as they are. */
   rows?: Line[]
+  /** A message sent to a chat another machine runs, before that machine's copy of it arrives (`sending.add`); `note` says why it waits or failed. */
+  sending?: { state: "sending" | "waiting" | "failed"; key: string; note?: string }
   /** The seq of the event that made the block: older history let go (`release`) is everything before a seq. */
   seq?: number
 }
@@ -146,6 +149,8 @@ export type AgentThread = {
   status: "running" | "ok" | "error" | "interrupted" | "cancelled"
   /** Stopped by the user's esc and not yet followed by another turn: it is shown as stopped, to be started again (`/relaunch`). */
   stoppedByUser?: true
+  /** Why it ended when nothing it did ended it: "engine exited" once the process that ran it is gone. */
+  endReason?: string
   startedAt: number | undefined
   endedAt: number | undefined
   /** Tools it has called, the title of the latest, and the tokens it used once it has ended. */
@@ -166,13 +171,13 @@ const TURN_ENDS = new Set<string>(["turn.completed", "turn.cancelled", "turn.int
 const AGENT_ANSWER_CHARS = 8_000
 
 /** What the daemon says of a child session a background `task` call started: the card of the call follows it. */
-export type ChildTaskView = { state: "queued" | "running" | "needs_input" | "completed" | "failed" | "cancelled" | "interrupted"; result: string; calls?: number; endedAt?: number }
+export type ChildTaskView = { state: "queued" | "running" | "needs_input" | "completed" | "failed" | "cancelled" | "interrupted"; result: string; calls?: number; endedAt?: number; /** Its latest generation, what that ran on and for how long: the finished row of an older notice that does not say it. */ generation?: number; engine?: string; model?: string; ms?: number }
 const CHILD_ACTIVE: ReadonlySet<ChildTaskView["state"]> = new Set(["queued", "running", "needs_input"])
 const isTurnEnd = (event: SessionEvent): event is TurnEndEvent => TURN_ENDS.has(event.type)
 const bySeq = (a: SessionEvent, b: SessionEvent) => a.seq - b.seq
 /** Blocks named after the event that made them (`note:<seq>:<i>`, `goal:<seq>`, …): the seq the walk in `joinOlder` reads. */
 const SEQ_NAMED = /^(?:note|goal|limit|checkpoint):(\d+)/
-type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean } | undefined }
+type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean; reason?: string } | undefined }
 
 export type ImageRow = { sha256: string; index: number; row: number; rows: number; cols: number; col: number }
 
@@ -293,10 +298,66 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   /** Expanded or collapsed `<details>` blocks of a message, one entry per block (`itemId#ordinal`); absent means the block's own default. */
   const detailsState = new Map<string, boolean>()
   const compactionUpdates = new Map<TurnId, Extract<SessionEvent, { type: "compaction.updated" }>>()
+  /** The context a compaction replaced and the context of the first model call after it packed (`packedAt` is that event's seq): its divider's size. */
+  const compactionSizes = new Map<TurnId, { before?: number; limit?: number; packedAt?: number; after?: number }>()
+  const compactionShift = (turnId: TurnId) => {
+    const size = compactionSizes.get(turnId)
+    return size?.before !== undefined && size.after !== undefined ? { before: size.before, after: size.after, ...(size.limit ? { limit: size.limit } : {}) } : undefined
+  }
+  /** A compaction's rows follow its size: rows laid out before the size was known are not reused once it is. */
+  const sizeKey = (turnId: TurnId) => {
+    const shift = compactionShift(turnId)
+    return shift ? `:s${shift.before},${shift.after},${shift.limit ?? ""}` : ""
+  }
+  const sizeBefore = (usage: typeof lastUsage) => (usage?.contextTokens ? { before: usage.contextTokens, ...((usage.compactAt ?? usage.contextWindow) ? { limit: usage.compactAt ?? usage.contextWindow } : {}) } : {})
+  /**
+   * The sizes a page cut split, once an older page joined without a replay. A loaded compaction that came before every loaded model
+   * call did not know the context it replaced: the page's last call (`pageUsage`, before any loaded event is applied again) is that
+   * context. A compaction of the page that packed after the page's last call takes its size afterwards from the first loaded call.
+   */
+  function sizesAcrossCut(pageUsage: typeof lastUsage, loadedFrom: number | undefined) {
+    if (loadedFrom === undefined) return
+    let firstCall: Extract<SessionEvent, { type: "usage.recorded" }> | undefined
+    let first: Extract<SessionEvent, { type: "compaction.updated" }> | undefined
+    for (const event of history.values()) {
+      if (event.seq < loadedFrom) continue
+      if (event.type === "usage.recorded") {
+        const writing = compactionSizes.get(event.turnId)
+        if (!(writing?.packedAt !== undefined && event.seq < writing.packedAt) && (!firstCall || event.seq < firstCall.seq)) firstCall = event
+      } else if (event.type === "compaction.updated" && event.state === "writing" && (!first || event.seq < first.seq)) first = event
+    }
+    const redraw = (turnId: TurnId) => {
+      for (const block of blocks) if (block.kind === "compaction" && block.turnId === turnId) cache.delete(block.itemId)
+    }
+    const loadedSize = first && first.seq < (firstCall?.seq ?? Infinity) ? compactionSizes.get(first.turnId) : undefined
+    if (loadedSize && loadedSize.before === undefined && pageUsage?.contextTokens) {
+      Object.assign(loadedSize, sizeBefore(pageUsage))
+      redraw(first!.turnId)
+    }
+    const after = firstCall ? usageContext(firstCall) : undefined
+    if (after === undefined) return
+    for (const [turnId, size] of compactionSizes) {
+      if (size.packedAt === undefined || size.packedAt >= loadedFrom || size.after !== undefined) continue
+      size.after = after
+      redraw(turnId)
+    }
+  }
+  /** The first model call after a compaction packed gives its size afterwards; a call that writes the memory does not count. */
+  function sizeAfterCompaction(event: Extract<SessionEvent, { type: "usage.recorded" }>) {
+    const context = usageContext(event)
+    if (context === undefined || compactionUpdates.get(event.turnId)?.state === "writing") return
+    for (const [turnId, size] of compactionSizes) {
+      if (size.packedAt === undefined || size.after !== undefined || event.seq <= size.packedAt) continue
+      size.after = context
+      for (const block of blocks) if (block.kind === "compaction" && block.turnId === turnId) cache.delete(block.itemId)
+    }
+  }
   /** What the transcript shows: the log's blocks without undone turns, with one marker line where a run of them was. */
   const blocks: Block[] = []
   /** Every block of the log in order, undone turns included (their events stay in the log; `turn.restored` brings them back). */
   const all: Block[] = []
+  /** Sent messages not in the log yet (`keepSendingLast`). */
+  const sendingBlocks: Block[] = []
   const byItem = new Map<ItemId, Block>()
   const undoneTurns = new Set<TurnId>()
   const deletedItems = new Set<ItemId>()
@@ -326,6 +387,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   const requests = new Map<RequestId, { kind: "approval" | "question"; title: string; detail: string; itemId?: ItemId }>()
   /** Per turn: when it started and the tokens its model calls used, for the completion line. */
   const turns = new Map<TurnId, { startedAt: number | undefined; model: string | undefined; input: number; output: number; reasoning: number; usage: boolean; items: number; agent?: string; shell?: true; /** Model calls, the prompt tokens read from the cache, and the cost while every call had a price (null once one did not). */ calls?: number; cacheRead?: number; costMicros?: number | null }>()
+  /** Turns whose start came from `seedTurnStart`, not from a loaded page: the page that holds it joins by a replay. */
+  const seededTurns = new Set<TurnId>()
   /** Rows of a reasoning body, from the last viewport height. */
   let reasoningRows = DEFAULT_REASONING_ROWS
   /** Tool calls that draw no row (a running question call, which its question card stands for); rebuilt when blocks change. */
@@ -432,6 +495,55 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (undoneTurns.has(block.turnId) || deletedItems.has(block.itemId)) return
     index.set(block.itemId, blocks.length)
     blocks.push(block)
+    if (sendingBlocks.length) keepSendingLast()
+  }
+
+  /**
+   * Messages this terminal sent to a chat another machine runs, shown as sent while that machine's copy of them is on its way. They
+   * are not part of the log: they stay the last blocks, and each goes when its own item arrives.
+   */
+  function keepSendingLast() {
+    // From the first of them on: what joined the log after them moves before them.
+    const start = sendingBlocks.reduce((first, block) => { const at = index.get(block.itemId); return at !== undefined && blocks[at] === block ? Math.min(first, at) : first }, blocks.length)
+    for (const block of [...blocks.splice(start).filter((block) => !block.sending), ...sendingBlocks]) { index.set(block.itemId, blocks.length); blocks.push(block) }
+  }
+
+  /** The queue id the other machine gave each sent message (`sending.sent`), by key: its copy may arrive in other words (a secret masked). */
+  const taken = new Map<string, string>()
+  /** What the copy's queue says each message reads, while some are on their way. */
+  const queuedTexts = new Map<string, string>()
+  /** User messages that arrived while some were on their way and were none of them, as far as known then. */
+  const strangers: Array<{ text: string; queueId?: string }> = []
+  /** The message a turn started with: its first user item. */
+  let opening: string | undefined
+  /** The user message whose text comes next (`item.completed`), and the queue id it is known to have. */
+  let arriving: { itemId: ItemId; queueId?: string } | undefined
+  const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
+  /** Whether an arrived message is the one queued as `queueId`: by that id, or (joined to a running turn, which names no id) by its text. */
+  const isCopy = (message: { text: string; queueId?: string }, queueId: string, sentText: string) => message.queueId === queueId
+    || !(message.queueId && queuedTexts.has(queueId)) && oneLine(message.text) === oneLine(queuedTexts.get(queueId) ?? sentText)
+  /** A user message's text arrived: the sent message it is leaves, so nothing shows twice. Someone else's message takes none of the ones still waiting. */
+  function arrived(message: { text: string; queueId?: string }) {
+    const own = sendingBlocks.find((block) => {
+      if (block.sending!.state === "failed") return false
+      const queueId = taken.get(block.sending!.key)
+      return queueId ? isCopy(message, queueId, block.text) : oneLine(block.text) === oneLine(message.text)
+    })
+    if (own) dropSending(own)
+    else strangers.push(message)
+  }
+  function dropSending(block: Block) {
+    sendingBlocks.splice(sendingBlocks.indexOf(block), 1)
+    taken.delete(block.sending!.key)
+    if (!sendingBlocks.length) { strangers.length = 0; queuedTexts.clear() }
+    const at = index.get(block.itemId)
+    index.delete(block.itemId)
+    cache.delete(block.itemId)
+    if (at !== undefined && blocks[at] === block) {
+      blocks.splice(at, 1)
+      for (let i = at; i < blocks.length; i++) index.set(blocks[i]!.itemId, i)
+    }
+    invalidateCounts()
   }
 
   /** What `usage.recorded` and `compaction.updated` leave behind: one muted line each, shown only while the matching setting is on. */
@@ -481,6 +593,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       index.set(block.itemId, blocks.length)
       blocks.push(block)
     }
+    keepSendingLast()
     planBlocks()
   }
 
@@ -508,6 +621,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const placed = [...kept]
     places.forEach((at, i) => { placed[at] = sequence[i]! })
     blocks.length = start
+    // A block left out has no place: the index of the list before the plan would name another block.
+    for (const block of window) index.delete(block.itemId)
     for (const block of placed) {
       const rows = plan.before[block.itemId]
       if (rows?.length) {
@@ -617,6 +732,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (under) lines.push(fit(under, width - inset))
     if (block.kind === "tool_call") foldWholeCard(block, lines)
     const rows = block.kind !== "tool_call" || !block.images ? lines : [...lines, ...imageRows(block, width - inset)]
+    // A sent message that waits for, or was refused by, the machine that runs the chat says so under itself; one on its way says nothing.
+    if (block.sending?.note && block.sending.state !== "sending") rows.push(fit([{ text: INDENT }, { text: block.sending.note, fg: block.sending.state === "failed" ? "error" : "muted" }], width - inset))
     return inset ? rows.map((row) => (row.length ? carryMeta(row, [{ text: " ".repeat(inset) }, ...row], inset) : row)) : rows
   }
 
@@ -796,8 +913,9 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const model: CompactionCardModel = {
         itemId: block.itemId, turnId: block.turnId, state: data.state, reason: data.reason, summary: data.summary, followUp: data.followUp,
         ...(data.followUpQueueId ? { followUpQueueId: data.followUpQueueId } : {}), ...(data.idle ? { idle: true as const } : {}),
-        ...(data.method !== undefined ? { method: data.method } : {}), ...(data.tailTurns !== undefined ? { tailTurns: data.tailTurns } : {}), ...(data.tailTokens !== undefined ? { tailTokens: data.tailTokens } : {}), ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}), ...(data.cachedPrefix ? { cachedPrefix: true as const } : {}),
+        ...(data.method !== undefined ? { method: data.method } : {}), ...(data.tailTurns !== undefined ? { tailTurns: data.tailTurns } : {}), ...(data.tailTokens !== undefined ? { tailTokens: data.tailTokens } : {}), ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}), ...(data.cachedPrefix ? { cachedPrefix: true as const } : {}), ...(data.ahead ? { ahead: true as const } : {}),
         style: compactionStyle({ ...appearance, presentation }), presentation, progress: appearance.compactionProgress, scratchpad: appearance.compactionScratchpad, expanded,
+        ...(compactionShift(block.turnId) ? { shift: compactionShift(block.turnId)! } : {}),
       }
       const prepare = (shown: CompactionCardModel): CompactionCardModel => ({ ...shown, summaryRows: shown.expanded ? renderMarkdown(shown.summary, Math.max(1, width - 4)) : [] })
       return { slot, model, prepare }
@@ -882,6 +1000,9 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (block.kind === "reasoning" && !block.text.trim()) return []
     // A sub-agent's end that repeats its last text carries only its totals: no empty bullet for it.
     if (block.kind === "agent_message" && block.status !== "running" && !block.text.trim() && block.meta?.agentEnd === true) return []
+    // The daemon's notice that background children ended is for the model; the chat draws one finished row per child instead.
+    const ended = childNoticeOf(block)
+    if (ended) return childDoneRows({ entries: ended, width, glyphs: g, mode, modelLabel: shownModel, lookup: childRun })
     const role = block.kind === "user_message" && !block.notice ? "user" : block.kind === "agent_message" ? "assistant" : block.kind === "tool_call" ? "tool" : "meta"
     // A custom view of the block's slot comes first (docs/views.md); finished blocks are memoised on their whole input.
     const slot = slotOf(block)
@@ -922,8 +1043,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       case "agent_message":
       case "reasoning":
         return builtinRows(block, width)
-      case "compaction":
-        return slotOf(block) ? builtinRows(block, width) : []
+      case "compaction": {
+        if (!slotOf(block)) return []
+        const rows = builtinRows(block, width)
+        // The divider of a settled compaction opens and folds its memory on a click, like a card.
+        if (rows[0] && block.status !== "running" && compactionUpdates.get(block.turnId)?.state !== "writing" && compactionStyle(appearance) !== "quiet") markFold(rows[0], FOLD_CARD)
+        return rows
+      }
       case "status":
         return slotOf(block) ? builtinRows(block, width) : []
       case "artifact":
@@ -954,10 +1080,10 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     // A tool card's rows also follow how much of it shows and its page.
     const tool = block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true ? `:${levelOf(block)}${isOrientation(block) && mapOpen(block) ? "m" : ""}${toolPage.get(block.itemId) ?? 0}${block.kind === "tool_call" ? densityPlan().get(block.itemId)?.[0] ?? "" : ""}` : ""
     // The latest turn's closing line also follows what still runs.
-    const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : ""
-    const key = `${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
+    const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : block.kind === "compaction" ? sizeKey(block.turnId) : ""
+    const key =`${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
     const thread = block.meta?.subagent === true ? threads.get(block.itemId) : undefined
-    const followedKey = followKey(block)
+    const followedKey = followKey(block) + childKey(block)
     return { hidden, key: thread ? `${key}:a${thread.tools}${thread.ended ? "e" : ""}${thread.last ?? ""}${followedKey}` : `${key}${followedKey}` }
   }
 
@@ -1037,26 +1163,39 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return { ...block, status, text: active ? "" : `${taskId ? `task_id: ${taskId}\n` : ""}state: ${child.state}\n${child.result}`, ...(child.endedAt !== undefined && !active ? { endAt: child.endedAt } : {}), ...(child.calls ? { meta: { ...block.meta, toolCalls: child.calls } } : {}) }
   }
 
+  /** The children a finished notice of the daemon names (`view/child-done.ts`), parsed once per text; undefined for any other block. */
+  const childNotices = new Map<ItemId, { text: string; entries: ReturnType<typeof parseChildNotice> }>()
+  function childNoticeOf(block: Block) {
+    if (block.kind !== "user_message" || block.notice !== true || block.status === "running") return undefined
+    const known = childNotices.get(block.itemId)
+    if (known?.text === block.text) return known.entries
+    const entries = parseChildNotice(block.text)
+    childNotices.set(block.itemId, { text: block.text, entries })
+    return entries
+  }
+
+  /** What the open chat knows of a child's latest generation: the finished row of an older notice, which does not say what it ran on. */
+  function childRun(taskId: string) {
+    const child = options.childTask?.({ taskId, description: "" })
+    if (!child || child.generation === undefined || CHILD_ACTIVE.has(child.state)) return undefined
+    return { generation: child.generation, ...(child.engine ? { engine: child.engine } : {}), ...(child.model ? { model: child.model } : {}), ...(child.ms !== undefined ? { ms: child.ms } : {}) }
+  }
+
+  /** What a child's finished row takes from the live list (an older notice only): its rows follow it once the list has landed. */
+  function childKey(block: Block): string {
+    const entries = childNoticeOf(block)
+    if (!entries?.some((entry) => entry.model === undefined)) return ""
+    return `:c${entries.map((entry) => { const run = entry.model === undefined ? childRun(entry.taskId) : undefined; return run ? `${run.generation}${run.model}${run.ms}` : "-" }).join(",")}`
+  }
+
   /**
    * The notice that a background sub-agent ended says what its card already shows (its result lands there), so the notice is not drawn
-   * a second time: the daemon's child-task notice when every child it names has a card here, and an engine's note when it names a
-   * background agent of this conversation whose thread ended. The model still reads it; only the chat leaves it out.
+   * a second time: an engine's note when it names a background agent of this conversation whose thread ended. The model still reads it;
+   * only the chat leaves it out. The daemon's own child-task notice is drawn as the children's finished rows (`childNoticeOf`).
    */
   function coveredNotice(block: Block): boolean {
     if (block.kind !== "user_message" || block.notice !== true) return false
-    if (block.text.startsWith("Internal child-task notification.")) {
-      const ids = [...block.text.matchAll(/^task_id: (\S+)/gm)].map((match) => match[1]!)
-      // Hidden only when the card shows this result: it is the latest call about the task and the child's end is known to the card.
-      return ids.length > 0 && ids.every((id) => {
-        // The card that follows the task now: the latest successful call about it (a resume starts another generation).
-        const latest = latestCallOf(id)
-        const card = blocks.find((entry) => entry.itemId === latest && entry.kind === "tool_call" && entry.args?.background === true && entry.status !== "error")
-        if (!card) return false
-        const description = /^task:\s*(.*)$/s.exec(card.title ?? "")?.[1]?.trim() ?? ""
-        const child = options.childTask?.({ taskId: id, description })
-        return child !== undefined && !CHILD_ACTIVE.has(child.state)
-      })
-    }
+    if (block.text.startsWith("Internal child-task notification.")) return false
     const head = block.text.split("\n")[0] ?? ""
     return blocks.some((entry) => {
       if (entry.kind !== "tool_call" || entry.meta?.subagent !== true || entry.meta.background !== true) return false
@@ -1074,12 +1213,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
 
   /**
    * A running block's rows for the rest of this synchronous pass. A frame asks for them three times (the line counts, the total and
-   * the viewport) and nothing it shows can change in between; the next pass (a delta, a tick) lays them out again.
+   * the viewport) and nothing it shows can change in between; the next pass (a delta, a tick) lays them out again. Kept per block:
+   * several calls run at once (sub-agents, parallel tools), and one slot made each of them lay out three times a frame.
    */
-  let liveLines: { itemId: ItemId; revision: number; width: number; key: string; text: string; at: number; tick: number; lines: ViewLine[] } | undefined
-  function keepLive(entry: NonNullable<typeof liveLines>) {
-    if (!liveLines) queueMicrotask(() => { liveLines = undefined })
-    liveLines = entry
+  const liveLines = new Map<ItemId, { revision: number; width: number; key: string; text: string; at: number; tick: number; lines: ViewLine[] }>()
+  function keepLive(itemId: ItemId, entry: NonNullable<ReturnType<typeof liveLines.get>>) {
+    if (!liveLines.size) queueMicrotask(() => liveLines.clear())
+    liveLines.set(itemId, entry)
   }
 
   function linesOf(block: Block, width: number): ViewLine[] {
@@ -1091,18 +1231,18 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       retain(block.itemId)
       return cached.lines
     }
-    const live = finished ? undefined : liveLines
+    const live = finished ? undefined : liveLines.get(block.itemId)
     // A running block can be drawn from the clock and the animation frame alone (an image canvas, a spinner, elapsed time).
     const at = now()
     const tick = frame()
-    if (live && live.itemId === block.itemId && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
+    if (live && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
     const lines = layOut(block, width, hidden)
     if (finished) {
       const before = block.kind === "reasoning" ? cached : undefined
       const other = before && before.key !== key ? { key: before.key, count: before.count, lines: before.lines } : before?.other
       cache.set(block.itemId, { key, count: lines.length, lines, ...(other ? { other } : {}) })
       retain(block.itemId)
-    } else keepLive({ itemId: block.itemId, revision, width, key, text: block.text, at, tick, lines })
+    } else keepLive(block.itemId, { revision, width, key, text: block.text, at, tick, lines })
     return lines
   }
 
@@ -1252,9 +1392,15 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       else replayed.set(thread, [own])
     }
     else thread.transcript.apply(own)
+    const ended = thread.ended
     countThread(thread, event)
     cache.delete(parent)
-    invalidateCounts()
+    // A step changes only its call's rows; whether the sub-agent still runs also changes the turn's closing line, so only that recounts every block.
+    if (thread.ended !== ended) invalidateCounts()
+    else {
+      revision++
+      grown.add(parent)
+    }
     return true
   }
 
@@ -1284,7 +1430,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (event.type === "item.completed" && event.meta?.agentEnd === true) {
       const count = (value: unknown) => (typeof value === "number" ? value : 0)
       if (event.text?.trim()) thread.answer = event.text.slice(0, AGENT_ANSWER_CHARS)
-      thread.ended = { status: event.status === "ok" ? "ok" : event.status === "error" ? "error" : event.status === "cancelled" ? "cancelled" : "interrupted", at: event.at, tools: count(event.meta.toolCalls) || thread.tools, tokens: count(event.meta.tokens), durationMs: count(event.meta.durationMs), byUser: event.meta.stoppedBy === "user" }
+      thread.ended = { status: event.status === "ok" ? "ok" : event.status === "error" ? "error" : event.status === "cancelled" ? "cancelled" : "interrupted", at: event.at, tools: count(event.meta.toolCalls) || thread.tools, tokens: count(event.meta.tokens), durationMs: count(event.meta.durationMs), byUser: event.meta.stoppedBy === "user", ...(typeof event.meta.endReason === "string" && event.meta.endReason ? { reason: event.meta.endReason } : {}) }
     }
   }
 
@@ -1315,6 +1461,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return {
       itemId: block.itemId, description, agent: typeof block.meta?.agent === "string" ? block.meta.agent : "agent", background, running, status,
       ...(stoppedByUser ? { stoppedByUser: true as const } : {}),
+      ...(!running && thread?.ended?.reason ? { endReason: thread.ended.reason } : {}),
       startedAt: block.at, endedAt: thread?.ended?.at ?? block.endAt, tools: thread?.ended?.tools ?? thread?.tools ?? 0, last: thread?.last, tokens: thread?.ended?.tokens || undefined, ...(model ? { model } : {}),
       current: thread ? [...thread.open.values()].at(-1) : undefined, steps: thread?.steps ?? 0, stepAt: thread?.stepAt,
     }
@@ -1324,13 +1471,15 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   function agentRow(block: Block): Line | undefined {
     if (block.meta?.subagent !== true) return undefined
     const thread = agentThread(block)
-    if (!thread.tools && !thread.running) return undefined
+    if (!thread.tools && !thread.running && !thread.endReason) return undefined
     const tools = `${thread.tools} tool${thread.tools === 1 ? "" : "s"}`
     const took = thread.startedAt !== undefined && thread.endedAt !== undefined ? formatElapsed(thread.endedAt - thread.startedAt) : undefined
     const text = thread.running
       ? [thread.last ?? (thread.background ? "running in background" : "starting"), ...(thread.tools ? [tools] : [])].join(` ${g.sep} `)
       : [tools, ...(took ? [took] : []), ...(thread.tokens ? [`${thread.tokens < 1000 ? thread.tokens : `${Math.round(thread.tokens / 1000)}k`} tokens`] : [])].join(` ${g.sep} `)
-    return [{ text: `${INDENT}  ${thread.running ? "↳" : "└"} `, fg: "muted" }, { text, fg: "muted" }]
+    // An agent whose engine went away says so first, in the warning colour the Agents strip uses for it.
+    const ended: Line = thread.endReason ? [{ text: `interrupted ${g.sep} ${thread.endReason}`, fg: "warning" }, { text: ` ${g.sep} `, fg: "muted" }] : []
+    return [{ text: `${INDENT}  ${thread.running ? "↳" : "└"} `, fg: "muted" }, ...ended, { text, fg: "muted" }]
   }
 
   /** Streamed text of answers and thoughts among the changes `revision` counts: `toolsRevision` leaves them out. */
@@ -1342,7 +1491,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     firstSeq ??= event.seq
     lastSeq = event.seq
     revision++
+    if (sendingBlocks.length && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, ...(opening ? { queueId: opening } : {}) }
+    if (event.type === "turn.started") opening = event.queueId
+    else if (event.type === "item.started") opening = undefined
+    else if (sendingBlocks.length && event.type === "queue.added") queuedTexts.set(event.queueId, event.displayText ?? event.text)
     project(event)
+    if (arriving !== undefined && event.type === "item.completed" && event.itemId === arriving.itemId) {
+      const { itemId: _itemId, ...known } = arriving
+      arriving = undefined
+      if (sendingBlocks.length) arrived({ text: event.text ?? "", ...known })
+    }
     remember(event)
     if (event.type === "item.delta" && !event.input && TEXT_KINDS.has(byItem.get(event.itemId)?.kind ?? "")) textDeltas++
   }
@@ -1357,6 +1515,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (["turn.started", "turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"].includes(event.type)) usageNotes.apply(event)
     switch (event.type) {
       case "compaction.updated":
+        if (event.state === "writing" && !compactionSizes.has(event.turnId)) compactionSizes.set(event.turnId, sizeBefore(lastUsage))
         compactionUpdates.set(event.turnId, event)
         addNotes(event, usageNotes.apply(event))
         for (const block of blocks) if (block.kind === "compaction" && block.turnId === event.turnId) cache.delete(block.itemId)
@@ -1368,6 +1527,10 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
           const packedTokens = packedTo === undefined ? undefined : Number(packedTo)
           const { contextApprox: _approx, ...kept } = lastUsage
           lastUsage = packedTokens !== undefined && Number.isFinite(packedTokens) && packedTokens > 0 ? { ...kept, contextTokens: packedTokens, contextApprox: true } : { ...kept, contextTokens: undefined }
+        }
+        if (event.state === "packed") {
+          const size = compactionSizes.get(event.turnId)
+          if (size) Object.assign(size, { packedAt: event.seq }, lastUsage?.contextTokens !== undefined ? { after: lastUsage.contextTokens } : {})
         }
         invalidateCounts()
         break
@@ -1490,7 +1653,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         invalidateCounts()
         break
       case "usage.recorded": {
-        lastUsage = { provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
+        sizeAfterCompaction(event)
+        lastUsage ={ provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
         countTurnUsage(event)
         addNotes(event, usageNotes.apply(event, compactionUpdates.get(event.turnId)?.state === "writing"))
         break
@@ -1655,7 +1819,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
           lastUndoAt = Math.max(lastUndoAt, event.seq)
           break
         case "turn.started":
-          if (turnsStarted.has(event.turnId)) return false
+          // A turn seeded from its start alone (`seedTurnStart`) is counted whole only by a replay of everything loaded.
+          if (turnsStarted.has(event.turnId) || seededTurns.has(event.turnId)) return false
           seen.turnStart = true
           turnStartedAt.set(event.turnId, event.seq)
           notesInput.push(event)
@@ -1754,9 +1919,11 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     rebuiltAt = undefined
     replayed = new Map()
     let handed: Map<ThreadState, SessionEvent[]>
+    let pageUsage: typeof lastUsage
     try {
       for (const event of older) apply(event)
     } finally {
+      pageUsage = lastUsage
       handed = replayed
       replayed = undefined
     }
@@ -1903,6 +2070,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (seen.permission) permissionMode = loaded.permissionMode
     lastStop = seen.end ? loaded.lastStop : olderStop
     lastStopBy = seen.end ? loaded.lastStopBy : olderStopBy
+    sizesAcrossCut(pageUsage, loaded.firstSeq)
     if (seen.usage) lastUsage = loaded.lastUsage
     if (seen.goal) goal = loaded.goal
     if (seen.limit) usageLimit = loaded.usageLimit
@@ -1954,7 +2122,9 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     requests.clear()
     continuity.clear()
     turns.clear()
+    seededTurns.clear()
     compactionUpdates.clear()
+    compactionSizes.clear()
     const laidOut = new Map(cache)
     history.clear()
     deltaSeqs.clear()
@@ -2066,6 +2236,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const gone = new Set(all.splice(0, drop).map((block) => block.itemId))
     for (const itemId of gone) {
       byItem.delete(itemId)
+      childNotices.delete(itemId)
       cache.delete(itemId)
       retained.delete(itemId)
       grown.delete(itemId)
@@ -2079,7 +2250,9 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     for (const event of history.values()) if ("turnId" in event && typeof event.turnId === "string") keptTurns.add(event.turnId as TurnId)
     if (activeTurn) keptTurns.add(activeTurn)
     for (const turnId of turns.keys()) if (!keptTurns.has(turnId)) turns.delete(turnId)
+    for (const turnId of seededTurns) if (!keptTurns.has(turnId)) seededTurns.delete(turnId)
     for (const turnId of compactionUpdates.keys()) if (!keptTurns.has(turnId)) compactionUpdates.delete(turnId)
+    for (const turnId of compactionSizes.keys()) if (!keptTurns.has(turnId)) compactionSizes.delete(turnId)
     for (const turnId of undoneTurns) if (!keptTurns.has(turnId)) undoneTurns.delete(turnId)
     firstSeq = cutSeq
     // The kept blocks keep their rows; the undone runs keep the markers they had (the log lost its first `drop` blocks).
@@ -2137,9 +2310,58 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     invalidateCounts()
   }
 
+  /** A sending block's state changed: its rows are laid out again. */
+  function restate(key: string, state: "sending" | "waiting" | "failed", note?: string) {
+    const block = sendingBlocks.find((entry) => entry.sending!.key === key)
+    if (!block) return
+    block.sending = { state, key, ...(note ? { note } : {}) }
+    cache.delete(block.itemId)
+    invalidateCounts()
+  }
+
   return {
     apply,
     replan,
+    /** Messages sent to a chat another machine runs, shown as sent until that machine's copy arrives (`Block.sending`). */
+    sending: {
+      /** Shows `text` as a sent message now; a message that failed before goes, the new one stands in its place. */
+      add({ key, text, at }: { key: string; text: string; at: number }) {
+        for (const failed of sendingBlocks.filter((block) => block.sending!.state === "failed")) dropSending(failed)
+        const block: Block = { itemId: `sending:${key}` as ItemId, turnId: `sending:${key}` as TurnId, kind: "user_message", text, status: "ok", at, sending: { state: "sending", key } }
+        sendingBlocks.push(block)
+        index.set(block.itemId, blocks.length)
+        blocks.push(block)
+        invalidateCounts()
+      },
+      /** The machine that runs the chat took it: its own copy is on its way, or came first in other words. */
+      sent(key: string, queueId: unknown) {
+        const block = sendingBlocks.find((entry) => entry.sending!.key === key)
+        if (!block) return
+        if (typeof queueId === "string") {
+          const came = strangers.findIndex((message) => isCopy(message, queueId, block.text))
+          if (came >= 0) { strangers.splice(came, 1); return dropSending(block) }
+          taken.set(key, queueId)
+        }
+        if (block.sending!.state !== "sending") restate(key, "sending")
+      },
+      /** Held until the machine that runs the chat is reachable: `note` says so under the message. */
+      waiting: (key: string, note: string) => restate(key, "waiting", note),
+      /** Not sent: `note` says why under the message. */
+      failed: (key: string, note: string) => restate(key, "failed", note),
+      /** Gone without an item of its own (answered without a turn): the message leaves the transcript. */
+      drop(key: string) {
+        const block = sendingBlocks.find((entry) => entry.sending!.key === key)
+        if (block) dropSending(block)
+      },
+      /** Whether a queue entry's preview is a message shown here as sent: the queue does not draw it a second time. */
+      covers(preview: string) {
+        const shown = preview.replace(/\s+/g, " ").trim()
+        return shown !== "" && sendingBlocks.some((block) => block.sending!.state !== "failed" && block.text.replace(/\s+/g, " ").trim().startsWith(shown))
+      },
+      get count() {
+        return sendingBlocks.length
+      },
+    },
     get revision() {
       return revision
     },
@@ -2170,6 +2392,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       lastUsage = { provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
       usageNotes.apply(event)
       revision++
+    },
+    /**
+     * The start of the turn the opening window begins inside of (`EventsWindow.turnStarted`), applied before the window: its closing
+     * line knows when it began without the pages back to it. Only when and who started it; the page that holds it, once read, joins
+     * by replaying what is loaded, so the turn is then counted from its own events.
+     */
+    seedTurnStart(event: Extract<SessionEvent, { type: "turn.started" }>) {
+      if (turns.has(event.turnId) || firstSeq !== undefined) return
+      seededTurns.add(event.turnId)
+      turns.set(event.turnId, { startedAt: event.at > 0 ? event.at : undefined, model: undefined, input: 0, output: 0, reasoning: 0, usage: false, items: 0, ...(options.agent ? { agent: options.agent() } : {}) })
     },
     release,
     get lastSeq() {
@@ -2340,6 +2572,11 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const block = byItem.get(itemId)
       if (!block) return
       if (block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true) return toggleTool(block, ordinal ?? FOLD_CARD)
+      if (block.kind === "compaction") {
+        if (!openItems.delete(itemId)) openItems.add(itemId)
+        cache.delete(itemId)
+        return invalidateCounts()
+      }
       const defaults = detailsDefaults(block.text)
       const targets = ordinal === undefined ? defaults.map((_, n) => n) : ordinal >= 0 && ordinal < defaults.length ? [ordinal] : []
       const key = (n: number) => `${itemId}#${n}`
@@ -2507,9 +2744,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
 }
 export type Transcript = ReturnType<typeof createTranscript>
 
+/** Messages and tool calls among the blocks past the first `from`: what the jump pill counts as new (a turn's closing line is not). */
+export function newItems(blocks: readonly Block[], from: number): number {
+  let count = 0
+  for (let at = Math.max(0, from); at < blocks.length; at++) if (blocks[at]!.kind !== "status") count++
+  return count
+}
+
 /** Per-session view state kept outside any mounted component, so navigation never loses it (FC-04, I8). */
 export function createViewState() {
-  /** `unseen` counts the rows that arrived below the viewport since the reader left the bottom; it is zero while following. */
+  /** `unseen` counts the messages and tool calls that arrived below the viewport since the reader left the bottom; zero while following. */
   const sessions = new Map<string, { offset: number; follow: boolean; draft: string; unseen: number }>()
   const get = (sessionId: string) => {
     let state = sessions.get(sessionId)
@@ -2533,13 +2777,13 @@ export function createViewState() {
       state.offset = Math.min(Math.max(0, offset), Math.max(0, maxOffset))
       settle(state)
     },
-    /** New content keeps a reader's position steady unless they are following the bottom. */
-    onGrowth(sessionId: string, addedLines: number) {
+    /** New content keeps a reader's position steady unless they are following the bottom; `addedItems` new messages and calls are counted. */
+    onGrowth(sessionId: string, addedLines: number, addedItems = 0) {
       const state = get(sessionId)
       // An undo removes lines: the offset follows them down, never below the bottom.
       if (!state.follow) {
         state.offset = Math.max(0, state.offset + addedLines)
-        if (addedLines > 0) state.unseen += addedLines
+        if (addedItems > 0) state.unseen += addedItems
         settle(state)
       }
     },

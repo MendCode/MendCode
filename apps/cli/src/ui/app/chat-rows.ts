@@ -1,3 +1,4 @@
+import { createEmojiGate } from "../../emoji/gate"
 import { reviewActivityView } from "../lazy-pages"
 import { HOME_RECENT_MS, HOME_WORKING, inProject } from "../../view/project-scope"
 import { featureOn, ideSelectionKey } from "@mendcode/protocol/wire"
@@ -6,8 +7,13 @@ import type { createPrompt } from "./prompt"
 import { PET_MIN_WIDTH } from "../breakpoints"
 import { goalSpans } from "../../view/goal"
 
-/** How the daemon opens the notice of a background task that ended or printed (packages/daemon/src/background-notice.ts): the notices that ride with the next message. */
-const BACKGROUND_NOTICE = /^\[(background task|monitor) /
+/**
+ * How the daemon opens the notice of a background task that ended or printed (packages/daemon/src/background-notice.ts), or of
+ * background sub-agents that ended (task-owner-wake.ts): results of the session's own work, counted in one line, never listed raw.
+ */
+const BACKGROUND_NOTICE = /^(\[(background task|monitor) |Internal child-task notification\.)/
+/** Pages one Home reads back at most (200 events each); a longer chat lands on the oldest page read, and Home again goes on. */
+const START_PAGES = 400
 import { modelLabel, sessionModelId } from "../../view/model-label"
 import { renderHeaderSlot } from "../../view/topbar"
 import { agentContextLine, cuePlaceholder, tintFrame } from "../../view/agent-cue"
@@ -18,6 +24,7 @@ import { botsShown } from "./bots-gate"
 import { frameBottom as frameBottomEdge, frameSides, frameTop } from "../../view/agent-frame"
 import { DOCK_HEIGHT } from "../../view/dock"
 import { textWidth, truncateEnd } from "../../view/wrap"
+import { hubAwayLine, hubAwayOf } from "../../view/hub-away"
 import { graphemes } from "../../view/editor"
 import { leaderHint, LEADER_TIMEOUT_MS } from "../keymap"
 import type { SlotContext } from "@mendcode/extension-api"
@@ -34,12 +41,13 @@ import type { ActivityPart } from "@mendcode/protocol/wire"
 import { ACTIVITY_MIN_CELLS, insideRoom, placeInside } from "../../view/activity-status"
 import { jumpFrom, jumpPill, jumpText, offsetForThumb, overlayAt, scrollbarGlyphs, scrollbarShown, scrollThumb, SCROLLBAR_LINGER_MS, withScrollbar } from "../../view/scroll-chrome"
 import { SPINNER_FRAMES } from "../../view/tool-card"
-import { doing, renderAgentsStrip } from "../../view/agents-strip"
+import { doing, renderAgentsStrip, stripSettlesAt } from "../../view/agents-strip"
 import { refreshLiveTasks } from "./live-tasks"
 import { sessionChildren } from "./session-children"
 import { fit, lineWidth } from "../../view/deck"
 import { backgroundRows, backgroundName } from "../../view/background-row"
 import { linkRows } from "../../view/links"
+import { createLoopbackProbe, markDeadLinks, type LoopbackProbe } from "../../view/loopback-probe"
 import { homeLook, renderWelcomeReplacement, type HomeBots } from "../../view/home"
 import { mascotPhase, mascotRows } from "../../view/mascot"
 import { createHomeMascot, wordmarkInPlaceOfMascot } from "./home-mascot"
@@ -50,6 +58,7 @@ import { activeTheme, type ColorName, type Line } from "../theme"
 import { subagentColor } from "../../view/agent-color"
 import { mendBeat, mendChatLines } from "../../view/mend-sprite"
 import { usablePetRef } from "../../pets/image-gate"
+import { picturesOn } from "./images"
 import { promptPetKind, type PromptPetKind } from "./pet-fallback"
 import type { ViewLine } from "../../view/transcript"
 import { CHART_KEY } from "../../view/chart-picture"
@@ -102,6 +111,30 @@ export function createChatRows(ctx: AppContext, actions: {
   const { input, state, now, editor, view, glyphs: g, homeTipText, leader } = ctx
   const { compactionLive } = actions
   const { statusRow, suggestionPool, requestPanel, extOn, slotContext, topbarRow, dockRows, promptSlotRows, chatWidth } = actions
+
+  /** Custom emoji (`mendcode emoji add`), where the tier has them (`custom_emoji`, full): nothing but a `stat` every few seconds until one exists, and not even that elsewhere. */
+  const emojiGate = createEmojiGate({ dataDir: input.dataDir, enabled: () => featureOn(state.settingsNow, "custom_emoji"), protocol: () => input.screen.imageProtocol, requestFrame: () => ctx.requestFrame() })
+
+  /**
+   * One frame when the strip's next lingering row (a sub-agent that just ended) leaves it, at `at`; nothing when none lingers. A
+   * single timer, replaced when the next leaving moment changes, and never one that keeps the process alive.
+   */
+  function settleStrip(at: number | undefined) {
+    if (state.stripSettle?.at === at) return
+    if (state.stripSettle) clearTimeout(state.stripSettle.timer)
+    state.stripSettle = undefined
+    if (at === undefined) return
+    const timer = setTimeout(() => { state.stripSettle = undefined; ctx.requestFrame() }, Math.max(0, at - now()) + 20)
+    timer.unref?.()
+    state.stripSettle = { at, timer }
+  }
+
+  /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
+  let loopback: LoopbackProbe | undefined
+  const loopbackProbe = () => loopback ??= createLoopbackProbe({ now, changed: () => ctx.requestFrame() })
+  /** The open chat's hub while the link to it is down: its running state is the last the hub reported. */
+  const hubAway = () => hubAwayOf(state.sessions, state.sessionId)
+  const chatRunsElsewhere = () => [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)
 
   /** The sticky row of the last prompt drawn, by the prompt's text and the width: a long pasted prompt is not collapsed and cut again on every frame of the answer under it. */
   let stuck: { text: string; width: number; row: Line | undefined } | undefined
@@ -191,7 +224,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const popupBuilt: Line[] = menu
       ? actions.slashMenu.draw(width, Math.max(3, height - 9))
       : mentionActive
-        ? renderPopup({ items: state.mentionResults.map((entry) => ({ label: `@${entry.path}${entry.kind === "dir" ? "/" : ""}`, ...(entry.description ? { note: entry.description } : {}), ...(entry.kind === "resource" ? { suffix: "MCP" } : entry.kind === "agent" ? { suffix: "agent" } : entry.kind === "thread" ? { suffix: "thread" } : {}) })), width, selected: mentionSelected, maxRows: popupRowsMax }).rows
+        ? renderPopup({ items: state.mentionResults.map((entry) => ({ label: entry.kind === "emoji" ? `${entry.glyph ?? ""} :${entry.path}:`.trim() : `@${entry.path}${entry.kind === "dir" ? "/" : ""}`, ...(entry.description ? { note: entry.description } : {}), ...(entry.custom ? { suffix: "custom" } : entry.kind === "resource" ? { suffix: "MCP" } : entry.kind === "agent" ? { suffix: "agent" } : entry.kind === "thread" ? { suffix: "thread" } : {}) })), width, selected: mentionSelected, maxRows: popupRowsMax }).rows
         : []
     const popup: Line[] = menu || !mentionActive ? popupBuilt : barRows("mention", popupBuilt, width)
     const inset: Line = rich ? [{ text: " ".repeat(PROMPT_MARGIN + 1) }] : []
@@ -213,7 +246,12 @@ export function createChatRows(ctx: AppContext, actions: {
     const shellQueued = new Set(state.transcript.queue.flatMap((entry, index) => (state.turnState.isShellQueued(entry.queueId) ? [index] : [])))
     // Messages whose reply has not come back yet follow the daemon's queue, so no row jumps when the real ones arrive.
     const waiting = (state.optimisticQueue ?? []).filter((entry) => entry.sessionId === state.sessionId)
-    const queueDrawn = ctx.views.draw("notice", { kind: "queue", previews: [...state.transcript.queue.map((entry) => entry.preview), ...waiting.map((entry) => entry.preview)], delivery: [...state.transcript.queue.map((entry) => entry.delivery), ...waiting.map((entry) => entry.delivery)], held: state.transcript.foreground === "queued", ...(state.transcript.lastStop ? { heldBy: state.transcript.lastStop } : {}), ...(state.transcript.lastStopBy !== undefined ? { heldBySession: state.transcript.lastStopBy } : {}), paused: (state.agentSessions.get(state.sessionId)?.paused ?? state.sessions.find((session) => session.sessionId === state.sessionId)?.paused) === true, shell: [...shellQueued], notices: state.transcript.queue.flatMap((entry, index) => (entry.notice && BACKGROUND_NOTICE.test(entry.preview) ? [index] : [])), internal: state.transcript.queue.flatMap((entry, index) => (internalQueued(entry) ? [index] : [])), handed: state.transcript.queue.flatMap((entry, index) => (entry.handed ? [index] : [])), mode: queuePolicy(state) }, { width, height: 12 })
+    // A message to a chat another machine runs, shown in the chat as sent, is not drawn again as queued while that machine passes it
+    // through its queue. It is the queue's newest entry, so only the tail is cut and every other entry keeps its index.
+    let shownQueue = state.transcript.queue.length
+    if (state.transcript.sending.count) while (shownQueue > 0 && state.transcript.sending.covers(state.transcript.queue[shownQueue - 1]!.preview)) shownQueue--
+    const daemonQueue = shownQueue === state.transcript.queue.length ? state.transcript.queue : state.transcript.queue.slice(0, shownQueue)
+    const queueDrawn = ctx.views.draw("notice", { kind: "queue", previews: [...daemonQueue.map((entry) => entry.preview), ...waiting.map((entry) => entry.preview)], delivery: [...daemonQueue.map((entry) => entry.delivery), ...waiting.map((entry) => entry.delivery)], ...(hubAway() ? { away: true } : {}), held: state.transcript.foreground === "queued", ...(state.transcript.lastStop ? { heldBy: state.transcript.lastStop } : {}), ...(state.transcript.lastStopBy !== undefined ? { heldBySession: state.transcript.lastStopBy } : {}), paused: (state.agentSessions.get(state.sessionId)?.paused ?? state.sessions.find((session) => session.sessionId === state.sessionId)?.paused) === true, shell: [...shellQueued], notices: state.transcript.queue.flatMap((entry, index) => (entry.notice && BACKGROUND_NOTICE.test(entry.preview) ? [index] : [])), internal: state.transcript.queue.flatMap((entry, index) => (internalQueued(entry) ? [index] : [])), handed: state.transcript.queue.flatMap((entry, index) => (entry.handed ? [index] : [])), mode: queuePolicy(state) }, { width, height: 12 })
     const sendHit = queueDrawn.hits.find((hit) => hit.action === "send")
     const queue = { rows: queueDrawn.lines, sendChip: sendHit ? { row: sendHit.row, from: sendHit.from, to: sendHit.to } : undefined }
     // A turn paused by the provider's usage limit: the bar offers Resume at reset and Snooze until reset (docs/usage-limit.md).
@@ -271,6 +309,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // A daemon older than this terminal that is still in use: one standing line until it is restarted (`/daemon restart`).
     const daemonBuilt: Line[] = [
       ...(state.daemonNotice ? [fit([...inset, { text: state.daemonNotice, fg: "warning" }], width)] : []),
+      ...(hubAway() ? [fit([...inset, { text: hubAwayLine(hubAway()!), fg: "warning" }], width)] : []),
       ...(state.waitingFor ? [fit([...inset, { text: waitingNotice(state.waitingFor), fg: "warning" }], width)] : []),
       ...(updateText && !asking && !updateOnRule ? [fit([{ text: " ".repeat(Math.max(0, width - PROMPT_MARGIN - lineWidth([{ text: updateText }]))) }, { text: updateText, fg: "success" }], width)] : []),
     ]
@@ -284,7 +323,8 @@ export function createChatRows(ctx: AppContext, actions: {
     // background commands right over the prompt; the multiplexer's pane reports the same children (session-children.ts).
     const { tasks: stripList, commands: backgroundItems, activity: childActivity } = sessionChildren(state, { now: now(), sep: g.sep })
     // With sub-agents in the strip, the commands are rows of its tree: one block for everything that runs, not two lists.
-    const strip = rich && !inlineView && stripList.length ? renderAgentsStrip({ run: subagentRunOf(state, g.sep).ofTask, ...(state.agentView ?? (state.sessionParentId ? state.sessionId : undefined) ? { open: (state.agentView ?? state.sessionId) as string } : {}), tasks: stripList, activity: childActivity, now: now(), width: width - (agentsPet ? agentsPet.cols + 1 : 0), inset: PROMPT_MARGIN + 1, glyphs: g, root: !working, openHint: `ctrl+x ↓ open ${g.sep} /tasks`, ...(!asking ? { commands: backgroundItems } : {}) }) : { rows: [], ids: [] }
+    const stripOpen = state.agentView ?? (state.sessionParentId ? state.sessionId : undefined) ? (state.agentView ?? state.sessionId) as string : undefined
+    const strip = rich && !inlineView && stripList.length ? renderAgentsStrip({ run: subagentRunOf(state, g.sep).ofTask, ...(stripOpen !== undefined ? { open: stripOpen } : {}), tasks: stripList, activity: childActivity, now: now(), width: width - (agentsPet ? agentsPet.cols + 1 : 0), inset: PROMPT_MARGIN + 1, glyphs: g, root: !working, openHint: `ctrl+x ↓ open ${g.sep} /tasks`, ...(!asking ? { commands: backgroundItems } : {}) }) : { rows: [], ids: [] }
     // The line that says where the reader is: a child's session (the thread has its header), and every sub-agent view in the minimal tier.
     // It lives in the top rows, so it shows whether or not the session's top bar does.
     if (viewed && (viewed.kind === "child" || !rich)) {
@@ -294,6 +334,7 @@ export function createChatRows(ctx: AppContext, actions: {
       const there = viewed.kind === "thread" ? threadState(viewed.thread) : child ? doing(child, childActivity(child.taskId), g.sep) : undefined
       topbar = [...topbar, agentContextLine({ name: viewed.name, color: viewed.color, ...(there ? { state: there } : {}), parent: parentTitle(state, viewed), hints, width, inset: PROMPT_MARGIN, sep: g.sep })]
     }
+    settleStrip(strip.rows.length ? stripSettlesAt(stripList, now(), stripOpen) : undefined)
     const stripBuilt: Line[] = strip.rows
     const stripRows: Line[] = stripBuilt.length ? barRows("agents", stripBuilt, width) : []
     const backgroundBuilt = !asking && !inlineView && !stripBuilt.length ? barRows("background", backgroundRows({ items: backgroundItems, full: state.mode === "full", width, now: now(), inset: PROMPT_MARGIN + 1, ascii: !rich }), width) : []
@@ -399,12 +440,14 @@ export function createChatRows(ctx: AppContext, actions: {
     if (!inlineBody && !home && !cleared) wantImages(visible)
     const links = state.tuiProfile.hyperlinks ? { cwd: input.directory ?? "", ...(input.home ? { home: input.home } : {}), opener: state.tuiProfile.fileOpener } : undefined
     const plainRows = (lines: Line[]) => links ? linkRows(lines.map((spans) => ({ spans, text: spans.map((span) => span.text).join("") })), links) : lines
-    const linked = (lines: Line[]) => links ? linkRows(visible, links) : lines
+    // A link to this machine's own port that nothing answers shows muted and says so (docs/layout.md, "Links").
+    const linked = (lines: Line[]) => links ? markDeadLinks(linkRows(visible, links), { dead: (port) => loopbackProbe().dead(port), skip: chatRunsElsewhere, width: tw, measure: textWidth }) : lines
     const hovered = state.hoverLink
     // The address under the pointer is underlined on every row it covers, the way a browser shows a link.
     const underHover = (lines: Line[]) => hovered ? lines.map((line) => line.some((span) => span.link === hovered) ? line.map((span) => span.link === hovered ? { ...span, underline: true } : span) : line) : lines
     // The home is laid out as if the slash menu were closed and cut at the bottom, so the logo keeps its size and place while one types.
-    const body: Line[] = inlineBody ? plainRows(inlineBody) : cleared ? plainRows(cleared) : (lifted ? lifted.rows : home ? emptyState(width, bodyHeight + popup.length).slice(0, bodyHeight) : underHover(linked(visible.map((l) => l.spans))))
+    const emojiBody = (lines: Line[]) => emojiGate.lines(lines)
+    const body: Line[] = inlineBody ? plainRows(inlineBody) : cleared ? plainRows(cleared) : (lifted ? lifted.rows : home ? emptyState(width, bodyHeight + popup.length).slice(0, bodyHeight) : emojiBody(underHover(linked(visible.map((l) => l.spans)))))
     // A transcript shorter than the body starts under the top bar after one blank row and the free rows sit between its last
     // message and the prompt; once it overflows the view follows the bottom. One with earlier history still to read is only the
     // newest part of a longer chat: it sits at the bottom, over the prompt, while the pages above it come in. That history is the
@@ -437,13 +480,15 @@ export function createChatRows(ctx: AppContext, actions: {
     }
     // Commented passages get a margin mark, the passage being written about a fill, and a kept selection its hint (docs/editor.md). Nothing runs without comments.
     if (!inlineBody && !home && !cleared) comments.decorate({ body, visible, padTop, top: topbar.length, width: tw })
-    // At the top of the laid-out window with older blocks waiting: scrolling up lays out the next slice of them.
+    // What is above the first row, in the same few words wherever it comes from: more history (the next scroll up lays it out or reads
+    // it), a page on its way, or the session's start. A Home walking back says it is loading for as long as it reads, wherever the rows
+    // it keeps in place sit.
     const topBefore = body[0]
-    if (!inlineBody && !home && state.transcript.olderBlocks > 0 && localState.offset >= farthest) body[0] = withRightLabel(body[0] ?? [], tw, `↑ ${state.transcript.olderBlocks} earlier · scroll up`)
+    if (!inlineBody && !home && state.transcript.olderBlocks > 0 && localState.offset >= farthest) body[0] = withRightLabel(body[0] ?? [], tw, `${g.up} earlier`)
     // A sub-agent's thread whose start is loaded has nothing earlier: the session's paging is not about it, and its label would
     // cover the right end of the thread's first row (the message the sub-agent was sent).
-    else if (!inlineBody && !home && state.paging && !(state.agentView !== undefined && state.agentRoot?.agentThreadLoaded(state.agentView)) && !localState.follow && total > bodyHeight && localState.offset >= farthest) {
-      const label = state.paging.loading ? "loading earlier…" : !state.paging.ready ? "history unavailable" : state.paging.more ? "↑ earlier · scroll up" : state.paging.loadedEarlier ? "start of session" : ""
+    else if (!inlineBody && !home && state.paging && !(state.agentView !== undefined && state.agentRoot?.agentThreadLoaded(state.agentView)) && !localState.follow && total > bodyHeight && (localState.offset >= farthest || walking)) {
+      const label = state.paging.loading || walking ? "loading earlier…" : !state.paging.ready ? "history unavailable" : state.paging.more ? `${g.up} earlier` : state.paging.loadedEarlier ? "start of session" : ""
       if (label) body[0] = withRightLabel(body[0] ?? [], tw, label)
     }
     // Rows that carry a label at their right edge: a picture reaching them would hide it.
@@ -514,6 +559,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const placements = drawPet({ rows, bottom: topbar.length + body.length, floor: sheet.length === 0 && above.length === (working ? 1 : 0) + agentRows.length ? bodyEnd + above.length : topbar.length + body.length, top: topbar.length, width, shown: petShown && !lifted && !(home && homeMascot.drawn) })
     // The start screen's pet mascot, where the terminal draws pictures: over the blank cells the home reserved for it.
     if (home && !inlineBody && !cleared) placements.push(...homeMascot.placement(topbar.length).filter((placement) => placement.row + placement.rows <= topbar.length + body.length))
+    if (!inlineBody && !home && !cleared) placements.push(...emojiGate.placements(topbar.length + padTop))
     if (!inlineBody && !home && !cleared) placements.push(...transcriptPlacements({ visible, top: topbar.length + padTop, labelRows: new Set([...labelRows].map((row) => topbar.length + row)), clear: placements }))
     const dockTop = bodyEnd + asciiMascot.length + requestAbove.length + queue.rows.length + limit.rows.length + chips.length + voiceRows.length + vimRows.length + noticeRows.length + shortcutRows.length + (toastAbove ? 1 : 0)
     if (state.scratchArea) state.scratchArea.top += dockTop
@@ -637,7 +683,7 @@ export function createChatRows(ctx: AppContext, actions: {
     return textMascot() ? mascotRows(phase) : mendChatLines(phase, mendBeat(state.spinFrame, !state.reducedMotion))
   }
 
-  const petGraphics = () => (input.screen.imageProtocol === undefined ? input.pets?.images === true : input.screen.imageProtocol !== "off")
+  const petGraphics = () => picturesOn(ctx)
   let mendPet: typeof import("../../pets/mend-pet") | undefined
   let mendPetLoading = false
 
@@ -719,7 +765,7 @@ export function createChatRows(ctx: AppContext, actions: {
 
   /** Mend stands beside the prompt when chosen, and in place of a pet that half blocks would draw as noise (no pictures here). */
   function promptPet(): PromptPetKind {
-    const graphics = input.screen.imageProtocol === undefined ? input.pets?.images === true : input.screen.imageProtocol !== "off"
+    const graphics = petGraphics()
     return promptPetKind({ chosen: usablePetRef(state.tuiProfile.pet || state.settingsNow.pet || "", graphics), graphics, loaded: state.pet !== undefined, halfBlockLegible: state.pet?.halfBlockLegible(state.tuiProfile.petSize) ?? true })
   }
   const drawsMend = () => promptPet() === "mend"
@@ -749,7 +795,7 @@ export function createChatRows(ctx: AppContext, actions: {
       const lines = activityArt()
       return lines.length <= room ? { cols: rowsWidth(lines.map((line) => line.map((span) => span.text).join(""))), rows: lines.length } : undefined
     }
-    const graphics = input.screen.imageProtocol === undefined ? input.pets?.images : input.screen.imageProtocol !== "off"
+    const graphics = petGraphics()
     const drawn = state.pet?.draw(state.pet.box(state.tuiProfile.petSize, !graphics), state.imageCellPixels)
     return drawn && drawn.rows <= room ? { cols: drawn.cols, rows: drawn.rows } : undefined
   }
@@ -787,6 +833,8 @@ export function createChatRows(ctx: AppContext, actions: {
         state.petArea = { top: first, bottom: at.floor, from, to: at.width - PROMPT_MARGIN }
         // As for an image pet: kitty's picture is transparent around Mend, the other protocols replace the cells they cover.
         if (input.screen.imageProtocol !== "kitty") for (let i = 0; i < picture.rows; i++) at.rows[first + i] = withRightBlock(at.rows[first + i]!, at.width, [{ text: " ".repeat(picture.cols) }], picture.cols)
+        // While the image layer loads the place stays blank: the picture is made once, at the cell size the layer is made for.
+        if (state.imagesPending) return []
         // iTerm2 and sixel redraw a picture by replacing it, which flickers: there Mend keeps one frame a phase, as image pets do.
         const moving = !state.reducedMotion && input.screen.imageProtocol !== "iterm2" && input.screen.imageProtocol !== "sixel"
         const drawn = mendPet.mendPicture(activityPhase(), picture.cols, picture.rows, state.imageCellPixels ?? { width: 8, height: 16 }, mendBeat(state.spinFrame, moving))
@@ -803,7 +851,7 @@ export function createChatRows(ctx: AppContext, actions: {
       }
       return []
     }
-    const graphics = input.screen.imageProtocol === undefined ? input.pets?.images : input.screen.imageProtocol !== "off"
+    const graphics = petGraphics()
     const drawn = at.shown ? state.pet?.draw(state.pet.box(state.tuiProfile.petSize, !graphics), state.imageCellPixels) : undefined
     const draw = drawn && at.bottom - drawn.rows >= at.top ? drawn : undefined
     state.pet?.setVisible(draw !== undefined)
@@ -815,7 +863,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // other protocols replace the cells they cover, and the text pet is cells itself: for those the rows are cut at its edge.
     const seeThrough = graphics && draw.image !== undefined && input.screen.imageProtocol === "kitty"
     if (!seeThrough) for (let i = 0; i < draw.rows; i++) at.rows[first + i] = withRightBlock(at.rows[first + i]!, at.width, graphics ? blank : (draw.lines[i] ?? blank), draw.cols)
-    if (!graphics || !draw.image) return []
+    if (!graphics || !draw.image || state.imagesPending) return []
     return [{ slot: "pet", align: "bottom", key: draw.image.key, image: draw.image.image, row: first, col: at.width - PROMPT_MARGIN - draw.cols, cols: draw.cols, rows: draw.rows }]
   }
 
@@ -892,6 +940,9 @@ export function createChatRows(ctx: AppContext, actions: {
     if (!state.tuiProfile.showActivity && !retry && !hint) return undefined
     // `off` keeps what the user must see (a retry, the Esc hint) and nothing else, as the minimal view does.
     if (state.tuiProfile.activityPlacement === "off" && !retry && !hint) return undefined
+    // The hub that runs this chat is out of reach: the turn it showed is the last the hub said, so no spinner moves for it (the standing line says why).
+    const lost = state.agentView ? undefined : hubAway()
+    if (lost) return [{ text: " ".repeat(margin) }, { text: truncateEnd(`${g.dot} last seen working · ${lost.hub} offline`, Math.max(1, width - margin - (overlay ? 0 : PROMPT_MARGIN))), fg: "muted" }]
     // A terminal extension's `working.replace` draws in place of the spinner row whenever that row would show.
     const custom = state.ext && extOn() ? state.ext.slot("working.replace", slotContext(width - margin, 1)) : undefined
     if (custom) return renderWorkingReplacement({ width, margin, line: custom[0] ?? [], interruptHint: hint })
@@ -955,18 +1006,59 @@ export function createChatRows(ctx: AppContext, actions: {
     lingerTimer.unref?.()
   }
 
+  /** The Home walk under way: a scroll down, End or another session ends it where the reader is. */
+  let walking: { sessionId: string } | undefined
+
+  /** Every loaded block laid out and the reader on the first row. */
+  function toLoadedTop(sessionId: string) {
+    while (state.transcript.olderBlocks > 0) state.transcript.loadOlder()
+    view.jump(sessionId, maxScroll(), maxScroll())
+  }
+
+  /**
+   * Home (and `gg`, and any "to the top" request): the start of the chat, not of what happens to be loaded. The loaded part shows at
+   * once; then the session's earlier pages are read with the rows on screen kept in place (a sub-agent's thread: until its brief is
+   * there) and the reader lands on the first row. While it reads, the top says "loading earlier…".
+   */
+  async function goToStart() {
+    const sessionId = state.sessionId
+    const walk = { sessionId }
+    walking = walk
+    toLoadedTop(sessionId)
+    // Another sub-agent's thread opened or closed meanwhile is another place to be: the walk was not about it.
+    const thread = state.agentView
+    const current = () => walking === walk && state.sessionId === sessionId && state.agentView === thread
+    try {
+      for (let page = 0; page < START_PAGES && current(); page++) {
+        const done = thread !== undefined ? state.agentRoot?.agentThreadLoaded(thread) !== false : !state.paging?.ready || !state.paging.more
+        if (done) break
+        const first = state.paging?.firstSeq
+        ctx.requestFrame()
+        await (thread !== undefined ? actions.loadThreadStart() : actions.loadEarlier())
+        if (state.paging?.firstSeq === first) break
+      }
+      if (current()) {
+        toLoadedTop(sessionId)
+        noteScrolled()
+      }
+    } finally {
+      if (walking === walk) walking = undefined
+      ctx.requestFrame()
+    }
+  }
+
   function scrollTranscript(lines: number) {
     noteScrolled()
     state.clearFrom = undefined
+    if (lines === Number.MAX_SAFE_INTEGER) return void goToStart()
+    // Down, or End, stops a Home on its way: the reader stays where they went.
+    if (lines < 0) walking = undefined
     // Within a screen of the top, what is above is made ready before the reader gets there (as Codex pages when one viewport from its
     // first row): the next slice of laid-out blocks, else the session's older page. Reaching the top then shows more history, not a
     // "loading" line over an empty top.
     const nearTop = lines > 0 && view.get(state.sessionId).offset + lines > maxScroll() - Math.max(1, state.lastBodyHeight)
-    // Up near the top of the laid-out window lays out the next slice of older blocks (all of them for Home).
-    if (lines > 0 && state.transcript.olderBlocks > 0) {
-      if (lines === Number.MAX_SAFE_INTEGER) while (state.transcript.olderBlocks > 0) state.transcript.loadOlder()
-      else if (nearTop) state.transcript.loadOlder()
-    }
+    // Up near the top of the laid-out window lays out the next slice of older blocks.
+    if (nearTop && state.transcript.olderBlocks > 0) state.transcript.loadOlder()
     view.scroll(state.sessionId, lines, maxScroll())
     // A sub-agent's thread pages the session back only until its own start is there; past that its top is the top.
     if (nearTop && state.transcript.olderBlocks === 0) void (state.agentView !== undefined ? actions.loadThreadStart() : actions.loadEarlier())

@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { EXPERIMENTAL_FLAGS, FEATURES, OUTPUT_STYLES, TIERS, TIER_BUNDLES, effectiveSettings, featureOn, isFeatureId, isTier, tierRows, type ExperimentalFlag, type OutputStyle } from "@mendcode/protocol/wire"
 import { ADVISOR_DEFAULTS, DEFAULT_WORKFLOW_SIZE, WORKFLOW_SIZES, WORKFLOW_SIZE_GUIDE, type WorkflowSize } from "@mendcode/protocol/wire"
 import type { AIConfigInspection, ModelChoice, ModelsReport, Settings } from "@mendcode/protocol"
@@ -19,7 +21,7 @@ const OUTPUT_STYLE_SUMMARY: Readonly<Record<OutputStyle, string>> = {
 export const FAST_USAGE = "usage: /fast [on|off|status]"
 export const OUTPUT_STYLE_USAGE = `usage: /output-style [${OUTPUT_STYLES.join("|")}]`
 export const EXPERIMENTAL_USAGE = "usage: /experimental [flag [on|off]]"
-export const GRAPH_USAGE = "usage: /graph [on|off|auto] · /graph default on|off|auto"
+export const GRAPH_USAGE = "usage: /graph [on|off|auto] · /graph default on|off|auto · /graph scope <dir>…|all"
 /** What `/language next` (the /customize row) steps through; any other language name is typed: `/language Deutsch`. */
 export const LANGUAGE_PRESETS = ["auto", "English", "Español", "Português", "Français"] as const
 export const AUTOFLOW_USAGE = `usage: /autoflow [on|off|${WORKFLOW_SIZES.join("|")}]`
@@ -271,9 +273,12 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
 
   /**
    * `/graph [on|off|auto]` sets where the code graph indexes for this project (`projectConfig[dir].codegraph_index`); `/graph default
-   * on|off|auto|next` sets it for every project (`codegraph_index`, the /customize row); bare `/graph` says what holds here.
+   * on|off|auto|next` sets it for every project (`codegraph_index`, the /customize row); `/graph scope <dir>…` limits this project's
+   * graph to those folders (`projectConfig[dir].codegraph_scope`), `/graph scope all` indexes the whole folder again; bare `/graph`
+   * says what holds here.
    */
   async function graphCommand(args: string) {
+    if (/^scope\b/i.test(args.trim())) return graphScopeCommand(args.trim().split(/\s+/).slice(1))
     const [first = "", second = ""] = args.trim().toLowerCase().split(/\s+/)
     const modes = ["auto", "on", "off"] as const
     type Mode = (typeof modes)[number]
@@ -286,7 +291,8 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
       return (await import("./feature-setup")).graphSetup(ctx, settings, !second)
     }
     if (!featureOn(settings, "codegraph")) { say("code graph is off in this tier · /tier codegraph on", "warning"); return }
-    if (first === "" || first === "status") { say(`graph ${project ?? global} here${project ? "" : " (default)"} · default ${global}`); return }
+    const scope = directory ? settings.projectConfig?.[directory]?.codegraph_scope : undefined
+    if (first === "" || first === "status") { say(`graph ${project ?? global} here${project ? "" : " (default)"} · default ${global}${scope?.length ? ` · scope ${scope.join(" ")}` : ""}`); return }
     if (readOnly()) { say("settings are read-only for this terminal", "warning"); return }
     if (first === "default") {
       const next = second === "next" ? modes[(modes.indexOf(global) + 1) % modes.length]! : second
@@ -299,7 +305,28 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
     const { codegraph_index: _previous, ...rest } = settings.projectConfig?.[directory] ?? {}
     const entry = first === "auto" ? rest : { ...rest, codegraph_index: first }
     const { [directory]: _old, ...others } = settings.projectConfig ?? {}
-    if (await save({ projectConfig: Object.keys(entry).length ? { ...others, [directory]: entry } : others })) say(first === "auto" ? "graph auto here · indexes a git repo under the size limit" : `graph ${first} here`, "success")
+    if (await save({ projectConfig: Object.keys(entry).length ? { ...others, [directory]: entry } : others })) say(first === "auto" ? "graph auto here · indexes a git repo, the newest 10,000 files when larger" : `graph ${first} here`, "success")
+  }
+
+  /** `/graph scope <dir>…`: the folders of this project the graph indexes; `all` (or `.`) clears it. Bare: what holds. */
+  async function graphScopeCommand(words: string[]) {
+    const settings = await currentSettings()
+    const directory = input.directory
+    const current = directory ? settings.projectConfig?.[directory]?.codegraph_scope : undefined
+    if (!words.length) { say(current?.length ? `graph scope ${current.join(" ")} · /graph scope all indexes the whole folder` : "graph scope: the whole folder · /graph scope <dir>… limits it"); return }
+    if (!featureOn(settings, "codegraph")) { say("code graph is off in this tier · /tier codegraph on", "warning"); return }
+    if (readOnly()) { say("settings are read-only for this terminal", "warning"); return }
+    if (!directory || input.remote) { fail("A project's graph choice is set on the machine that holds the project"); return }
+    const all = words.length === 1 && (words[0]!.toLowerCase() === "all" || words[0] === ".")
+    const { cleanScope } = await import("../../../../../packages/codegraph/src/scope")
+    const folders = all ? [] : cleanScope(words)
+    if (!all && folders.length !== words.length) { say("graph scope takes folders inside this project, such as /graph scope app", "warning"); return }
+    const missing = folders.filter((folder) => !existsSync(join(directory, folder)))
+    if (missing.length) { say(`no such folder here: ${missing.join(" ")}`, "warning"); return }
+    const { codegraph_scope: _previous, ...rest } = settings.projectConfig?.[directory] ?? {}
+    const entry = folders.length ? { ...rest, codegraph_scope: folders.slice(0, 32) } : rest
+    const { [directory]: _old, ...others } = settings.projectConfig ?? {}
+    if (await save({ projectConfig: Object.keys(entry).length ? { ...others, [directory]: entry } : others })) say(folders.length ? `graph scope ${folders.join(" ")} · the next lookup reindexes` : "graph scope: the whole folder", "success")
   }
 
   /**

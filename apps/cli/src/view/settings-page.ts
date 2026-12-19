@@ -1,5 +1,5 @@
 import { foldLetter } from "../ui/caps-lock"
-import { DEFAULT_COMPACT_AT_TOKENS, DEFAULT_COMPACT_NOTICE_PERCENT, DEFAULT_IDLE_COMPACT_AT_TOKENS, DEFAULT_WORKTREE_GC_DAYS, featureOn } from "@mendcode/protocol/wire"
+import { COMPACTION_MODES, DEFAULT_AHEAD_MAX_TURNS, DEFAULT_AHEAD_START_PERCENT, DEFAULT_AHEAD_SWAP_PERCENT, DEFAULT_COMPACT_AT_TOKENS, DEFAULT_COMPACT_NOTICE_PERCENT, DEFAULT_IDLE_COMPACT_AT_TOKENS, DEFAULT_WORKTREE_GC_DAYS, compactionMode, featureOn } from "@mendcode/protocol/wire"
 import type { Settings } from "@mendcode/protocol"
 import { glyphs as defaultGlyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { panelGrid, clip, fit, columns } from "./deck"
@@ -20,6 +20,7 @@ import type { TuiProfile } from "./tui-profile"
 export type SettingsRow =
   | "theme" | "view" | "reducedMotion" | "pet" | "footer"
   | "defaultPermission" | "compactAtTokens" | "idleCompactAtTokens" | "compactNoticePercent" | "promptCacheTtl" | "claudeCacheTtl" | "claudeContext" | "areas" | "trustedToolDirs" | "disabledProfiles" | "onboarded"
+  | "compactionMode" | "aheadStart" | "aheadSwap" | "aheadIdle" | "aheadMaxTurns" | "tailTurns" | "idleCompact"
   | "models" | "acp"
   | "dreamAt"
   | "retentionDays" | "worktreeGcDays" | "storage"
@@ -84,6 +85,18 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ title: string; rows: readonly RowD
     ],
   },
   { title: "Queue", rows: [{ id: "queue", label: "prompt policy", kind: "cycle" }] },
+  {
+    title: "Compaction",
+    rows: [
+      { id: "compactionMode", label: "mode", kind: "cycle" },
+      { id: "aheadStart", label: "ahead start", kind: "cycle" },
+      { id: "aheadSwap", label: "ahead swap", kind: "cycle" },
+      { id: "aheadIdle", label: "ahead on idle", kind: "toggle" },
+      { id: "aheadMaxTurns", label: "ahead turns", kind: "cycle" },
+      { id: "tailTurns", label: "kept turns", kind: "cycle" },
+      { id: "idleCompact", label: "on idle", kind: "toggle" },
+    ],
+  },
 ]
 
 const ALL_ROWS: readonly RowDef[] = SETTINGS_GROUPS.flatMap((group) => group.rows)
@@ -111,6 +124,16 @@ const PERMISSIONS = ["ask", "edits", "full"]
 const COMPACT_PRESETS = ["default", "100000", "200000", "400000", "800000", "1600000"]
 const IDLE_COMPACT_PRESETS = ["default", "50000", "100000", "200000", "400000"]
 const COMPACT_NOTICE_PRESETS = ["default", "50", "60", "70", "90", "off"]
+const AHEAD_START_PRESETS = ["70", "80", "85", "default", "95"]
+const AHEAD_SWAP_PRESETS = ["90", "95", "default"]
+const AHEAD_TURN_PRESETS = ["5", "10", "default", "50"]
+const TAIL_TURN_PRESETS = ["0", "1", "default", "4", "8"]
+/** A `compaction` patch: the whole object (settings.set replaces it), with `key` set or, for null, cleared; null when nothing is left. */
+function compactionPatch(settings: Settings, key: string, value: unknown): SettingsAction {
+  const next: Record<string, unknown> = { ...settings.compaction, [key]: value }
+  if (value === null) delete next[key]
+  return { type: "set", patch: { compaction: Object.keys(next).length ? next : null } }
+}
 const CLAUDE_CONTEXTS = ["lean", "isolated", "full"] as const
 const DREAM_PRESETS = ["off", "03:00"]
 const RETENTION_PRESETS = ["off", "30", "90", "180", "365"]
@@ -228,6 +251,32 @@ function choose(def: RowDef, values: SettingsValues, themes: readonly string[], 
       const next = cycle(COMPACT_NOTICE_PRESETS, settings.compactNoticePercent === undefined ? "default" : String(settings.compactNoticePercent), direction)
       return { type: "set", patch: { compactNoticePercent: next === "default" ? null : next === "off" ? "off" : Number(next) } }
     }
+    case "compactionMode": {
+      // `auto: false` is the older spelling of off: a mode chosen here replaces it.
+      const next = cycle(COMPACTION_MODES, compactionMode(settings.compaction), direction)
+      const { auto: _auto, ...rest } = settings.compaction ?? {}
+      return compactionPatch({ ...settings, compaction: rest }, "mode", next === "ahead" ? null : next)
+    }
+    case "aheadStart": {
+      const next = cycle(AHEAD_START_PRESETS, settings.compaction?.ahead_start === undefined ? "default" : String(settings.compaction.ahead_start), direction)
+      return compactionPatch(settings, "ahead_start", next === "default" ? null : Number(next))
+    }
+    case "aheadSwap": {
+      const next = cycle(AHEAD_SWAP_PRESETS, settings.compaction?.ahead_swap === undefined ? "default" : String(settings.compaction.ahead_swap), direction)
+      return compactionPatch(settings, "ahead_swap", next === "default" ? null : Number(next))
+    }
+    case "aheadIdle":
+      return compactionPatch(settings, "ahead_idle", settings.compaction?.ahead_idle === false ? null : false)
+    case "aheadMaxTurns": {
+      const next = cycle(AHEAD_TURN_PRESETS, settings.compaction?.ahead_max_turns === undefined ? "default" : String(settings.compaction.ahead_max_turns), direction)
+      return compactionPatch(settings, "ahead_max_turns", next === "default" ? null : Number(next))
+    }
+    case "tailTurns": {
+      const next = cycle(TAIL_TURN_PRESETS, settings.compaction?.tail_turns === undefined ? "default" : String(settings.compaction.tail_turns), direction)
+      return compactionPatch(settings, "tail_turns", next === "default" ? null : Number(next))
+    }
+    case "idleCompact":
+      return { type: "set", patch: { features: { ...settings.features, idle_compact: !featureOn(settings, "idle_compact") } } }
     case "promptCacheTtl":
       // Two values, so both directions switch; 5m is the unset default.
       return { type: "set", patch: { promptCacheTtl: settings.promptCacheTtl === "1h" ? null : "1h" } }
@@ -389,7 +438,7 @@ function shown(def: RowDef, values: SettingsValues, state: SettingsPageState): S
       // Without a list the view's tier places the segments (docs/layout.md "Footer by tier"), so the default has no fixed count.
       return { text: settings.footer ? `${plural(settings.footer.length, "segment")}` : "default (by view)", fg: settings.footer ? "text" : "muted", note: settings.footer ? "enter resets · /footer +branch -quota" : "/footer +branch -quota to choose", arrows: false }
     case "defaultPermission":
-      return { text: settings.defaultPermission ?? "ask", fg: settings.defaultPermission === "full" ? "error" : "text", note: "for new sessions", arrows: true }
+      return { text: settings.defaultPermission ?? "ask", fg: settings.defaultPermission === "full" ? "error" : "text", note: "new chats here · /permissions for one chat", arrows: true }
     case "compactAtTokens": {
       if (state.typing !== undefined) return { text: `${state.typing}_`, fg: "warning", note: "tokens, or 200k · enter saves · esc cancels", arrows: true }
       return settings.compactAtTokens === undefined
@@ -410,6 +459,30 @@ function shown(def: RowDef, values: SettingsValues, state: SettingsPageState): S
         ? { text: `default (${DEFAULT_COMPACT_NOTICE_PERCENT}% of the compaction point)`, fg: "muted", note, arrows: true }
         : { text: value === "off" ? "off" : `${value}%`, fg: value === "off" ? "muted" : "text", note, arrows: true }
     }
+    case "compactionMode": {
+      const mode = compactionMode(settings.compaction)
+      return { text: mode === "ahead" && settings.compaction?.mode === undefined ? "ahead (default)" : mode, fg: mode === "off" ? "warning" : mode === "ahead" ? "text" : "muted", note: mode === "ahead" ? "summary written in the background" : mode === "classic" ? "summary written at the point" : "only /compact packs", arrows: true }
+    }
+    case "aheadStart": {
+      const value = settings.compaction?.ahead_start
+      return { text: value === undefined ? `default (${DEFAULT_AHEAD_START_PERCENT}%)` : `${value}%`, fg: value === undefined ? "muted" : "text", note: "of the compaction point", arrows: true }
+    }
+    case "aheadSwap": {
+      const value = settings.compaction?.ahead_swap
+      return { text: value === undefined ? `default (${DEFAULT_AHEAD_SWAP_PERCENT}%)` : `${value}%`, fg: value === undefined ? "muted" : "text", note: "a ready summary replaces the history", arrows: true }
+    }
+    case "aheadIdle":
+      return { ...on(settings.compaction?.ahead_idle !== false), note: "a ready summary packs an idle chat", arrows: true }
+    case "aheadMaxTurns": {
+      const value = settings.compaction?.ahead_max_turns
+      return { text: value === undefined ? `default (${DEFAULT_AHEAD_MAX_TURNS})` : String(value), fg: value === undefined ? "muted" : "text", note: "turns before an unused summary is dropped", arrows: true }
+    }
+    case "tailTurns": {
+      const value = settings.compaction?.tail_turns
+      return { text: value === undefined ? "default (2)" : String(value), fg: value === undefined ? "muted" : "text", note: "recent turns kept verbatim", arrows: true }
+    }
+    case "idleCompact":
+      return { ...on(featureOn(settings, "idle_compact")), note: "packs before the prompt cache expires", arrows: true }
     case "promptCacheTtl": {
       // Short enough to show whole beside the value at 120 columns, like the rows around it.
       if (settings.promptCacheTtl === "1h") return { text: "1h", fg: "text", note: "Anthropic · writes 2x", arrows: true }
@@ -525,13 +598,20 @@ export function renderSettingsPage(input: { state: SettingsPageState; values: Se
 
 const SETTINGS_HELP: Record<SettingsRow, string> = {
   theme: "Choose the terminal palette.", view: "minimal: plain turns. balanced: collapsed tools. full: expanded details.", reducedMotion: "normal animates activity; reduced holds it still.", pet: "Choose a pet in /pet; off hides it.", footer: "Use /footer +branch -quota to choose segments; reset restores defaults.",
-  defaultPermission: "ask requests approval; edits allows file edits; full allows tools. Applies to new sessions; remote restrictions still apply.",
+  defaultPermission: "ask requests approval; edits allows file edits; full allows tools. Applies only to new chats started on this machine: it never changes a chat that exists, nor one a sync hub runs (set that chat's mode with /permissions; a chat a device starts on a hub gets the hub's syncRunPermission). Remote restrictions still apply.",
   compactAtTokens: "Default uses the engine threshold. Choose a preset or type 8k-2000k tokens; native compaction summarizes older context.",
   idleCompactAtTokens: "Default 100k. Choose a preset or type 8k-2000k tokens; an idle native session at least this large compacts once, just before the provider's prompt cache expires. /tier idle_compact on|off switches it (on in the full tier).",
   compactNoticePercent: "Default 80. When a call leaves the context at this share of the compaction point, the transcript says once how many tokens are left, about how many turns that is (from three turns of growth on) and that /compact packs it now. off never says it; compactNoticePercent in settings.json takes 10-99. /tier compact_notice on|off switches the feature.",
   promptCacheTtl: "5m (default) or 1h: how long Anthropic keeps what the native engine caches. 1h survives waits up to an hour; cache writes then cost 2x the input price instead of 1.25x. Anthropic API and Claude on Vertex only. At 5m, /tier wait_cache on|off (on in the full tier) switches a session to 1h once its calls were twice 5 to 60 minutes apart.",
   claudeCacheTtl: "off by default. on: a cache ttl of 1h is also given to Claude Code when it is the engine (CLAUDE_CODE_PROMPT_CACHE_TTL and CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, Claude Code 2.1.242 or later), from its next process on. At 5m nothing is passed and Claude Code keeps its own defaults.",
   claudeContext: "How much of your own Claude Code setup a Claude Code session loads, from its next process on. lean (default): your CLAUDE.md, settings, permission rules and hooks, without your own MCP servers (MendCode's tools stay) and auto memory. full: everything, as Claude Code alone. isolated: nothing of yours: no CLAUDE.md, hooks, own MCP or output style, so the model does not follow your rules; permission rules and login stay.",
+  compactionMode: "How MendCode's own engine packs a full context (compaction.mode). ahead (default): from the start point the summary is written in the background while you keep working, and at the compaction point it replaces the older history with no wait. classic: the summary is written at the point, and the turn waits for it. off: only /compact packs. Also `mendcode compaction mode`.",
+  aheadStart: "Default 90: the background summary starts at this percent of the compaction point (compaction.ahead_start, 50-99). Earlier leaves the summary more time and keeps more recent messages verbatim after the swap.",
+  aheadSwap: "Default 100: a ready summary replaces the history at this percent of the compaction point (compaction.ahead_swap, 51-100). Below 100 it packs earlier than classic would.",
+  aheadIdle: "on (default): a ready summary is installed as soon as the chat is idle, so a computer that sleeps or shuts down does not keep a large context waiting. off: it waits for the compaction point (compaction.ahead_idle).",
+  aheadMaxTurns: "Default 20: a summary not used after this many turns is dropped and written again later (compaction.ahead_max_turns, 1-200).",
+  tailTurns: "Default 2: the newest turns kept verbatim after the summary (compaction.tail_turns); 0 keeps none.",
+  idleCompact: "Compaction while idle (feature idle_compact; on in the full tier): one compaction just before the provider's prompt cache expires. The idle compact row sets the size from which it runs.",
   areas: "Named folder rules select models and permissions. Read-only here; edit areas with `mendcode area`.",
   trustedToolDirs: "Open /tools to inspect local tool trust. Trusted directories allow their configured tools to load.",
   disabledProfiles: "Open /profiles to enable or disable installed extension profiles. Disabled profiles do not load.",
@@ -555,4 +635,11 @@ const SETTINGS_STORAGE: Partial<Record<SettingsRow, string>> = {
   extensions: "extension manifests and data directory tui/profile.json",
   models: "daemon database settings.models",
   acp: "data directory acp-agents.json",
+  compactionMode: "daemon database settings.compaction.mode",
+  aheadStart: "daemon database settings.compaction.ahead_start",
+  aheadSwap: "daemon database settings.compaction.ahead_swap",
+  aheadIdle: "daemon database settings.compaction.ahead_idle",
+  aheadMaxTurns: "daemon database settings.compaction.ahead_max_turns",
+  tailTurns: "daemon database settings.compaction.tail_turns",
+  idleCompact: "daemon database settings.features.idle_compact",
 }

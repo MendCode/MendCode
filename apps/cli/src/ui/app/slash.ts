@@ -1,5 +1,6 @@
 import type { createSession } from "./session"
 import { hubNote } from "../../view/hub-notes"
+import { portsFor } from "./ports-lazy"
 import type { createTranscriptActions } from "./transcript-actions"
 import type { createScratch } from "./scratch"
 import { runBacklogCommand } from "./backlog"
@@ -261,30 +262,35 @@ export function createSlash(ctx: AppContext, actions: {
     if (state.notice === "loading…") state.notice = ""
   }
 
-  async function runSlash(text: string) {
+  /** Opens a page again on the way back to its chat: the prompt, the notices on screen and the command history stay as they are. */
+  const reopenPage = (command: string) => runSlash(command, true)
+
+  async function runSlash(text: string, reopening = false) {
+    const clearPrompt = () => { if (!reopening) editor.clear() }
     const invocation = parseSlash(text)
-    if (invocation) actions.recordSlash?.(invocation.command.name)
-    if (await actions.diagnosticsCommand(text)) { editor.clear(); return true }
-    if (await actions.worktreesCommand(text)) { editor.clear(); return true }
-    if (await actions.compoundCommand(text)) { editor.clear(); return true }
-    if (await actions.releaseCommand(text)) { editor.clear(); return true }
-    if (await actions.tsmCommand(text)) { editor.clear(); return true }
-    if (await actions.quickCommand(text)) { editor.clear(); return true }
-    if (await actions.importCommand(text)) { editor.clear(); return true }
-    if (await actions.shareStaticCommand(text)) { editor.clear(); return true }
-    if (await actions.sandboxCommand(text)) { editor.clear(); return true }
-    if (await actions.addDirCommand(text)) { editor.clear(); return true }
-    if (await actions.remoteControlCommand(text)) { editor.clear(); return true }
-    if (await actions.voiceCommand(text)) { editor.clear(); return true }
-    if (await actions.consoleCommand(text)) { editor.clear(); return true }
-    if (await actions.mflowCommand(text)) { editor.clear(); return true }
+    if (invocation && !reopening) actions.recordSlash?.(invocation.command.name)
+    if (await actions.diagnosticsCommand(text)) { clearPrompt(); return true }
+    if (await actions.worktreesCommand(text)) { clearPrompt(); return true }
+    if (await actions.compoundCommand(text)) { clearPrompt(); return true }
+    if (await actions.releaseCommand(text)) { clearPrompt(); return true }
+    if (await actions.tsmCommand(text)) { clearPrompt(); return true }
+    if (await actions.quickCommand(text)) { clearPrompt(); return true }
+    if (await actions.importCommand(text)) { clearPrompt(); return true }
+    if (await actions.shareStaticCommand(text)) { clearPrompt(); return true }
+    if (await actions.sandboxCommand(text)) { clearPrompt(); return true }
+    if (await actions.addDirCommand(text)) { clearPrompt(); return true }
+    if (/^\/ports(?:\s|$)/.test(text.trim())) { clearPrompt(); await (await portsFor(ctx)).command(text); return true }
+    if (await actions.remoteControlCommand(text)) { clearPrompt(); return true }
+    if (await actions.voiceCommand(text)) { clearPrompt(); return true }
+    if (await actions.consoleCommand(text)) { clearPrompt(); return true }
+    if (await actions.mflowCommand(text)) { clearPrompt(); return true }
     const parsed = parseSlash(text)
     if (!parsed) return false
     if (parsed.command.custom) return false
     // `/pr comments` is the daemon's `pr-comments` template: the prompt path expands it (prompt.ts expandCustom).
     if (parsed.command.name === "pr" && /^comments(?:\s|$)/i.test(parsed.args)) return false
-    editor.clear()
-    ctx.toasts.dismiss()
+    clearPrompt()
+    if (!reopening) ctx.toasts.dismiss()
     state.notice = ""
     await loadPage(slashPage(parsed.command.name))
     // With a hub chat open, what the command still does on this machine's own data says so in one line.
@@ -515,6 +521,8 @@ export function createSlash(ctx: AppContext, actions: {
         state.packagesError = ""
         requestFrame()
         await loadPackages()
+        // `/profiles install [source]`, `update [name]`, `remove <name...>`, `restore [name]` and `trash` open the page on that step.
+        if (parsed.args.trim()) await (await import("./profile-manage")).runProfilesWords(ctx, parsed.args.trim().split(/\s+/))
         break
       case "intro":
         await actions.openIntro()
@@ -842,6 +850,12 @@ export function createSlash(ctx: AppContext, actions: {
       case "recap":
         await actions.sessionNav.recapCommand(parsed.args)
         break
+      case "emoji": {
+        const listing = input.dataDir ? (await import("../../emoji/store")).listEmojis(input.dataDir) : undefined
+        const how = "add one with `mendcode emoji add NAME FILE|URL`"
+        say(listing?.emojis.length ? `custom emoji: ${listing.emojis.map((emoji) => `:${emoji.name}:`).join(" ")} · ${how}` : `no custom emoji yet · ${how}`, "info")
+        break
+      }
       case "changelog":
         await actions.sessionNav.changelogCommand()
         break
@@ -855,9 +869,24 @@ export function createSlash(ctx: AppContext, actions: {
         await actions.copyCommand(parsed.args)
         break
       }
-      case "compaction":
-        await actions.openCompaction()
+      case "compaction": {
+        // `/compaction mode ahead|classic|off`; with no words it opens the panel.
+        const [word, mode] = parsed.args.trim().split(/\s+/)
+        if (!word) {
+          await actions.openCompaction()
+          break
+        }
+        if (word !== "mode" || (mode !== "ahead" && mode !== "classic" && mode !== "off")) {
+          fail("usage: /compaction mode ahead|classic|off · /settings Compaction for the rest")
+          break
+        }
+        const { auto: _auto, mode: _mode, ...rest } = state.settingsNow.compaction ?? {}
+        const compaction = mode === "ahead" ? rest : { ...rest, mode }
+        const reply = await input.send({ type: "settings.set", patch: { compaction: Object.keys(compaction).length ? compaction : null } })
+        if (!reply.ok) fail(reply.error.message)
+        else say(`compaction mode ${mode}`, "info")
         break
+      }
       case "compact": {
         // Queued like a message: it runs now if idle, or right after the current turn.
         const busy = state.transcript.activeTurn !== undefined
@@ -968,5 +997,5 @@ export function createSlash(ctx: AppContext, actions: {
     return true
   }
 
-  return { openFromPage, loadPage, runSlash }
+  return { openFromPage, loadPage, reopenPage, runSlash: (text: string) => runSlash(text) }
 }

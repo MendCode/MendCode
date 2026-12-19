@@ -3,8 +3,9 @@ import { createContinuity } from "./continuity"
 import type { createSecrets } from "./secrets"
 import type { AppContext } from "./context"
 import { followPet } from "./pet-follow"
-import { RELEASE_AT, RELEASE_KEEP } from "../../view/transcript"
-import { KEPT_CATCH_UP, type KeptSession } from "./session-cache"
+import { newItems, RELEASE_AT, RELEASE_KEEP } from "../../view/transcript"
+import { KEPT_CATCH_UP, type KeptScroll, type KeptSession } from "./session-cache"
+import type { RelaunchView } from "../../relaunch"
 
 /** Opening a chat pages back until its transcript fills this many screens, at most this many pages. */
 const FILL_SCREENS = 2
@@ -13,6 +14,8 @@ const FILL_PAGES = 6
 const EMPTY_PAGES = 400
 /** Pages read back for the start of a turn the opening window cut in two (its closing line needs when it began). */
 const CUT_TURN_PAGES = 8
+/** Pages read back for the row a `/restart` left the reader on; past them the chat opens at the same distance from the bottom. */
+const REOPEN_PAGES = 20
 const TURN_ENDS: ReadonlySet<string> = new Set(["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"])
 
 /**
@@ -48,10 +51,29 @@ export function createPaging(ctx: AppContext, actions: {
   const { chatWidth, noteSecretMarkers, replay } = actions
   const continuity = createContinuity(ctx)
 
-  async function openTranscript() {
+  /**
+   * `reopened`: the view of the terminal this process replaced (`/restart`). The reader lands on the same row: in the opening window
+   * before the first frame when it holds that row, otherwise once the pages back to it are read.
+   */
+  /** A chat's opening window asked before the switch's other requests (`preloadWindow`); taken by the open of that chat only. */
+  let preloaded: { sessionId: AppContext["state"]["sessionId"]; reply: ReturnType<NonNullable<typeof input.events>["loadWindow"]> } | undefined
+  /**
+   * Asks for `sessionId`'s opening window now: a switch sends it first, so the daemon reads the history before the title, model and
+   * lists the switch also asks for, and before the folder check a sub-agent the list does not hold waits on.
+   */
+  function preloadWindow(sessionId: AppContext["state"]["sessionId"]) {
+    if (!input.events) return
+    const reply = input.events.loadWindow(sessionId)
+    void reply.catch(() => undefined)
+    preloaded = { sessionId, reply }
+  }
+
+  async function openTranscript(reopened?: RelaunchView) {
     const sessionId = state.sessionId
     const transcript = state.transcript
     view.jump(sessionId, 0, 0)
+    const scroll = reopened?.scroll.follow === false ? reopened.scroll : undefined
+    let placed = false
     const paging: AppContext["state"]["paging"] = input.events ? { firstSeq: 0, more: true, loading: true, ready: false, loadedEarlier: false, held: [], loaded: 0 } : undefined
     state.paging = paging
     let afterSeq = 0
@@ -59,12 +81,18 @@ export function createPaging(ctx: AppContext, actions: {
     if (input.events && paging) {
       requestFrame()
       try {
-        const reply = await input.events.loadWindow(sessionId)
+        const ahead = preloaded?.sessionId === sessionId ? preloaded.reply : undefined
+        preloaded = undefined
+        const reply = await (ahead ?? input.events.loadWindow(sessionId))
         if (state.transcript !== transcript) return
         // A session the daemon no longer has (it removes the blank chats when it starts) is replaced by the project's blank chat, not reported.
         if (!reply.ok && reply.error.code === "unknown_session" && await actions.recoverMissingSession()) return
         if (!reply.ok) return fail(reply.error.message)
         if (reply.window.usage?.type === "usage.recorded") transcript.seedUsage(reply.window.usage)
+        // The cut turn's start the daemon sent: the closing line (`took`, `ended`) needs nothing else. A message meta that counts the
+        // turn's calls and tokens needs all its events, so the pages back are still read for it.
+        const started = state.tuiProfile.messageMeta === "off" && reply.window.turnStarted?.type === "turn.started" ? reply.window.turnStarted : undefined
+        if (started) transcript.seedTurnStart(started)
         for (const event of reply.window.events) {
           transcript.apply(event)
           state.turnState.apply(event)
@@ -73,9 +101,16 @@ export function createPaging(ctx: AppContext, actions: {
         paging.firstSeq = reply.window.firstSeq
         paging.more = reply.window.more
         paging.loaded = reply.window.events.length
+        if (scroll) placed = placeReader(sessionId, transcript, scroll, reopened?.height)
+        // The row is older than the window: the held first frame waits for the pages back to it (FIRST_FRAME_HOLD_MS at most).
+        if (scroll && !placed) state.placingReader = true
+        // The pages back to the newest turn's start and to a full screen come before the first frame (FIRST_FRAME_HOLD_MS at most).
+        state.fillingScreen = transcript
         paging.ready = true
         afterSeq = reply.window.lastSeq
         cutTurns = newestTurnCut(reply.window.events)
+        // A daemon that sent the cut turn's start spares the pages back to it.
+        if (started) cutTurns.delete(started.turnId)
       } catch (error) {
         if (state.transcript === transcript) fail(error instanceof Error ? error.message : String(error))
         return
@@ -88,16 +123,64 @@ export function createPaging(ctx: AppContext, actions: {
         }
       }
     }
-    if (state.transcript !== transcript) return
-    const reply = await input.subscribe?.(sessionId, afterSeq)
-    if (state.transcript !== transcript) return
-    if (reply && !reply.ok && reply.error.code === "unknown_session" && await actions.recoverMissingSession()) return
-    if (reply && !reply.ok) fail(reply.error.message)
-    void continuity.load()
-    followPet(state)
+    try {
+      if (state.transcript !== transcript) return
+      const reply = await input.subscribe?.(sessionId, afterSeq)
+      if (state.transcript !== transcript) return
+      if (reply && !reply.ok && reply.error.code === "unknown_session" && await actions.recoverMissingSession()) return
+      if (reply && !reply.ok) fail(reply.error.message)
+      void continuity.load()
+      followPet(state)
+      requestFrame()
+      await readCutTurns(transcript, cutTurns)
+      await fillScreen(transcript)
+      if (state.fillingScreen === transcript) {
+        state.fillingScreen = undefined
+        requestFrame()
+      }
+      if (scroll && !placed) await reachReader(sessionId, transcript, scroll, reopened?.height)
+    } finally {
+      if (state.fillingScreen === transcript) state.fillingScreen = undefined
+      if (state.placingReader) {
+        state.placingReader = false
+        requestFrame()
+      }
+    }
+  }
+
+  /**
+   * The chat's height for placing a handed-over view: the one the previous terminal measured the anchor with, so the reader lands at the
+   * same distance from the bottom it had (its last frame could be a few rows shorter, a menu open over the prompt); else the measured one.
+   */
+  const bodyHeight = (handed: number | undefined) => handed ?? (state.lastBodyHeight > 1 ? state.lastBodyHeight : MIN_SCREEN)
+
+  /** Puts the reader on the handed-over row when the loaded events hold it (true), or `false` to look further back. */
+  function placeReader(sessionId: AppContext["state"]["sessionId"], transcript: typeof state.transcript, scroll: Extract<KeptScroll, { follow: false }>, handed: number | undefined, last = false) {
+    const width = chatWidth()
+    const height = bodyHeight(handed)
+    const offset = scroll.anchor ? transcript.offsetForAnchor(scroll.anchor, width, height) : scroll.offset
+    // A row that is gone (an undo since, or older than the pages read): the plain offset is the closest place.
+    if (offset === undefined && !last) return false
+    const local = view.get(sessionId)
+    local.offset = Math.min(Math.max(0, offset ?? scroll.offset), Math.max(0, transcript.totalLines(width) - height))
+    local.follow = local.offset === 0
+    local.unseen = local.follow ? 0 : scroll.unseen
     requestFrame()
-    await readCutTurns(transcript, cutTurns)
-    await fillScreen(transcript)
+    return true
+  }
+
+  /** The handed-over row is older than the opening window: pages back to it (a few at most), then puts the reader there. */
+  async function reachReader(sessionId: AppContext["state"]["sessionId"], transcript: typeof state.transcript, scroll: Extract<KeptScroll, { follow: false }>, handed: number | undefined) {
+    for (let page = 0; page < REOPEN_PAGES; page++) {
+      // The reader scrolled meanwhile: where they went wins.
+      if (state.transcript !== transcript || state.sessionId !== sessionId || !view.get(sessionId).follow) return
+      if (placeReader(sessionId, transcript, scroll, handed)) return
+      const first = state.paging?.firstSeq
+      if (!state.paging?.more) break
+      await loadEarlier()
+      if (state.paging?.firstSeq === first) break
+    }
+    if (state.transcript === transcript && state.sessionId === sessionId && view.get(sessionId).follow) placeReader(sessionId, transcript, scroll, handed, true)
   }
 
   /**
@@ -142,6 +225,7 @@ export function createPaging(ctx: AppContext, actions: {
       const scroll = kept.scroll
       const before = scroll.follow || !reply.window.events.length ? 0 : transcript.totalLines(width)
       const windowTop = transcript.olderBlocks
+      const blocksBefore = transcript.visibleCount
       for (const event of reply.window.events) {
         transcript.apply(event)
         state.turnState.apply(event)
@@ -160,7 +244,7 @@ export function createPaging(ctx: AppContext, actions: {
         const local = view.get(sessionId)
         local.offset = Math.max(0, offset)
         local.follow = local.offset === 0
-        local.unseen = local.follow ? 0 : scroll.unseen + Math.max(0, added)
+        local.unseen = local.follow ? 0 : scroll.unseen + newItems(transcript.blocks(), blocksBefore)
       }
       paging.ready = true
     } catch {
@@ -203,8 +287,20 @@ export function createPaging(ctx: AppContext, actions: {
   }
 
   let lastPageStarts: string[] = []
+  /** The page on its way and the transcript it is for: a second ask meanwhile (a Home during a scroll's read ahead) waits for it. */
+  let inflight: { transcript: typeof state.transcript; read: Promise<void> } | undefined
 
-  async function loadEarlier() {
+  function loadEarlier(): Promise<void> {
+    const transcript = state.agentRoot ?? state.transcript
+    if (inflight?.transcript === transcript) return inflight.read
+    const read = readEarlier()
+    const entry = { transcript, read }
+    inflight = entry
+    void read.finally(() => { if (inflight === entry) inflight = undefined })
+    return read
+  }
+
+  async function readEarlier() {
     const paging = state.paging
     if (!input.events || !paging?.ready || paging.loading || !paging.more) return
     const sessionId = state.sessionId
@@ -221,7 +317,9 @@ export function createPaging(ctx: AppContext, actions: {
       const local = view.get(sessionId)
       const width = chatWidth()
       const height = state.lastBodyHeight
-      const rows = transcript.viewport(width, height, local.offset)
+      // Only a reader scrolled up keeps a row in place. One at the bottom stays there, and laying out every loaded block for the
+      // anchor made each page back (a chat opening on a long turn reads several) cost a full layout.
+      const rows = local.follow ? [] : transcript.viewport(width, height, local.offset)
       const screenRow = rows.findIndex((line) => line.itemId !== undefined && line.row !== undefined)
       const line = rows[screenRow]
       // The scroll belongs to whatever is on screen: with a thread open, the session's rows are not what the reader looks at.
@@ -281,5 +379,5 @@ export function createPaging(ctx: AppContext, actions: {
     paging.more = true
   }
 
-  return { openTranscript, resumeTranscript, loadEarlier, loadThreadStart, releaseFar }
+  return { openTranscript, preloadWindow, resumeTranscript, loadEarlier, loadThreadStart, releaseFar }
 }

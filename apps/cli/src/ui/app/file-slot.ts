@@ -16,6 +16,12 @@ export const fileInSlot = (state: AppState): boolean => {
   return !!file && !file.page && (file.showing === "file" || !panelWanted(state))
 }
 
+/** The side chat holds the slot and was made large (its size button or ctrl+g). */
+export const sideChatWide = (state: AppState): boolean => {
+  const chat = state.sideChats.get(state.sessionId)
+  return !!chat?.open && chat.wide === true && !fileInSlot(state)
+}
+
 /** The cells the right slot takes at `width`, or 0 when it does not fit. */
 export const slotCells = (state: AppState, width: number): number =>
-  rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed }).cells
+  rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) }).cells

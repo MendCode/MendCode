@@ -1,3 +1,4 @@
+import { leaveChat } from "./ports-lazy"
 import { isRewindConflict, type RewindKind } from "../../view/rewind-card"
 import { draftRefs, pendingFromRefs } from "../../view/attachments"
 import type { BlobRef, ItemId, RewindReport, SessionMergeReport, SessionTreeNode, TimelineEntry } from "@mendcode/protocol"
@@ -13,7 +14,7 @@ import { createSessionListState } from "../../view/session-list"
 import { preload } from "../lazy-pages"
 import type { AppContext } from "./context"
 import { followPet } from "./pet-follow"
-import { refreshLiveTasks } from "./live-tasks"
+import { familyOf, refreshLiveTasks } from "./live-tasks"
 import { createSessionCache, keepable, type KeptScroll, type KeptSession } from "./session-cache"
 
 export function createSession(ctx: AppContext, actions: {
@@ -37,6 +38,12 @@ export function createSession(ctx: AppContext, actions: {
   loadProjectLists(): Promise<void>
   keepDiscarded(options: { track?: boolean }): Promise<void>
   openTranscript(): Promise<void>
+  /** Asks for a chat's opening window ahead of the open that takes it (paging.ts). */
+  preloadWindow(sessionId: SessionId): void
+  /** Asks for the open chat's sub-agents and holds its frame (capped) until they, `also` and its history are in (app.ts). */
+  openWithTasks(also?: Promise<void>): void
+  /** Asks for the background work again when the list on hand is not the chat on screen's (a hub chat's is the hub's; agents.ts). */
+  agentShellsForChat(): Promise<void> | undefined
   /** A kept chat back on screen catches up from its last event (paging.ts); "fallback" asks for a fresh open. */
   resumeTranscript(kept: KeptSession): Promise<"resumed" | "fallback" | "left">
   /** Lays the transcript on screen out with the terminal profile's look (settings.ts). */
@@ -46,6 +53,8 @@ export function createSession(ctx: AppContext, actions: {
   checkResume(options?: { detail?: Promise<import("@mendcode/client").CommandReply> }): Promise<void>
   /** The terminal now shows another session: what slash commands showed or hid follows it (session-look.ts). */
   sessionLookSwitched(previous: SessionId): void
+  /** The open page stays with the chat it was opened in (kept-pages.ts): told before a switch, after it, and when a chat is deleted. */
+  keptPages: { leave(sessionId: SessionId): void; comeBack(sessionId: SessionId): void; forget(sessionId: SessionId): void }
   /** `/fork pick`: the tree on the messages, where enter forks. */
   openTree(options: { filter: "messages"; pick: true }): Promise<void>
 }) {
@@ -217,11 +226,11 @@ export function createSession(ctx: AppContext, actions: {
    * `input.directory`. Its folder comes from the list this terminal holds, else from the daemon; one the daemon cannot tell changes nothing.
    */
   /** Moves the terminal to `next`'s folder; true when the folder changed. */
-  async function followFolder(next: SessionId): Promise<boolean> {
+  async function followFolder(next: SessionId, detail: Promise<import("@mendcode/client").CommandReply>): Promise<boolean> {
     // The sidebar's bots and other projects already know the folder of the chats they list: no request before the switch.
     let folder = (state.sessions.find((listed) => listed.sessionId === next) ?? state.sidebarBots?.sessions().find((listed) => listed.sessionId === next))?.directory
     if (!folder) {
-      const reply = await input.send({ type: "session.get", sessionId: next })
+      const reply = await detail
       folder = reply.ok ? (reply.result?.session as SessionSummary | undefined)?.directory : undefined
     }
     if (!folder || folder === input.directory) return false
@@ -257,17 +266,17 @@ export function createSession(ctx: AppContext, actions: {
       const line = rows[screenRow]
       scroll = { follow: false, offset: local.offset, unseen: local.unseen, ...(line?.itemId !== undefined && line.row !== undefined ? { anchor: { itemId: line.itemId, row: line.row, screenRow } } : {}) }
     }
-    return { transcript, turnState: state.turnState, compactionFacts: state.compactionFacts, paging: { firstSeq: paging.firstSeq, more: paging.more, loadedEarlier: paging.loadedEarlier, loaded }, scroll, profile: profileKey(), secrets: state.secretTails.size > 0 || state.secretsMissing.size > 0 }
+    return { transcript, turnState: state.turnState, compactionFacts: state.compactionFacts, paging: { firstSeq: paging.firstSeq, more: paging.more, loadedEarlier: paging.loadedEarlier, loaded }, scroll, profile: profileKey(), secrets: state.secretTails.size > 0 || state.secretsMissing.size > 0, ...(state.liveTasks ? { liveTasks: state.liveTasks } : {}) }
   }
 
   /** A deleted chat is not kept: nothing could catch it up. */
   function forget(sessionId: SessionId) {
     kept.drop(sessionId)
+    actions.keptPages.forget(sessionId)
   }
 
   async function switchSession(next: SessionId) {
     if (next === state.sessionId) return
-    state.changesSource = undefined
     // A comment being typed ends with the prompt back as it was, so the draft saved below holds the pending comments and the prompt.
     ctx.comments.switching()
     // The prompt is the leaving session's draft: saved now (a pending save goes out too), and emptied below so the next one starts with its own.
@@ -285,6 +294,13 @@ export function createSession(ctx: AppContext, actions: {
     void releaseBackgroundWriter().catch(() => undefined)
     writerStopped = false
     if (input.subscribe) void input.send({ type: "client.unsubscribe", sessionId: state.sessionId }).catch(() => undefined)
+    // Read before anything moves: a parent and its sub-agents share the strip's list, and the list knows the next one's parent.
+    const family = familyOf(state, next)
+    // One request for the session's detail: its folder (a sub-agent the list does not hold), the title and the resume questions all read it.
+    const detail = input.send({ type: "session.get", sessionId: next })
+    // A chat not kept needs its history most: it is asked right after the detail (which is quick, and the folder check waits on it),
+    // ahead of the model and the lists the switch also asks for.
+    if (!kept.has(next)) actions.preloadWindow(next)
     let moved = false
     if (input.remote) {
       moved = true
@@ -294,24 +310,28 @@ export function createSession(ctx: AppContext, actions: {
       input.directory = summary.directory
       state.gitBranch = undefined
       state.branchRequested = false
-    } else moved = await followFolder(next)
+    } else moved = await followFolder(next, detail)
     const previousChat = state.sideChats.get(state.sessionId)
     if (previousChat) previousChat.focused = false
     state.rightFocus = false
     actions.resetAudio()
     const previousSession = state.sessionId
+    leaveChat(ctx, previousSession)
+    actions.keptPages.leave(previousSession)
+    state.changesSource = undefined
     const left = keptOnLeave(previousSession)
     const back = kept.take(next)
     if (left) kept.keep(previousSession, left)
     state.sessionId = next
-    state.liveTasks = undefined
-    void refreshLiveTasks(ctx)
+    // A kept chat draws its sub-agents as it left them, so its strip does not wait for the list asked below; one of the family
+    // draws the list the chat left showed, which is newer.
+    state.liveTasks = family?.liveTasks ?? back?.liveTasks
     // The pending comments belong to the session they were made in: they wait in its saved draft and come back with it.
     ctx.comments.reset(next)
     state.mflowWait = undefined
     state.clearFrom = undefined
     state.clearPending = false
-    state.sessionParentId = undefined
+    state.sessionParentId = family?.parentId
     state.agentRoot = undefined
     state.agentView = undefined
     state.agentMainPrompt = undefined
@@ -366,10 +386,17 @@ export function createSession(ctx: AppContext, actions: {
     state.shellMode = false
     state.placeholder = placeholderFor(random())
     state.page = "chat"
+    actions.keptPages.comeBack(next)
     void loadEffectiveModel()
-    // One request for the session's detail: the title and the resume questions both read it.
-    const detail = input.send({ type: "session.get", sessionId: next })
-    void loadTitle({ detail, listed: !moved && state.sessions.some((listed) => listed.sessionId === next) })
+    // A sub-agent of the family in the same folder changes nothing the folder's list shows: it is not read again either.
+    void loadTitle({ detail, listed: !moved && (family !== undefined || state.sessions.some((listed) => listed.sessionId === next)) })
+    // Asked once the session is known as itself (a listed sub-agent's parent is set by now), never for the chat that was left.
+    // A chat not kept waits for it beside the history, so the Agents strip comes with the chat's first frame; one of the family
+    // already draws the list it shares, and its frame still waits for its history (paging.ts).
+    // A hub chat's background agents and commands are the hub's: going to or from one asks for them too.
+    const shells = actions.agentShellsForChat()
+    if (input.remote || back && state.liveTasks) void refreshLiveTasks(ctx)
+    else actions.openWithTasks(shells)
     requestFrame()
     const resumed = back ? await actions.resumeTranscript(back) : "fallback"
     if (resumed === "left") return
@@ -562,6 +589,13 @@ export function createSession(ctx: AppContext, actions: {
   /** The session's title for the top bar and the terminal title; later changes arrive with `session.activity`. */
   async function loadTitle(options: { detail?: Promise<import("@mendcode/client").CommandReply>; listed?: boolean } = {}) {
     const sessionId = state.sessionId
+    // The parent a switch within one family already set (familyOf): the strip's list was asked for it, so it is not asked again.
+    const assumedParent = state.sessionParentId
+    /** The parent the folder's list gives; a sub-agent it does not hold keeps the one known so far until the detail answers. */
+    const parentFromList = () => {
+      const own = state.sessions.find((listed) => listed.sessionId === sessionId)
+      if (own) state.sessionParentId = own.parentId
+    }
     // A switch within the same folder to a session the list already holds: the list is current (activity pushes keep it so), so it is
     // not read again on every switch.
     if (!options.listed) {
@@ -570,14 +604,16 @@ export function createSession(ctx: AppContext, actions: {
       if (reply.ok) {
         state.sessions = (reply.result?.sessions as SessionSummary[] | undefined) ?? []
         for (const listed of state.sessions) if (!state.agentTitles.get(listed.sessionId)?.trim()) state.agentTitles.set(listed.sessionId, listed.title)
-        state.sessionParentId = state.sessions.find((listed) => listed.sessionId === sessionId)?.parentId
+        parentFromList()
       }
-    } else state.sessionParentId = state.sessions.find((listed) => listed.sessionId === sessionId)?.parentId
+    } else parentFromList()
+    // A chat of another folder is known as a hub's only once its folder's list is in: its background work is asked then.
+    void actions.agentShellsForChat()
     const detail = await (options.detail ?? input.send({ type: "session.get", sessionId }))
     if (sessionId !== state.sessionId) return
     if (detail.ok && detail.result?.session) state.sessionParentId = (detail.result.session as import("@mendcode/protocol").SessionDetail).parentId
-    // The strip lists the parent's sub-agents once this session is known to be one.
-    if (state.sessionParentId) void refreshLiveTasks(ctx)
+    // The strip lists the parent's sub-agents once this session is known to be one (and its own again if the parent assumed was wrong).
+    if (state.sessionParentId !== assumedParent) void refreshLiveTasks(ctx)
     void acquireBackgroundWriter(sessionId)
     requestFrame()
   }

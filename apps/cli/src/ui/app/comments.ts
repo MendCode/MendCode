@@ -7,7 +7,7 @@ import { bodyText, highlightLine, type Selection } from "../selection"
 import type { Line } from "../theme"
 import type { PromptFrame } from "../../view/prompt-chrome"
 import type { ViewLine } from "../../view/transcript"
-import { buildCommentMessage, locateQuote, MAX_MESSAGE_CHARS, replyUnits, type ReplyComment, type ReplyUnit } from "../../view/reply-comments"
+import { buildCommentMessage, locateQuote, MAX_MESSAGE_CHARS, replyUnits, type ReplyComment, type ReplyUnit, type TypingComment } from "../../view/reply-comments"
 import { chipPill, chipRow, commentHint, commentList, commentToastHint, composeHeader, decideHeader, hintByPassage, hintOnRule, lettersOf, markRows, parkedRow, parseDecisions, replyBar, REPLY_KEYS, tintRule, type ChipModel, type ReplyKeys } from "../../view/reply-comments-view"
 import { MOUSE_SGR } from "./constants"
 import { logCommentEvent, type CommentOrigin } from "./comment-log"
@@ -422,7 +422,7 @@ export function createComments(ctx: AppContext, actions: {
    * What the pending comments and the typed text become: the envelope message (an extension may reshape it), or an error to show. Undefined
    * when there is nothing to attach (feature off, no comments, a mode still open): the text goes as typed.
    */
-  function attach(general: string): { message: string } | { error: string } | undefined {
+  function attach(general: string): { message: string; comments: readonly ReplyComment[] } | { error: string } | undefined {
     const comments = store.active()
     if (!enabled() || !comments.length || store.composing) return undefined
     const profile = state.tuiProfile
@@ -431,24 +431,50 @@ export function createComments(ctx: AppContext, actions: {
     if (reshaped !== undefined) message = reshaped
     if (!message.trim()) return { error: "nothing to send" }
     if (message.length > MAX_MESSAGE_CHARS) return { error: `comments and text are ${message.length} characters, over the ${MAX_MESSAGE_CHARS} limit · shorten or drop some` }
-    return { message }
+    return { message, comments }
   }
 
-  /** The message was sent: the comments are spent. */
-  function sent() {
-    if (!store.count && !store.parked) return
-    logCommentEvent(ctx.input.dataDir, { kind: "sent", sessionId: state.sessionId, count: store.count })
-    leave()
-    store.clear()
+  /** The message was sent (or is kept to be sent): the comments it carries are spent. One written while it went belongs to the next message. */
+  function sent(comments: readonly ReplyComment[]) {
+    const spent = store.spend(comments)
+    if (!spent) return
+    logCommentEvent(ctx.input.dataDir, { kind: "sent", sessionId: state.sessionId, count: spent })
+    if (!store.composing) leave()
     actions.syncDraft()
     requestFrame()
+  }
+
+  /** A message kept to be sent was refused in the end: its comments come back with it. False when there is no room beside the ones written since. */
+  function unsent(comments: readonly ReplyComment[]): boolean {
+    if (!comments.length) return true
+    if (!store.putBack(comments)) return false
+    store.owner = state.sessionId
+    actions.syncDraft()
+    requestFrame()
+    return true
   }
 
   // ----- the draft and the session -----------------------------------------------------------------------------------------
 
   function draftView(sessionId: string) {
     if (sessionId !== state.sessionId || (!store.count && !store.composing)) return undefined
-    return { comments: store.list, parked: store.parked, lastItemId: newestAnswer()?.itemId, ...(store.composing ? { draft: store.composing.saved.text } : {}) }
+    const composing = store.composing
+    const base = { comments: store.list, parked: store.parked, lastItemId: newestAnswer()?.itemId }
+    if (!composing) return base
+    // A comment on one passage travels in the envelope. A numbered decision has no passage of its own: its words join the prompt it replaced.
+    if (composing.decide) return { ...base, draft: [composing.saved.text, editor.text].filter((part) => part.trim() !== "").join("\n\n") }
+    const edit = composing.editId === undefined ? -1 : store.list.findIndex((comment) => comment.id === composing.editId)
+    return { ...base, draft: composing.saved.text, typing: { quote: composing.quote, text: editor.text, itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
+  }
+
+  /**
+   * A comment that was being typed when the draft was saved: opened again on its passage with its words. False when it cannot be
+   * (the passage is gone, or comments are off): the caller then keeps the words as ordinary prompt text.
+   */
+  function resume(typing: TypingComment): boolean {    if (!enabled() || store.composing || (typing.itemId !== undefined && compactedAway(typing.itemId))) return false
+    startCompose({ quote: typing.quote, itemId: typing.itemId, editId: typing.edit !== undefined && store.list.some((comment) => comment.id === typing.edit) ? typing.edit : undefined, text: typing.text })
+    editor.moveTo(editor.text.length)
+    return true
   }
 
   /** Comments from a restored draft; nothing is taken when some are pending already. */
@@ -466,6 +492,13 @@ export function createComments(ctx: AppContext, actions: {
   }
   function reset(owner: string) {
     store.reset(owner)
+  }
+
+  /** Whether a compaction took the message: a history still loading, or older than the window, does not count as gone. */
+  function compactedAway(itemId: string): boolean {
+    const all = blocks()
+    const compaction = all.findLastIndex((block) => block.kind === "compaction" && block.status === "ok")
+    return compaction >= 0 && all.slice(0, compaction).some((block) => block.itemId === itemId)
   }
 
   /** A compaction removes the messages comments point at: they keep their quotes and lose their anchors. An answer newer than the reply mode's ends it. */
@@ -716,8 +749,10 @@ export function createComments(ctx: AppContext, actions: {
     copied,
     attach,
     sent,
+    unsent,
     draftView,
     restore,
+    resume,
     refresh,
     beginFrame,
     frame,

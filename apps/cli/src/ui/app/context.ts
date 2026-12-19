@@ -6,6 +6,7 @@ import type { ProvidersPageState, ProviderNote } from "../../view/providers-page
 import type { FooterSegment } from "@mendcode/protocol/wire"
 import type { McpStatusReport, StatusSegment, PermissionGrant, ProviderInfo, Loop, GlobalEvent, RecipesReport, SessionSummary, WorkflowSummary, CustomToolsReport, DaemonInfoReport, DreamRun, ExtensionsReport, HooksReport, MemoryCategoryInfo, MemoryEntry, MemoryGraphReport, MemoryId, PackagesReport, Settings, ChangesReport, ContextReport, ForegroundState, PermissionMode, SessionId, UsageReport, UsageWasteReport, StorageReport, ModelChoice, ModelsReport, SecretInfo } from "@mendcode/protocol"
 import type { ContextPageState } from "../../view/context-page"
+import type { RelaunchView } from "../../relaunch"
 import type { ReviewActivityJob } from "../../view/review-activity"
 import { contextWindowReply, parseContextWindowArgs, type ContextWindowAck } from "../../view/context-window-reply"
 import { preload } from "../lazy-pages"
@@ -122,7 +123,11 @@ export type AppInput = {
     restart(): Promise<{ ok: true; /** Busy: it restarts once its running work ends. */ pending?: true } | { ok: false; message: string }>
     /** `/restart`: this terminal starts again on the same session, the daemon keeps running; resolves only when that could not happen. */
     restartTerminal?(): Promise<{ ok: false; message: string }>
+    /** The daemon runs inside this terminal (solo): its turns end with the process, so `/restart` waits for this session's response. */
+    hostsDaemon?(): boolean
   }
+  /** The view the terminal this process replaced had (`/restart`, relaunch.ts): the chat opens scrolled where the reader was. */
+  reopened?: RelaunchView
   mode?: PresentationMode
   /** Where pets live and their frame cache; `images` is the graphics fallback for embedders without a protocol-aware screen. */
   pets?: { dirs: PetDirs; cacheDir: string; images: boolean }
@@ -233,7 +238,7 @@ export type AppState = {
   /** The mode this session was in when it entered plan mode, so leaving plan with the cycle key or `/plan` goes back to it (memory only; unknown after a restart). */
   modeBeforePlan?: { sessionId: string; mode: import("@mendcode/protocol").PermissionMode } | undefined
   /** Messages sent while a turn runs whose answer from the daemon is still on its way (a chat on a hub takes a few round trips): shown as queued from the keypress, dropped when the reply arrives, which follows the real queue. */
-  optimisticQueue?: Array<{ sessionId: string; preview: string; delivery?: import("@mendcode/protocol").QueueDelivery | undefined }> | undefined
+  optimisticQueue?: Array<{ sessionId: string; preview: string; delivery?: import("@mendcode/protocol").QueueDelivery | undefined; /** Held by the outbox until the connection returns (outbox.ts). */ offline?: true }> | undefined
   /** Set by the flip-send key for the next `user.submit` only: how that one message meets a running turn. */
   nextDelivery?: import("@mendcode/protocol").QueueDelivery | undefined
   /** The mouse selection in the transcript or the prompt, while it is dragged (or kept, with `copyOnSelect` off); and where the last frame put them. */
@@ -258,6 +263,13 @@ export type AppState = {
    * events read for it (window, older pages, catch-up): what decides whether the chat is kept when it is left (session-cache.ts).
    */
   paging: { firstSeq: number; more: boolean; loading: boolean; ready: boolean; loadedEarlier: boolean; held: Array<import("@mendcode/protocol").SessionEvent>; loaded?: number } | undefined
+  /** After `/restart`, the pages back to the row the reader was on are being read: the held first frame waits for them too. */
+  placingReader?: boolean
+  /**
+   * The transcript of an opening chat while the pages back to its newest turn's start and to a full screen are read: the held first
+   * frame waits for them too, so the chat appears whole instead of growing a page a frame. Ignored once another transcript is shown.
+   */
+  fillingScreen?: ReturnType<typeof createTranscript> | undefined
   memoryWorkspaces?: import("@mendcode/protocol").MemoryWorkspacesReport | undefined
   sharingStatus?: import("@mendcode/protocol").SharingStatusReport | undefined
   sharingResult?: import("@mendcode/protocol").SharingResult | undefined
@@ -269,8 +281,8 @@ export type AppState = {
   childTasks?: import("@mendcode/protocol").TaskRecord[]
   /** The open session's sub-agents for the strip above the prompt (`view/agents-strip.ts`), asked again on every `task.changed` that names it as parent. */
   liveTasks?: import("@mendcode/protocol").TaskRecord[] | undefined
-  /** A `task.list` for the strip is in flight; `again` when another change arrived meanwhile. */
-  liveTasksAsk?: { again: boolean } | undefined
+  /** A `task.list` for the strip is in flight, for `target`'s sub-agents; `again` when another change arrived meanwhile; `landed` settles with its answer. */
+  liveTasksAsk?: { again: boolean; target: import("@mendcode/protocol").SessionId; landed: Promise<void> } | undefined
   taskSelected?: number
   taskScroll?: number
   taskError?: string
@@ -312,6 +324,8 @@ export type AppState = {
   agentSessions: Map<string, AgentSession>
   /** Sessions another session started that wait for approval, by the launcher (`children.waiting`). */
   childWaiting: Map<string, { launcherTitle: string; total: number; children: Array<{ sessionId: string; title: string }> }>
+  /** Sessions whose summary is being written ahead or is ready (`compaction.ahead`): the context figure says so. */
+  aheadStates: Map<string, "writing" | "ready">
   agentTitles: Map<string, string>
   /** The parent of each sub-agent session a `task.changed` named (the activity push does not carry it): the session pet's `agents` state reads it. */
   agentParents: Map<string, string>
@@ -322,6 +336,8 @@ export type AppState = {
   relaunched: Set<string>
   agentShellsBusy: boolean
   agentShellsStale: boolean
+  /** The hub chat whose background work `agentShells` lists (a hub answers for one chat); undefined: this machine's own list. */
+  agentShellsOf?: string | undefined
   toolsReport: CustomToolsReport | undefined
   toolsError: string
   packagesReport: PackagesReport | undefined
@@ -490,7 +506,11 @@ export type AppState = {
   petArea?: { top: number; bottom: number; from: number; to: number } | undefined
   /** Inline images of the transcript (loaded lazily with the first image on screen) and the cell size the graphics layer was made for. */
   imageCards?: import("./image-cards").ImageCards | undefined
+  /** The preview over the prompt of an image not sent yet (loaded lazily with the first image a prompt holds). */
+  imagePreview?: import("./image-preview").ImagePreview | undefined
   imageCellPixels?: import("../../pets/frames").CellPixels | undefined
+  /** The terminal draws pictures (images.ts chose a protocol) but the image layer is still loading: what needs pictures waits blank instead of drawing a fallback. */
+  imagesPending?: boolean
   reducedMotion: boolean
   /** Screen-reader mode is on: this run asked for it or the saved setting did. It forces reduced motion and drops the live clock. */
   accessible: boolean
@@ -532,6 +552,8 @@ export type AppState = {
   rightScroll: number
   rightFocus: boolean
   rightChatArea: { top: number; height: number } | undefined
+  /** Where the side chat is drawn under the transcript of a narrow terminal, for its buttons. */
+  sideSheet?: { top: number; left: number; height: number; width: number } | undefined
   rightTick: ReturnType<typeof setInterval> | undefined
   sidebarEdit: { selected: number; adding: boolean; type: number; draft?: string | undefined }
   paletteSessions: SessionSummary[]
@@ -607,6 +629,8 @@ export type AppState = {
   usageTick: ReturnType<typeof setInterval> | undefined
   /** 1 s tick for the background row's run times: only while this session has something running in the background. */
   backgroundTick: ReturnType<typeof setInterval> | undefined
+  /** One frame when the next sub-agent that ended a moment ago leaves the Agents strip (`stripSettlesAt`); none while nothing lingers. */
+  stripSettle?: { at: number; timer: ReturnType<typeof setTimeout> } | undefined
   /** Ctrl+P command palette: open only from the chat page (every other page uses ctrl+p as "up"). */
   palette: PaletteState | undefined
   /** The file paths the palette lists while it is titled "Open file" (the `file.open` key found several). */
@@ -763,7 +787,7 @@ export type AppContext = {
   transcriptHooks: TranscriptHooks
   /** The transcript's window onto `state.imageCards`: answers "not shown" until the first image is loaded. */
   transcriptImages: import("../../view/transcript").TranscriptImages
-  quotas: Map<string, Extract<GlobalEvent, { type: "quota.snapshot" }>>
+  quotas: Map<string, import("../../view/footer-quota").ShownQuota>
   /** The code graph's counts per project directory, as the daemon last pushed them (`codegraph.status`); the footer's `codegraph` segment reads it. */
   codegraph: Map<string, Extract<GlobalEvent, { type: "codegraph.status" }>>
   /** The live session stats (docs/customize.md, "Session stats"): every surface and `api.stats()` read this one holder. */

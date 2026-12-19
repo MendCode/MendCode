@@ -10,6 +10,9 @@ import { osc52Copy } from "../osc52"
 import { contentSize, draftSize, unsentNotice, type UnsentDraft } from "../drafts"
 import { actionHint } from "../keymap"
 import { parseCommentDraft, readableMessage } from "../../view/reply-comments"
+import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
+import { graphemes } from "../../view/editor"
+import { featureOn } from "@mendcode/protocol/wire"
 import { agentMentions, commandMentions, findMentionToken, findSlashToken, threadMentions, wantsThreads, type MentionEntry } from "../../view/mentions"
 import { worthKeeping, type RecallEntry, type RecallKind } from "../../view/prompt-search"
 import type { AppContext } from "./context"
@@ -90,12 +93,21 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     if ((item.kind === "image" || item.kind === "document") && !input.remote) void input.send({ type: "attachment.stage", sessionId: state.sessionId, attachment: item.ref }).catch(() => {})
     if (state.tuiProfile.attachmentChips === "above") {
       state.attachments = [...state.attachments, item]
+      previewAdded(item)
       return
     }
     const tokened = { ...item, label: attachmentToken(state.attachments, item, sentImageNumber(state.transcript.blocks().filter((block) => block.kind === "user_message"))) }
     state.attachments = [...state.attachments, tokened]
     editor.insertToken(tokened.label)
     syncDraft()
+    previewAdded(tokened)
+  }
+
+  /** The preview of an image just added (image-preview.ts), loaded with the first one. */
+  function previewAdded(item: PendingAttachment) {
+    if (item.kind !== "image" || !state.tuiProfile.imagePreview) return
+    const at = { text: editor.text, cursor: editor.cursorOffset }
+    void import("./image-preview").then(({ createImagePreview }) => (state.imagePreview ??= createImagePreview(ctx)).added(item, at)).catch(() => {})
   }
 
   /**
@@ -110,12 +122,16 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       if (editor.isEmpty() && state.attachments.length === 0) {
         // Text, attachments and their tokens come back as they were, the cursor at the end, with no notice: it is simply the session's prompt.
         editor.insert(chipped(draft.text))
+        // A comment typed when it was saved opens again on its passage; with the passage gone its words join the prompt.
+        const typing = draft.comments?.typing
+        if (typing && !ctx.comments.resume(typing)) editor.insert([draft.text, typing.text].every((part) => part.trim() !== "") ? `\n\n${typing.text}` : typing.text)
         state.attachments = attachmentsOf(draft.images)
         syncMentions()
         requestFrame()
       } else if (draft.text !== editor.text) {
         // Typed before the draft arrived: the prompt stays as it is and the draft waits in the stash, which the next save would otherwise replace.
-        const parked = stash.push(draft.text, attachmentsOf(draft.images))
+        const words = draft.comments?.typing?.text ?? ""
+        const parked = stash.push([draft.text, words].filter((part) => part.trim() !== "").join("\n\n"), attachmentsOf(draft.images))
         if (parked.ok) say(`Unsent draft kept in the stash (${draftSize(contentSize(draft))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, "info")
         else fail(parked.error)
       }
@@ -156,7 +172,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     // A draft with comments on another session's answer: its chips come along (no longer tied to a message) unless some are pending here.
     const withComments = parseCommentDraft(draft.text)
     if (withComments && !ctx.comments.store.count) {
-      editor.replaceAll(chipped(withComments.draft))
+      editor.replaceAll(chipped([withComments.draft, withComments.typing?.text ?? ""].filter((part) => part.trim() !== "").join("\n\n")))
       ctx.comments.restore(withComments.comments.map(({ itemId: _other, ...comment }) => comment), withComments.parked, "stash")
     } else editor.replaceAll(chipped(withComments ? readableMessage(draft.text) : draft.text))
     state.attachments = attachmentsOf(Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [])
@@ -543,6 +559,9 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     }
   }
 
+  /** `:name:` shortcodes: the tier includes them (`emoji_shortcodes`, balanced and full) and the `emojiShortcodes` setting is on. */
+  const shortcodesOn = () => state.tuiProfile.emojiShortcodes && featureOn(state.settingsNow, "emoji_shortcodes")
+
   /** Recomputes the `@` token at the cursor after an edit; fetches its matches when the query changed. */
   function syncMentions() {
     if (state.page !== "chat") return
@@ -551,7 +570,19 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const row = lines[editor.cursor.row] ?? ""
     const token = slashActive || state.shellMode ? undefined : findMentionToken(row, editor.cursor.col)
     const slash = token || slashActive || state.shellMode ? undefined : findSlashToken(row, editor.cursor.col, editor.cursor.row === 0)
+    const emoji = token || slash || slashActive || state.shellMode || !shortcodesOn() ? undefined : findEmojiToken(lines, editor.cursor.row, editor.cursor.col)
     state.mentionSuggestion = 0
+    // `:fi` offers emoji names from the table, which loads here on first use and redraws the list once it is in.
+    if (emoji) {
+      state.mentionToken = emoji
+      state.mentionLastQuery = undefined
+      const loaded = loadedEmojiTable()
+      // Your own emoji are listed only where the tier has them (`custom_emoji`, full): elsewhere the folder is not read.
+      const mine = featureOn(state.settingsNow, "custom_emoji") ? customEmojiNames(input.dataDir) : []
+      state.mentionResults = loaded ? emojiMentions(loaded, emoji.query, 50, mine) : []
+      if (!loaded) void loadEmojiTable().then(() => { if (state.mentionToken === emoji) { state.mentionResults = emojiMentions(loadedEmojiTable()!, emoji.query, 50, mine); requestFrame() } }).catch(() => undefined)
+      return
+    }
     // A command named mid-prompt is completed from the list already loaded: no search.
     if (slash) {
       state.mentionToken = slash
@@ -569,6 +600,23 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     state.mentionLastQuery = token.query
     state.mentionPending = token.query
     if (!state.mentionInFlight) void runMentionSearch(input.directory)
+  }
+
+  /**
+   * A `:name:` the user just closed becomes its emoji, in place. Called after a typed `:` only (pasted text and restored drafts stay
+   * as written); the table is loaded here, and only when the text before the cursor already looks like a shortcode.
+   */
+  async function convertShortcode() {
+    if (!shortcodesOn() || state.shellMode) return
+    const lines = editor.lines()
+    const { row, col } = editor.cursor
+    const before = graphemes(lines[row] ?? "").slice(0, col).join("")
+    if (!endsInShortcode(before) || (lines.length === 1 && /^\//.test(lines[0] ?? ""))) return
+    const emoji = await loadEmojiTable()
+    const now = editor.cursor
+    if (editor.lines()[now.row] !== lines[row] || now.row !== row || now.col !== col) return
+    const found = completedShortcode(emoji, lines, row, col)
+    if (found) editor.replaceCurrentLine(found.start, col, found.glyph)
   }
 
   /** Execution stays in the daemon; Tab only inserts the invocation. */
@@ -604,5 +652,5 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     return { name: match[1]!.toLowerCase(), args: match[2] ?? "" }
   }
 
-  return { insertPasted, expandedPrompt, expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, liveOnes, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, expandCustom }
+  return { insertPasted, expandedPrompt, expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, liveOnes, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom }
 }

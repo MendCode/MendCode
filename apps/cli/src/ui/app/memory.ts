@@ -3,6 +3,7 @@ import type { DreamRun, EvolutionSuggestion, MemoryCategoryInfo, MemoryEntry, Me
 import type { MemoryPageData } from "../../view/memory-page"
 import type { EvolutionData } from "../../view/memory-evolution"
 import type { AppContext } from "./context"
+import { memorySettings } from "@mendcode/protocol/memory-config"
 
 export function createMemory(ctx: AppContext) {
   const { input, state, fail, requestFrame, say, setupChoice, editor } = ctx
@@ -47,7 +48,7 @@ export function createMemory(ctx: AppContext) {
       workspaces: state.memoryWorkspaces,
       omitted: state.memoryOmitted,
       sharing: { status: state.sharingStatus, result: state.sharingResult, error: state.sharingError },
-      extraction: { jobs: state.extractionJobs, status: state.extractionStatus, configured: state.extractorConfigured, settings: state.settingsNow, maintenance: state.memoryMaintenanceReport },
+      extraction: { jobs: state.extractionJobs, status: state.extractionStatus, configured: state.extractorConfigured, settings: memorySettings(state.settingsNow, memoryDirectory()), maintenance: state.memoryMaintenanceReport },
       categories: state.memoryCategories,
       evolution: state.evolutionData,
       evolutionMode: state.settingsNow.evolution ?? "off",
@@ -270,7 +271,7 @@ export function createMemory(ctx: AppContext) {
       const status = action.decision === "approve" ? "saved" : "archived"
       let failed = 0
       // Every confirmed proposal: the count the page confirmed and the one reported are the ones decided.
-      for (const id of action.memoryIds) if (!(await input.send({ type: "memory.update", memoryId: id as MemoryId, status })).ok) failed++
+      for (const id of action.memoryIds) if (!(await input.send({ type: "memory.update", memoryId: id as MemoryId, status, ...(status === "archived" ? { reason: "Rejected in the memory page" } : {}) })).ok) failed++
       if (failed) fail(`${failed} of ${action.memoryIds.length} could not be ${action.decision === "approve" ? "approved" : "rejected"}`)
       else say(`${action.memoryIds.length} ${action.decision === "approve" ? "approved" : "rejected"}`, "success")
       return
@@ -295,7 +296,7 @@ export function createMemory(ctx: AppContext) {
     const reply =
       action.type === "delete"
         ? await input.send({ type: "memory.delete", memoryId })
-        : await input.send({ type: "memory.update", memoryId, status: action.type === "reject" ? "archived" : "saved" })
+        : await input.send({ type: "memory.update", memoryId, ...(action.type === "reject" ? { status: "archived" as const, reason: "Rejected in the memory page" } : { status: "saved" as const }) })
     if (!reply.ok) fail(reply.error.message)
   }
 
