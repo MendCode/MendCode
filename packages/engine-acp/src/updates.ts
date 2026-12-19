@@ -170,7 +170,8 @@ export function createUpdateMapper(input: { newItemId(): ItemId; emit(event: Eng
     const known = tools.get(toolCallId)
     const tool = { ...known, call: mergeToolCall(known?.call ?? {}, update) }
     tools.set(toolCallId, tool)
-    if (tool.itemId || !(force || hasInput(tool.call) || (update.status !== undefined && update.status !== "pending"))) return tool.itemId
+    // Something to show opens it too: Hermes announces a call with its text and path but no input, and may never update it.
+    if (tool.itemId || !(force || hasInput(tool.call) || tool.call.content?.length || (update.status !== undefined && update.status !== "pending"))) return tool.itemId
     closeText()
     tool.itemId = input.newItemId()
     input.emit({ type: "item.started", itemId: tool.itemId, kind: "tool_call", meta: { tool: acpToolTitle(tool.call), ...(tool.call.kind ? { kind: tool.call.kind } : {}) } })

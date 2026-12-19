@@ -1,0 +1,251 @@
+{
+ "agent": "codex-acp",
+ "flow": "cancel",
+ "observed": {
+  "outcomes": [
+   "ok",
+   "ok"
+  ],
+  "found": [
+   true
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": false,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"@agentclientprotocol/codex-acp\",\"title\":\"Codex\",\"version\":\"2.13.0\"},\"agentCapabilities\":{\"auth\":{\"logout\":{},\"status\":{}},\"providers\":{},\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{\"resume\":{},\"list\":{},\"close\":{},\"delete\":{},\"fork\":{},\"options\":{},\"title\":{},\"additionalDirectories\":{},\"systemPrompt\":{}},\"mcpCapabilities\":{\"acp\":true,\"http\":true,\"sse\":false},\"_meta\":{\"authStatus\":{}}},\"authMethods\":[{\"id\":\"api-key\",\"name\":\"API Key\",\"description\":\"\",\"_meta\":{\"api-key\":{\"provider\":\"openai\"}}},{\"id\":\"chat-gpt\",\"name\":\"ChatGPT\",\"description\":\"\"}],\"_meta\":{\"steering\":{\"supported\":true},\"sessionRead\":{\"supported\":true}}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"_auth/status_update\",\"params\":{\"authStatus\":{\"kind\":\"account\",\"label\":\"ChatGPT Pro\",\"account\":{\"email\":\"user@example.com\",\"plan\":\"pro\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"ChatGPT Pro\",\"active\":true,\"email\":\"user@example.com\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"models\":{\"availableModels\":[{\"modelId\":\"gpt-6.2-sol[low]\",\"name\":\"6.2 Sol (low)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[medium]\",\"name\":\"6.2 Sol (medium)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[high]\",\"name\":\"6.2 Sol (high)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[xhigh]\",\"name\":\"6.2 Sol (xhigh)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[max]\",\"name\":\"6.2 Sol (max)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[ultra]\",\"name\":\"6.2 Sol (ultra)\",\"description\":\"\"}],\"currentModelId\":\"gpt-6.1-sol[xhigh]\"},\"modes\":{\"availableModes\":[{\"id\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"id\":\"workspace-write\",\"name\":\"Workspace access\",\"description\":\"\"},{\"id\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"id\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}],\"currentModeId\":\"agent\"},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6.1-sol\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"},{\"value\":\"ultra\",\"name\":\"Ultra\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"configId\":\"model\",\"value\":\"gpt-6-luna\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"modeId\":\"read-only\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"read-only\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"prompt\":[{\"type\":\"text\",\"text\":\"Write the numbers from 1 to 400, one per line, with no other text.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"active\",\"activeFlags\":[]}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"title\":\"Numbers 1 to 400\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"rs_0fbd99b0cde53bf6016b1aca16731c87d1b91a98b85721659d\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"rs_0fbd99b0cde53bf6016b1aca16731c87d1b91a98b85721659d\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"1\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"2\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"3\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"4\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"5\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"6\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"7\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"8\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"9\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"10\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"11\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"12\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"13\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"14\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca19459487d1b321aa16b3ab663a\",\"content\":{\"type\":\"text\",\"text\":\"15\"}}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"stopReason\":\"cancelled\",\"usage\":null,\"_meta\":{\"quota\":{\"token_count\":null,\"model_usage\":[]}}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"prompt\":[{\"type\":\"text\",\"text\":\"Reply with exactly the word AGAIN and nothing else.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"active\",\"activeFlags\":[]}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca1b538887d183264f94e724a44f\",\"content\":{\"type\":\"text\",\"text\":\"AG\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_0fbd99b0cde53bf6016b1aca1b538887d183264f94e724a44f\",\"content\":{\"type\":\"text\",\"text\":\"AIN\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":29610,\"size\":258400}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-5dbf-77c0-a6a2-462efbc13663\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"totalTokens\":29610,\"inputTokens\":292,\"cachedReadTokens\":29312,\"cachedWriteTokens\":0,\"outputTokens\":6,\"thoughtTokens\":0},\"_meta\":{\"quota\":{\"token_count\":{\"totalTokens\":29610,\"inputTokens\":292,\"cachedInputTokens\":29312,\"cacheWriteInputTokens\":0,\"outputTokens\":6,\"reasoningOutputTokens\":0},\"model_usage\":[{\"model\":\"gpt-6-luna\",\"token_count\":{\"totalTokens\":29610,\"inputTokens\":292,\"cachedInputTokens\":29312,\"cacheWriteInputTokens\":0,\"outputTokens\":6,\"reasoningOutputTokens\":0}}]}}}}"
+   }
+  ]
+ ]
+}

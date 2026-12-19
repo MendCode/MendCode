@@ -36,6 +36,9 @@ core (`scripts/test-fast.ts`; the shards take 10 to 12 minutes). What it does:
 
 The release check stays the shard script.
 
+On a machine with ACP agents signed in, also run the engine against them ([acp-engine.md](acp-engine.md#tested-against-real-agents)):
+`MENDCODE_LIVE_ACP=1 bun test packages/engine-acp/test/live.test.ts`. Without the variable it skips; CI replays the recorded sessions.
+
 `sh scripts/test-shards.sh` runs the suite as four separate bun processes (a single `bun test` over every file grows past 6 GB). For every
 part it prints the duration and counts and, for a failure, the file, the test name and what bun printed for it. `sh scripts/test-shards.sh cli`
 runs one part. When a run ends without a failing test (cancelled, killed), the log says why as far as the machine can: with

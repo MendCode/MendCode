@@ -1,0 +1,134 @@
+{
+ "agent": "hermes",
+ "flow": "load",
+ "observed": {
+  "outcomes": [
+   "ok",
+   "ok"
+  ],
+  "found": [
+   true,
+   true
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": true,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"image\":true},\"sessionCapabilities\":{\"fork\":{},\"list\":{},\"resume\":{}}},\"agentInfo\":{\"name\":\"hermes-agent\",\"version\":\"0.20.5\"},\"authMethods\":[{\"description\":\"\",\"id\":\"openai-codex\",\"name\":\"openai-codex runtime credentials\"},{\"args\":[\"--setup\"],\"description\":\"\",\"id\":\"hermes-setup\",\"name\":\"Configure Hermes provider\",\"type\":\"terminal\"}],\"protocolVersion\":1}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"currentHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"rootHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"models\":{\"availableModels\":[{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5-5\",\"name\":\"Claude Code · claude-opus-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5-5\",\"name\":\"Claude Code · claude-sonnet-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5\",\"name\":\"Claude Code · claude-opus-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5\",\"name\":\"Claude Code · claude-sonnet-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-4-8\",\"name\":\"Claude Code · claude-opus-4-8\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-haiku-4-5-20251001\",\"name\":\"Claude Code · claude-haiku-4-5-20251001\"}],\"currentModelId\":\"openai-codex:gpt-6-luna\"},\"modes\":{\"availableModes\":[{\"description\":\"\",\"id\":\"default\",\"name\":\"Default\"},{\"description\":\"\",\"id\":\"accept_edits\",\"name\":\"Accept Edits\"},{\"description\":\"\",\"id\":\"dont_ask\",\"name\":\"Don't Ask\"}],\"currentModeId\":\"default\"},\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\"}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"prompt\":[{\"type\":\"text\",\"text\":\"Remember the code word TANGERINE. Reply with exactly OK.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"availableCommands\":[],\"sessionUpdate\":\"available_commands_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"size\":272000,\"used\":9056,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"currentHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"rootHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"title\":\"Remember the code word TANGERINE. Reply with…\",\"updatedAt\":\"2026-12-10T15:51:41.345137+00:00\",\"sessionUpdate\":\"session_info_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"currentHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"rootHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"title\":\"Remember code word TANGERINE\",\"updatedAt\":\"2026-12-10T15:51:43.020244+00:00\",\"sessionUpdate\":\"session_info_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"content\":{\"text\":\"OK\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"size\":272000,\"used\":13681,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"cachedReadTokens\":7424,\"inputTokens\":11469,\"outputTokens\":5,\"thoughtTokens\":0,\"totalTokens\":11474}}}"
+   }
+  ],
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"image\":true},\"sessionCapabilities\":{\"fork\":{},\"list\":{},\"resume\":{}}},\"agentInfo\":{\"name\":\"hermes-agent\",\"version\":\"0.20.5\"},\"authMethods\":[{\"description\":\"\",\"id\":\"openai-codex\",\"name\":\"openai-codex runtime credentials\"},{\"args\":[\"--setup\"],\"description\":\"\",\"id\":\"hermes-setup\",\"name\":\"Configure Hermes provider\",\"type\":\"terminal\"}],\"protocolVersion\":1}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/load\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"content\":{\"text\":\"Remember the code word TANGERINE. Reply with exactly OK.\",\"type\":\"text\"},\"sessionUpdate\":\"user_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"content\":{\"text\":\"OK\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"currentHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"rootHermesSessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"models\":{\"availableModels\":[{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5-5\",\"name\":\"Claude Code · claude-opus-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5-5\",\"name\":\"Claude Code · claude-sonnet-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5\",\"name\":\"Claude Code · claude-opus-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5\",\"name\":\"Claude Code · claude-sonnet-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-4-8\",\"name\":\"Claude Code · claude-opus-4-8\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-haiku-4-5-20251001\",\"name\":\"Claude Code · claude-haiku-4-5-20251001\"}],\"currentModelId\":\"openai-codex:gpt-6-luna\"},\"modes\":{\"availableModes\":[{\"description\":\"\",\"id\":\"default\",\"name\":\"Default\"},{\"description\":\"\",\"id\":\"accept_edits\",\"name\":\"Accept Edits\"},{\"description\":\"\",\"id\":\"dont_ask\",\"name\":\"Don't Ask\"}],\"currentModeId\":\"default\"}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"prompt\":[{\"type\":\"text\",\"text\":\"What code word did I ask you to remember? Reply with that word only.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"availableCommands\":[],\"sessionUpdate\":\"available_commands_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"size\":272000,\"used\":9171,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"content\":{\"text\":\"(thinking)\",\"type\":\"text\"},\"sessionUpdate\":\"agent_thought_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"content\":{\"text\":\"T\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"content\":{\"text\":\"ANGER\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"content\":{\"text\":\"INE\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"cba1d682-c458-442a-98e7-eaea0f56ece6\",\"update\":{\"size\":272000,\"used\":14607,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"cachedReadTokens\":11264,\"inputTokens\":11496,\"outputTokens\":19,\"thoughtTokens\":10,\"totalTokens\":11515}}}"
+   }
+  ]
+ ]
+}

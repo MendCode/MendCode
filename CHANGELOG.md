@@ -9,6 +9,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- An OpenCode agent started by MendCode now asks before edits, shell commands and fetches, so ask mode holds for it; in full mode MendCode still approves them at once.
+- Codex's ACP adapter now follows MendCode's permission mode: full runs in its full-access mode, every other mode in its read-only mode, where it asks before edits and commands.
+- A tool call an ACP agent announces with its text but no input yet (Hermes does) now shows its card.
+- An ACP agent that needs a sign-in now names its own login command (`kimi login`, `opencode auth login`), also when it asks only once the message is sent.
 - The HTTP `/provider` list now counts OpenAI and ChatGPT as connected when a ChatGPT login (MendCode's own or one Codex left on the machine) runs the models, so apps reading it show the real model instead of falling back to the default.
 - A chat on a sync hub that cannot be reached now says so: a line over the prompt ("vps offline since 1:33 AM · retrying"), a note in the queue box, "hub offline" in the footer, and the working line reads "last seen working" instead of looking live.
 - Send now, steer, cancel and approval answers on a hub chat that cannot be reached are kept and sent once when the hub is back, and say so on screen; a stop is refused at once with the reason.

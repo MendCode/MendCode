@@ -27,9 +27,11 @@ const configOptions = () => [
 ]
 
 // FAKE_ACP_STATE=1: like agents that use the `models` / `modes` session state instead of config options; "which mode" answers the mode in force.
-let currentMode = "default"
+// FAKE_ACP_MODES=<id,id,…>: the modes listed instead (the first is in force), as Codex's adapter lists read-only, agent, agent-full-access.
+const listedModes = process.env.FAKE_ACP_MODES?.split(",") ?? ["default", "accept_edits", "dont_ask"]
+let currentMode = listedModes[0]!
 const modelState = () => ({ currentModelId: currentModel, availableModels: [{ modelId: "vendor/small", name: "Small" }, { modelId: "vendor/big", name: "Big" }] })
-const modeState = () => ({ currentModeId: currentMode, availableModes: [{ id: "default", name: "Default" }, { id: "accept_edits", name: "Accept edits" }, { id: "dont_ask", name: "Do not ask" }] })
+const modeState = () => ({ currentModeId: currentMode, availableModes: listedModes.map((id) => ({ id, name: id })) })
 
 /** A request to the client; resolves with the whole answer message. */
 function ask(method: string, params: unknown): Promise<any> {
@@ -121,6 +123,8 @@ async function prompt(id: number, params: any) {
     return
   }
   if (said.startsWith("refuse")) return done("refusal")
+  // Like Kimi CLI signed out: the session opens, the prompt asks for sign-in.
+  if (said.startsWith("signed out")) return send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } })
   if (said.startsWith("limit")) return done("max_tokens")
   if (said.startsWith("crash")) {
     process.stderr.write("boom: the agent crashed\n")
@@ -166,7 +170,7 @@ for await (const chunk of Bun.stdin.stream()) {
         result: {
           protocolVersion: 1,
           agentCapabilities: { loadSession: process.env.FAKE_ACP_LOAD === "1", promptCapabilities: { image: process.env.FAKE_ACP_IMAGE === "1", audio: process.env.FAKE_ACP_AUDIO === "1", embeddedContext: process.env.FAKE_ACP_EMBED === "1" }, mcpCapabilities: { http: process.env.FAKE_ACP_HTTP === "1" } },
-          authMethods: process.env.FAKE_ACP_AUTH === "1" ? [{ id: "login", name: "Sign in" }] : [],
+          authMethods: process.env.FAKE_ACP_AUTH_METHODS ? JSON.parse(process.env.FAKE_ACP_AUTH_METHODS) : process.env.FAKE_ACP_AUTH === "1" ? [{ id: "login", name: "Sign in" }] : [],
         },
       })
     } else if (method === "session/new") {
