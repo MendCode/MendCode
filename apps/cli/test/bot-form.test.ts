@@ -130,7 +130,7 @@ describe("the form's keys", () => {
     const picked = (form: BotFormState, tabs: number, key: string, times: number) => press(form, ...Array(tabs).fill(TAB), ...Array(times).fill(key)).form!
     const hexagon = picked(base, 1, "\x1b[C", 5)
     expect(hexagon.shape).toBe("hexagon")
-    expect(lines(hexagon)).toContain("▄█████▄")
+    expect(lines(hexagon)).toContain("▄▄███▄▄")
     const square = picked(base, 1, "\x1b[C", 2)
     expect(square.shape).toBe("square")
     expect(lines(square)).toContain("▄██████")

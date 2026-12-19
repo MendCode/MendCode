@@ -7,34 +7,37 @@ import type { EyeStyle, MouthStyle } from "./bot-face-image"
 
 /**
  * Experimental bots: the pixel-art face drawn with half-block characters, the text a terminal that cannot draw images shows. It is the
- * same character as the generated picture (`bot-face-image.ts`): the body in the bot's color role, black eyes, a mouth for the state and
- * a small mark (sleep, thought). A cell is two pixels stacked, so the 9 by 4 cells of a card are 9 by 8 pixels, which are square in a
+ * same character as the generated picture (`bot-face-image.ts`): the body in the bot's color role, black eyes and a mouth for the state
+ * (the picture's small sleep and thought marks do not fit in nine by eight pixels). A cell is two pixels stacked, so the 9 by 4 cells of a card are 9 by 8 pixels, which are square in a
  * cell that is twice as tall as wide. Pure data and arithmetic: the colors arrive resolved from the theme.
  */
 export const PIXEL_COLS = 9
 export const PIXEL_ROWS = 8
 
-/** Nothing, the body, or the ink of the eyes, mouth and mark. */
+/** Nothing, the body, or the ink of the eyes and mouth. */
 export type Pixel = 0 | 1 | 2
 export type PixelGrid = Pixel[][]
 type Point = readonly [number, number]
 
-/** The body of each shape, one string a row of pixels. */
+/**
+ * The body of each shape, one string a row of pixels. Nine by eight pixels is small, so every body keeps the face rows wide enough that
+ * no eye or mouth pixel ever sits on the outline: a face drawn on the edge reads as a broken shape.
+ */
 const BODIES: Record<BotShape, readonly string[]> = {
-  circle: ["...###...", ".#######.", "#########", "#########", "#########", "#########", ".#######.", "...###..."],
+  circle: ["..#####..", ".#######.", "#########", "#########", "#########", "#########", ".#######.", "..#####.."],
   square: [".#######.", "#########", "#########", "#########", "#########", "#########", "#########", ".#######."],
-  hexagon: ["..#####..", ".#######.", "#########", "#########", "#########", "#########", ".#######.", "..#####.."],
-  diamond: ["....#....", "...###...", "..#####..", "#########", "#########", "..#####..", "...###...", "....#...."],
-  triangle: ["....#....", "...###...", "...###...", "..#####..", ".#######.", ".#######.", "#########", "#########"],
+  hexagon: ["...###...", ".#######.", "#########", "#########", "#########", "#########", ".#######.", "...###..."],
+  diamond: ["...###...", "..#####..", ".#######.", "#########", "#########", ".#######.", "..#####..", "...###..."],
+  triangle: ["....#....", "...###...", "..#####..", ".#######.", "#########", "#########", "#########", "#########"],
 }
 
-/** The row of the eyes and of the mouth, and where the state's mark sits; a triangle is narrow at the top, so its face sits lower. */
-const GEOMETRY: Record<BotShape, { eye: number; mouth: number; mark: Point }> = {
-  circle: { eye: 3, mouth: 5, mark: [7, 1] },
-  square: { eye: 3, mouth: 5, mark: [7, 1] },
-  hexagon: { eye: 3, mouth: 5, mark: [7, 1] },
-  diamond: { eye: 3, mouth: 5, mark: [6, 2] },
-  triangle: { eye: 4, mouth: 6, mark: [5, 2] },
+/** The row of the eyes and of the mouth; a triangle is narrow at the top, so its face sits lower. */
+const GEOMETRY: Record<BotShape, { eye: number; mouth: number }> = {
+  circle: { eye: 3, mouth: 5 },
+  square: { eye: 3, mouth: 5 },
+  hexagon: { eye: 3, mouth: 5 },
+  diamond: { eye: 3, mouth: 5 },
+  triangle: { eye: 4, mouth: 6 },
 }
 
 export type PixelFaceInput = { shape: BotShape; eyes: EyeStyle; mouth: MouthStyle; state: FaceState; frame: number }
@@ -44,44 +47,44 @@ function leftEye({ state, eyes }: Pick<PixelFaceInput, "state" | "eyes">, row: n
   if (state === "sleeping") return [[2, row + 1], [3, row + 1]]
   if (state === "problem") return [[2, row], [3, row + 1]]
   if (state === "listening") return eyes === "round" ? [[3, row - 1], [2, row], [3, row]] : [[2, row - 1], [3, row - 1], [2, row], [3, row]]
-  return eyes === "round" ? [[2, row]] : eyes === "diamond" ? [[2, row - 1], [2, row]] : [[2, row], [3, row]]
+  // A thinker looks up.
+  const at = state === "thinking" ? row - 1 : row
+  return eyes === "round" ? [[2, at]] : eyes === "diamond" ? [[2, at - 1], [2, at]] : [[2, at], [3, at]]
 }
 
 function mouthPixels({ state, mouth, frame }: Pick<PixelFaceInput, "state" | "mouth" | "frame">, row: number): Point[] {
   const flat: Point[] = [[3, row], [4, row], [5, row]]
   if (state === "talking") return frame === 0 ? [...flat, [3, row + 1], [4, row + 1], [5, row + 1]] : [[4, row], [4, row + 1]]
   if (state === "waiting") return [[2, row], [4, row], [6, row]]
+  // A thinker's mouth slides to one side every other frame.
+  if (state === "thinking" && frame === 1) return [[5, row], [6, row]]
   if (state === "problem") return [[4, row], [3, row + 1], [5, row + 1]]
-  // A sleeper's head droops: the eyes and the flat mouth both sit one pixel lower, with a pixel of body between them.
-  if (state === "sleeping") return flat.map(([x, y]): Point => [x, y + 1])
+  // A sleeper's head droops: the eyes and the mouth sit one pixel lower, with a pixel of body between them; the mouth breathes.
+  if (state === "sleeping") return frame === 0 ? flat.map(([x, y]): Point => [x, y + 1]) : [[4, row + 1]]
   if (mouth === "flat") return flat
   return mouth === "small" ? [[4, row]] : [[3, row], [5, row], [4, row + 1]]
 }
 
-function markPixels({ state, frame }: Pick<PixelFaceInput, "state" | "frame">, [x, y]: Point): Point[] {
-  if (state === "sleeping") return frame === 0 ? [[x, y]] : [[x, y], [x - 1, y]]
-  if (state === "thinking") return frame === 0 ? [[x, y]] : [[x, y], [x - 1, y], [x, y + 1], [x - 1, y + 1]]
-  return []
-}
-
 /** The face as a grid of pixels (0 nothing, 1 body, 2 ink). The same input always gives the same grid. */
 export function pixelFace(input: PixelFaceInput): PixelGrid {
-  const grid: PixelGrid = BODIES[input.shape].map((row) => [...row].map((char): Pixel => (char === "#" ? 1 : 0)))
+  const body = BODIES[input.shape]
+  const grid: PixelGrid = body.map((row) => [...row].map((char): Pixel => (char === "#" ? 1 : 0)))
   const frame = input.frame % faceFrameCount(input.state)
-  const { eye, mouth, mark } = GEOMETRY[input.shape]
+  const { eye, mouth } = GEOMETRY[input.shape]
+  const solid = (x: number, y: number) => body[y]?.[x] === "#"
+  // Ink only inside the body: a pixel next to the outside would bite a hole in the outline.
   const ink = ([x, y]: Point) => {
-    if (grid[y]?.[x] === 1) grid[y]![x] = 2
+    if (solid(x, y) && solid(x - 1, y) && solid(x + 1, y) && solid(x, y - 1) && solid(x, y + 1)) grid[y]![x] = 2
   }
   for (const point of leftEye(input, eye)) {
     ink(point)
     ink([PIXEL_COLS - 1 - point[0], point[1]])
   }
   mouthPixels({ ...input, frame }, mouth).forEach(ink)
-  markPixels({ ...input, frame }, mark).forEach(ink)
   return grid
 }
 
-/** The colors of a face, already resolved from the theme: `body` for the shape and `pen` for the eyes, mouth and mark. */
+/** The colors of a face, already resolved from the theme: `body` for the shape and `pen` for the eyes and mouth. */
 export type PixelPalette = { body: string; pen: string }
 
 const luminance = (hex: string) => (0.2126 * Number.parseInt(hex.slice(1, 3), 16) + 0.7152 * Number.parseInt(hex.slice(3, 5), 16) + 0.0722 * Number.parseInt(hex.slice(5, 7), 16)) / 255
