@@ -76,6 +76,8 @@ export async function installBinary({ fs, dataDir, bytes, installPath, smoke }: 
   await guarded(`cannot create ${paths.dir}`, () => fs.mkdir(paths.dir))
   try {
     await guarded(`cannot stage the new binary in ${paths.dir} (is the folder writable and the disk not full?)`, async () => {
+      // Written fresh: whatever sits at the staging name (a link included) is removed, never written through.
+      await fs.remove(paths.next)
       await fs.writeFile(paths.next, bytes)
       await fs.chmod(paths.next, EXECUTABLE_MODE)
     })
@@ -83,6 +85,7 @@ export async function installBinary({ fs, dataDir, bytes, installPath, smoke }: 
     if (smoke) await smoke(paths.next)
     await guarded("cannot keep the previous binary", async () => {
       if (!(await fs.exists(paths.current))) return
+      await fs.remove(paths.prev)
       await fs.copyFile(paths.current, paths.prev)
       await fs.chmod(paths.prev, EXECUTABLE_MODE)
     })
@@ -165,7 +168,7 @@ export async function rollbackBinary({ fs, dataDir, installPath }: { fs: Upgrade
   try {
     await guarded("cannot roll back", async () => {
       const hadCurrent = await fs.exists(paths.current)
-      if (hadCurrent) await fs.copyFile(paths.current, paths.next)
+      if (hadCurrent) { await fs.remove(paths.next); await fs.copyFile(paths.current, paths.next) }
       await fs.rename(paths.prev, paths.current)
       if (hadCurrent) await fs.rename(paths.next, paths.prev)
     })

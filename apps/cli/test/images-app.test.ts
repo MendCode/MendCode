@@ -202,7 +202,8 @@ test("no graphic is emitted until the TTY cell report arrives; first placement e
   made.push(dir)
   const writes: string[] = []
   const frames: ImagePlacement[][] = []
-  const screen = createScreen({ isTTY: true, columns: 100, rows: 34, write: (d) => writes.push(d) }, { TERM_PROGRAM: "ghostty", COLORTERM: "truecolor" })
+  // The report is awaited longer than a slow machine takes to reach it here: the 150 ms default would fall back first and draw at the default size.
+  const screen = createScreen({ isTTY: true, columns: 100, rows: 34, write: (d) => writes.push(d) }, { TERM_PROGRAM: "ghostty", COLORTERM: "truecolor" }, { cellReportMs: 10_000 })
   const draw = screen.draw.bind(screen)
   screen.draw = (rows, cursor, placements) => { frames.push(placements ?? []); return draw(rows, cursor, placements) }
   const app = createApp({ sessionId: createIdFactory()("session"), screen, env: { TERM_PROGRAM: "ghostty", COLORTERM: "truecolor" }, dataDir: dir.dataDir, directory: dir.project, pets: { dirs: [{ dir: path.join(import.meta.dir, "fixtures/pets"), source: "user" }], cacheDir: path.join(dir.dataDir, "cache"), images: true }, send: async () => ({ ok: true }), exit() {}, schedule() {} })

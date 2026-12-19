@@ -29,8 +29,9 @@ type Look = { picked: boolean; ascii: boolean; quiet: boolean }
 
 /** A glyph name of the set the terminal draws with (`dot`, `ask`, `play`…), or the literal text; a literal wider than ASCII falls back to the set's dot in ASCII mode. */
 export function resolveButtonIcon(icon: string, marks: Glyphs, ascii: boolean | undefined): string {
-  const named = (marks as Record<string, string>)[icon]
-  if (named !== undefined) return named
+  // Only the set's own names: `__proto__` or `toString` are text like any other, never an object's built-ins.
+  const named = Object.hasOwn(marks, icon) ? (marks as Record<string, unknown>)[icon] : undefined
+  if (typeof named === "string") return named
   return ascii && /[^\x00-\x7f]/.test(icon) ? marks.dot : icon
 }
 

@@ -9,11 +9,22 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+## v0.0.22 - 2026-12-06
+
+Sync and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and a device with a run token reads, stops and approves a hub chat's work on the hub. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions, and your own terminal can run against a versioned client contract. Long chats stay fast and light, typing stays responsive while an answer streams, upgrades replace the program you run after checking it starts, and computer use says what an action really did.
+
+### Upgrade notes
+
+- Same code as v0.0.22-beta.1.
+
+## v0.0.22-beta.1 - 2026-12-06
+
+Sync and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and a device with a run token reads, stops and approves a hub chat's work on the hub. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions, and your own terminal can run against a versioned client contract. Long chats stay fast and light, typing stays responsive while an answer streams, upgrades replace the program you run after checking it starts, and computer use says what an action really did.
+
 ### New
 - `mendcode move` moves a chat to the sync hub with its project's work in one step: the work goes on a branch of its own (your branch is not touched), the hub clones the project if it lacks it and checks the work out beside its clone, and the chat continues there. `--with DIR` takes ignored folders such as plans along.
 - The session list's top is one row of buttons with an icon each: New chat, and the Active button on its right (a spinner while sessions work, their number; a click, `w` or `ctrl+x A` switches between all and active sessions, and it names itself while on). Active shows only the sessions working or waiting for you, follows them as they start and finish, stays until you switch back (saved between runs), and the prompt keeps the keyboard. The row is a list in the profile (`sidebarButtons`, `newChat,active` by default): reorder or drop buttons, set `|icon|label` on each, add any key action as a button (`usage`, `command:<name>`, `action:<id>`), and extensions add their own with `api.sidebarButton` (`ext:<id>`). The older settings keep working.
 - A session on the sync hub can list and message the sessions of a connected device with `threads` (marked `@<device>`, with the same approval, permission and waiting limits as a message to another project), and the device session's answer comes back to the hub session as a notice.
-- The session list has an Active switch under New chat (`ctrl+x A`, `w` in the list, or a click): it shows only the sessions working or waiting for you, stays until you switch back, follows sessions as they start and finish, and the prompt keeps the keyboard. The choice is saved between runs. The chip beside New chat now flips it instead of opening a search.
 - New chat is one card: `/new`, the leader chord, the `+ New chat…` row and `n` open it with the open folder first, then the recent folders of every project, with `Tab` to switch between this computer and the sync hub, typing to filter or browse, `→` and `←` to walk folders, and Enter to start the chat on the device shown.
 - With a chat the sync hub owns open, loops, PR watch, side chats, forks, usage, tier, permissions and the skills, agents, MCP and command lists say in one line that they work on this machine's own data.
 - On a device with a run token, a hub chat's changes and diff, git status, file search and viewer, background tasks and context report come from the hub's folder for that chat instead of this machine's copy.
@@ -41,27 +52,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - Every computer use error now ends with the one thing to do next (observe again, use another action, do not repeat, or what to ask the user).
 - Computer use releases any key or mouse button it still holds, newest first, when an action fails or is cancelled, so none stays pressed in the app.
 - Computer use results say how an action reached the app (the element's own action, an event posted to the app, or the real keyboard as a last resort) and whether it disturbed anything.
-
-### Changed
-
-- `/today` makes the day's Today chat in your home folder instead of the folder the terminal is in, so it no longer mixes into a project; `/today` from any folder reopens it, and `/sessions` lists every day's Today chat under its own `Today` group. Today chats made before stay where they were.
-- The ellipsis, the rule, `↑`, `●`, `◆`, `▶` and `✓` that views draw on their own come from the glyph mode (ASCII, Unicode, Nerd Font). The session accent colors, the pen of bot faces, the Mend robot's error shades and the chart fallback color follow the theme instead of fixed hex values.
-- Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
-- The top of the left sidebar is one row: the New chat button with the working count (and the count of sessions waiting for you) on its right, instead of a "Sessions" title row repeating it. The key hint of the focused list moves to its last row.
-- The working-sessions view (the chip, or `w` in the list) stays open when you open a session from it; its hint reads `esc all sessions`, and Esc or a click on the hint returns to the full list.
-- An arcade game left with Esc while the context is being compacted now stays in the chat after the compaction ends instead of vanishing; Tab picks it up again and Esc closes it. `compactionArcadeStay` (`/customize` → Compaction → Keep arcade game) turns it off.
-- Over the local HTTP API, a message too large for one reply no longer loses its last parts: `GET /session/:id/message/:messageID?partsAfter=<partsCursor>` returns the rest in order, page after page. Project-wide and global session lists, `GET /project`, and repeated reads of a session's todo list and messages answer faster and use less CPU on large histories.
-- Context and cache figures of Claude Code sessions stay on screen: a long turn no longer hides them until it ends, and after Claude Code compacts they show the size the history became. Over the local HTTP API an assistant message carries `context` (tokens, window and compaction point of its last call), apart from `tokens`, which stays the turn's spend.
-- Extension commands and pages can take the place of a built-in one on purpose with `{ replaces: true }`; `/extensions` marks them and `/doctor` lists "Replaced built-ins". Without it a built-in name is still never taken.
-- The docs have one index for the extension platform (`docs/extension-platform.md`), and the slash menu docs use the `slash.menu` slot name.
-- Bots are no longer experimental: `/bot` works with nothing turned on, and the Bots section, the home's Bots block and the all-projects list appear once a bot exists (an agent file with a `bot:` block, or Hermes on this machine); with none, nothing about bots loads. `/experimental` no longer lists them. To hide them, leave `bots` out of `sidebarSections` or keep `experimental.bots: false`, which also turns the `/bot` commands off.
-- The Sessions page lists a bot's chats under `Bots · name` groups in all projects, and the bot's name finds them. The scope toggle (`this folder` / `all projects`) answers a click as well as ^L.
-- The sidebar's New chat is a button (`sidebarNewChat`: `button` or `row`), and a chip beside it (`sidebarWorking`) counts the sessions working now; a click on it or `w` in the list shows just those.
-
-- Over the local HTTP API, bots (ACP agents such as Hermes profiles) list under their own provider with their own name and the model they really run, a turn that names a bot makes it the chat's model, and the machine's own user can run bot turns with a full token at the loopback port. A session of the same project, or one of its worktrees, reads by id from any of its folders, the error for another project names the folder, and a known project lists its sessions without being a registered workspace.
-- A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
-### New
-
 - Extensions can add a line-of-text row to `/customize` (`api.settingsRow` with `kind: "text"`), add sections to the home (`api.homeSection`), and hide or reorder the help page's panes and the sections extensions added (`api.pageLayout`). A `page` view receives typed data for Sessions, Loops, Workflows, Changes, the model picker, Customize/Settings and Help (`data.kind`).
 - The galaxy's Focus, Recent and Top cards can be placed on their own (`/panel widget focus`), and extensions can draw the galaxy card and the corner pet themselves with the `panel.galaxy` and `pet` view slots; Mend and the sprite packs keep drawing when no view answers.
 - Extensions can add footer segments (`api.footerSegment`, placed as `ext:<id>` in the footer rows) and top bar figures (`api.stat`, `ext:<id>` in `topbarStats`), and can draw the footer's quota windows themselves with the `footer.quota` view slot. A new theme-authoring page lists what a look can change.
@@ -76,6 +66,21 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - List, read and resume the chats an ACP agent keeps itself (`acp.chats`), send files and audio to bots whose agent declares it takes them, and ask `POST /session` to reuse an empty chat (`reuseEmpty`) so a refused first message no longer leaves blank chats behind.
 - Start a chat on the sync hub in one step: `+ New chat…` › `Browse <hub>…` lists the hub's own folders and projects, and Enter starts the chat there on the model of your open chat. `mendcode session create --hub [--dir PATH] [--model ID]` does the same from the command line, and `/model` on a chat the hub owns changes its model on the hub.
 - `mendcode sync look on|off|GROUPS` keeps your terminal look in step with the hub, one group at a time (theme, pet, names, layout). The newer profile wins, and fonts, key settings and other keys tied to a machine never travel.
+
+### Changed
+
+- `/today` makes the day's Today chat in your home folder instead of the folder the terminal is in, so it no longer mixes into a project; `/today` from any folder reopens it, and `/sessions` lists every day's Today chat under its own `Today` group. Today chats made before stay where they were.
+- The ellipsis, the rule, `↑`, `●`, `◆`, `▶` and `✓` that views draw on their own come from the glyph mode (ASCII, Unicode, Nerd Font). The session accent colors, the pen of bot faces, the Mend robot's error shades and the chart fallback color follow the theme instead of fixed hex values.
+- Full pages (Sessions, Workflows, Loops, Settings, Help, Memory and the rest) no longer draw the chat footer under them: the footer belongs to the chat with its prompt, and a page keeps its whole height and its own hint line. `pageFooter` (Customize, Layout) brings the footer back under pages.
+- An arcade game left with Esc while the context is being compacted now stays in the chat after the compaction ends instead of vanishing; Tab picks it up again and Esc closes it. `compactionArcadeStay` (`/customize` → Compaction → Keep arcade game) turns it off.
+- Over the local HTTP API, a message too large for one reply no longer loses its last parts: `GET /session/:id/message/:messageID?partsAfter=<partsCursor>` returns the rest in order, page after page. Project-wide and global session lists, `GET /project`, and repeated reads of a session's todo list and messages answer faster and use less CPU on large histories.
+- Context and cache figures of Claude Code sessions stay on screen: a long turn no longer hides them until it ends, and after Claude Code compacts they show the size the history became. Over the local HTTP API an assistant message carries `context` (tokens, window and compaction point of its last call), apart from `tokens`, which stays the turn's spend.
+- Extension commands and pages can take the place of a built-in one on purpose with `{ replaces: true }`; `/extensions` marks them and `/doctor` lists "Replaced built-ins". Without it a built-in name is still never taken.
+- The docs have one index for the extension platform (`docs/extension-platform.md`), and the slash menu docs use the `slash.menu` slot name.
+- Bots are no longer experimental: `/bot` works with nothing turned on, and the Bots section, the home's Bots block and the all-projects list appear once a bot exists (an agent file with a `bot:` block, or Hermes on this machine); with none, nothing about bots loads. `/experimental` no longer lists them. To hide them, leave `bots` out of `sidebarSections` or keep `experimental.bots: false`, which also turns the `/bot` commands off.
+- The Sessions page lists a bot's chats under `Bots · name` groups in all projects, and the bot's name finds them. The scope toggle (`this folder` / `all projects`) answers a click as well as ^L.
+- Over the local HTTP API, bots (ACP agents such as Hermes profiles) list under their own provider with their own name and the model they really run, a turn that names a bot makes it the chat's model, and the machine's own user can run bot turns with a full token at the loopback port, sending the key the daemon keeps in its data folder (`http-local.key`). A session of the same project, or one of its worktrees, reads by id from any of its folders, the error for another project names the folder, and a known project lists its sessions without being a registered workspace.
+- A question from the assistant no longer takes the prompt while you are typing: a small "question waiting" note shows on the prompt's top line, and the question card appears once you pause for a moment (at once when the prompt is empty). Keys typed meanwhile stay in your text.
 
 ### Fixed
 - A chat with a very long turn now reaches the sync hub (the turn goes in parts) instead of staying only on this machine.

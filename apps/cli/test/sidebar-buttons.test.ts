@@ -88,6 +88,13 @@ describe("the row of buttons", () => {
     expect(resolveButtonIcon("★", unicode, false)).toBe("★")
     expect(resolveButtonIcon("★", ascii, true)).toBe("o")
   })
+
+  test("an icon named like an object's built-ins (__proto__, toString) is plain text, never the object behind it", () => {
+    const unicode = glyphSet("unicode")
+    expect(resolveButtonIcon("__proto__", unicode, false)).toBe("__proto__")
+    expect(resolveButtonIcon("toString", unicode, false)).toBe("toString")
+    expect(resolveButtonIcon("valueOf", glyphSet("ascii"), true)).toBe("valueOf")
+  })
 })
 
 /** The app with the given extension sources and profile, wide enough for the left list, two sessions listed. */

@@ -38,6 +38,28 @@ describe("approval in plain words", () => {
     expect(unnamedIrreversible(script('await agent("read the code")'), "apruebo")).toEqual([])
   })
 
+  test("approval that waits on something, or is only promised, keeps the card; a plain yes with an order still passes", () => {
+    for (const text of ["I will approve after the security review", "approve once CI is green", "apruebo si pasa la revisión", "apruebo cuando termine el review", "luego de revisar, apruebo", "voy a aprobar mañana", "lgtm, but wait for Ana"]) expect(approvesInPlainWords(text)).toBe(false)
+    for (const text of ["sí, apruebo", "apruebo; al terminar sube el PR", "approved"]) expect(approvesInPlainWords(text)).toBe(true)
+  })
+
+  test("a command made at run time keeps the card, whatever the message names: only commands written whole in the script count", () => {
+    const latest = message("apruebo, sube y borra lo que haga falta, force incluido")
+    for (const body of ['await check(args.command)', 'await check("git " + args.sub)', 'await check(`rm -rf ${args.dir}`)', 'const c = "git push"; await check(c)']) {
+      expect(userApprovalFor({ source: script(body), latest })).toBeUndefined()
+    }
+    expect(userApprovalFor({ source: script('await check("git push origin HEAD", { label: "push" })'), latest })?.id).toBe("msg_1")
+    expect(userApprovalFor({ source: script('await check(`bun test`)'), latest })?.id).toBe("msg_1")
+  })
+
+  test("the opt-in is read the way the script runs: a commented-out or overridden userApproval is no opt-in", () => {
+    const withMeta = (meta: string) => `export const meta = ${meta}\nawait agent("review")`
+    expect(optsIntoUserApproval(withMeta('{ name: "x", description: "d", /* userApproval: true */ userApproval: false }'))).toBe(false)
+    expect(optsIntoUserApproval(withMeta('{ name: "x", description: "d", userApproval: true, userApproval: false }'))).toBe(false)
+    expect(optsIntoUserApproval(withMeta('{ name: "x", description: "d", // userApproval: true\n }'))).toBe(false)
+    expect(optsIntoUserApproval(withMeta('{ name: "x", description: "d", userApproval: false, userApproval: true }'))).toBe(true)
+  })
+
   test("a start needs the opt-in, the user's approving message and nothing unnamed", () => {
     const body = script('await check("git push origin HEAD")')
     expect(userApprovalFor({ source: body, latest: message("apruebo; al terminar sube el PR") })?.id).toBe("msg_1")

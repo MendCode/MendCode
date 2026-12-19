@@ -59,3 +59,21 @@ test.skipIf(process.platform === "win32")("mendcode run and session send from a 
   await until(() => holds("SHELLED-NEW").length === 2, 30_000)
   expect(holds("SHELLED-NEW")[1]).toEqual(HOST)
 }, 180_000)
+
+test.skipIf(process.platform === "win32")("a session limited to some tools or offline cannot send a prompt from its shell: an allow-list does not ride on one prompt", async () => {
+  const h = await boot({ remote: true, provider: { id: "scripted", model: "script-1", async *stream() { yield* stop("ok") } } })
+  cleanups.push(() => h.cleanup())
+  const main = path.resolve(import.meta.dir, "../../../apps/cli/src/main.ts")
+  const mendcode = path.join(h.project, "mendcode")
+  writeFileSync(mendcode, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(main)} "$@"\n`)
+  chmodSync(mendcode, 0o755)
+  const inShellOf = (sessionId: SessionId, command: string) => shell.execute({ command, timeoutMs: 90_000 }, { cwd: h.project, signal: new AbortController().signal, environment: { ...process.env, MENDCODE_V2_DIR: h.dir, MENDCODE_SESSION_ID: sessionId } })
+  const target = await openSession(h)
+  for (const limits of [{ tools: ["read", "shell"] }, { offline: true }]) {
+    const limited = await openSession(h)
+    expect(await h.client.send({ type: "session.run.configure", sessionId: limited, ...limits } as never)).toMatchObject({ ok: true })
+    const sent = await inShellOf(limited, `./mendcode session send ${target} "from a limited shell" --async`)
+    expect(sent.output).toContain("allow-list or offline")
+  }
+  expect(h.store.lastTurnStatus(target)).toBeUndefined()
+}, 180_000)

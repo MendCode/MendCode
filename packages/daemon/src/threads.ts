@@ -90,6 +90,9 @@ export function createThreads(input: ThreadsInput) {
   const started = new Map<SessionId, number>()
   const answerItems = new Map<string, SessionId>()
   const answers = new Map<SessionId, string>()
+  /** What a device's session answered, per session that wrote to it: one sender never reads another's answer. */
+  const deviceAnswers = new Map<string, string>()
+  const deviceKey = (from: string, sessionId: string) => `${from}\0${sessionId}`
   const startedAt = (id: SessionId) => started.get(id) ?? 0
   const awaitingTurn = (id: SessionId) => (messaged.get(id) ?? 0) > startedAt(id)
   const trimTicks = (map: Map<SessionId, number>) => {
@@ -266,11 +269,12 @@ export function createThreads(input: ThreadsInput) {
 
   return {
     snapshot,
-    /** What a session of a connected device answered to a message from here (it is not a session of this daemon, so no event of it is seen). */
-    noteAnswer(sessionId: string, text: string) {
-      answers.delete(sessionId as SessionId)
-      answers.set(sessionId as SessionId, text.slice(0, ANSWER_CHARS))
-      while (answers.size > MAX_GRANT_SESSIONS * 4) answers.delete(answers.keys().next().value!)
+    /** What a session of a connected device answered to `from`'s message (it is not a session of this daemon, so no event of it is seen). */
+    noteAnswer(from: string, sessionId: string, text: string) {
+      const key = deviceKey(from, sessionId)
+      deviceAnswers.delete(key)
+      deviceAnswers.set(key, text.slice(0, ANSWER_CHARS))
+      while (deviceAnswers.size > MAX_GRANT_SESSIONS * 4) deviceAnswers.delete(deviceAnswers.keys().next().value!)
     },
     /** Follows turn starts (for `wait`) and each session's latest answer (a message turn is a notice, which history recall hides). */
     observe(event: SessionEvent) {
@@ -328,7 +332,7 @@ export function createThreads(input: ThreadsInput) {
       const deviceAnswer = (ref: string): ThreadResult | undefined => {
         const device = input.peers(from).remote?.(expandRef(from, ref))
         if (!device) return undefined
-        const answer = answers.get(device.sessionId as SessionId)
+        const answer = deviceAnswers.get(deviceKey(from, device.sessionId))
         return { ok: true, output: `thread ${device.sessionId} ${JSON.stringify(oneLine(device.title, 160))} on ${JSON.stringify(device.device)} state=${device.state}\n${answer ? `last answer to a message from here:\n${redactSecrets(answer).text}` : "(no answer yet)"}\nIts history stays on ${device.device}; only its answers to your messages come back.` }
       }
       return {
@@ -462,7 +466,13 @@ export function createThreads(input: ThreadsInput) {
             if (input.clock.now() >= until) return { ok: true, output: `${head(resolved.id, resolved.title)}\nstill running after ${seconds}s; waiting does not stop it. Wait again or read it later.` }
             await sleep(WAIT_POLL_MS)
           }
-          if (device) return deviceAnswer(resolved.id)!
+          if (device) {
+            const now = deviceAnswer(resolved.id)
+            if (now) return now
+            // The device went away while this waited: what it answered before is still here, and the message stays with it.
+            const kept = deviceAnswers.get(deviceKey(from, device.sessionId))
+            return { ok: true, output: `thread ${device.sessionId} on ${JSON.stringify(device.device)} is not connected now.\n${kept ? `last answer to a message from here:\n${redactSecrets(kept).text}` : "(no answer yet)"}\nA message it has not answered yet comes back here as a notice once it is connected again.` }
+          }
           const answer = lastAnswer(resolved.id)
           return { ok: true, output: `${head(resolved.id, resolved.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
         },

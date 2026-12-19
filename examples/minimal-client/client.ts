@@ -43,7 +43,11 @@ const done = (async () => {
       const event = payload.properties
       if (event.sessionId !== session.id) continue
       if (payload.type === "item.delta") process.stdout.write(event.text)
-      else if (payload.type === "server.request") {
+      else if (payload.type === "server.request" && event.kind === "question") {
+        // A question has its own endpoints: this small client has no way to pick an answer, so it declines it and the agent goes on.
+        process.stdout.write(`\n${event.title} (a question: declined, this client only answers approvals)\n`)
+        await call("POST", `/question/${event.requestId}/reject`)
+      } else if (payload.type === "server.request") {
         const answer = approves(`\n${event.title} [y/N] `)
         await call("POST", `/permission/${event.requestId}/reply`, { reply: answer ? "once" : "reject" })
       } else if (payload.type === "turn.completed" || payload.type === "turn.failed" || payload.type === "turn.cancelled") return

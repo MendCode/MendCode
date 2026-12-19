@@ -1,5 +1,4 @@
 import { psCard } from "../../view/ps-card"
-import { footerRowsOf } from "../../view/footer-rows"
 import { inProject } from "../../view/project-scope"
 import { renderEnvironmentPage } from "../lazy-pages"
 import { renderIntroPage, renderOnboardingPage } from "../lazy-pages"
@@ -60,7 +59,7 @@ import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { renderAutomationLedger } from "../lazy-pages"
 import { sessionDisplayTitle } from "./display-title"
-import { botsShown } from "./bots-gate"
+import { botsShown, customizeShowsBots } from "./bots-gate"
 import { withBots } from "../../view/session-list"
 
 export function createRender(ctx: AppContext, actions: {
@@ -338,7 +337,8 @@ export function createRender(ctx: AppContext, actions: {
     // Setup draws the model it is choosing; the agent/model bar would show the one in use, so no page of the setup flow carries it.
     const inSetup = state.page === "setup" || state.onboarding !== undefined && state.page === "text"
     // The footer belongs to the chat with its prompt: a page keeps its whole height and its own hint line. `pageFooter` puts the footer back under a page.
-    const foot = state.tuiProfile.pageFooter && footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter }).rows.length === 0 && !["diagnostics", "worktrees", "warp", "setup", "intro", "ai-config", "tsm", "mflow", "console", "share"].includes(state.page) && !inSetup && state.tuiProfile.showStatus ? actions.statusRows(width).slice(0, Math.max(0, height - 1)) : []
+    // `footerRows` and the full view's default rows come along: `statusRows` packs them as the chat draws them.
+    const foot = state.tuiProfile.pageFooter && !["diagnostics", "worktrees", "warp", "setup", "intro", "ai-config", "tsm", "mflow", "console", "share"].includes(state.page) && !inSetup && state.tuiProfile.showStatus ? actions.statusRows(width).slice(0, Math.max(0, height - 1)) : []
     // Sections extensions added to this page (`api.pageSection`) take their rows from the bottom of the page's room: the page is drawn in
     // what is left (never cut), then the sections follow, at most a third of the room.
     const pageId = state.automationLedger ? "automation" : state.page
@@ -481,7 +481,7 @@ export function createRender(ctx: AppContext, actions: {
         graphIndex: state.settingsNow.codegraph_index ?? "auto",
         replyLanguage: state.settingsNow.language ?? "auto",
         preview,
-        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(botsShown(state) || state.tuiProfile.sidebarSections !== "" || (state.ext?.active && state.ext.sidebarSectionIds().length > 0) ? { bots: true } : {}) },
+        facts: { mode: state.mode, ...(state.ext?.active && state.ext.lists.size > 0 ? { extRows: state.ext.lists.settingRows() } : {}), ...(footerOwner ? { footerExtension: footerOwner } : {}), ...(customizeShowsBots(state, !!state.ext?.active && state.ext.sidebarSectionIds().length > 0) ? { bots: true } : {}) },
         // The home's pet picture, placed over the preview's blank cells where the terminal draws pictures.
         mascotAt: (origin) => placements.push(...actions.homeMascot().placement(origin.row).map((placement) => ({ ...placement, col: placement.col + origin.col }))),
         width,

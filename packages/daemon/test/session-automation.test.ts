@@ -63,7 +63,8 @@ test("find matches the title, the folder path or the id in any case, past older 
   expect(await found("GLASS")).toEqual([glass])
   expect(await found("obsidian-vault")).toEqual([glass])
   expect(await found(glass)).toEqual([glass])
-  expect(await found(glass.slice(0, 14).toLowerCase())).toContain(glass)
+  // In any case: the id written in lower case. (A short prefix is shared by every id made in the same millisecond, so the limit could leave this one out.)
+  expect(await found(glass.toLowerCase())).toEqual([glass])
   expect(await found("newer")).toHaveLength(5)
 })
 

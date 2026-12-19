@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createIdFactory, type MemoryId, type SessionId } from "@mendcode/protocol"
 import { boot, callTool, jumpClock, say, stop, until, type NativeHarness } from "./native-harness"
-import { buildBrief, createToday, emptyTodayPrefs, memoryGroups, readTodayPrefs, suggestedShape, todayRuleFor, writeTodayPrefs, TODAY_FILE, TODAY_KICKOFF, type TodayMemory, type TodayPrefs, type TodaySession } from "../src/today"
+import { buildBrief, createToday, emptyTodayPrefs, MAX_TODAY_SESSIONS, memoryGroups, readTodayPrefs, suggestedShape, todayRuleFor, writeTodayPrefs, TODAY_FILE, TODAY_KICKOFF, type TodayMemory, type TodayPrefs, type TodaySession } from "../src/today"
 import { todayTool } from "../src/today-tool"
 
 const ids = createIdFactory()
@@ -339,6 +339,24 @@ describe("the Today chat", () => {
     const sessions = (listed.ok ? listed.result?.sessions : []) as Array<{ sessionId: string; today?: true }>
     expect(sessions.find((session) => session.sessionId === opened.sessionId)?.today).toBe(true)
     expect(sessions.find((session) => session.sessionId === plainId)?.today).toBeUndefined()
+  })
+
+  test("every day's Today chat stays listed under Today, also after more days than today.json remembers", async () => {
+    const home = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-today-home-")))
+    dirs.push(home)
+    const clock = jumpClock()
+    const h = await boot({ clock, extraTools: [todayTool], todayDirectory: home })
+    all.push(h)
+    const opened: SessionId[] = []
+    for (let day = 0; day < MAX_TODAY_SESSIONS + 3; day++) {
+      const reply = await h.client.send({ type: "today.open" })
+      opened.push((reply.ok ? reply.result?.sessionId : undefined) as SessionId)
+      clock.jump(24 * HOUR)
+    }
+    expect(new Set(opened).size).toBe(opened.length)
+    const listed = await h.client.send({ type: "session.list", limit: 100 })
+    const sessions = (listed.ok ? listed.result?.sessions : []) as Array<{ sessionId: string; today?: true }>
+    for (const id of opened) expect({ id, today: sessions.find((session) => session.sessionId === id)?.today }).toEqual({ id, today: true })
   })
 
   test("a Today chat of this day made in a project folder before is left there, and the day's chat is made in the home", async () => {

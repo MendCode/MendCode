@@ -3,6 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": { ".": "./src/index.ts", "./script-source": "./src/script-source.ts" },
   "dependencies": { "@mendcode/protocol": "workspace:*", "@mendcode/loops": "workspace:*", "zod": "4.6.6" }
 }

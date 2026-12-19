@@ -214,6 +214,8 @@ export type TodayDeps = {
   ending(sessionId: string): string | undefined
   loops(): number
   canonical(directory: string): string
+  /** Keeps Today chats that left the days `sessions` remembers: they stop acting as Today but still list under it. */
+  retire?(sessionIds: string[]): void
 }
 
 export function createToday(deps: TodayDeps) {
@@ -360,7 +362,12 @@ export function createToday(deps: TodayDeps) {
     const prefs = deps.prefs.get()
     const known = prefs.sessions.find((entry) => entry.day === day && input.alive(entry.sessionId))
     const sessionId = known?.sessionId ?? await input.create(`Today · ${dayLabel(deps.now())}`)
-    if (!known) save({ ...prefs, sessions: [...prefs.sessions.filter((entry) => entry.day !== day), { day, sessionId }].slice(-MAX_TODAY_SESSIONS) })
+    if (!known) {
+      const sessions = [...prefs.sessions.filter((entry) => entry.day !== day), { day, sessionId }].slice(-MAX_TODAY_SESSIONS)
+      const left = prefs.sessions.filter((entry) => !sessions.some((kept) => kept.sessionId === entry.sessionId)).map((entry) => entry.sessionId)
+      if (left.length) deps.retire?.(left)
+      save({ ...prefs, sessions })
+    }
     const handedOut = kickedOff.get(sessionId)
     const fresh = input.turns(sessionId) === 0 && (handedOut === undefined || deps.now() - handedOut >= KICKOFF_CLAIM_MS)
     if (fresh) kickedOff.set(sessionId, deps.now())

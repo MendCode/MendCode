@@ -395,7 +395,10 @@ export function createRestSessions(input: {
     const at = all.findIndex((message) => message.info.id === target.cursor.anchor)
     if (at < 0) return false
     const towardOlder = target.cursor.order === "asc" ? target.previous : !target.previous
-    return !towardOlder || at >= limit
+    if (!towardOlder) return true
+    if (limit > 0) return at >= limit
+    // Without a limit an older page is whatever fills a frame before the anchor: the window holds it only when what precedes the anchor outweighs one.
+    return all.slice(0, at).reduce((total, message) => total + jsonBytes(message), 0) >= MAX_FRAME_BYTES - 16_000
   }
   /** `hiddenOlder`: items older than the first of `items` exist but were not loaded (a tail projection). Values may be built lazily (`make`), only for the selected page. */
   function page(items: Array<{ id: string; value?: unknown; make?: () => unknown }>, query: RestReadInput, scope: string, hiddenOlder = false) {

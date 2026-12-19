@@ -62,7 +62,7 @@ While you have saved nothing, the brief ends with a short question: how do you w
 
 ## What is stored and where
 
-Today keeps one file, `today.json`, in MendCode's data directory, written only by Today: your standing instructions (at most 30), your memory rules (at most 60), whether the first question was answered, and which session is each day's Today chat (the newest 14). The chat itself is an ordinary session.
+Today keeps one file, `today.json`, in MendCode's data directory, written only by Today: your standing instructions (at most 30), your memory rules (at most 60), whether the first question was answered, and which session is each day's Today chat (the newest 14). Older Today chats are listed in `today-past.json` beside it, so session lists keep them under Today. The chat itself is an ordinary session.
 
 ## Permissions and remote terminals
 

@@ -43,6 +43,21 @@ export function settledPrefix(events: readonly SessionEvent[]): number {
   return settled
 }
 
+/**
+ * Whether the events begin inside a turn: a turn ends, or an item completes or streams, before any turn or item of theirs started.
+ * Such a run is the end of a longer upload, never complete on its own.
+ */
+export function startsInsideTurn(events: readonly SessionEvent[]): boolean {
+  const items = new Set<string>()
+  for (const event of events) {
+    if (event.type === "turn.started") return false
+    if (event.type === "item.started") items.add(event.itemId)
+    else if ((event.type === "item.completed" || event.type === "item.delta") && !items.has(event.itemId)) return true
+    else if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.cancelled" || event.type === "turn.interrupted") return true
+  }
+  return false
+}
+
 /** The model messages a settled run of events adds: what the receiving machine's native engine continues from (a portable handoff, as REST replay). */
 export function syncedMessages(events: readonly SessionEvent[]) {
   const kinds = new Map<string, string>()

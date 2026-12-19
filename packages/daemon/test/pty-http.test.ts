@@ -167,6 +167,27 @@ test("PTY ticket WS binds owner/workspace, replays cursor, writes binary input a
   expect((await h.request(`/pty/${pty.id}/connect`, { token: h.other })).status).toBe(404)
 })
 
+test("a terminal in a project with sessions but no registered workspace is created, ticketed and connected; an unknown folder is refused", async () => {
+  const h = await boot(), other = realpathSync(tempDir()), stranger = realpathSync(tempDir())
+  const local = createClient({ socketPath: h.daemon.socketPath, name: "known-project", timeoutMs: 2000 })
+  cleanup.push(() => local.close())
+  await local.connect()
+  expect((await local.send({ type: "session.create", directory: other })).ok).toBe(true)
+  const at = `directory=${encodeURIComponent(other)}`
+  const created = await h.request(`/pty?${at}`, { value: { title: "There" } })
+  expect(created.status).toBe(200)
+  const pty = await created.json() as PtyInfo
+  const issued = await h.request(`/pty/${pty.id}/connect-token?${at}`, { method: "POST", headers: { "X-Mendcode-Ticket": "1" } })
+  expect(issued.status).toBe(200)
+  const ticket = (await issued.json()).ticket as string
+  let data: HttpSocketData | undefined
+  const server = { requestIP: () => ({ address: "known-project" }), upgrade: (_request: Request, value: { data: HttpSocketData }) => { data = value.data; return true } } as unknown as Parameters<typeof h.adapter.fetch>[1]
+  const response = await h.adapter.fetch(new Request(`http://127.0.0.1:4096/pty/${pty.id}/connect?ticket=${ticket}&${at}`, { headers: { Upgrade: "websocket" } }), server)
+  expect(response).toBeUndefined()
+  expect(data?.directory).toBe(other)
+  expect((await h.request(`/pty?directory=${encodeURIComponent(stranger)}`, { value: { title: "Nowhere" } })).status).toBe(403)
+})
+
 test("PTY tickets reject stale targets, bad cursor and Origin; direct token WS still requires upgrade", async () => {
   const h = await boot(), pty = await h.create(), ticket = await h.ticket(pty.id)
   for (const cursor of ["bad", "-2", "1.5", ""]) expect((await h.request(`/pty/${pty.id}/connect?ticket=${ticket}&cursor=${cursor}`, { token: "", headers: { Upgrade: "websocket" } })).status).toBe(400)

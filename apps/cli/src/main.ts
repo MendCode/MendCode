@@ -505,9 +505,13 @@ if (flag("restart-daemon")) {
  */
 const launchProfile = startup?.kind === "tui" && !remoteAttach ? readTuiProfile(daemonDataDir ?? envDataDir()) : undefined
 // A replaceable terminal (custom-tui.ts, docs/build-your-own-tui.md): the user's own program runs instead of the built-in one. Opt-in only.
-const customTui = launchProfile && !startup?.prompt && !startup?.initialMessage && (globalOptions.tuiCommand || process.env.MENDCODE_TUI || launchProfile.tuiCommand)
+// `--pure` and `--safe-mode` leave the saved profile and MENDCODE_TUI out, so a broken terminal program can always be got past;
+// only a `--tui` typed on the same command line still runs.
+const savedTui = pure ? undefined : launchProfile?.tuiCommand
+const envTui = pure ? undefined : process.env.MENDCODE_TUI
+const customTui = launchProfile && !startup?.prompt && !startup?.initialMessage && (globalOptions.tuiCommand || envTui || savedTui)
   ? await import("./custom-tui") : undefined
-const customTuiCommand = customTui?.resolveTuiCommand({ flag: globalOptions.tuiCommand, env: process.env.MENDCODE_TUI, profile: launchProfile?.tuiCommand })
+const customTuiCommand = customTui?.resolveTuiCommand({ flag: globalOptions.tuiCommand, env: envTui, profile: savedTui })
 if (customTui && customTuiCommand) {
   process.stderr.write(`mendcode: custom terminal (tuiCommand): ${customTuiCommand}\n`)
   process.exit(await customTui.runCustomTui({ command: customTuiCommand, dir: daemonDataDir ?? envDataDir(), project, ...(startup?.session ? { session: startup.session } : {}), ensure: () => ensureDaemon(daemonOptions) }))

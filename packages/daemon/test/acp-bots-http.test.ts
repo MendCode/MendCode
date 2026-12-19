@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { LOCAL_KEY_FILE, LOCAL_KEY_HEADER } from "../src/http"
 import { execFileSync } from "node:child_process"
 import path from "node:path"
 import { createFauxEngine } from "@mendcode/engine-faux"
@@ -30,14 +31,15 @@ async function boot() {
   })
   cleanup.push(() => daemon.stop())
   const clientId = ids("client")
+  const local = { [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
   const call = async (input: Record<string, unknown>, options: { token?: string; headers?: Record<string, string> } = {}) => {
     const response = await fetch(new URL("/command", daemon.httpUrl!), {
-      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${options.token ?? full}`, ...options.headers },
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${options.token ?? full}`, ...local, ...options.headers },
       body: JSON.stringify({ id: ids("command"), clientId, ...input }),
     })
     return { status: response.status, body: (await response.json()) as Record<string, any> }
   }
-  return { daemon, dir, project, full, observer, call, tokens }
+  return { daemon, dir, project, full, observer, call, tokens, local }
 }
 
 test("ACP turns over HTTP: a loopback client with a full token runs them; tunnels, read-only tokens and other models stay refused", async () => {
@@ -49,6 +51,12 @@ test("ACP turns over HTTP: a loopback client with a full token runs them; tunnel
   // A tunnel on this machine reaches the loopback port too: its forwarding headers say the client is elsewhere.
   expect((await submit({ headers: { "x-forwarded-for": "203.0.113.9" } })).status).toBe(403)
   expect((await submit({ headers: { host: "bots.example.com" } })).status).toBe(403)
+  // A TCP tunnel adds no header and can send `Host: localhost`; it cannot read the owner-only key file.
+  expect((await submit({ headers: { host: "localhost", [LOCAL_KEY_HEADER]: "" } })).status).toBe(403)
+  expect((await submit({ headers: { host: "localhost", [LOCAL_KEY_HEADER]: "0".repeat(64) } })).status).toBe(403)
+  // A header of the right length in characters but not in bytes is refused, never a server error.
+  expect((await submit({ headers: { host: "localhost", [LOCAL_KEY_HEADER]: "é".repeat(64) } })).status).toBe(403)
+  expect(statSync(path.join(h.dir, LOCAL_KEY_FILE)).mode & 0o077).toBe(0)
   expect((await submit({ token: h.observer })).status).toBe(403)
   // The allowance covers ACP agents only.
   const pi = await h.call({ type: "user.submit", sessionId, text: "hi", attachments: [], selection: { model: { model: "pi:local" } } })
@@ -80,7 +88,7 @@ test("bots leave the ChatGPT provider: one acp provider lists them by their own 
   const session = await (await fetch(new URL(`/session/${sessionId}`, h.daemon.httpUrl!), { headers: { authorization: `Bearer ${h.full}` } })).json() as { model?: { providerID: string; modelID: string } }
   expect(session.model).toMatchObject({ providerID: "acp", modelID: "acp:hermes-helper" })
   for (const providerID of ["acp", "openai", "chatgpt"]) {
-    const set = await fetch(new URL(`/session/${sessionId}/message`, h.daemon.httpUrl!), { method: "POST", headers: { authorization: `Bearer ${h.full}`, "content-type": "application/json" }, body: JSON.stringify({ model: { providerID, modelID: "acp:hermes-helper" }, parts: [{ type: "text", text: "hi" }] }) })
+    const set = await fetch(new URL(`/session/${sessionId}/message`, h.daemon.httpUrl!), { method: "POST", headers: { authorization: `Bearer ${h.full}`, "content-type": "application/json", ...h.local }, body: JSON.stringify({ model: { providerID, modelID: "acp:hermes-helper" }, parts: [{ type: "text", text: "hi" }] }) })
     expect(set.status).toBe(200)
   }
 })
@@ -156,8 +164,9 @@ test("an ACP agent's own chats: listed, read and resumed for the machine's own u
   })
   cleanup.push(() => daemon.stop())
   const clientId = ids("client")
+  const local = { [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
   const call = async (input: Record<string, unknown>, token = full, headers: Record<string, string> = {}) => {
-    const response = await fetch(new URL("/command", daemon.httpUrl!), { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify({ id: ids("command"), clientId, ...input }) })
+    const response = await fetch(new URL("/command", daemon.httpUrl!), { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...local, ...headers }, body: JSON.stringify({ id: ids("command"), clientId, ...input }) })
     return { status: response.status, body: (await response.json()) as Record<string, any> }
   }
   const listed = await call({ type: "acp.chats", operation: "list", agent: "hermes-helper" })
@@ -166,6 +175,7 @@ test("an ACP agent's own chats: listed, read and resumed for the machine's own u
   expect((await call({ type: "acp.chats", operation: "list", agent: "nobody" })).status).toBe(400)
   expect((await call({ type: "acp.chats", operation: "list", agent: "hermes-helper" }, observer)).status).toBe(403)
   expect((await call({ type: "acp.chats", operation: "list", agent: "hermes-helper" }, full, { "x-forwarded-for": "203.0.113.9" })).status).toBe(403)
+  expect((await call({ type: "acp.chats", operation: "list", agent: "hermes-helper" }, full, { [LOCAL_KEY_HEADER]: "" })).status).toBe(403)
   const resumed = await call({ type: "acp.chats", operation: "resume", agent: "hermes-helper", chatId: "chat-1", directory: project })
   expect(resumed.status).toBe(200)
   const sessionId = resumed.body.sessionId as string

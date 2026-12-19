@@ -95,6 +95,22 @@ test("paging back through a long session returns every message once, oldest last
   expect(seen).toEqual(h.texts)
 }, 120_000)
 
+test("paging back without a limit, by the older cursor alone, also returns every message once and never stops early", async () => {
+  const h = await boot()
+  const seen: string[] = []
+  let route = `/session/${h.session.id}/message`
+  for (let pages = 0; pages < 200; pages++) {
+    const page = await h.reads(route)
+    expect(page.response.status).toBe(200)
+    seen.unshift(...page.body.map(textOf))
+    const older = page.response.headers.get("X-Older-Cursor")
+    if (!older) break
+    expect(page.body.length).toBeGreaterThan(0)
+    route = `/session/${h.session.id}/message?cursor=${encodeURIComponent(older)}`
+  }
+  expect(seen).toEqual(h.texts)
+}, 120_000)
+
 test("the todo list reads a bounded window: a write older than it is not worth the whole log", async () => {
   const h = await boot()
   const todo = await h.reads(`/session/${h.session.id}/todo`)

@@ -228,6 +228,11 @@ test("a resent push is an exact retry (stored once); a stale base is a conflict;
   const epoch = syncDb.query<{ epoch: number }, [string]>("SELECT epoch FROM sync_sessions WHERE session_id = ?").get(id)!.epoch
   syncDb.close()
   const push = (input: Record<string, unknown>) => raw.send({ type: "sync.peer", input: { op: "push", sessionId: id, epoch, lastSeq: tail.at(-1)!.seq, events: tail, ...input } } as never)
+  // The end of a turn whose opening pages the hub does not hold (it restarted, or let them go) is not stored as if it were whole.
+  const before = events(hub.daemon, id).length
+  const ending = tail.slice(tail.findIndex((event) => event.type === "item.completed"))
+  expect(await push({ base, events: ending })).toMatchObject({ ok: false, error: { message: expect.stringContaining("went missing") } })
+  expect(events(hub.daemon, id).length).toBe(before)
   expect(await push({ base })).toMatchObject({ ok: true, result: { stored: tail.length } })
   const stored = events(hub.daemon, id).length
   expect(await push({ base })).toMatchObject({ ok: true, result: { stored: 0 } })
@@ -371,6 +376,31 @@ test("a turn longer than one history page reaches the hub in parts, stored whole
   expect(status.sessions.find((session) => session.sessionId === id)).toMatchObject({ state: "ok" })
   same(events(device.daemon, id), events(hub.daemon, id))
   expect(await control(device.client, "release", id)).toMatchObject({ ok: true })
+})
+
+test("a turn that needs more requests than one round allows still reaches the hub: each round goes on from the parts already sent", async () => {
+  const hub = await startHub()
+  const project = tempDir("project")
+  const id = await newSession(hub.client, project)
+  await turn(hub, id, "on the hub")
+  const big = (() => ({
+    async runTurn(input: { text: string; newItemId(): string; emit(event: unknown): void }) {
+      for (let part = 0; part < 14; part++) {
+        const itemId = input.newItemId()
+        input.emit({ type: "item.started", itemId, kind: "agent_message" })
+        input.emit({ type: "item.completed", itemId, status: "ok", text: "x".repeat(60_000) })
+      }
+      return { status: "ok" }
+    },
+    needsCompaction: () => false,
+    compact: async () => ({ status: "ok" }),
+  }) as unknown as EnginePort)
+  const device = await boot(pairDevice(hub.dir, hub.daemon.remotePort!).dir, { engine: big, sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000, roundRequests: 6 } })
+  await syncNow(device.client)
+  expect(await control(device.client, "take", id)).toMatchObject({ ok: true })
+  await turn(device, id, "a long one")
+  for (let round = 0; round < 30 && (hub.daemon.store.lastSeq(id) ?? 0) < (device.daemon.store.lastSeq(id) ?? 0); round++) await syncNow(device.client)
+  same(events(device.daemon, id), events(hub.daemon, id))
 })
 
 /** A bare remote, a clone on "this machine" with work pushed to a mend/wip branch (what `mendcode move` does first), and its snapshot. */
@@ -668,8 +698,44 @@ test("a session on the device messages a chat the hub owns: the message runs on 
   const sent = await threadsPort!(local).message({ sessionId: seed, text: "hello from the laptop", elsewhere: true })
   expect(sent.message ?? "").not.toContain("owned by")
   await until(() => userTexts(events(hub.daemon, seed)).some((text) => text.includes("hello from the laptop")), "the message ran on the hub")
+  // It is queued there as a notice, as it would be here: not the user's prompt, so it never ends a cancel or interrupts a turn.
+  const queued = events(hub.daemon, seed).find((event) => event.type === "queue.added" && event.text.includes("hello from the laptop"))
+  expect(queued).toMatchObject({ notice: true })
+  // A device is a remote client: the turn its notice starts has a remote client's tools, kept with the queued notice.
+  expect((queued as { turnOptions?: { excludeTools?: string[] } }).turnOptions?.excludeTools?.length ?? 0).toBeGreaterThan(0)
   // The device's daemon still answers: writing the hub's chat here would have thrown outside any reply and stopped it.
   expect(await device.client.send({ type: "session.list" } as never)).toMatchObject({ ok: true })
+})
+
+test("a notice for a hub chat needs a run token: a plain sync token is refused naming it", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  const token = remoteTokens(hub.dir).create({ name: "plain", sync: true }).token
+  const peer = createClient({ name: "plain", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token }, reconnect: false })
+  await peer.connect()
+  cleanups.push(() => peer.close())
+  const refused = await peer.send({ type: "sync.peer", input: { op: "notice", sessionId: seed, text: "hi" } } as never)
+  expect(refused).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("--sync --run") } })
+  expect(userTexts(events(hub.daemon, seed))).toEqual(["first"])
+})
+
+test("a device's notice cannot start a hub chat on an engine remote clients may not run", async () => {
+  const hubFolder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(hubFolder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const seed = await newSession(hub.client, hubFolder)
+  await turn(hub, seed, "first")
+  hub.daemon.store.setSessionModel(seed, { model: "acp:helper" } as never)
+  const token = remoteTokens(hub.dir).create({ name: "runner", sync: true, run: true } as never).token
+  const peer = createClient({ name: "runner", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token }, reconnect: false })
+  await peer.connect()
+  cleanups.push(() => peer.close())
+  const refused = await peer.send({ type: "sync.peer", input: { op: "notice", sessionId: seed, text: "run pi for me" } } as never)
+  expect(refused).toMatchObject({ ok: false })
+  expect(userTexts(events(hub.daemon, seed))).toEqual(["first"])
 })
 
 /** A device whose local engine records every turn it runs: a hub chat's turn must never reach it. */
@@ -818,6 +884,13 @@ test("a hub chat whose copy holds events written on the device is refused, and s
   const refused = await device.client.send({ type: "user.submit", sessionId: seed, text: "run here?", attachments: [] })
   expect(refused).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining(`mendcode sync repair ${seed}`) } })
 
+  // A terminal showing the copy would stop hearing it once it is made again: repair waits until none has it open.
+  const viewer = createClient({ socketPath: device.daemon.socketPath, name: "viewer" })
+  await viewer.connect()
+  await viewer.send({ type: "client.subscribe", sessionId: seed, afterSeq: 0 } as never)
+  expect(await control(device.client, "repair", seed)).toMatchObject({ ok: false, error: { message: expect.stringContaining("open in a terminal") } })
+  await viewer.send({ type: "client.unsubscribe", sessionId: seed } as never)
+  viewer.close()
   expect(await control(device.client, "repair", seed)).toMatchObject({ ok: true, result: { repaired: true, lastSeq: hub.daemon.store.lastSeq(seed) } })
   expect(hubLast(hub, seed)).toEqual(hubBefore)
   sameElsewhere(events(device.daemon, seed), hubBefore)
@@ -1198,7 +1271,7 @@ async function hubAndDevice(deviceEngine: () => EnginePort) {
   const threads = hubThreads!(sender)
   await syncNow(device.client)
   await until(() => threads.list().output?.includes("@laptop") === true, "the hub lists the device's session")
-  return { hub, device, mac, sender, threads, setSenderMode: (mode: string) => hub.client.send({ type: "session.permission.set", sessionId: sender, mode } as never) }
+  return { hub, hubFolder, device, mac, sender, threads, threadsOf: (sessionId: SessionId) => hubThreads!(sessionId), setSenderMode: (mode: string) => hub.client.send({ type: "session.permission.set", sessionId: sender, mode } as never) }
 }
 const hubNotices = (hub: { daemon: Daemon }, sender: SessionId) => userTexts(events(hub.daemon, sender)).filter((text) => text.startsWith("[reply from session"))
 
@@ -1228,6 +1301,19 @@ test("a session on the hub lists a connected device's sessions marked with the d
   const waited = await threads.wait({ sessionId: mac, timeoutSeconds: 5, elsewhere: true })
   expect(waited.output).toContain("help me with the sensor")
   expect((await threads.read({ sessionId: mac })).output).toContain("Its history stays on laptop")
+}, 60_000)
+
+test("a device session's answer belongs to the hub session that wrote to it: another session of the hub reads none of it", async () => {
+  const { hub, hubFolder, mac, sender, threads, threadsOf, setSenderMode } = await hubAndDevice(echo)
+  expect(await setSenderMode("full")).toMatchObject({ ok: true })
+  expect((await threads.message({ sessionId: mac, text: "private question", elsewhere: true })).ok).toBe(true)
+  await until(() => hubNotices(hub, sender).length === 1, "the answer came back to the writer")
+  expect((await threads.read({ sessionId: mac })).output).toContain("private question")
+  const other = await newSession(hub.client, hubFolder)
+  expect(await turn(hub, other, "first")).toMatchObject({ ok: true })
+  const read = (await threadsOf(other).read({ sessionId: mac })).output ?? ""
+  expect(read).toContain("(no answer yet)")
+  expect(read).not.toContain("private question")
 }, 60_000)
 
 test("messages to a device keep the limits of local ones: three wait at once, a retry is not blocked after the answers, and a device that is away says so", async () => {

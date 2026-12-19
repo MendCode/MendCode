@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CommandInput, CommandReply } from "@mendcode/client"
 import type { SessionSummary } from "@mendcode/protocol"
-import { botsHidden, botsShown } from "../src/ui/app/bots-gate"
+import { botsHidden, botsShown, customizeShowsBots } from "../src/ui/app/bots-gate"
 import { probeBots } from "../src/ui/app/bots-probe"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
 import { SIDEBAR_WIDTH } from "../src/view/sidebar"
@@ -102,6 +102,23 @@ describe("bots are no longer experimental", () => {
     expect(botsHidden({ ...base, settingsNow: { experimental: { bots: false } }, botsKnown: true })).toBe(true)
     expect(botsShown({ ...base, tuiProfile: { sidebarLayout: "bots-first", sidebarSections: "projects" }, botsKnown: true })).toBe(false)
     expect(botsShown({ ...base, tuiProfile: { sidebarLayout: "scratch", sidebarSections: "" }, botsKnown: true })).toBe(true)
+  })
+
+  test("/customize lists the bot rows for a bot found with no setting, a sections list or an extension's sections, and its keys reach them", async () => {
+    const base = { settingsNow: {}, tuiProfile: { sidebarLayout: "bots-first" as const, sidebarSections: "" } }
+    expect(customizeShowsBots(base, false)).toBe(false)
+    expect(customizeShowsBots({ ...base, botsKnown: true }, false)).toBe(true)
+    expect(customizeShowsBots({ ...base, tuiProfile: { sidebarLayout: "bots-first", sidebarSections: "projects" } }, false)).toBe(true)
+    expect(customizeShowsBots(base, true)).toBe(true)
+    const h = botApp({ agentFile: true, hermesHome: join(tempDir(), "no-hermes") })
+    await h.app.start()
+    await until(h, () => sidebarText(h).includes("Bots"))
+    await h.type("/customize\r")
+    await h.type("/")
+    await h.type("Sidebar sections")
+    await h.type("\r")
+    h.app.render()
+    expect(h.text().find((row) => row.includes("Sidebar sections"))).toMatch(/›|▸|>/)
   })
 
   test("the probe finds a bot file, a Hermes folder, and nothing otherwise", async () => {

@@ -2912,6 +2912,8 @@ export function createNativeEngine(options: {
         await pause()
         if (await historyFingerprint(reloaded, pause) !== original) throw new NativeCompactionError("stale", "History changed during compaction")
         await pause()
+        // A cancel during the pauses above already told the user the compaction stopped: the history stays as it was. Nothing awaits between here and the write.
+        if (input.signal.aborted) return { status: "ok" }
         const native = checkpoint.method === "native"
         const retained = portable.length - selected.tail.length
         const resumeImages = native ? [] : resumeImageRefs(portable.slice(0, Math.max(0, retained)), selected.tail)

@@ -16,6 +16,8 @@ export const SYNC_TAIL_SESSIONS = 16
 export const SYNC_TAIL_MAX_WAIT_MS = 25_000
 /** Sessions a device lists to its hub (`roster`), newest first. */
 export const SYNC_ROSTER_SESSIONS = 50
+/** Longest notice a device sends to a hub chat (a session's message or the answer to one, both already bounded by `threads`). */
+export const SYNC_NOTICE_CHARS = 64_000
 /** Session changes listed per `changes` page. */
 export const SYNC_CHANGES_PAGE = 200
 /** Memory rows per `memories` page and per `memories-put`. */
@@ -110,6 +112,11 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
    * `{ state: "working" }` while git runs, then `{ state: "ready", directory }` when asked again; a refusal names what failed.
    */
   z.strictObject({ op: z.literal("code"), snapshot: SyncCodeSnapshot }),
+  /**
+   * A notice for a chat the hub owns (another session's message, or the answer to one): queued there as a notice, never as the
+   * user's prompt, so it neither ends a cancel the user made nor interrupts a running turn. Answers the notice's queue id.
+   */
+  z.strictObject({ op: z.literal("notice"), sessionId: SessionId, text: text(SYNC_NOTICE_CHARS).min(1), delivery: z.enum(["queue", "steer"]).optional() }),
   /** How a message the hub pushed to this device's session (a `sync.inbox` frame) ended: the session's answer, or why it could not take it. */
   z.strictObject({ op: z.literal("inbox-reply"), requestId: text(80).min(1), ended: z.enum(["completed", "failed", "cancelled", "interrupted", "refused"]), answer: text(8000) }),
 ]))

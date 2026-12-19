@@ -200,6 +200,19 @@ describe("actionable notices from a terminal extension", () => {
     expect(h.text()).not.toContain("enter  Open")
   })
 
+  test("Enter in the F4 detail runs the notice it shows, even after a newer actionable notice arrived", async () => {
+    const both = `globalThis.__ranA = 0; globalThis.__ranB = 0; api.command("pair", "two", (args, a) => { a.toast("first notice", { action: { label: "Open", run: () => { globalThis.__ranA++ } } }); setTimeout(() => a.toast("second notice", { action: { label: "Open", run: () => { globalThis.__ranB++ } } }), 20) })`
+    const h = await screen({ pilot: extension("pilot", both) }, {})
+    await h.type("/pair")
+    await h.key("\r")
+    await h.key("\x1bOS")
+    await Bun.sleep(60)
+    await h.key("\r")
+    const counts = globalThis as unknown as { __ranA?: number; __ranB?: number }
+    expect(counts.__ranA).toBe(1)
+    expect(counts.__ranB).toBe(0)
+  })
+
   test("F6 runs the last actionable notice after its toast went away", async () => {
     const h = await screen({ pilot: extension("pilot", source) }, {})
     await h.type("/decide")

@@ -18,3 +18,9 @@ export function botsHidden(state: Gate): boolean {
 
 /** Whether the bots show now: not hidden, and one exists (found at start, made or listed here, or the old `experimental.bots: true`). */
 export const botsShown = (state: Gate): boolean => !botsHidden(state) && (state.botsKnown === true || state.settingsNow.experimental?.bots === true)
+
+/**
+ * Whether `/customize` lists the sidebar's bot rows (`sidebarLayout`, `sidebarSections`): one fact for what it draws and for what its
+ * keys and search can reach, so a row on screen is always reachable.
+ */
+export const customizeShowsBots = (state: Gate, extensionSections: boolean): boolean => botsShown(state) || state.tuiProfile.sidebarSections !== "" || extensionSections

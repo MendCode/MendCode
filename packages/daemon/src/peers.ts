@@ -114,9 +114,11 @@ export function createPeers(input: {
     for (const delivery of [...byQueue.values(), ...byTurn.values()]) if (delivery.from === from) count++
     return count
   }
+  /** Messages of other machines being queued in a session now: they hold their place before the queue answers, so a burst cannot pass the limit. */
+  const arriving = new Map<SessionId, number>()
   /** Messages of other machines waiting in `to` for their turn to end. */
   function incoming(to: SessionId) {
-    let count = 0
+    let count = arriving.get(to) ?? 0
     for (const delivery of [...byQueue.values(), ...byTurn.values()]) if (delivery.remote && delivery.to === to) count++
     return count
   }
@@ -182,7 +184,15 @@ export function createPeers(input: {
       if (permissionRank(receiver) > permissionRank(message.permission as PermissionMode)) return { ok: false, message: `that session runs with more authority (${receiver}) than the one that wrote (${message.permission})` }
       if (!message.text.trim()) return { ok: false, message: "the message is empty" }
       if (incoming(message.to) >= MAX_WAITING_PER_SESSION) return { ok: false, message: `${MAX_WAITING_PER_SESSION} messages from other machines are already waiting in that session` }
-      const queueId = await input.notify(message.to, peerMessage({ from: message.from as SessionId, title: message.title, text: message.text.slice(0, MAX_MESSAGE), machine: message.machine }), message.mode)
+      arriving.set(message.to, (arriving.get(message.to) ?? 0) + 1)
+      let queueId: QueueId | undefined
+      try {
+        queueId = await input.notify(message.to, peerMessage({ from: message.from as SessionId, title: message.title, text: message.text.slice(0, MAX_MESSAGE), machine: message.machine }), message.mode)
+      } finally {
+        const left = (arriving.get(message.to) ?? 1) - 1
+        if (left > 0) arriving.set(message.to, left)
+        else arriving.delete(message.to)
+      }
       if (!queueId) return { ok: false, message: "the session could not take the message" }
       const delivery: Delivery = { from: `remote:${message.from}` as SessionId, to: message.to, remote: reply }
       const turnId = startedBy.get(queueId)

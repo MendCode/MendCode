@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { createBlobStaging } from "../sync-blobs"
-import { blobRefs, canonical, parseSyncEvents, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
+import { blobRefs, canonical, parseSyncEvents, settledPrefix, startsInsideTurn, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex, homeCodeRoots } from "./projects"
 import type { SyncPorts } from "./index"
@@ -138,6 +138,11 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     const held = heldParts.get(input.sessionId)
     const follows = held !== undefined && held.holder === holder && held.base === hubLast && fresh[0]!.seq === held.events.at(-1)!.seq + 1
     if (input.part) return holdPart({ holder, sessionId: input.sessionId, hubLast, events: fresh, ...(follows ? { held } : {}) })
+    // The last page of a long turn whose first pages the hub no longer holds (it restarted, or let them go) is not a turn: refuse it, so the device sends the turn again.
+    if (!follows && startsInsideTurn(fresh)) {
+      heldParts.delete(input.sessionId)
+      throw new SyncRefusal("conflict", "a part of a long turn went missing on the hub; hand the session over again")
+    }
     const events = follows ? [...held!.events, ...fresh] : fresh
     if (settledPrefix(events) !== events.length) throw new SyncRefusal("invalid", "only settled turns can be pushed")
     heldParts.delete(input.sessionId)
@@ -347,6 +352,11 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         const job = hubCode.start(input.snapshot)
         if (job.state === "failed") throw new SyncRefusal("invalid", job.reason)
         return job
+      }
+      case "notice": {
+        root(input.sessionId)
+        if (!ports.notice) throw new SyncRefusal("invalid", "this hub takes no notices")
+        return { queueId: await ports.notice(input.sessionId, input.text, input.delivery) ?? null }
       }
       case "file-put": {
         root(input.sessionId)

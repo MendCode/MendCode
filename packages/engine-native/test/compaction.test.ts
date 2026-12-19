@@ -399,6 +399,21 @@ test("a long history is packed in slices: the host's pause runs between them, th
   expect(after.slice(1)).toEqual(long.slice(long.length - after.length + 1))
 })
 
+test("a cancel that lands in the pauses after the summary leaves the history as it was", async () => {
+  const long: ModelMessage[] = []
+  for (let turn = 0; turn < 60; turn++) long.push(user(`task ${turn}: ${"words ".repeat(400)}`), assistant(`done ${turn}: ${"result ".repeat(400)}`))
+  const controller = new AbortController()
+  let reloaded = false
+  const h = fixture({}, { pause: async () => { if (reloaded) controller.abort(); await new Promise((resolve) => setImmediate(resolve)) } })
+  await h.history.save(h.sessionId, long)
+  const load = h.history.load.bind(h.history)
+  let loads = 0
+  h.history.load = async (sessionId) => { const value = await load(sessionId); if (++loads >= 2) reloaded = true; return value }
+  await h.engine.compact({ ...h.input, signal: controller.signal })
+  expect(controller.signal.aborted).toBe(true)
+  expect(await load(h.sessionId)).toEqual(long)
+})
+
 test("the sliced fingerprint of a history is the fingerprint of the whole array", async () => {
   const messages: ModelMessage[] = [user("a"), assistant("b"), { role: "tool", callId: "c", name: "read", output: "x".repeat(10_000), isError: false }, user("ü ✓ \"quoted\"")]
   expect(await historyFingerprint(messages)).toBe(fingerprint(messages))

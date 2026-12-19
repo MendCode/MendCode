@@ -155,7 +155,9 @@ function Download([string] $Name) {
       return
     } catch {
       Remove-Item -LiteralPath $Partial -Force -ErrorAction SilentlyContinue
-      $Status = if ($_.Exception.Response) { [int] $_.Exception.Response.StatusCode } else { 0 }
+      # Strict mode: a Move-Item or connection error has no Response property, so it is looked up instead of read.
+      $Response = $_.Exception.PSObject.Properties['Response']
+      $Status = if ($Response -and $Response.Value -and $Response.Value.PSObject.Properties['StatusCode']) { [int] $Response.Value.StatusCode } else { 0 }
       if ($Status -ge 400 -and $Status -lt 500 -and $Status -ne 408 -and $Status -ne 429) { throw "cannot download $Name of ${Tag}: HTTP $Status (the release may not exist, or GitHub refused the request; its limit for anonymous requests resets within the hour)" }
       if ($Attempt -eq 3) { throw "cannot download $Name of ${Tag}: $($_.Exception.Message); check the network connection and try again" }
       Start-Sleep -Seconds (2 * $Attempt)

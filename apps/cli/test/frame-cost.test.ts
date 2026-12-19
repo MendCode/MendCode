@@ -3,7 +3,7 @@ import type { SessionEvent } from "@mendcode/protocol"
 import { FRAME_GAP_MAX_MS, FRAME_GAP_MS, pacedFrames } from "../src/ui/app/paced"
 import { keepLast } from "../src/ui/app/frame-memo"
 import { createScreen, sameSpans } from "../src/ui/screen"
-import type { Line } from "../src/ui/theme"
+import { setColorOverrides, type Line } from "../src/ui/theme"
 import { createTranscript } from "../src/view/transcript"
 import { ids, NOW } from "./session-ui-harness"
 
@@ -79,6 +79,20 @@ test("a frame with the same spans as the screen writes no row, and only a change
   writes.length = 0
   screen.draw(frameRows(["top bar", "one", "two", "three and more", "status", ""]))
   expect(rowsWritten(writes.join(""))).toEqual([4])
+})
+
+test("new per-role colours draw the same rows again in the new colour", () => {
+  const { screen, writes, rowsWritten } = screenOf()
+  screen.enter()
+  try {
+    screen.draw(frameRows(["top bar", "one", "two", "three", "status", ""]))
+    writes.length = 0
+    setColorOverrides({ text: "#ff0000" })
+    screen.draw(frameRows(["top bar", "one", "two", "three", "status", ""]))
+    const written = writes.join("")
+    expect(rowsWritten(written)).toEqual([2, 3, 4, 5])
+    expect(written).toMatch(/38;(?:5;196|2;255;0;0)m/)
+  } finally { setColorOverrides({}) }
 })
 
 test("a row changed in place after it was drawn is still written again", () => {
