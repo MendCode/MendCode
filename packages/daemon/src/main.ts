@@ -1197,9 +1197,9 @@ export const daemon = await startDaemon({
   ...(engineName === "native" ? { providers: providerService, providerAuth } : {}),
   ...(engineName === "native" ? { claudeComplete: (request: { system: string; prompt: string; signal: AbortSignal; model: import("@mendcode/protocol").ModelChoice }) => runClaudeAdvisor({ bin: claudeBin, cwd: quotaProbeDir(dir), ...request }) } : {}),
   ...(engineName === "native" ? { dream: { complete: dreamComplete }, complete, setupComplete: completeWithUsage,
-    extractMemory: async (job, signal, onUsage) => {
+    extractMemory: async (job, signal, onUsage, saved) => {
       const fullMemory = fullMemoryTier(extractionSettings())
-      const result = await dreamComplete(memoryExtractionPrompt(wellFormed(job.text), fullMemory), signal, resolveModel({ role: "memoryExtractor", roles: rolesFor(extractionSettings(), job.directory), catalog: modelCatalog }))
+      const result = await dreamComplete(memoryExtractionPrompt(wellFormed(job.text), fullMemory, saved), signal, resolveModel({ role: "memoryExtractor", roles: rolesFor(extractionSettings(), job.directory), catalog: modelCatalog }))
       if (typeof result !== "string" && result.usage) onUsage?.(result.usage)
       const text = typeof result === "string" ? result : result.text
       const parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""))

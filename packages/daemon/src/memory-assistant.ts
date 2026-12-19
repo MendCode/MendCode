@@ -4,6 +4,7 @@ import path from "node:path"
 import { MEMORY_ASSISTANT_ARCHIVE_MAX, MemoryAssistantAction, MemoryAssistantThread, redactSecrets } from "@mendcode/protocol"
 import type { MemoryAssistantArchive, MemoryAssistantSelection, MemoryBrowseReport, MemoryId, ModelChoice, MemorySideChatPayload, MemorySideChatResponse } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
+import { memorySettings } from "./memory-config"
 import type { AuxiliaryComplete } from "./usage-auxiliary"
 import { ASIDE_TIMEOUT_MS } from "./aside"
 
@@ -147,7 +148,8 @@ export function createMemoryAssistant(input: {
     const selected = full.memories.filter((memory) => (!payload.context?.selectedCategoryID || memory.category === payload.context.selectedCategoryID || memory.details?.categoryIDs?.includes(payload.context.selectedCategoryID)) && (!payload.context?.selectedGroupID || memory.scope === "user" || memory.directory && path.dirname(memory.directory) === payload.context.selectedGroupID))
     const history = (payload.history ?? []).slice(-12).map(({ role, text }) => ({ role, text: redactSecrets(text).text }))
     while (history.reduce((sum, item) => sum + item.text.length, 0) > 24_000) history.shift()
-    const context = redactSecrets(JSON.stringify({ full, selected, policies: input.store.settings.get().memoryPolicies ?? {}, enabled: input.store.settings.get().memoryEnabled !== false, use: input.store.settings.get().memoryUse === true, generate: input.store.settings.get().memoryGenerate === true, dreamAt: input.store.settings.get().dreamAt })).text.slice(0, 64_000)
+    const effective = memorySettings(input.store.settings.get(), directory)
+    const context = redactSecrets(JSON.stringify({ full, selected, policies: effective.memoryPolicies ?? {}, enabled: effective.memoryEnabled !== false, use: effective.memoryUse === true, generate: effective.memoryGenerate === true, dreamAt: effective.dreamAt })).text.slice(0, 64_000)
     const prompt = `<selected_context>\n${redactSecrets(JSON.stringify(payload.context ?? {})).text}\n</selected_context>\n<selected_page_context>\n${redactSecrets(payload.context?.pageContext ?? "").text}\n</selected_page_context>\n<memory_context>\n${context}\n</memory_context>\n<side_chat_history>\n${JSON.stringify(history)}\n</side_chat_history>\n<latest_user_message>\n${redactSecrets(payload.message).text}\n</latest_user_message>`
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.min(ASIDE_TIMEOUT_MS, 55_000)), ...(requestSignal ? [requestSignal] : [])])
@@ -189,13 +191,13 @@ export function createMemoryAssistant(input: {
     const message = redactSecrets(question).text
     let thread: MemoryAssistantThread = { messages: [...history, { role: "user", text: message }], busy: true, selection, proposals: saved.proposals }
     const focused = selected.memories.filter((memory) => (!selection.group || memory.scope === "user" || memory.directory && path.dirname(memory.directory) === selection.group) && (!selection.category || memory.category === selection.category || memory.details?.categoryIDs?.includes(selection.category)) && (!selection.memoryId || memory.memoryId === selection.memoryId))
-    const settings = input.store.settings.get()
+    const settings = memorySettings(input.store.settings.get(), directory)
     const page = selection.tab === "policies" ? { policies: settings.memoryPolicies ?? {} }
       : selection.tab === "dream" ? { dreamAt: settings.dreamAt, dreamMaxTokens: settings.dreamMaxTokens, runs: input.store.dreamRuns.list(selection.root ?? directory).slice(0, 5) }
       : selection.tab === "extraction" ? { enabled: settings.memoryEnabled !== false, use: settings.memoryUse === true, generate: settings.memoryGenerate === true, requireApproval: settings.memoryRequireApproval !== false, maxEntries: settings.memoryMaxEntries ?? 50, projectMaxEntries: settings.memoryProjectMaxEntries ?? 3, maxPromptTokens: settings.memoryMaxPromptTokens ?? 10_000, maintenance: settings.memoryMaintenance ?? "disabled" }
       : selection.tab === "graph" ? { graph: selected.graph }
       : { memories: focused }
-    const context = redactSecrets(JSON.stringify({ settings: input.store.settings.get().memoryPolicies ?? {}, enabled: input.store.settings.get().memoryEnabled !== false, use: input.store.settings.get().memoryUse === true, generate: input.store.settings.get().memoryGenerate === true, dreamAt: input.store.settings.get().dreamAt, full: full.memories, omitted: full.omitted, selected: focused, selectedOmitted: selected.omitted })).text.slice(0, 64_000)
+    const context = redactSecrets(JSON.stringify({ settings: settings.memoryPolicies ?? {}, enabled: settings.memoryEnabled !== false, use: settings.memoryUse === true, generate: settings.memoryGenerate === true, dreamAt: settings.dreamAt, full: full.memories, omitted: full.omitted, selected: focused, selectedOmitted: selected.omitted })).text.slice(0, 64_000)
     const prompt = `<selected_context>\n${redactSecrets(JSON.stringify(selection)).text}\n</selected_context>\n<selected_page_context>\n${redactSecrets(JSON.stringify(page)).text.slice(0, 16_000)}\n</selected_page_context>\n<memory_context>\n${context}\n</memory_context>\n<side_chat_history>\n${JSON.stringify(history)}\n</side_chat_history>\n<latest_user_message>\n${message}\n</latest_user_message>`
     const targetFile = file(directory)
     const controller = new AbortController()

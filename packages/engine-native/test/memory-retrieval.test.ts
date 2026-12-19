@@ -39,11 +39,48 @@ describe("relevance retrieval", () => {
     expect(chosen.length).toBeLessThan(filler.length + matches.length)
   })
 
-  test("with no match at all, only a bounded ambient share is injected (not every saved memory)", () => {
+  test("with no match at all, nothing unrelated is injected; with no prompt to match, only a bounded ambient share is", () => {
     const many = Array.from({ length: 100 }, (_, i) => saved(`standing memory number ${i} with some words in it`))
-    const chosen = selectMemories({ entries: many, hits: [], links: [], now: NOW, maxChars: 6_000 })
+    expect(selectMemories({ entries: many, hits: [], links: [], now: NOW, maxChars: 6_000 })).toEqual([])
+    const chosen = selectMemories({ entries: many, hits: [], links: [], now: NOW, maxChars: 6_000, ambient: true })
     expect(chosen.length).toBeGreaterThan(0)
     expect(chosen.reduce((total, e) => total + line(e), 0)).toBeLessThanOrEqual(1_500)
+  })
+
+  test("memories about Russian, locomotives and Vorlen stay out of an Autopilot prompt and come in for one that touches them", () => {
+    const off = [
+      saved("Responde en ruso cuando el usuario escribe en ruso", { scope: "user", category: "preferences" }),
+      saved("Las locomotoras ACP usan el bus de freno del tren", { scope: "user", category: "preferences" }),
+      saved("Vorlen se despliega con el script del VPS", { scope: "user", category: "commands" }),
+    ]
+    const autopilot = saved("Autopilot runs workflows from the .mend folder")
+    const port = (hits: (prompt: string) => MemoryEntry[]) => ({ visible: () => [...off, autopilot], related: (input: { prompt: string }) => hits(input.prompt).map((m) => hit(m)), links: () => [] })
+    const match = (prompt: string) => [...off, autopilot].filter((m) => prompt.toLowerCase().split(/\W+/).some((w) => w.length > 3 && m.text.toLowerCase().includes(w)))
+    const selector = createMemorySelector(port(match), { now: () => NOW })
+    expect(texts(selector.select({ directory: "/repo", sessionId: ids("session"), prompt: "autopilot workflows" }).memories)).toEqual([autopilot.text])
+    expect(texts(selector.select({ directory: "/repo", sessionId: ids("session"), prompt: "deploy vorlen and the locomotoras ruso" }).memories).sort()).toEqual(off.map((m) => m.text).sort())
+  })
+
+  test("a user constraint comes in whatever the prompt says, within a fixed share; a Russian preference does not", () => {
+    const rule = saved("Never add an AI signature to commits", { scope: "user", category: "constraints" })
+    const russian = saved("Reply in Russian to Russian speakers", { scope: "user", category: "preferences" })
+    const autopilot = saved("Autopilot runs workflows from the .mend folder")
+    const chosen = selectMemories({ entries: [russian, rule, autopilot], hits: [hit(autopilot)], links: [], now: NOW })
+    expect(texts(chosen)).toEqual(expect.arrayContaining([rule.text, autopilot.text]))
+    expect(texts(chosen)).not.toContain(russian.text)
+    const many = Array.from({ length: 40 }, (_, i) => saved(`Global constraint number ${i} that never changes for anyone`, { scope: "user", category: "constraints" }))
+    expect(selectMemories({ entries: many, hits: [], links: [], now: NOW }).reduce((total, e) => total + line(e), 0)).toBeLessThanOrEqual(1_200)
+  })
+
+  test("a memory stays in the session for a few turns after the prompt stops matching it, then expires", () => {
+    const a = saved("Alpha rule about deploys")
+    const b = saved("Beta rule about tests")
+    const port = { visible: () => [a, b], related: (input: { prompt: string }) => (input.prompt.includes("deploys") ? [hit(a)] : input.prompt.includes("tests") ? [hit(b)] : []), links: () => [] }
+    const selector = createMemorySelector(port, { now: () => NOW })
+    const sessionId = ids("session")
+    expect(texts(selector.select({ directory: "/repo", sessionId, prompt: "deploys" }).memories)).toEqual([a.text])
+    for (let turn = 0; turn < 3; turn++) expect(texts(selector.select({ directory: "/repo", sessionId, prompt: "tests" }).memories)).toContain(a.text)
+    expect(texts(selector.select({ directory: "/repo", sessionId, prompt: "tests" }).memories)).toEqual([b.text])
   })
 
   test("pinned memories are always in, first, even when irrelevant, old and the budget is tiny", () => {
@@ -89,8 +126,8 @@ describe("relevance retrieval", () => {
   })
 
   test("the block says how many saved memories it left out, and is empty with nothing saved", () => {
-    const many = Array.from({ length: 30 }, (_, i) => saved(`memory number ${i} `.repeat(6)))
-    const selector = createMemorySelector({ visible: () => many, related: () => [], links: () => [] }, { now: () => NOW, maxChars: 500 })
+    const many = Array.from({ length: 30 }, (_, i) => saved(`memory number ${i} `.repeat(6), { scope: "user" }))
+    const selector = createMemorySelector({ visible: () => many, related: () => many.map((m) => hit(m)), links: () => [] }, { now: () => NOW, maxChars: 200 })
     expect(selector.block({ directory: "/repo", prompt: "anything" })).toMatch(/\(\d+ more saved memories not shown; search them with memory_graph\)/)
     expect(createMemorySelector({ visible: () => [], related: () => [], links: () => [] }).block({ directory: "/repo", prompt: "x" })).toBe("")
   })

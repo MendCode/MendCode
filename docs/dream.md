@@ -65,7 +65,7 @@ Decisions record `by: model|host`; the new `kept` outcome means left pending for
 
 ## What it reads
 
-Dream does not read whole transcripts. For each of the 12 newest sessions of the project it reads a **digest**:
+Dream does not read whole transcripts. For each of the 12 newest sessions of the project it reads a **digest**. A scheduled or recovered run reads only the sessions that changed since the project's last completed run, because that run already read the others; when none changed, the run is skipped without a model call. A run you start yourself reads all 12.
 
 - the first request and the newest exchange that fits in 3 000 characters (user prompts and final agent answers, never tool output or reasoning);
 - the sentences where you corrected the agent or stated a preference or rule, and mentions of test, typecheck or build results (at most 8 of each, 200 characters each).
@@ -73,6 +73,8 @@ Dream does not read whole transcripts. For each of the 12 newest sessions of the
 Secrets are redacted before anything is kept. Digests are at most a few KB each.
 
 A digest is cached and reused while both the session's last event number and the digest format stay the same. A session that changes gets a new digest; deleting a session deletes its digest.
+
+Dream is also shown the project's saved memories, as many as fit its share of the prompt. Saved memories that say nearly the same thing (most of their topic words in common) come first and next to each other, whatever their age, and the model merges them: it keeps the clearest, updates it when the others add something and archives the rest, with no conversation needed as evidence.
 
 ## Model and interruptions
 

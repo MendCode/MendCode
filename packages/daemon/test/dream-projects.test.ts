@@ -127,6 +127,26 @@ describe("the scheduled run in the daemon", () => {
     await h.client.send({ type: "dream.run", directory: "/active" })
     await until(() => h.prompts.length === 2)
   })
+
+  test("a scheduled run reads only the sessions that changed since the last completed run; a manual run reads them all", async () => {
+    const h = await harness("/active", () => true)
+    await h.client.send({ type: "dream.run", directory: "/active" })
+    await until(() => h.daemon.store.dreamRuns.list("/active").some((run) => run.status === "done"))
+    expect(h.prompts[0]).toContain("remember the deploy command")
+    h.clock.advance(60_000)
+    const created = await h.client.send({ type: "session.create", directory: "/active", title: "" })
+    const later = (created.ok ? created.result?.sessionId : undefined) as SessionId
+    await h.client.send({ type: "user.submit", sessionId: later, text: "the staging host is called blue", attachments: [] })
+    for (let i = 0; i < 50 && !h.daemon.store.readAfter(later, 0).some((e) => e.type === "turn.completed"); i++) { h.clock.advance(10); await new Promise((r) => setTimeout(r, 5)) }
+    await h.client.send({ type: "settings.set", patch: { dreamAt: "03:10" } })
+    h.clock.advance(23 * 3_600_000 + 45 * 60_000)
+    await until(() => h.prompts.length === 2)
+    expect(h.prompts[1]).toContain("the staging host is called blue")
+    expect(h.prompts[1]).not.toContain("remember the deploy command")
+    await h.client.send({ type: "dream.run", directory: "/active" })
+    await until(() => h.prompts.length === 3)
+    expect(h.prompts[2]).toContain("remember the deploy command")
+  })
 })
 
 describe("interrupted runs", () => {

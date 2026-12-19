@@ -13,7 +13,9 @@ const failure = (...args: string[]) => {
 
 describe("B19 automation", () => {
   test("default status and every memory operation have the control-plane alias", () => {
-    expect(parse("memory")).toMatchObject({ kind: "memory.control", input: { operation: "status" } })
+    expect(parse("memory")).toMatchObject({ kind: "memory.inspect", input: { operation: "status" } })
+    expect(parse("memory", "preview", "deploy")).toMatchObject({ kind: "memory.inspect", input: { operation: "preview", query: "deploy" } })
+    expect(parse("memory", "config", "--use")).toMatchObject({ kind: "memory.control" })
     for (const args of [["status"], ["preview", "release", "--mode", "after-compaction", "--provider", "p", "--model", "m"], ["edit", "mem_1", "new text", "--scope", "global"], ["delete", "mem_1"], ["propose", "fact", "--tags", "a,b"], ["apply", "mem_1"], ["reject", "mem_1"], ["index"], ["config", "--project", "--use"], ["import-codex", "--from", "/tmp/notes", "--apply", "--max-proposals", "4"]]) {
       expect(parse("control-plane", "memory", ...args)).toEqual(parse("memory", ...args))
     }
@@ -43,7 +45,7 @@ describe("B19 automation", () => {
     const output: string[] = []
     const deps = { client: { send: async (command: unknown) => { sent.push(command); return { ok: true, result: { counts: { pending: 2 } } } } }, listen() {}, out: { write: (text: string) => output.push(text) }, err: { write() {} }, cwd: "/repo", now: () => 0, onInterrupt() {} } as unknown as AutomationDeps
     expect(await runAutomation(parse("memory", "status", "--json"), deps)).toBe(0)
-    expect(sent).toEqual([{ type: "memory.control", directory: "/repo", input: { operation: "status" } }])
+    expect(sent).toEqual([{ type: "memory.inspect", directory: "/repo", input: { operation: "status" } }])
     expect(JSON.parse(output[0]!)).toMatchObject({ schema: "mendcode.cli", kind: "result", command: "memory.status", data: { counts: { pending: 2 } } })
     output.length = 0
     expect(await runAutomation(parse("memory", "status"), deps)).toBe(0)

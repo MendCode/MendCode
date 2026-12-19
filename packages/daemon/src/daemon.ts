@@ -45,6 +45,7 @@ import { createDebug } from "./debug"
 import { createTracing, validateOtlp, type OtlpExporter } from "./tracing"
 import { createMemoryModel, type MemoryOrigin } from "./memory-model"
 import { createMemoryControl } from "./memory-control"
+import { inspectRefusal } from "./memory-preview"
 import { consolidationCategories, fullMemoryTier, memorySettings } from "./memory-config"
 import { daemonLogs } from "./daemon-logs"
 import { consolidateMemory } from "./memory-consolidation"
@@ -119,7 +120,7 @@ import { graphIndexMode } from "./graph-gate"
 import { normalizeQuotaRefresh, type QuotaRefreshProvider } from "@mendcode/protocol/wire"
 import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, structuredValidator } from "@mendcode/engine-native"
 import { expiredPending, memoryMaintenance } from "./memory-maintenance"
-import { findDuplicate } from "./memory-duplicates"
+import { closestMemories, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
 import { createChildTasks } from "./child-tasks"
 import { createTaskOwnerWake } from "./task-owner-wake"
@@ -595,7 +596,7 @@ export type DaemonOptions = RemoteListenerOptions & {
    * role's model when the engine lets the user choose. Returning the provider's token counts lets the run keep to its
    * budget exactly; a plain string is counted by estimate.
    */
-  extractMemory?(job: import("@mendcode/protocol").ExtractionJob, signal: AbortSignal, onUsage?: (usage: BudgetUsage) => void): Promise<ExtractedMemory[]>
+  extractMemory?(job: import("@mendcode/protocol").ExtractionJob, signal: AbortSignal, onUsage?: (usage: BudgetUsage) => void, saved?: readonly string[]): Promise<ExtractedMemory[]>
   dream?: { complete(prompt: string, signal: AbortSignal, model?: ModelChoice): Promise<Completion> }
   /** Whether the schedule and the recovery may run Dream for a folder; the default skips temporary folders, missing folders, linked worktrees and the data directory. */
   dreamEligible?(directory: string): boolean
@@ -1479,7 +1480,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     await budgets.guard({ model: model.model, signal })
     let usage: BudgetUsage | undefined
     let failed = false
-    try { return await options.extractMemory!(job, signal, (value) => { usage = value }) }
+    try { return await options.extractMemory!(job, signal, (value) => { usage = value }, closestMemories(store.memories.list({ directory: job.directory, status: "saved", profile: areaOf(store.settings.get(), job.directory) }), job.text)) }
     catch (error) { failed = true; throw error }
     finally {
       budgets.record(usage)
@@ -2075,8 +2076,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const asked = job.text.split("\n").filter((line) => line.startsWith("user:")).map((line) => line.slice(5)).join(" ")
       for (const memory of memories.slice(0, 20)) {
         if (!memory.text.trim() || memory.text.length > 2_000) continue
-        if (findDuplicate(store.memories.list({ directory: job.directory, profile: areaOf(store.settings.get(), job.directory) }), memory.text)) continue
-        const result = proposeMemory({ ...memory, directory: job.directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) })
+        // A user rule that names one known project belongs to that project, not to every chat.
+        const home = memory.scope === "user" ? projectNamedIn(memory.text, [job.directory, ...new Set([...store.memories.list({ profile: areaOf(store.settings.get(), job.directory) }).flatMap((entry) => (entry.scope === "project" && entry.directory ? [entry.directory] : [])), ...(store.settings.get().trustedToolDirs ?? [])])]) : undefined
+        const scope = home ? "project" : memory.scope
+        const directory = home ?? job.directory
+        const known = store.memories.list({ directory, profile: areaOf(store.settings.get(), directory) })
+        if (findDuplicate(known, memory.text)) continue
+        // Almost the same as one already kept: that one is refreshed, not a second one made. One that was archived stays archived.
+        const near = findNearDuplicate(known, memory.text, scope)
+        if (near) { if (near.status !== "archived") store.memories.update(near.memoryId, {}); continue }
+        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) })
         if (result.outcome !== "dropped") proposed++
         if (result.outcome === "saved" && result.memoryId) {
           const written = store.memories.get(result.memoryId as MemoryId)
@@ -2591,9 +2600,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             directory,
             ...(trigger !== "manual" && !dreamHasNewMaterial(directory) ? { skip: "Nothing new since the last run" } : {}),
             // Newest events of each session, and its last event number: an unchanged session reuses its cached digest without reading them.
-            sessions: (dir) =>
-              store.listSessions({ directory: dir, limit: 12 }).map((s) => ({ sessionId: s.sessionId, title: s.title, seq: s.lastSeq, events: () => visibleEvents(store.readAfter(s.sessionId, Math.max(0, s.lastSeq - 2_000), 2_000)) })),
-            memories: (dir) => store.memories.list({ directory: dir, profile: areaOf(store.settings.get(), dir) }),
+            // A run the user did not ask for reads only the sessions that changed since the project's last completed run: the model read the others then.
+            sessions: (dir) => {
+              const since = trigger === "manual" ? undefined : store.dreamRuns.lastRead(dir)
+              return store.listSessions({ directory: dir, limit: 12 }).filter((s) => since === undefined || s.updatedAt > since).map((s) => ({ sessionId: s.sessionId, title: s.title, seq: s.lastSeq, events: () => visibleEvents(store.readAfter(s.sessionId, Math.max(0, s.lastSeq - 2_000), 2_000)) }))
+            },
+            // Repeats first and together: Dream's window then holds them whatever their age, and it merges them.
+            memories: (dir) => similarFirst(store.memories.list({ directory: dir, profile: areaOf(store.settings.get(), dir) })),
             complete: async (prompt, signal) => {
               const model = resolveModel({ role: "dream", roles: rolesFor(store.settings.get(), directory), catalog })
               await budgets.guard({ model: model.model, signal })
@@ -2852,7 +2865,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const workspaceMemory = createMemoryWorkspaces({ store, profile: (directory) => areaOf(store.settings.get(), directory) })
   const sharingMemory = createMemorySharing({ dir: options.dir, store, profile: (directory) => areaOf(store.settings.get(), directory), id: () => ids("memory"), changed: (memoryId) => announceMemory(memoryId, "added") })
 
-  const modelMemory = createMemoryModel({ store, profile: (directory) => areaOf(store.settings.get(), directory), id: () => ids("memory"), categories: categoriesReport, changed: (memoryId, change, entry) => announceMemory(memoryId, change, entry), propose: proposeMemory,
+  const modelMemory = createMemoryModel({ store, profile: (directory) => areaOf(store.settings.get(), directory), now: () => clock.now(), id: () => ids("memory"), categories: categoriesReport, changed: (memoryId, change, entry) => announceMemory(memoryId, change, entry), propose: proposeMemory,
     control: {
       categoryPolicy: (category, policy) => {
         const policies = { ...store.settings.get().memoryPolicies }
@@ -5828,6 +5841,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "memory.control":
         try { return reply(connection, command.id, { ok: true, result: await cliMemory.run(command.directory, command.input) }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 500) }) }
+      case "memory.inspect": {
+        // A session's shell reads its own project's memory, the same set its prompt block draws from; another folder is refused.
+        const own = connection.agent?.sessionId && store.hasSession(connection.agent.sessionId as SessionId) ? store.sessionDirectory(connection.agent.sessionId as SessionId) : undefined
+        const refused = inspectRefusal(own, command.directory)
+        if (refused) return reply(connection, command.id, { ok: false, code: "forbidden", message: refused })
+        const { operation, query, mode, provider, model } = command.input
+        try { return reply(connection, command.id, { ok: true, result: await cliMemory.run(command.directory, { operation, ...(query !== undefined ? { query } : {}), ...(mode ? { mode } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) }) }) }
+        catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 500) }) }
+      }
       case "dream.control": {
         if (command.input.operation === "status") {
           const at = store.settings.get().dreamAt

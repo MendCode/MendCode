@@ -8,7 +8,7 @@ import { BudgetPolicy, SetupPreset } from "./setup"
 import { DebugInput } from "./debug"
 import { MemoryModelInput, MemoryAssistantSelection } from "./memory-model"
 import { ServerHealth, ServerMemory, ServerConfigGet, ServerConfigUpdate, ServerDispose, AppLog, ServerUpgrade } from "./server-rest"
-import { MemoryControlInput, DreamControlInput } from "./memory-control"
+import { MemoryControlInput, MemoryInspectInput, DreamControlInput } from "./memory-control"
 import { MemoryWorkspaceList, MemoryBrowse, MemorySharingStatus, MemorySharingConfigure, MemorySharingExport, MemorySharingImport } from "./memory-sharing"
 import { z } from "zod"
 import { currentSettingKeys } from "./settings-renames"
@@ -1717,6 +1717,7 @@ export const MemoryAssistantArchiveCommand = lazySchema(() => z.strictObject({ .
 }))
 
 export const MemoryControl = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.control"), directory: z.string().min(1).max(4096), input: MemoryControlInput }))
+export const MemoryInspect = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.inspect"), directory: z.string().min(1).max(4096), input: MemoryInspectInput }))
 export const DreamControl = lazySchema(() => z.strictObject({ ...base, type: z.literal("dream.control"), directory: z.string().min(1).max(4096), input: DreamControlInput }))
 
 export const PlanReviewList = lazySchema(() => z.strictObject({ ...base, type: z.literal("plan.review.list"), sessionId: SessionId }))
@@ -2320,6 +2321,7 @@ export const COMMAND_SCHEMAS = {
   "memory.assistant.cancel": MemoryAssistantCancel,
   "memory.assistant.archive": MemoryAssistantArchiveCommand,
   "memory.control": MemoryControl,
+  "memory.inspect": MemoryInspect,
   "dream.control": DreamControl,
   "plan.review.list": PlanReviewList,
   "prompt.status": PromptStatusQuery,

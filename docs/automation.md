@@ -761,7 +761,7 @@ Synchronous Dream gets a one-hour client deadline to allow foreground yielding; 
 
 Closing the client or daemon still settles pending requests.
 
-The additive `memory.control` and `dream.control` protocol commands and typed client helpers own these operations.
+The additive `memory.control` and `dream.control` protocol commands and typed client helpers own these operations. `memory status` and `memory preview` travel as `memory.inspect`, a read-only command that never writes and calls no provider: a session's own shell may run them, for its own project only. Everything else here is for the user's terminal.
 
 Neither is allowed to remote read-only peers, since they can expose input files, call providers or mutate state.
 

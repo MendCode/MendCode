@@ -164,4 +164,7 @@ describe("new proposals that duplicate an update", () => {
   test("the prompt tells the model to prefer an update over a restated new memory", () => {
     expect(dreamPrompt({ directory: "/repo", evidence: [], memories: [] })).toContain("use an update")
   })
+  test("the prompt tells the model to merge remembered items that repeat each other without needing a conversation", () => {
+    expect(dreamPrompt({ directory: "/repo", evidence: [], memories: [] })).toContain("need no conversation as evidence: keep the clearest one")
+  })
 })

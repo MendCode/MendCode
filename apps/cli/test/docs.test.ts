@@ -236,7 +236,11 @@ describe("docs: live lines of the feature cards", () => {
     expect(liveLines("git", context({ tier: "minimalist" })).join("\n")).toMatch(/off \(tier minimalist\) · \/tier balanced includes it/)
     expect(liveLines("git", context({ tier: "balanced" })).join("\n")).toContain("worktreeGcDays 14 (default)")
     expect(liveLines("git", context(undefined)).join("\n")).toContain("no daemon running")
-    expect(liveLines("memory", context({ tier: "balanced", memoryUse: true })).join("\n")).toMatch(/memoryUse true · memoryGenerate false \(default\)/)
+    expect(liveLines("memory", context({ tier: "minimalist", memoryUse: true })).join("\n")).toMatch(/memoryUse true \(set\) · memoryGenerate false \(default\)/)
+    const full = liveLines("memory", context({ tier: "full" })).join("\n")
+    expect(full).toMatch(/memoryUse true \(tier full\) · memoryGenerate true \(tier full\)/)
+    expect(full).toContain("memoryMaxEntries 100 (tier full) · memoryProjectMaxEntries 20 (tier full)")
+    expect(full).not.toContain("memoryUse false (default)")
   })
   test("the emoji lines tell the model custom emoji are off below full, and the card says to run nothing then", () => {
     expect(liveLines("keys", context({ tier: "balanced" })).join("\n")).toMatch(/Emoji shortcodes in the prompt: on \(tier balanced\)[\s\S]*Custom emoji and packs: off \(tier balanced\) · \/tier full includes it/)

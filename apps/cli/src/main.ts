@@ -18,6 +18,7 @@ import { launchesWithoutCommand, parseStartup, prepareStartup, prepareRunSubmiss
 import type { createApp as CreateApp } from "./ui/app"
 import type { PresentationMode } from "./view/transcript"
 import { readTuiProfile } from "./view/tui-profile"
+import { createEscapeHold } from "./ui/escape-hold"
 import packageJson from "../package.json"
 import { parseGlobalOptions, cliLogger } from "./global-options"
 import { commandIndex, dataDirFlag, HTTP_USAGE, parseServerCommand } from "./http-cli"
@@ -1331,11 +1332,12 @@ async function installedBuildStarts(): Promise<import("./relaunch").BuildCheck> 
 }
 // One decoder for the whole stream: a character whose bytes arrive in two reads (ñ, CJK, an emoji) is completed, not replaced.
 const stdinText = new TextDecoder()
+const stdinHold = createEscapeHold({ deliver: (text) => { if (!crash.onInput(text)) void app?.onInput(text) } })
 process.stdin.on("data", (data: Buffer) => {
   soloHost?.noteInput()
   const text = stdinText.decode(data, { stream: true })
   if (!text) return
-  if (!crash.onInput(text)) void app?.onInput(text)
+  stdinHold.feed(text)
 })
 await app.start()
 app.render()

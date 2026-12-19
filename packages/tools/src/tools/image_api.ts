@@ -7,8 +7,10 @@ export type ImageApiCredentials = { baseUrl: string; headers: Record<string, str
 export type ImageApiInput = { prompt: string; count: number; size: string; transparent?: boolean; references: Array<{ mime: string; bytes: Uint8Array }>; signal: AbortSignal }
 export type ImageApi = (input: ImageApiInput) => Promise<{ ok: true; images: Array<{ bytes: Uint8Array; type: "png" | "jpeg" | "gif" | "webp" }>; model: string; fellBackFrom?: string } | { ok: false; message: string }>
 
-/** The ChatGPT login's default: the one image model every plan was seen to accept (`gpt-image-2.6-sunburst` and `gpt-image-2` answer 401 no_matching_rule on a normal plan). */
-export const DEFAULT_CODEX_IMAGE_MODEL = "gpt-image-2.5-flare"
+/** The ChatGPT login's default: GPT Image 2.6 "flare", the fast variant a ChatGPT plan accepts. */
+export const DEFAULT_CODEX_IMAGE_MODEL = "gpt-image-2.6-flare"
+/** Used once when a ChatGPT plan refuses the requested model (401 no_matching_rule): the model every plan was seen to accept. */
+export const CODEX_PLAN_FALLBACK_MODEL = "gpt-image-2.5-flare"
 /** GPT Image 2.6 "sunburst" is the detailed, edit-capable variant; it is the default of an OpenAI API key. */
 export const DEFAULT_API_IMAGE_MODEL = "gpt-image-2.6-sunburst"
 /** Used once, only when the API default is refused as an unknown model or request (an account or backend that does not have 2.6 yet). */
@@ -289,16 +291,16 @@ export function createImageApi(input: {
     // A plan the ChatGPT login does not allow the model for: 401 no_matching_rule. Retry once with the model every plan has, and remember it.
     if (last?.adapter === "codex-oauth" && PLAN_REFUSED.test(outcome.message)) {
       const refused = last.model
-      // The default itself refused: the model is not the cause, so the backend's own answer goes to the caller as it is.
-      if (refused === DEFAULT_CODEX_IMAGE_MODEL) return outcome
-      const retry = await send(request, { model: DEFAULT_CODEX_IMAGE_MODEL, adapter: "codex-oauth" })
+      // The fallback itself refused: the model is not the cause, so the backend's own answer goes to the caller as it is.
+      if (refused === CODEX_PLAN_FALLBACK_MODEL) return outcome
+      const retry = await send(request, { model: CODEX_PLAN_FALLBACK_MODEL, adapter: "codex-oauth" })
       if (retry.ok) {
-        rememberedModel.set(refused, DEFAULT_CODEX_IMAGE_MODEL)
+        rememberedModel.set(refused, CODEX_PLAN_FALLBACK_MODEL)
         return { ...retry, fellBackFrom: refused }
       }
-      // The default failed for its own reason (timeout, cancel, server error): that reason is what the caller needs, not a claim about the plan.
+      // The fallback failed for its own reason (timeout, cancel, server error): that reason is what the caller needs, not a claim about the plan.
       if (!PLAN_REFUSED.test(retry.message)) return retry
-      return { ok: false, message: `this ChatGPT plan can't use ${refused}; use ${DEFAULT_CODEX_IMAGE_MODEL}` }
+      return { ok: false, message: `this ChatGPT plan can't use ${refused}; use ${CODEX_PLAN_FALLBACK_MODEL}` }
     }
     const configured = input.settings.model ? imageModelRef(input.settings.model) : undefined
     const usesDefault = !configured || configured.provider === "openai" && configured.model === DEFAULT_API_IMAGE_MODEL
