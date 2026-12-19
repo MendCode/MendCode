@@ -16,6 +16,7 @@ import { createPluginAuth } from "./plugin-auth"
 import { providerEntry, providerProblem, type ExtensionProviderEntry } from "./provider-registration"
 import { extensionExec } from "./exec"
 import type { ExtensionSessionPort } from "./session-api"
+import type { ExtensionMemoryPort } from "./memory-api"
 import type { ExtensionDialogPort } from "./dialogs"
 import { createSessionEntries } from "./entries"
 import { createExtensionEvents } from "./event-bus"
@@ -61,6 +62,8 @@ export type ExtensionsOptions = {
   feedback?(event: { extension: string; text: string; level: "info" | "success" | "warning" | "error"; action?: { label: string; command: string } }): void
   /** What extensions may do to a session (model, effort, tools, a message); without it those calls answer an error. */
   sessions?: ExtensionSessionPort
+  /** What extensions may do to memory (`api.memory`); without it those calls answer an error. */
+  memory?: ExtensionMemoryPort
   /** Dialogs from daemon hooks (`api.ui`); without it every dialog answers its default. */
   dialogs?: ExtensionDialogPort
   /** The extension flag values a session's CLI invocation passed (`extensions.flags`). */
@@ -187,7 +190,7 @@ export function createExtensions(options: ExtensionsOptions) {
   }
 
   async function createApi(record: ExtensionRecord, name: string): Promise<DaemonExtensionAPI> {
-    const [{ createSessionApi }, { createDialogApi }] = await Promise.all([import("./session-api"), import("./dialogs")])
+    const [{ createSessionApi }, { createDialogApi }, { createMemoryApi }] = await Promise.all([import("./session-api"), import("./dialogs"), import("./memory-api")])
     let dataDir: string | undefined
     const refuse = (what: string) => {
       if (!record.sealed) return false
@@ -203,6 +206,7 @@ export function createExtensions(options: ExtensionsOptions) {
     const entries = createSessionEntries({ extensionData: () => path.join(options.dataDir, "extensions-data", name), ...(options.sessionExists ? { sessionExists: options.sessionExists } : {}), now })
     return {
       ...sessions,
+      ...createMemoryApi({ record, name, port: options.memory, fail: (message) => fail(record, message) }),
       events: events.for(record, () => record.sealed),
       ui: createDialogApi({ extension: name, port: options.dialogs, owns, fail: (message) => fail(record, message), waiting: (delta) => { record.waiting = Math.max(0, (record.waiting ?? 0) + delta); if (delta < 0) record.waitEnded = Date.now() } }),
       appendEntry(sessionId, type, data) {

@@ -2,6 +2,9 @@ import { MEMORY_CATEGORY_IDS, MemoryAssistantAction, checkMemoryCategory, Memory
 import type { MemoryAssistantSettings, MemoryCategoryId, MemoryDetails, MemoryEntry, MemoryId, MemoryModelInput as ModelInput, MemoryPolicyValue, MemoryScope } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
 import { memoryGraph } from "./memory-graph"
+import { effectiveMemoryFigures, memorySettings } from "./memory-config"
+import { memoryPreview } from "./memory-preview"
+import { dreamAlertField } from "./dream-retry"
 
 /** Where a memory came from (stored in its details): the session and the engine that ran it. */
 export type MemoryOrigin = { originSessionId?: string; originEngine?: string }
@@ -39,6 +42,7 @@ export function firstClockTime(text: string) {
 export function createMemoryModel(input: {
   store: Store
   profile(directory: string): string
+  now?(): number
   id(): MemoryId
   categories(): unknown
   /** `entry` is the memory as it was, for a deletion (the store no longer has it). */
@@ -81,9 +85,11 @@ export function createMemoryModel(input: {
     const scoped = args.scope ? saved.filter((entry) => entry.scope === scopeOf(args.scope)) : saved
     const limit = args.maxEntries ?? args.maxFacts ?? 20
     if (args.action === "status") {
-      const settings = store.settings.get()
-      return { enabled: settings.memoryEnabled !== false, use: settings.memoryUse === true, generate: settings.memoryGenerate === true, user: saved.filter((entry) => entry.scope === "user").length, project: saved.filter((entry) => entry.scope === "project").length, pending: visible.filter((entry) => entry.status === "pending").length }
+      const raw = store.settings.get()
+      const settings = memorySettings(raw, directory)
+      return { enabled: settings.memoryEnabled !== false, use: settings.memoryUse === true, generate: settings.memoryGenerate === true, tier: raw.tier, maxEntries: settings.memoryMaxEntries ?? 50, projectMaxEntries: settings.memoryProjectMaxEntries ?? 3, effective: effectiveMemoryFigures(raw, directory), user: saved.filter((entry) => entry.scope === "user").length, project: saved.filter((entry) => entry.scope === "project").length, pending: visible.filter((entry) => entry.status === "pending").length, ...dreamAlertField(store.dreamRuns.list(directory)) }
     }
+    if (args.action === "preview") return memoryPreview({ store, profile: input.profile, now: input.now ?? Date.now }, directory, { query: args.query })
     if (args.action === "categories") return { categories: input.categories() }
     if (args.action === "list") return { memories: (args.scope ? scoped : saved.filter((entry) => entry.scope === "project")).slice(0, limit) }
     if (args.action === "search" || args.action === "context") {

@@ -63,13 +63,33 @@ describe("attachment.read", () => {
     expect(createHash("sha256").update(Buffer.concat(collected)).digest("hex")).toBe(attachment!.sha256)
   })
 
-  test("an unknown hash, another session's blob and a bad offset are refused", async () => {
-    const { client, session } = await boot()
+  test("an image still in the prompt is read by the client that attached it, and by others once the session's draft holds it", async () => {
+    const { daemon, client, session } = await boot()
     const sessionId = await session()
     const other = await session()
     const pasted = await client.send({ type: "attachment.clipboard" })
     const attachment = (pasted.ok ? pasted.result!.attachment : undefined) as { sha256: string; bytes: number; mime: string }
-    // Stored but never referenced by an event: nothing serves it.
+    const second = createClient({ socketPath: daemon.socketPath, name: "second" })
+    await second.connect()
+    cleanups.push(() => second.close())
+    const read = (from: typeof client, id: string) => from.send({ type: "attachment.read", sessionId: id, sha256: attachment.sha256 } as never)
+    expect(await read(client, sessionId)).toMatchObject({ ok: true, result: { mime: "image/png", bytes: BIG.length, offset: 0 } })
+    expect(await read(second, sessionId)).toMatchObject({ ok: false, error: { code: "target_mismatch" } })
+    await client.send({ type: "draft.set", sessionId, text: "[Image #1] ", attachments: [attachment] } as never)
+    expect(await read(second, sessionId)).toMatchObject({ ok: true })
+    expect(await read(second, other)).toMatchObject({ ok: false, error: { code: "target_mismatch" } })
+  })
+
+  test("an unknown hash, another session's blob and a bad offset are refused", async () => {
+    const { daemon, client: attaching, session } = await boot()
+    const sessionId = await session()
+    const other = await session()
+    const pasted = await attaching.send({ type: "attachment.clipboard" })
+    const attachment = (pasted.ok ? pasted.result!.attachment : undefined) as { sha256: string; bytes: number; mime: string }
+    const client = createClient({ socketPath: daemon.socketPath, name: "another" })
+    await client.connect()
+    cleanups.push(() => client.close())
+    // Stored but never referenced by an event: nothing serves it to a client that did not attach it.
     expect(await client.send({ type: "attachment.read", sessionId, sha256: attachment.sha256 } as never)).toMatchObject({ ok: false, error: { code: "target_mismatch" } })
     await client.send({ type: "user.submit", sessionId, text: "mine", attachments: [attachment] } as never)
     expect(await client.send({ type: "attachment.read", sessionId: other, sha256: attachment.sha256 } as never)).toMatchObject({ ok: false, error: { code: "target_mismatch" } })

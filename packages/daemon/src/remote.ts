@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { isLoopbackHost, parseRemoteAddress } from "@mendcode/protocol/wire"
 
@@ -60,6 +60,9 @@ export function remoteTokens(dir: string) {
   }
   const info = (entry: Entry): RemoteTokenInfo => ({ name: entry.name, readOnly: entry.readOnly, createdAt: entry.createdAt, ...(entry.lastUsedAt === undefined ? {} : { lastUsedAt: entry.lastUsedAt }), ...(entry.expiresAt === undefined ? {} : { expiresAt: entry.expiresAt }), ...(entry.scope ? { scope: entry.scope } : {}), ...(entry.root ? { root: entry.root } : {}) })
   const live = (entry: Entry) => entry.expiresAt === undefined || Date.now() < entry.expiresAt
+  let checked: { stamp: string; entries: Entry[] } | undefined
+  const matches = (entries: Entry[], peer: { name: string; hash: string; readOnly: boolean; scope?: RemoteTokenScope; root?: string }) =>
+    entries.some((e) => e.name === peer.name && e.hash === peer.hash && e.readOnly === peer.readOnly && e.scope === peer.scope && e.root === peer.root && live(e))
   return {
     create(input: { name?: string; readOnly?: boolean; expiresInMs?: number; sync?: boolean; run?: boolean; botRoot?: string } = {}) {
       const name = input.name ?? `token-${randomBytes(4).toString("hex")}`
@@ -99,7 +102,11 @@ export function remoteTokens(dir: string) {
       })
     },
     active(peer: { name: string; hash: string; readOnly: boolean; scope?: RemoteTokenScope; root?: string }) {
-      return read().some((e) => e.name === peer.name && e.hash === peer.hash && e.readOnly === peer.readOnly && e.scope === peer.scope && e.root === peer.root && live(e))
+      // Asked on every request of a remote connection: the file is read and checked again only when it changed (every write renames a new file in).
+      let stamp = ""
+      try { const info = statSync(file); stamp = `${info.ino}:${info.size}:${info.mtimeMs}` } catch {}
+      if (!stamp || stamp !== checked?.stamp) { const entries = read(); checked = stamp ? { stamp, entries } : undefined; return matches(entries, peer) }
+      return matches(checked!.entries, peer)
     },
   }
 }

@@ -33,7 +33,8 @@ export async function consolidateMemory(input: {
   /** A proposal the gates send to a person stays Pending instead of being archived (the unattended nightly pass). */
   holdForReview?: boolean
   apply(memory: MemoryEntry): Promise<void>
-  archive(memory: MemoryEntry): void
+  /** `why` is what the decision record says; `canonicalId` is the memory that replaces the archived one, when the model named it. */
+  archive(memory: MemoryEntry, why: { reason: string; canonicalId?: string }): void
   semantic?: SemanticConsolidator
 }): Promise<NonNullable<DreamReport["consolidation"]> & { fallback?: string }> {
   const entries = input.entries()
@@ -97,7 +98,7 @@ export async function consolidateMemory(input: {
     else {
       const archive = Boolean(verdict ?? unsafe)
       try {
-        if (archive) { input.archive(memory); report.archived++ }
+        if (archive) { input.archive(memory, { reason: clip(verdict?.reason ?? unsafe ?? "Host safety gates"), ...(verdict?.canonicalId ? { canonicalId: verdict.canonicalId } : {}) }); report.archived++ }
         else { await input.apply(memory); report.applied++ }
         record({ memoryId: memory.memoryId, outcome: archive ? "archived" : "applied", reason: clip(verdict?.reason ?? unsafe ?? "Host safety gates passed"), ...extra })
       } catch (error) { record({ memoryId: memory.memoryId, outcome: "failed", reason: redactSecrets(String(error)).text.slice(0, 200) }) }
