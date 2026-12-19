@@ -635,6 +635,7 @@ The short preview is capped by kind:
 | `read` | 3 lines then `… N more lines` |
 | `grep` | 3 matching lines |
 | `shell` | Last 3 lines, 4 for a failure |
+| `shell` running only `git` | Its files by state, commits, changed lines or refs, up to 10 rows; the header says the branch and the counts |
 | `ls`, `glob` | 2 rows |
 | `web_search` | 3 titles |
 | Diff | 8 rows |

@@ -2,10 +2,11 @@ import { GOAL_MAX_OBJECTIVE_CHARS, GOAL_MAX_TOKEN_BUDGET, type GoalStatus } from
 import type { Goal, GoalBy, GoalChange } from "@mendcode/protocol"
 import type { ColorName, Glyphs, Line, Span } from "../ui/theme"
 import { buttonRow } from "./button-row"
-import { markCopy, markGutter } from "./line-meta"
+import { titledRule } from "./chat-blocks"
+import { carryMeta, markCopy, markGutter } from "./line-meta"
 import { wrapSpans } from "./markdown"
 import type { InfoCard } from "./rewind-card"
-import { textWidth } from "./wrap"
+import { lineWidth } from "./wrap"
 
 /**
  * Session goals in the terminal (docs/goals.md): the `/goal` command's arguments, the footer indicator, the transcript
@@ -163,22 +164,30 @@ export function goalCardTitle(change: GoalChange, goal: Goal): { title: string; 
 }
 
 /** The objective, clipped to a few rows; a clipped one ends in an ellipsis. */
-function objectiveRows(objective: string, width: number, lead: string, color: ColorName): Line[] {
-  const body = " ".repeat(textWidth(lead))
+function objectiveRows(objective: string, width: number): Line[] {
   const rows = objective
     .trim()
     .split("\n")
     .filter((line) => line.trim())
-    .flatMap((line, at) => wrapSpans([{ text: line, fg: "text", bold: true }], width, [at === 0 ? { text: lead, fg: color } : { text: body }]))
+    .flatMap((line) => wrapSpans([{ text: line.trim(), fg: "text", bold: true }], width))
   if (rows.length <= OBJECTIVE_ROWS) return rows
-  return [...rows.slice(0, OBJECTIVE_ROWS - 1), [{ text: body }, { text: `… ${rows.length - OBJECTIVE_ROWS + 1} more lines`, fg: "muted", dim: true }]]
+  return [...rows.slice(0, OBJECTIVE_ROWS - 1), [{ text: `… ${rows.length - OBJECTIVE_ROWS + 1} more lines`, fg: "muted", dim: true }]]
 }
+
+/** A row in the middle of the chat; the blank cells before it are not text a selection copies. */
+function centered(row: Line, width: number): Line {
+  const left = Math.max(0, Math.floor((width - lineWidth(row)) / 2))
+  return left ? carryMeta(row, [{ text: " ".repeat(left) }, ...row], left) : row
+}
+
+/** `────── ◎ goal · continuing ──────`: the goal's own turn, as quiet as the card's rule is clear. */
+export const goalTurnRow = (text: string, width: number, glyphs: Glyphs): Line => titledRule(`${glyphs.goal} ${text}`, width, "muted").map((span) => ({ ...span, bold: false, dim: true }))
 
 export type GoalCard = { change: GoalChange; goal: Goal; by?: GoalBy; reason?: string; at: number; /** The card of the goal in force: it follows the goal and has the buttons. */ live?: true; /** Buttons as `[pause]`. */ plain?: true }
 
 /**
- * The transcript card of a goal event: its icon and the objective, one line of facts, what the agent or the daemon said, and the buttons
- * of what can be done now. Only the card of the goal in force is `live`: an older one says what happened and has no buttons.
+ * The transcript card of a goal event, centered: a rule across the chat with the state in its middle, the objective, the time and the tokens,
+ * what the agent or the daemon said, and the buttons of what can be done now. Only the card of the goal in force is `live`: an older one says what happened and has no buttons.
  */
 export function goalCardRows(card: GoalCard, width: number, glyphs: Glyphs): Line[] {
   const head = goalCardTitle(card.change, card.goal)
@@ -187,20 +196,23 @@ export function goalCardRows(card: GoalCard, width: number, glyphs: Glyphs): Lin
   const stalled = goal.status === "active" && goal.stalled !== undefined
   const color = stalled ? "warning" : STATUS_COLOR[goal.status]
   const icon = goal.status === "complete" ? glyphs.ok : color === "warning" ? "!" : glyphs.goal
-  const lead = `${INDENT}${icon} `
-  const body = " ".repeat(textWidth(lead))
-  const rows = objectiveRows(goal.objective, width, lead, color)
   // The card of a goal that was replaced or went on to another card only says that it was set.
   const old = !card.live && card.change === "created"
-  const [status, ...facts] = old ? ["goal set", ...(goal.tokenBudget !== undefined ? [`budget ${shortTokens(goal.tokenBudget)}`] : [])] : goalFactList(goal, card.at)
-  rows.push(...wrapSpans([{ text: status!, fg: old ? "muted" : color }, ...(facts.length ? [{ text: ` · ${facts.join(" · ")}`, fg: "muted" as const }] : [])], width, [{ text: body }]))
+  const [status, ...facts] = old ? ["set", ...(goal.tokenBudget !== undefined ? [`budget ${shortTokens(goal.tokenBudget)}`] : [])] : goalFactList(goal, card.at)
+  const room = Math.max(1, width - INDENT.length * 2)
+  const body = objectiveRows(goal.objective, room)
+  if (facts.length) body.push(...wrapSpans([{ text: facts.join(" · "), fg: "muted" }], room))
   const why = stalled ? goal.stalled : goal.note
-  if (why && !old) rows.push(...wrapSpans([{ text: why, fg: color === "warning" ? "warning" : "muted" }], width, [{ text: body }]))
+  if (why && !old) body.push(...wrapSpans([{ text: why, fg: color === "warning" ? "warning" : "muted" }], room))
+  const rows = [titledRule(`${icon} Goal ${status}`, width, old ? "muted" : color), ...body.map((row) => centered(row, width))]
   const actions = card.live ? goalActions(goal) : []
   if (actions.length) {
-    const bar = buttonRow(actions.map((action) => ({ label: action, action })), body.length, card.plain)
-    const row: Line = [{ text: body }, ...bar.spans]
-    if (bar.width + body.length <= width) {
+    const buttons = actions.map((action) => ({ label: action, action }))
+    const size = buttonRow(buttons, 0, card.plain).width
+    const left = Math.floor((width - size) / 2)
+    if (left >= 0) {
+      const bar = buttonRow(buttons, left, card.plain)
+      const row: Line = [...(left ? [{ text: " ".repeat(left) }] : []), ...bar.spans]
       markGutter(row, CHROME_GUTTER)
       markCopy(row, bar.regions.map(({ from, to, action }) => ({ from, to, text: action, label: `${action} goal`, open: "goal" as const })))
       rows.push(row)

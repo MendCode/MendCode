@@ -48,9 +48,9 @@ Pasted secrets in an objective become `‹secret:N›` markers first, like any p
 
 - **Indicator** in the status row (balanced), the footer (full) or a line above the prompt (minimal). While it works, `◎ goal 12k/50k · 4m` shows tokens, budget and time including the running turn.
 - **Steering marker**: each automatic turn starts with a thin `◆ goal · continuing` line. The real steering text goes to the model only.
-- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing: an icon and the objective, a line with the state, the time and the tokens, and the reason when there is one.
+- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing: a line across the chat with the state in its middle and, centered under it, the objective, the time and the tokens, and the reason when there is one.
 - **Buttons** on the last card of the goal in force, which follows it as it changes: `pause` or `resume`, `edit` and `cancel`. A click runs one. From the keyboard, `/goal` opens the summary with the same buttons: Tab or the arrows choose, Enter runs. A completed goal and older cards have none.
-- **`goal · continuing`**: one quiet line when the goal goes on by itself. It is not repeated on its following turns until you write or a new card shows.
+- **`goal · continuing`**: one quiet line across the chat when the goal goes on by itself. It is not repeated on its following turns until you write or a new card shows.
 
 The indicator can also show `◎ goal · paused`, `· blocked`, `· usage limit`, `· budget reached`, `· complete`, or `· stalled`. The footer shows it even when the `/footer` segments leave `goal` out.
 

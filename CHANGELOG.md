@@ -16,16 +16,18 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - Bot chats in Projects show their bot's icon, color and name. Every bot row has a new-chat `+` and the `n` shortcut.
 - Slash commands look like commands: the name takes the theme's color, the prompt says what goes after it, and the options show up with a phrase each and the current value marked. It works for built-in, package, skill and MCP commands.
 - `/goal cancel` removes the goal, like `/goal off`.
+- In the full view, git commands show what they did: files by state, commits, added and removed lines, and where a push went. Open the card for the raw output.
 
 ### Changed
 
-- A goal's card shows the objective, state, time and tokens in two lines, with `pause`, `edit` and `cancel` buttons. `goal · continuing` is no longer repeated on every turn.
+- A goal's card is a line across the chat with its state in the middle, and the objective, time, tokens and `pause`, `edit` and `cancel` buttons centered under it. `goal · continuing` is no longer repeated on every turn.
 - `/new`, `+ New chat` and `N` open that same window on your projects, with the open folder first. `Tab` now changes the section; the hub's folders are under Devices.
 - The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
 - `/whatsnew` opens with what is worth trying in this version: an example as you would see it, its command ready to try, and every change one key away. It calls a model only if you ask with `p`, after showing the cost.
 
 ### Fixed
 
+- A message you send shows in the chat at once, even while MendCode is busy.
 - A plan that was waiting before you opened its chat shows the full plan page, and its keys do what the page says.
 - Deleting a chat with a lot of tool output no longer freezes every other chat while it is cleaned up.
 - Pressing Esc many times while MendCode is busy stops the turn once, puts the message back once, and says it is stopping.

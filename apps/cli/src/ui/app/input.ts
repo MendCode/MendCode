@@ -23,6 +23,9 @@ export const PASTE_BURST_MS = 40
 const PASTE_BURST_LINES = 2
 const PASTE_BURST_CHARS = 48
 
+/** How long a sent message waits for the daemon's copy before the chat shows it itself. */
+const SENT_SHOWS_AFTER_MS = 120
+
 export function createInput(ctx: AppContext, actions: {
   recordSlash?: (name: string) => void
   rewind: ReturnType<typeof import("./session").createSession>["rewind"]
@@ -424,6 +427,9 @@ export function createInput(ctx: AppContext, actions: {
     const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
     const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
     if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
+    // Sent to an idle chat of this machine, the daemon's own copy comes in milliseconds. When it is busy and does not, the message shows as sent meanwhile.
+    const late = !executable && stillHere && !optimistic && !inChat ? { transcript: state.transcript, key: clientRequestId } : undefined
+    const lateTimer = late ? setTimeout(() => { late.transcript.sending.add({ key: late.key, text: shownText, at: now() }); requestFrame() }, SENT_SHOWS_AFTER_MS) : undefined
     const putBack = () => { state.attachments = sending; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
     /** What went with the message does not go with the next one. Another chat opened meanwhile has its own comments: those are not touched. */
     const spend = () => { if (attached && state.sessionId === submissionSession) ctx.comments.sent(attached.comments); ide.markSent() }
@@ -433,7 +439,11 @@ export function createInput(ctx: AppContext, actions: {
       reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
+      clearTimeout(lateTimer)
     }
+    // Not sent, or answered without a turn: it leaves the chat (the prompt, the outbox or the notice has it). Taken: its own item replaces it.
+    if (late && reply.ok && reply.result?.handled !== true && !reply.result?.task) late.transcript.sending.sent(late.key)
+    else late?.transcript.sending.drop(late.key)
     // The link was down (no reply, a closed connection): the daemon may or may not have the message. It is kept once, with its
     // request id, and sent again when the connection is back; the daemon answers a repeated id with the first answer.
     // The daemon holds it because the machine that runs the chat is out of reach: it stays a waiting row, asked about until it went

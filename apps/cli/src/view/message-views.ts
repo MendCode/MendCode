@@ -4,6 +4,7 @@ import { foldAttachedFiles, messageRows, outsideText, reasoningBlock, shellUserB
 import { renderMarkdown, wrapSpans, type MarkdownStyle } from "./markdown"
 import { fit } from "./deck"
 import { paintSent } from "./command-paint"
+import { goalTurnRow } from "./goal"
 import { carryMeta } from "./line-meta"
 import { textWidth } from "./wrap"
 import { sentRows } from "./reply-comments-sent"
@@ -42,7 +43,7 @@ function messageUserRows(m: Sized<UserMessageModel>, g: Glyphs): Line[] {
     // The first line says what happened; the output tail it carries is for the agent, shown only in full view.
     const [head = "", ...rest] = m.text.split("\n")
     // A goal's own turn wears the goal's mark and steps back.
-    if (head.startsWith("goal · ")) return wrapSpans([{ text: head, fg: "muted", dim: true }], width, [{ text: `${INDENT}${g.goal} `, fg: "muted", dim: true }])
+    if (head.startsWith("goal · ")) return [goalTurnRow(head, width, g)]
     const lines = wrapSpans(isPrNotice(head) ? noticeSpans(head, { fg: "muted" }) : [{ text: head, fg: "muted" }], width, [{ text: `${g.tool} `, fg: "muted" }])
     if (m.mode === "full") for (const line of rest) lines.push(...wrapSpans([{ text: line, fg: "muted", dim: true }], width, [{ text: INDENT }]))
     return lines
