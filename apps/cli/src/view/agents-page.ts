@@ -23,6 +23,8 @@ export type AgentSession = {
   queued: number
   /** Paused (`session.control`): the running turn finishes, then nothing starts until resumed. */
   paused?: boolean
+  /** A call of it runs at the same time as another one in its repository (overlap notes): the Agents strip marks its row. */
+  sharing?: boolean
 }
 
 /** A running `task` sub-agent of the current session and its latest tool line. */

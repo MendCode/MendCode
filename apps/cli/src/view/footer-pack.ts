@@ -6,6 +6,7 @@ import type { ColorName, Line, Span } from "../ui/theme"
 import { META_MARGIN, PROMPT_MARGIN } from "./prompt-chrome"
 import { truncateEnd } from "./session-list"
 import { lineWidth as widthOf, textWidth } from "./wrap"
+import { aheadSpans, type AheadMark } from "./ahead-mark"
 import clean from "./footer-packs/clean"
 import powerline from "./footer-packs/powerline"
 import minimal from "./footer-packs/minimal"
@@ -81,7 +82,7 @@ export type PackFacts = {
   fast?: { mark: string; applies: boolean }
   effort?: string
   adaptive?: boolean
-  context?: { tokens: number; limit: number; approx?: boolean; label?: string }
+  context?: { tokens: number; limit: number; approx?: boolean; label?: string; ahead?: AheadMark }
   quotas?: readonly QuotaSnapshotLike[]
   costMicros?: number
   /** A PR review running for another session's watch (`reviewing shop-api#25`); the watching session shows it at work instead. */
@@ -192,8 +193,8 @@ function segment(id: FooterPackSegment, facts: PackFacts, pack: FooterPackFile, 
       const label = context.label ?? "ctx"
       const shape = look.context === "pie" && ascii ? "percent" : look.context ?? "percent"
       const text = shape === "pie" ? `${pieGlyph(percent)} ${figure}` : shape === "fraction" ? `${short(context.tokens)}/${short(context.limit)}` : shape === "bar" ? `${packBar(percent, ascii)} ${figure}` : figure
-      const spans: Span[] = [...lead(look, id, shape === "percent" || shape === "bar" ? label : ""), { text: `${text}${word}`, fg: tone }]
-      return { spans, ...(shape === "bar" || shape === "fraction" ? { compact: [...lead(look, id, label), { text: `${figure}${word}`, fg: tone }] } : {}), tone }
+      const spans: Span[] = [...lead(look, id, shape === "percent" || shape === "bar" ? label : ""), { text: `${text}${word}`, fg: tone }, ...aheadSpans(context.ahead)]
+      return { spans, ...(shape === "bar" || shape === "fraction" ? { compact: [...lead(look, id, label), { text: `${figure}${word}`, fg: tone }, ...aheadSpans(context.ahead)] } : {}), tone }
     }
     case "quota": {
       const readings = quotaReadings(facts.quotas ?? [], facts.now).filter((reading) => !reading.stale)

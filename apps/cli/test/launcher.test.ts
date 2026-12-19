@@ -4,8 +4,9 @@ import { readLocalEndpoint } from "@mendcode/client/local-endpoint"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { daemonCommand, daemonEnvs, ensureDaemon, forgetLeanJit, isDaemonPid, leanClientEnv, ownerListening, startFailureDetail, terminateDaemon } from "../src/launcher"
-import { readFileSync, writeFileSync } from "node:fs"
+import { daemonCommand, daemonEnvs, ensureDaemon, forgetLeanJit, isDaemonPid, leanClientEnv, ownerListening, startFailureDetail, terminateDaemon, warmBinary } from "../src/launcher"
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
+import { recordStartFailure } from "@mendcode/program/data-dir"
 import { createServer } from "node:net"
 import { askHarnessesAndStop, CLAUDE_SHELL_ENV, expectCleanChild, fakeClaude, USER_ENV } from "../../../packages/daemon/test/inherited-env-fixture"
 
@@ -36,6 +37,29 @@ describe("a daemon that owns the data directory but does not listen yet", () => 
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test("a terminal that finds a daemon still starting attaches to it past its own start timeout, and never starts a second one", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mendd-starting-"))
+    const owner = fakeDaemon(dir)
+    await commandShown(owner.pid, "__daemon")
+    const server = createServer()
+    const notes: string[] = []
+    try {
+      writeFileSync(path.join(dir, "mendd.lock"), String(owner.pid))
+      // It opens a large store: it listens only after the terminal's own timeout has passed.
+      setTimeout(() => server.listen(path.join(dir, "mendd.sock")), 1_500)
+      const up = await ensureDaemon({ dir, engine: "faux", timeoutMs: 500, onWait: (note) => void notes.push(note) })
+      expect(up).toMatchObject({ socketPath: path.join(dir, "mendd.sock"), started: false })
+      expect(notes).toEqual([`waiting for the daemon (process ${owner.pid}) to finish starting…`])
+      // No second daemon raced it: none lost the lock and recorded a start failure.
+      expect(existsSync(path.join(dir, "logs", "daemon-start-failure.txt"))).toBe(false)
+      expect(readFileSync(path.join(dir, "mendd.lock"), "utf8")).toBe(String(owner.pid))
+    } finally {
+      server.close()
+      owner.kill()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 15_000)
 
   test("a lock without a live owner, or none at all, is not waited for", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "mendd-owner-"))
@@ -171,6 +195,25 @@ test("compiled launchers re-exec themselves; source launchers retain the Bun dae
   expect(source[1]).toBe(path.join(import.meta.dir, "../../../packages/daemon/src/main.ts"))
 })
 
+test("a new build is run once, quietly and detached, so the system's first-run check is done before /restart; it reads only its version", () => {
+  const calls: Array<{ file: string; args: string[]; options: Record<string, unknown>; unref: boolean }> = []
+  const fake = ((file: string, args: string[], options: Record<string, unknown>) => {
+    const call = { file, args, options, unref: false }
+    calls.push(call)
+    return { on: () => {}, unref: () => void (call.unref = true) }
+  }) as unknown as Parameters<typeof warmBinary>[2]
+  warmBinary("/opt/bin/mendcode", "/home/u/.mendcode", fake)
+  expect(calls).toHaveLength(1)
+  // A data directory given skips the start's one-time data move; --version returns before anything is read or started.
+  expect(calls[0]!.file).toBe("/opt/bin/mendcode")
+  expect(calls[0]!.args).toEqual(["--dir", "/home/u/.mendcode", "--version"])
+  expect(calls[0]!.options).toMatchObject({ detached: true, stdio: "ignore" })
+  expect((calls[0]!.options.env as Record<string, string | undefined>).MENDCODE_RELAUNCHED).toBeUndefined()
+  expect(calls[0]!.unref).toBe(true)
+  // A binary that cannot be started is no error for the terminal.
+  expect(warmBinary("/nope", "/d", (() => { throw new Error("ENOENT") }) as unknown as Parameters<typeof warmBinary>[2])).toBeUndefined()
+})
+
 describe("daemon environments", () => {
   test("by default the daemon starts without the top JIT tier, with a plain fallback; MENDCODE_V2_JIT=1 keeps every tier", () => {
     expect(daemonEnvs({ PATH: "/bin" })).toEqual([{ PATH: "/bin", BUN_JSC_useFTLJIT: "0", BUN_JSC_thresholdForJITAfterWarmUp: "8000", BUN_JSC_thresholdForJITSoon: "2000", MENDCODE_V2_LEAN_JIT: "1" }, { PATH: "/bin" }])
@@ -186,6 +229,16 @@ describe("daemon environments", () => {
     forgetLeanJit(started)
     expect(started).toEqual({ PATH: "/bin" })
     expect(daemonEnvs(started)[0]).toEqual({ PATH: "/bin", BUN_JSC_useFTLJIT: "0", BUN_JSC_thresholdForJITAfterWarmUp: "8000", BUN_JSC_thresholdForJITSoon: "2000", MENDCODE_V2_LEAN_JIT: "1" })
+  })
+
+  test("forgetting the lean options returns them, so /restart starts the same lean process in one exec instead of restarting twice", () => {
+    const started = leanClientEnv({ PATH: "/bin" })!
+    const dropped = forgetLeanJit(started)
+    expect(started).toEqual({ PATH: "/bin" })
+    // The process /restart starts from the returned options is already lean: it does not restart itself again.
+    expect(leanClientEnv({ ...started, ...dropped })).toBeUndefined()
+    expect({ ...started, ...dropped }).toEqual(leanClientEnv({ PATH: "/bin" })!)
+    expect(forgetLeanJit({ PATH: "/bin" })).toEqual({})
   })
 
   test("a daemon and a terminal that hosts one compile functions late too, and both forget every option they started with", () => {
@@ -355,4 +408,55 @@ test("a daemon that did not start is explained by its exit code and by who the d
     const detail = startFailureDetail(dir, 1, { alive: () => true, commandOf: () => undefined, self: 1, parent: 1 })
     expect(detail).toContain("the daemon exited with code 1; mendd.lock: process 4242 is running but its command line cannot be read")
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("the reason a daemon recorded for its failed start is part of the explanation; one older than this start is not", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mend-start-reason-"))
+  try {
+    mkdirSync(path.join(dir, "logs"))
+    recordStartFailure(dir, new Error("[STORE]: data directory is owned by running process 4242\n    at stack"))
+    expect(readFileSync(path.join(dir, "logs/daemon-start-failure.txt"), "utf8").split("\n")[0]).toBe("[STORE]: data directory is owned by running process 4242")
+    expect(startFailureDetail(dir, 1, undefined, Date.now())).toBe("; the daemon exited with code 1 (data directory is owned by running process 4242)")
+    // Left by an earlier start: not this one's reason.
+    utimesSync(path.join(dir, "logs/daemon-start-failure.txt"), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+    expect(startFailureDetail(dir, 1, undefined, Date.now())).toBe("; the daemon exited with code 1")
+    // Nothing exited, nothing to explain.
+    expect(startFailureDetail(dir, null, undefined, 0)).toBe("")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+describe("a previous daemon that holds the data directory without answering (stopping, or frozen by sleep mid-exit)", () => {
+  test("is waited for until it lets go, and the start then succeeds with the same environment instead of failing at the deadline", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mendd-stuck-"))
+    const stuck = fakeDaemon(dir)
+    await commandShown(stuck.pid, "__daemon")
+    writeFileSync(path.join(dir, "mendd.lock"), String(stuck.pid))
+    // It took the data directory long ago: a daemon still stopping, not one starting.
+    const old = new Date(Date.now() - 10 * 60_000)
+    utimesSync(path.join(dir, "mendd.lock"), old, old)
+    const notes: string[] = []
+    try {
+      let settled = false
+      const starting = ensureDaemon({ dir, engine: "faux", timeoutMs: 1_000, onWait: (note) => notes.push(note) }).finally(() => { settled = true })
+      // Past the 1 s deadline with the lock still held: waiting, not failed, and the user told once whom it waits for.
+      for (let i = 0; i < 1_000 && notes.length === 0; i++) await Bun.sleep(10)
+      expect(notes).toEqual([`waiting for the previous daemon (process ${stuck.pid}) to finish stopping…`])
+      expect(settled).toBe(false)
+      // The new daemon said why it exited: the lock.
+      expect(readFileSync(path.join(dir, "logs/daemon-start-failure.txt"), "utf8")).toContain(`owned by running process ${stuck.pid}`)
+      // It finally exits, leaving its lock behind (a crash or a kill mid-stop): the start goes on.
+      stuck.kill("SIGKILL")
+      const up = await starting
+      expect(up.started).toBe(true)
+      const client = createClient({ socketPath: up.socketPath, name: "stuck", reconnect: false })
+      await client.connect()
+      const status = await client.send({ type: "daemon.status" })
+      client.close()
+      expect(status.ok ? Number(status.result?.pid) : 0).not.toBe(stuck.pid)
+    } finally {
+      stuck.kill("SIGKILL")
+      await terminateDaemon(dir)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

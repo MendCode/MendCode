@@ -6,6 +6,7 @@ import { onColor } from "./panel-box"
 import { readableText } from "./reply-comments"
 import { truncateEnd } from "./session-list"
 import { queuedNotice } from "./pr-notice"
+import { HUB_AWAY_QUEUE } from "./hub-away"
 
 export const QUEUE_SHOWN = 3
 const QUEUED = " QUEUED "
@@ -17,7 +18,7 @@ const HELD_INDENT = "  "
 const HELD_AUTHOR_WIDTH = 32
 
 /** v1's queued previews and send chip, inside the shared panel grid. Chip coordinates are local to these rows. */
-export function renderQueuePanel(input: { width: number; previews: readonly string[]; /** Per-message delivery (steer, wait, next), by position. */ delivery?: ReadonlyArray<"queue" | "steer" | "restart" | undefined>; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** The title of the session whose interrupt was the cancel; absent when the user cancelled. */ heldBySession?: string; paused?: boolean; mode?: NonNullable<Settings["queue"]>["mode"]; shell?: ReadonlySet<number>; /** Positions that are system notices (a background task ended). */ notices?: ReadonlySet<number>; /** Positions that are the daemon's internal notes for the agent (a child waits for approval): never listed or counted. */ internal?: ReadonlySet<number>; /** Positions the engine already holds (it reads them when its running tool ends): they can no longer be dropped or edited. */ handed?: ReadonlySet<number> }): { rows: Line[]; sendChip?: { row: number; from: number; to: number } } {
+export function renderQueuePanel(input: { width: number; /** The chat's hub is out of reach: what waits is sent once it is back. */ away?: boolean; previews: readonly string[]; /** Per-message delivery (steer, wait, next), by position. */ delivery?: ReadonlyArray<"queue" | "steer" | "restart" | undefined>; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** The title of the session whose interrupt was the cancel; absent when the user cancelled. */ heldBySession?: string; paused?: boolean; mode?: NonNullable<Settings["queue"]>["mode"]; shell?: ReadonlySet<number>; /** Positions that are system notices (a background task ended). */ notices?: ReadonlySet<number>; /** Positions that are the daemon's internal notes for the agent (a child waits for approval): never listed or counted. */ internal?: ReadonlySet<number>; /** Positions the engine already holds (it reads them when its running tool ends): they can no longer be dropped or edited. */ handed?: ReadonlySet<number> }): { rows: Line[]; sendChip?: { row: number; from: number; to: number } } {
   const { width } = input
   if (input.previews.length === 0) return { rows: [] }
   const shown = input.previews.flatMap((preview, index) => (input.internal?.has(index) ? [] : [{ preview, index }]))
@@ -64,7 +65,7 @@ export function renderQueuePanel(input: { width: number; previews: readonly stri
   const cancelledBy = input.heldBySession === undefined ? undefined : readableText(input.heldBySession, { quotes: false }).replace(/\s+/g, " ").trim()
   const cancel = cancelledBy === undefined ? "Held since your cancel" : `Held since the cancel by session ${truncateEnd(cancelledBy || "untitled", HELD_AUTHOR_WIDTH)}`
   const held = input.heldBy === "restart" ? "Held since the restart" : input.heldBy === "interrupt" ? "Held since the interruption" : input.heldBy === "cancel" ? cancel : "Held"
-  const label = input.paused ? "Paused" : input.held ? held : mode === "after-tools" ? "After tools" : mode === "immediate" ? "Sending" : "After response"
+  const label = `${input.paused ? "Paused" : input.held ? held : mode === "after-tools" ? "After tools" : mode === "immediate" ? "Sending" : "After response"}${input.away ? ` · ${HUB_AWAY_QUEUE}` : ""}`
   // Only messages the engine already holds: there is nothing left to drop or edit, so the hints say what happens instead.
   const delivered = shown.every((entry) => input.handed?.has(entry.index))
   const hints = keyText(delivered ? padded ? "delivered · the model reads it when the tool ends · ctrl+s send now" : "delivered · ctrl+s send now" : input.paused ? padded ? "/unpause to continue · ctrl+k drop last" : "/unpause · ctrl+k drop" : padded ? `ctrl+s ${input.held ? "sends them" : "send now"} · ctrl+k drop last · ${preferChord() ? "ctrl+x ^" : "alt+↑"} edit` : "ctrl+s send · ctrl+k drop")
