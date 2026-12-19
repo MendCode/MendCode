@@ -273,6 +273,7 @@ export function createWebSearchTool({
     description:
       "Search the web and return titles, links, dates and short snippets. Use it for current information, documentation and facts you cannot read from the project; follow up with webfetch to read a result page.",
     permission: "read",
+    concurrent: true,
     args,
     async execute({ query, numResults, recency }, context): Promise<ToolResult> {
       const title = `Search ${query}`.slice(0, 80)

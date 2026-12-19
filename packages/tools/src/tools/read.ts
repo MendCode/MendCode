@@ -148,6 +148,7 @@ export default defineTool({
   description:
     "Read files or directories: text with 1-based line numbers (2000 lines unless `limit`, lines cut at 2000 characters), sorted directory entries, images and PDFs inline up to 5 MiB; binary files are refused. For several files pass `paths` (up to 64) in one call, not one read per file.",
   permission: "read",
+  concurrent: true,
   args: z.object({
     path: entry.shape.path.optional(),
     offset: entry.shape.offset,
