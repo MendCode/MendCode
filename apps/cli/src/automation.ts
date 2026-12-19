@@ -7,7 +7,7 @@ import path from "node:path"
 import { MEMORY_USAGE, parseMemoryAutomation, type MemoryAutomation } from "./memory-automation"
 import type { Client } from "@mendcode/client"
 import type { GlobalEvent, Loop, MemoryEntry, PackageInfo, Area, RecipesReport, Settings, SessionEvent, SessionId, SessionSummary, StorageCleanResult, StorageReport, StorageWorktreesReport, UsageReport, UsageWasteReport, WorkflowRun, WorkflowSummary } from "@mendcode/protocol"
-import { AGENT_SHELL_ENV, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
+import { AGENT_SHELL_ENV, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, usageTokens, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
 import { createHeadlessRun, EXIT as RUN_EXIT } from "./run"
 import { COMPAT, compatEnvelope } from "./compat"
 import { isScriptFile, parseRunArguments } from "./view/workflow-script"
@@ -1217,12 +1217,13 @@ function estimateLines(estimate: unknown): string[] {
 }
 
 export function usageText(report: UsageReport, days: number) {
-  const sum = report.days.reduce((a, d) => ({ tokens: a.tokens + d.input + d.output, cached: a.cached + d.cacheRead + d.cacheWrite, reasoning: a.reasoning + d.reasoning, calls: a.calls + d.calls, cost: a.cost + d.costMicros, unknown: a.unknown + d.costUnknownCalls }), { tokens: 0, cached: 0, reasoning: 0, calls: 0, cost: 0, unknown: 0 })
-  // The headline counts what the model rows count (input + output), so the rows add up to it; cached and reasoning tokens are named apart.
-  const apart = [sum.cached ? `+${compact(sum.cached)} cached` : "", sum.reasoning ? `+${compact(sum.reasoning)} reasoning` : ""].filter(Boolean).join(", ")
+  const sum = report.days.reduce((a, d) => ({ tokens: a.tokens + usageTokens(d), cacheRead: a.cacheRead + d.cacheRead, cacheWrite: a.cacheWrite + d.cacheWrite, reasoning: a.reasoning + d.reasoning, calls: a.calls + d.calls, cost: a.cost + d.costMicros, unknown: a.unknown + d.costUnknownCalls }), { tokens: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 0, cost: 0, unknown: 0 })
+  // Tokens are input + output + cache read + cache write, as on the usage page; the cache part and the reasoning inside output are named, never added.
+  const within = [sum.cacheRead ? `${compact(sum.cacheRead)} cache read` : "", sum.cacheWrite ? `${compact(sum.cacheWrite)} cache write` : "", sum.reasoning ? `${compact(sum.reasoning)} of output was reasoning` : ""].filter(Boolean).join(", ")
   const cost = sum.cost > 0 ? `$${(sum.cost / 1e6).toFixed(2)}${sum.unknown ? ` (+${sum.unknown} unpriced)` : ""}` : sum.unknown ? "n/a" : "$0.00"
-  const lines = [`last ${days} days: ${compact(sum.tokens)} tokens${apart ? ` (${apart})` : ""} · ${compact(sum.calls)} calls${report.sessions === undefined ? "" : ` · ${report.sessions} sessions`} · cost ${cost}`]
-  for (const model of [...report.models].sort((a, b) => b.input + b.output - (a.input + a.output))) lines.push(`  ${`${model.provider}/${model.model}`.padEnd(36)} ${compact(model.input + model.output).padStart(8)} tokens  ${compact(model.calls).padStart(6)} calls`)
+  const lines = [`last ${days} days: ${compact(sum.tokens)} tokens${within ? ` (${within})` : ""} · ${compact(sum.calls)} calls${report.sessions === undefined ? "" : ` · ${report.sessions} sessions`} · cost ${cost}`]
+  const modelTokens = (model: UsageReport["models"][number]) => usageTokens({ input: model.input, output: model.output, cacheRead: model.cacheRead ?? 0, cacheWrite: model.cacheWrite ?? 0 })
+  for (const model of [...report.models].sort((a, b) => modelTokens(b) - modelTokens(a))) lines.push(`  ${`${model.provider}/${model.model}`.padEnd(36)} ${compact(modelTokens(model)).padStart(8)} tokens  ${compact(model.calls).padStart(6)} calls`)
   // Calls outside turns are counted apart: the headline above is the turns' own.
   const auxiliary = report.auxiliary ?? []
   if (auxiliary.length) {
@@ -1243,7 +1244,7 @@ export function usageText(report: UsageReport, days: number) {
     for (const entry of harnesses) {
       // A sub-agent is its own session: `sessions` counts the sub-agents, `calls` their model calls.
       const subagents = entry.subagents?.sessions ? ` · ${compact(entry.subagents.sessions)} sub-agent${entry.subagents.sessions === 1 ? "" : "s"} (${callCount(entry.subagents.calls, compact)}, ${compact(entry.subagents.tokens)} tokens)` : ""
-      lines.push(`  ${entry.harness.padEnd(14)} ${compact(entry.input + entry.output).padStart(8)} tokens (+${compact(entry.cacheRead + entry.cacheWrite)} cached) · ${callCount(entry.calls, compact)}${subagents}`)
+      lines.push(`  ${entry.harness.padEnd(14)} ${compact(usageTokens(entry)).padStart(8)} tokens (${compact(entry.cacheRead + entry.cacheWrite)} cache) · ${callCount(entry.calls, compact)}${subagents}`)
     }
   }
   return `${lines.join("\n")}\n`

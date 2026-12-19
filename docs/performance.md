@@ -965,6 +965,40 @@ moving from tool to tool asked for `background.list`; now a change of state does
 `session.background.changed`). In the daemon, `session.tree` parsed every task record of the data directory (9.6 of its 13 ms on a
 data directory of 471 records) even for a chat with no sub-agent sessions; it now reads them only once the tree reaches one.
 
+### Fixed, client and daemon: switching between a session and its sub-agents (2026-12-12)
+
+Measured with a probe (not committed) that drives the real app and screen (160 by 48) against a source daemon on a copy of a
+long-used data directory (a parent of 66,000 events with ten child sessions of 600 to 3,600 events, each one long turn of tool
+calls), read-only and settled first. Ten switches per run: parent to a child, child to sibling, back to a kept child, `↑` to the
+parent, through five children. Time is from the switch to the first frame equal to the settled screen; an intermediate frame is
+one that differs from it before then (a placeholder name, a half-filled chat). 5 alternating rounds, medians; load average 20 to 35.
+
+| | base | candidate |
+|---|---:|---:|
+| switch to a sub-agent not kept, median / p90 | 198 / 291 ms | 76 / 102 ms |
+| switch to a kept chat, median / p90 | 25 / 39 ms | 26 / 34 ms |
+| intermediate frames, 25 uncached switches | 63 | 0 |
+| intermediate frames, 25 kept switches | 0 | 0 |
+| client CPU per switch | 94 ms | 68 ms |
+| footprint after the ten switches | 147 MB | 85 MB |
+| while all five children stream: first frame of the chat, not kept, median / max | 36 / 462 ms (then grows) | 47 / 198 ms (whole) |
+| while all five children stream: kept, median / max | 23 / 1,120 ms | 23 / 45 ms |
+
+`real.ts` (compiled, balanced, 5 alternating rounds, base → candidate): RSS at the prompt 101 → 98 MB, footprint at the prompt
+67 → 67 MB, after the reply 78 → 77 MB, peak 78 → 78 MB, turn CPU 1.0 → 1.0 s, CPU in the second idle 30 s 0.1 → 0.1 s, disk per
+session 2,692 → 2,687 B; binary 73,620,224 B both.
+
+What changed: a sub-agent's session is usually one turn, so its newest window begins inside that turn and the terminal read every
+page back to the turn's start (up to eight, serially) to draw its closing line, which also made the chat too large to keep. The
+newest window now carries that turn's `turn.started` (`EventsWindow.turnStarted`, one indexed read in the daemon) and the closing
+line is drawn from it; with the message meta on, which counts the turn's calls, the pages are still read. Each page back laid out
+every loaded block to keep a scroll anchor even for a reader at the bottom; only a reader scrolled up does now. The first frame
+of an opening chat waited for its window only, then grew a page a frame; it now waits (at most `FIRST_FRAME_HOLD_MS`) for the
+pages that fill the screen too. A switch within one family (a parent and its sub-agents share the Agents strip's list) sets the
+parent and the list before the first frame, so the name no longer shows as `sub-agent` first, and it no longer reads the folder's
+session list, a second task list or a second session detail. The opening window is asked right after the session's detail, ahead
+of the model and the lists.
+
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 
 22 MB). `--bytecode` needs CommonJS output in Bun 1.3.13 and the entries use top-level await.

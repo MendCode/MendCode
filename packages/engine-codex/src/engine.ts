@@ -205,6 +205,8 @@ export function createCodexEngine(options: {
   const turnsByThread = new Map<string, ActiveTurn>()
   /** Each thread's last plan checklist, so a repeated `turn/plan/updated` adds no card. */
   const lastPlan = new Map<string, string>()
+  /** Each thread's running token total at its last counted update, so a repeated update is not counted twice. */
+  const lastTotal = new Map<string, string>()
   let rpc: ReturnType<typeof createRpc> | undefined
   let transport: Transport | undefined
   let ready: Promise<void> | undefined
@@ -280,6 +282,13 @@ export function createCodexEngine(options: {
       case "thread/tokenUsage/updated": {
         const last = params.tokenUsage?.last
         if (!last) return
+        // Codex sometimes repeats an update whose running total did not move: that is the same call again, not a new one.
+        const total = params.tokenUsage?.total
+        const totalKey = total && typeof total === "object" ? `${total.inputTokens ?? 0}:${total.cachedInputTokens ?? 0}:${total.outputTokens ?? 0}:${total.reasoningOutputTokens ?? 0}` : undefined
+        if (totalKey !== undefined && typeof params.threadId === "string") {
+          if (lastTotal.get(params.threadId) === totalKey) return
+          lastTotal.set(params.threadId, totalKey)
+        }
         // `last` is one call (the thread's `total` is the running sum and is never the context): its prompt, cache included, plus its answer.
         const measured = Math.max(0, (last.inputTokens ?? 0) + (last.outputTokens ?? 0))
         const reported = params.tokenUsage?.modelContextWindow

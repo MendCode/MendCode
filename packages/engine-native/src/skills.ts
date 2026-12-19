@@ -35,6 +35,8 @@ const MAX_SKILLS = 100
 const MAX_SCANNED = 600
 const MAX_SKILL_CHARS = 40_000
 const SKILLS_BLOCK_CHARS = 4_000
+/** Names of the skills whose descriptions did not fit: about 60 more skills. */
+const SKILLS_NAMES_CHARS = 1_200
 const SKILL_NAME = /^[a-z0-9][a-z0-9_.:-]{0,99}$/
 
 /** Fields read as written, then the Agent Skills fields that are informational only. Anything else is listed as ignored. */
@@ -195,12 +197,24 @@ export function createSkillLoader(options: { userDir: string; layers?: (cwd: str
       if (skills.length === 0) return ""
       const lines: string[] = []
       let used = 0
+      let described = 0
       for (const skill of skills) {
         const line = `- ${skill.name}: ${skill.description || "(no description)"}`
         if (used + line.length > SKILLS_BLOCK_CHARS) break
         lines.push(line)
         used += line.length + 1
+        described++
       }
+      // Skills past the description budget are still named, so a model never misses one it was told to use.
+      const names: string[] = []
+      let namesUsed = 0
+      for (const skill of skills.slice(described)) {
+        if (namesUsed + skill.name.length + 2 > SKILLS_NAMES_CHARS) break
+        names.push(skill.name)
+        namesUsed += skill.name.length + 2
+      }
+      const unnamed = skills.length - described - names.length
+      if (names.length) lines.push(`- More skills (call \`skill\` with no name for their descriptions): ${names.join(", ")}${unnamed ? `, and ${unnamed} more` : ""}`)
       return [
         "<available_skills>",
         "Before you answer or act, check these skills. If a description matches the request, call the `skill` tool with its name first and follow what it says.",

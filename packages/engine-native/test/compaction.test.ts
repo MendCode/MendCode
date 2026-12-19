@@ -331,6 +331,11 @@ test("native usage metadata cannot publish invalid token counts", async () => {
   expect(await provider.compact!({ system: "sys", messages: [], tools: [], signal: new AbortController().signal })).toMatchObject({ usage: { input: 0, output: 0 } })
 })
 
+test("native compaction usage counts its cached input as cache read and its reasoning inside output, like a streamed call", async () => {
+  const provider = createResponsesProvider({ id: "openai", model: "model", baseUrl: "https://api.openai.com/v1", headers: async () => ({}), fetch: async () => Response.json({ output: [{ type: "compaction", encrypted_content: "canonical" }], usage: { input_tokens: 60_000, input_tokens_details: { cached_tokens: 50_000 }, output_tokens: 3_000, output_tokens_details: { reasoning_tokens: 1_200 } } }) })
+  expect((await provider.compact!({ system: "sys", messages: [], tools: [], signal: new AbortController().signal })).usage).toEqual({ input: 10_000, output: 3_000, reasoning: 1_200, cacheRead: 50_000, cacheWrite: 0 })
+})
+
 test("an incremental summary cap cannot be raised by model variant parameters", () => {
   const request: ModelRequest = { system: "sys", messages: [], tools: [], maxOutputTokens: 512, parameters: { max_output_tokens: 10_000 }, signal: new AbortController().signal }
   expect(modelParameters({ max_output_tokens: 512 }, request).max_output_tokens).toBe(512)
