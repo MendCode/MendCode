@@ -48,7 +48,7 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
     // bot-learn (its notes, skills and schedules) loads with the same first turn; bot-tools stays plain schemas.
     "bot-service", "bot-memory", "bot-recall", "bot-learn",
     // Session sync (off by default) loads only with sync.json or sync-hub.json in the data dir, or the first sync command.
-    "sync/index", "sync/device", "sync/hub", "sync/hub-workflows", "sync/ingest", "sync/config", "sync/projects", "sync/memories", "sync-blobs", "project-identity",
+    "sync/index", "sync/device", "sync/hub", "sync/hub-workflows", "sync/hub-ports", "sync/device-ports", "sync/ingest", "sync/config", "sync/projects", "sync/memories", "sync-blobs", "project-identity",
     // Configuration parity with a hub loads with the first `config.parity` command or the first round of a device that follows.
     "parity", "config-bundle/export", "config-bundle/plan", "config-bundle/apply",
     // The Hermes bot connector loads with the first `bot.list` that runs with the flag on; main.ts holds only its lazy stub (bot-connector-agents).
@@ -66,6 +66,9 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["apps/cli/src/ui/app/sidebar-bots.ts", "apps/cli/src/ui/app/bots-probe.ts", "apps/cli/src/view/sidebar-multi.ts", "apps/cli/src/view/sidebar-quiet.ts", "apps/cli/src/view/bot-icon.ts", "apps/cli/src/view/bot-look.ts", "apps/cli/src/view/bot-card-page.ts"]) expect(inputs.has(file), file).toBe(false)
   // A plain terminal launch never evaluates the headless run, the herdr/tuios reporters (only inside such a pane), the completion script or the session export.
   for (const file of ["run", "herdr", "support-output", "export", "automation", "remote-setup", "remote-setup-projects", "sync-automation", "remote-code"]) expect(inputs.has(`apps/cli/src/${file}.ts`), file).toBe(false)
+  // Ports of a hub chat: the terminal's `/ports` and click code load at the first use; the link check's `node:net` at the first loopback link on screen.
+  expect(inputs.has("apps/cli/src/ui/app/ports.ts")).toBe(false)
+  expect(inputs.has("apps/cli/src/view/ports.ts")).toBe(false)
   expect(inputs.has("packages/store/src/sync-state.ts")).toBe(false)
   // A daemon replacing another (`--after-pid`, a terminal switching to a new build) loads its wait only then.
   expect(inputs.has("packages/program/src/handover.ts")).toBe(false)

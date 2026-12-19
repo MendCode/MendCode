@@ -1377,7 +1377,10 @@ export function createClaudeEngine(options: {
   const networkRetries = options.networkRetries ?? Number.POSITIVE_INFINITY
   port.runTurn = async (input) => {
     let current = input
-    for (let attempt = 0; ; attempt++) {
+    // Each kind of failure spends its own budget and backs off from its own count: an outage already waited out leaves the provider-failure retries whole.
+    const spent = { network: 0, transient: 0 }
+    let resumes = 0
+    for (;;) {
       const outcome = await runOnce(current)
       if (outcome.status !== "error" || (outcome.code !== "claude_turn_failed" && outcome.code !== STALLED)) return outcome
       // The process that reported the failure may hold a half-ended exchange: the next message starts a fresh one that resumes the session.
@@ -1385,9 +1388,9 @@ export function createClaudeEngine(options: {
       if (failed && !failed.closed && !failed.turn && failed.background === 0 && !failed.unsolicited) close(failed, "turn failed")
       // A hung process was already ended (`watchStall`): the turn resumes in a fresh one, like after a dropped connection.
       const kind = outcome.code === STALLED ? "network" : transientFailure(outcome.message)
-      if (!kind || attempt >= (kind === "network" ? networkRetries : retries) || input.signal.aborted) return outcome
-      const delayMs = backoffMs(attempt)
-      input.emit({ type: "retrying", attempt: attempt + 1, delayMs, message: outcome.message.replace(/^\[CLAUDE\]:\s*/, "").slice(0, 300), ...(kind === "network" ? { offline: true } : {}) })
+      if (!kind || spent[kind] >= (kind === "network" ? networkRetries : retries) || input.signal.aborted) return outcome
+      const delayMs = backoffMs(spent[kind]++)
+      input.emit({ type: "retrying", attempt: ++resumes, delayMs, message: outcome.message.replace(/^\[CLAUDE\]:\s*/, "").slice(0, 300), ...(kind === "network" ? { offline: true } : {}) })
       if ((await waitToRetry({ delayMs, kind, signal: input.signal, sleep, probe })) === "cancelled") return { status: "ok" }
       current = { ...input, text: NETWORK_RESUME_TEXT, attachments: [], authority: { sourceId: input.turnId, text: NETWORK_RESUME_TEXT, synthetic: true } }
     }

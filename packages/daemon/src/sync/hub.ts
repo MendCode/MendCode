@@ -13,6 +13,9 @@ import type { SyncPorts } from "./index"
 const MAX_HELD_SESSIONS = 4
 const MAX_HELD_EVENTS = 20_000
 const MAX_HELD_BYTES = 16 * 1024 * 1024
+/** How far back a chat's text is read for a port it names: the newest events, in a few pages. */
+const MENTION_EVENTS = 800
+const MENTION_PAGES = 12
 type HeldPart = { holder: string; base: number; events: SessionEvent[]; bytes: number }
 
 /**
@@ -353,6 +356,38 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     return { sessions: sessions.map(({ from: _from, ...page }) => page) }
   }
 
+  /** Whether the chat's own text names `port` in a loopback address (what an agent says when it starts a dev server): the newest events are read, bounded. */
+  async function chatNamesPort(sessionId: SessionId, port: number): Promise<boolean> {
+    const { loopbackMentions } = await import("@mendcode/protocol/loopback")
+    let after = Math.max(0, (state.sessionHead(sessionId)?.last_seq ?? 0) - MENTION_EVENTS)
+    for (let pages = 0; pages < MENTION_PAGES; pages++) {
+      const page = store.projectSync.sessionHistory(sessionId, after)
+      if (!page || !page.events.length) return false
+      if (page.events.some((event) => loopbackMentions(JSON.stringify(event), port))) return true
+      if (!page.hasMore) return false
+      after = page.events.at(-1)!.seq
+    }
+    return false
+  }
+  /** Port forwarding (docs/sync.md, "Ports of a hub chat"): the hub's streams to its own loopback, for a run token's connection only; loaded by the first use. */
+  let hubPorts: ReturnType<typeof import("./hub-ports").createHubPorts> | undefined
+  async function portOp(holder: string, input: Extract<SyncPeerInput, { op: "port-open" | "port-write" | "port-read" | "port-close" }>, runScope: boolean, gone: AbortSignal | undefined): Promise<Record<string, unknown>> {
+    if (!runScope) throw new SyncRefusal("forbidden", "forwarding a port needs a token made with `remote token create --sync --run`")
+    if (input.op === "port-open") {
+      // Only a chat a device may follow (a root chat no device holds), and only a port its own text names.
+      const head = state.sessionHead(input.sessionId)
+      if (!head || head.parent_id || live(leases.get(input.sessionId))) throw new SyncRefusal("invalid", "no such chat on this machine")
+      if (ports.refusePort?.(input.port)) throw new SyncRefusal("forbidden", "that port belongs to this machine's own MendCode and is never forwarded")
+      if (!(await chatNamesPort(input.sessionId, input.port))) throw new SyncRefusal("forbidden", `the chat names no address on port ${input.port} of this machine's loopback, so it is not forwarded`)
+    }
+    hubPorts ??= (await import("./hub-ports")).createHubPorts({ now: ports.now })
+    switch (input.op) {
+      case "port-open": return hubPorts.open(holder, input)
+      case "port-write": return hubPorts.write(holder, input)
+      case "port-read": return hubPorts.read(holder, input, gone)
+      case "port-close": return hubPorts.close(holder, input)
+    }
+  }
   /** `frame` sends a frame of its own to the asking device's connection (a pushed `tail`). */
   async function handle(holder: string, input: SyncPeerInput, gone?: AbortSignal, frame?: (body: Record<string, unknown>) => void, runScope = false): Promise<Record<string, unknown>> {
     try { return await dispatch(holder, input, gone, frame, runScope) } finally {
@@ -453,6 +488,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         return { attending: attending.get(holder)?.size ?? 0 }
       }
       case "inbox-reply": return { settled: settle(input.requestId, holder, input.ended, input.answer) }
+      case "port-open": case "port-write": case "port-read": case "port-close": return portOp(holder, input, runScope, gone)
       case "look": {
         const { readLook, pickLook, lookKeys } = await import("./look")
         const profile = readLook(ports.dir)
@@ -467,6 +503,6 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   }
   /** Whether a device that is connected now has the chat open: it answers the chat's approvals, so the chat is not unattended. */
   const attended = (sessionId: SessionId) => { for (const [holder, ids] of attending) if (ids.has(sessionId) && connected(holder)) return true; return false }
-  return { guard, handle, remote, attended, leases: () => [...leases.values()].filter(live) }
+  return { guard, handle, remote, attended, stopPorts: () => hubPorts?.stop(), leases: () => [...leases.values()].filter(live) }
 }
 export type Hub = ReturnType<typeof createHub>

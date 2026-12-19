@@ -355,6 +355,10 @@ Set `aliases` on an entry of `slashCommands` in terminal settings. `{ "name": "c
 
 `/customize` > Advanced > Edit commands shows them; see [customize](customize.md#aliases-of-your-own).
 
+## Ports of a hub chat
+
+`/ports` lists the loopback addresses a chat that another machine runs has named (`http://localhost:5173/`) and the forwards open; `/ports open PORT` forwards one of the hub's ports to this machine, and `/ports close [PORT]` ends one or all. Clicking such a link forwards it first and then opens it. See [session sync](sync.md#ports-of-a-hub-chat). On a chat of this machine it says there is nothing to forward.
+
 ## Stop background work
 
 `/ps` opens a card over the prompt with background work in the open session. It lists commands the model started with `shell` in the background, plus Claude Code's background commands and agents, each with its kind and run time.

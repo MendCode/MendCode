@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { WorkflowSummary } from "@mendcode/protocol"
+import { MAX_FRAME_BYTES, type WorkflowSummary } from "@mendcode/protocol"
 import { createHubWorkflows } from "../src/sync/hub-workflows"
 
 /** A summary the hub lists; only the fields the device reads matter here. */
@@ -77,4 +77,28 @@ test("reading a run in full (workflow.get) shows it with this machine's folder b
   expect(read).toMatchObject({ ok: true, result: { workflow: { directory: "/here/app", hub: "vps", script: { budget: 3 } } } })
   expect(emitted).toEqual([])
   expect((await listed())[0]).toMatchObject({ rounds: 2, phases: ["plan"], updatedAt: 10 })
+})
+
+test("a held change older than the listed run never puts it back to an earlier state", async () => {
+  let answer: (runs: WorkflowSummary[]) => void = () => {}
+  const { workflows, listed } = hubWorkflows(() => new Promise((resolve) => { answer = resolve }))
+  const first = listed()
+  await Bun.sleep(0)
+  // The change frame left the hub before the list was made: the list already holds the run's later state.
+  await workflows.changed({ type: "workflow.changed", workflow: summary("running", 10) })
+  answer([summary("completed", 20)])
+  await first
+  expect((await listed()).map((run) => run.state)).toEqual(["completed"])
+})
+
+test("the device's runs and the hub's together are cut to one frame, newest first, and the rest are counted", async () => {
+  const pad = "x".repeat(2_000)
+  const hubRuns = Array.from({ length: 100 }, (_, index) => ({ ...summary("completed", 1_000 + index, { objective: pad }), workflowId: `wf_hub_${index}` }))
+  const ownRuns = Array.from({ length: 100 }, (_, index) => ({ ...summary("completed", 2_000 + index, { objective: pad }), workflowId: `wf_own_${index}` }))
+  const { workflows } = hubWorkflows(async () => hubRuns as WorkflowSummary[])
+  const merged = await workflows.merge({}, { ok: true, result: { workflows: ownRuns } }) as { ok: true; result: { workflows: WorkflowSummary[]; omitted?: number } }
+  expect(Buffer.byteLength(JSON.stringify(merged.result))).toBeLessThan(MAX_FRAME_BYTES)
+  expect(merged.result.workflows.length + (merged.result.omitted ?? 0)).toBe(200)
+  expect(merged.result.omitted).toBeGreaterThan(0)
+  expect(merged.result.workflows[0]!.updatedAt).toBe(2_099)
 })

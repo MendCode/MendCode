@@ -267,6 +267,7 @@ import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, type AgentOrigin } from "./agent-origin"
 import { createSessionStarter } from "./session-start"
+import { markDeviceChat } from "./chat-place"
 import { continuationTurnOptions, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
 import { createToolInheritance, mergeToolLimits, noToolLimits, type ToolLimits } from "./tool-inheritance"
@@ -4236,6 +4237,8 @@ export async function startDaemon(options: DaemonOptions) {
       void noticeToOwner(from, text).catch(() => undefined)
     },
     followMs: options.sync?.followMs ?? 10 * 60_000,
+    // A hub never forwards its own MendCode listeners: a device reaches those with its token, not through a chat's link.
+    refusePort: (port) => port === remoteListener?.port || port === httpListener?.port || port === sessionHttpListener?.port,
     parity: async ({ remote }) => {
       const { paritySummary } = await import("./parity")
       return { summary: paritySummary(await (await parityService()).run({ remote, apply: true })) }
@@ -5211,6 +5214,8 @@ export async function startDaemon(options: DaemonOptions) {
           // Claude and Codex with the thread bridge on may run for a peer: the bridge is never opened for a session restricted to remote tools (`allowed()` at the turn), so the peer gets no sub-agent or other-session tools.
           if (engineRefusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: engineRefusal })
           safe = { ...safe, turnOptions: remoteTurnOptions(safe.turnOptions) }
+          // A device's prompt: the chat's system text says it runs here for a user elsewhere (chat-place.ts).
+          if (connection.peer?.scope === "sync-run") markDeviceChat(safe.sessionId)
         }
         // A prompt a session's own shell sends to a chat carries the exclusions of the turn that ran the shell: `mendcode send` is not a way past `tell`'s exclusion.
         if (connection.agent?.sessionId && safe.type === "user.submit") {
@@ -7488,6 +7493,8 @@ export async function startDaemon(options: DaemonOptions) {
         if (command.input.op === "file-put" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: copying a file to this machine needs a token made with `remote token create --sync --run`" })
         // A notice starts a turn on a chat here, like a prompt: a run or full token.
         if (command.input.op === "notice" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a message to a chat on this machine needs a token made with `remote token create --sync --run`" })
+        // A forwarded port is a stream into this machine's loopback: only the run token a device holds for chats it may drive, never a plain sync or full one.
+        if (command.input.op.startsWith("port-") && connection.peer.scope !== "sync-run") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: forwarding a port needs a token made with `remote token create --sync --run`" })
         // Cloning and checking out a project here runs git with this machine's access: the same run or full token.
         if (command.input.op === "code" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: getting a project's code ready on this machine needs a token made with `remote token create --sync --run`" })
         try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run") }) }
@@ -7495,7 +7502,7 @@ export async function startDaemon(options: DaemonOptions) {
       }
       case "sync.control": {
         if (connection.remoteAddress || connection.peer || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: sync is managed on this machine only" })
-        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).control(command.input) }) }
+        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).control(command.input, clientGone(connection)) }) }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
       }
       case "config.parity": {

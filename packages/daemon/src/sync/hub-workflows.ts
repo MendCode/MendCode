@@ -1,4 +1,4 @@
-import type { ErrorCode, WorkflowSummary } from "@mendcode/protocol"
+import { MAX_FRAME_BYTES, type ErrorCode, type WorkflowSummary } from "@mendcode/protocol"
 import { hubLacksFolders, WORKFLOW_DEVICE_ACTIONS } from "./run-peer"
 
 type Raw = { ok: true; result?: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }
@@ -13,6 +13,8 @@ const FIRST_LIST_WAIT_MS = 1_500
 const HUB_ONLY = new Set(["workflow.permissions", "workflow.retry-phase", "workflow.script"])
 /** Changes kept while the first list is read; more than this means the list itself is out of date and the next one asks again. */
 const MAX_ARRIVED = 500
+/** What the rest of a list reply (its envelope, the hubs' notes, the omitted count) is allowed to take of the frame (the same margin `workflow.list` keeps). */
+const FRAME_MARGIN_BYTES = 8_192
 
 type ChangedFrame = { type?: string; workflow?: WorkflowSummary; deleted?: boolean }
 
@@ -60,7 +62,8 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
       ports.emit({ workflow: current, deleted: true })
       return
     }
-    if (current && current.updatedAt >= body.workflow.updatedAt && current.state === body.workflow.state) return
+    // A frame older than what is held (one sent before the list was made, or one overtaken) never sets the run back; the same time and state is nothing new.
+    if (current && (current.updatedAt > body.workflow.updatedAt || current.updatedAt === body.workflow.updatedAt && current.state === body.workflow.state)) return
     const run = await mark(body.workflow)
     runs.set(run.workflowId, run)
     ports.emit({ workflow: run })
@@ -117,7 +120,18 @@ export function createHubWorkflows(ports: HubWorkflowsPorts) {
       const theirs = [...runs.values()].filter((run) => wanted === undefined || trimmed(run.directory) === wanted || trimmed(run.hubDirectory ?? "") === trimmed(ports.toRemote(wanted)))
       const own = (local.result?.workflows ?? []) as WorkflowSummary[]
       const notes = !primed && note ? [{ hub, note }] : primed || !first ? [] : [{ hub, note: `${hub}: loading its workflows…` }]
-      return { ok: true, result: { ...local.result, workflows: [...own, ...theirs].sort((a, b) => b.updatedAt - a.updatedAt), ...(notes.length ? { hubs: notes } : {}) } }
+      // This machine's runs and the hub's together may outgrow one reply frame: the newest that fit are sent and the rest are counted, as `workflow.list` does.
+      const newest = [...own, ...theirs].sort((a, b) => b.updatedAt - a.updatedAt)
+      let room = MAX_FRAME_BYTES - FRAME_MARGIN_BYTES - Buffer.byteLength(JSON.stringify(notes))
+      let fits = 0
+      for (const run of newest) {
+        const size = Buffer.byteLength(JSON.stringify(run)) + 1
+        if (size > room) break
+        room -= size
+        fits++
+      }
+      const omitted = (typeof local.result?.omitted === "number" ? local.result.omitted : 0) + newest.length - fits
+      return { ok: true, result: { ...local.result, workflows: newest.slice(0, fits), ...(omitted ? { omitted } : {}), ...(notes.length ? { hubs: notes } : {}) } }
     },
     /** A run of the hub is read or controlled there. Undefined for any other run (this machine's own). */
     async forward(command: { type: string; workflowId: string; action?: string }): Promise<Reply | undefined> {

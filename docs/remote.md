@@ -122,6 +122,7 @@ By default a remote client cannot run turns on engines that execute tools on the
 | Queue (`queue.list`, edit, reorder, steer, promote, remove) | no | no | yes, root chats of the hub | yes |
 | Saved attachments of a session (`attachment.read`, by hash) | no | no | yes, root chats of the hub | yes |
 | Terminals (`pty.*`) | no | no | yes, in known project folders | yes, in registered workspaces or known project folders |
+| Forward a loopback port a chat named ([ports](sync.md#ports-of-a-hub-chat)) | no | no | yes, root chats of the hub no device holds | no |
 | Commit (`git.commit`) | no | no | no | yes, in a folder the daemon already works in |
 | Push, publish, pull requests, `git.init` | no | no | no | no |
 | Memory (`memory.*`), bot making and editing (`bot.*` but `bot.list`) | no | no | no | no |

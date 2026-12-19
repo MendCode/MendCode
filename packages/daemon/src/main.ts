@@ -8,6 +8,7 @@ import { createWebfetchResources } from "./webfetch-resources"
 import { installNetworkPolicy } from "./network-policy"
 import { sweepHostMcpDirs } from "./host-mcp-sweep"
 import { createMemoryAppender, systemWithLimits } from "./run-limits"
+import { placeLine } from "./chat-place"
 import { fullMemoryTier, memorySettings } from "./memory-config"
 import packageJson from "../../../apps/cli/package.json"
 import { otlpFromEnvironment } from "./tracing"
@@ -449,7 +450,7 @@ const dreamComplete = (prompt: string, signal: AbortSignal, model?: ModelChoice)
  * The system prompt as named parts, so the engine can both join them and report each one's size. `memory` is the memory block for this
  * prompt; `tools` is the call's catalogue, named in one line (`capabilities-index`) where the prompt mode carries it.
  */
-function systemParts(root: string, memory: string, prompts: PromptFiles, modelID?: string, contextFiles = true, skillsListed = true, tools?: ToolCatalog): SystemPart[] {
+function systemParts(root: string, memory: string, prompts: PromptFiles, modelID?: string, contextFiles = true, skillsListed = true, tools?: ToolCatalog, sessionId?: import("@mendcode/protocol").SessionId): SystemPart[] {
   // A session without the skill tool (a PR review child) is not shown skills it cannot load.
   const skillBlock = skillsListed ? skills.block(root) : ""
   // SYSTEM.md replaces the packaged prompt, APPEND_SYSTEM.md follows as a part of its own; the project's files win over the user's.
@@ -474,7 +475,10 @@ function systemParts(root: string, memory: string, prompts: PromptFiles, modelID
   // `/output-style` is the user's explicit tone choice, so it applies in every prompt mode; `default` adds nothing.
   const chosenStyle = extractionSettings().outputStyle
   const style = outputStyleText(chosenStyle === "caveman" && !featureOn(extractionSettings(), "caveman") ? undefined : chosenStyle)
-  return style ? [...parts, { id: "style", label: "output style", text: style }] : parts
+  const withStyle = style ? [...parts, { id: "style", label: "output style", text: style }] : parts
+  // One line, only for a chat a device prompted (chat-place.ts): whose localhost its answers mean.
+  const where = placeLine(sessionId)
+  return where ? [...withStyle, { id: "place", label: "where it runs", text: where }] : withStyle
 }
 
 // Only the selected engine's package is loaded (P5): codex and faux are not needed by a native daemon.
@@ -661,7 +665,7 @@ export const daemon = await startDaemon({
     }
     // Claude Code, Codex, pi and ACP agents take the same `<mendcode_memory>` block as a native session, appended once to the system text their process
     // starts with (no prompt, so the choice and its order stay put and their cached prefix holds). Their `memory` tool still searches by prompt.
-    const memoryAppender = createMemoryAppender({ block: (input) => memorySelector.block(input), noMemory: (sessionId) => runLimits.get(sessionId)?.noMemory === true })
+    const memoryAppender = createMemoryAppender({ block: (input) => memorySelector.block(input), noMemory: (sessionId) => runLimits.get(sessionId)?.noMemory === true, place: placeLine })
     const withMemory = memoryAppender.forSession
     /** The engines that start one process per session and ask for its appended text with the session id (Claude Code, pi, ACP agents). */
     const withMemoryFor = memoryAppender.perSession
@@ -973,11 +977,11 @@ export const daemon = await startDaemon({
           hiddenTools: (directory) => (prReviewOn() ? hiddenGraphTools(directory) : [...hiddenGraphTools(directory), "review_config", "pr_review"]),
           system: (root, context) => {
             const limits = context ? runLimits.get(context.sessionId) : undefined
-            return systemWithLimits(joinSystemParts(systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools)), limits)
+            return systemWithLimits(joinSystemParts(systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools, context?.sessionId)), limits)
           },
           systemParts: (root, context) => {
             const limits = context ? runLimits.get(context.sessionId) : undefined
-            const parts = systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools)
+            const parts = systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools, context?.sessionId)
             return limits?.systemPrompt !== undefined || limits?.appendSystemPrompt ? [{ id: "run", label: "scripted run prompt", text: systemWithLimits(joinSystemParts(parts), limits) }] : parts
           },
         }),

@@ -18,6 +18,9 @@ export const SYNC_TAIL_MAX_WAIT_MS = 25_000
 export const SYNC_ROSTER_SESSIONS = 50
 /** Longest notice a device sends to a hub chat (a session's message or the answer to one, both already bounded by `threads`). */
 export const SYNC_NOTICE_CHARS = 64_000
+/** Bytes of one forwarded-port chunk, and how many unsent bytes one stream may hold on either side before it is cut. */
+export const SYNC_PORT_CHUNK_BYTES = 48 * 1024
+export const SYNC_PORT_QUEUE_BYTES = 8 * 1024 * 1024
 /** Session changes listed per `changes` page. */
 export const SYNC_CHANGES_PAGE = 200
 /** Memory rows per `memories` page and per `memories-put`. */
@@ -127,6 +130,16 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("notice"), sessionId: SessionId, text: text(SYNC_NOTICE_CHARS).min(1), delivery: z.enum(["queue", "steer"]).optional() }),
   /** How a message the hub pushed to this device's session (a `sync.inbox` frame) ended: the session's answer, or why it could not take it. */
   z.strictObject({ op: z.literal("inbox-reply"), requestId: text(80).min(1), ended: z.enum(["completed", "failed", "cancelled", "interrupted", "refused"]), answer: text(8000) }),
+  /**
+   * Port forwarding (docs/sync.md, "Ports of a hub chat"; run tokens only): a stream from a device's loopback to a loopback port of this hub. `port-open` dials
+   * `127.0.0.1` (then `::1`) on the hub for a chat the hub owns whose own text names that port in a loopback address, and answers `{ stream }`. `port-write` sends
+   * bytes (base64) into the stream and answers once the hub took them; `port-read` is the long poll that returns what the hub's side of every stream of this
+   * device sent (`{ streams: [{ stream, data?, closed? }] }`); `port-close` ends a stream. Nothing here listens on the hub: the hub only dials its own loopback.
+   */
+  z.strictObject({ op: z.literal("port-open"), sessionId: SessionId, port: z.number().int().min(1).max(65_535) }),
+  z.strictObject({ op: z.literal("port-write"), stream: text(64).min(1), data: text(Math.ceil(SYNC_PORT_CHUNK_BYTES / 3) * 4).min(1) }),
+  z.strictObject({ op: z.literal("port-read"), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS) }),
+  z.strictObject({ op: z.literal("port-close"), stream: text(64).min(1) }),
 ]))
 export type SyncPeerInput = z.infer<typeof SyncPeerInput>
 
@@ -135,5 +148,11 @@ export const SyncControlInput = lazySchema(() => z.discriminatedUnion("action", 
   z.strictObject({ action: z.enum(["status", "reload", "now", "hub-off"]) }),
   /** `code` (handoff only): the hub first gets this snapshot of the project (`mendcode move`) and the chat continues in it there. */
   z.strictObject({ action: z.enum(["take", "release", "handoff", "repair"]), sessionId: SessionId, code: SyncCodeSnapshot.optional() }),
+  /**
+   * The loopback ports of a chat the hub owns (docs/sync.md, "Ports of a hub chat"): `list` shows the ports its text names and the forwards open; `open`
+   * forwards `port` of the hub to this machine (the same port when free, else a free one) for as long as the asking client stays connected;
+   * `close` ends one forward (or, with no `port`, every forward of the chat).
+   */
+  z.strictObject({ action: z.literal("ports"), op: z.enum(["list", "open", "close"]), sessionId: SessionId, port: z.number().int().min(1).max(65_535).optional() }),
 ]))
 export type SyncControlInput = z.infer<typeof SyncControlInput>

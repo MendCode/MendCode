@@ -1,3 +1,4 @@
+import { leaveChat } from "./ports-lazy"
 import { isRewindConflict, type RewindKind } from "../../view/rewind-card"
 import { draftRefs, pendingFromRefs } from "../../view/attachments"
 import type { BlobRef, ItemId, RewindReport, SessionMergeReport, SessionTreeNode, TimelineEntry } from "@mendcode/protocol"
@@ -300,6 +301,7 @@ export function createSession(ctx: AppContext, actions: {
     state.rightFocus = false
     actions.resetAudio()
     const previousSession = state.sessionId
+    leaveChat(ctx, previousSession)
     const left = keptOnLeave(previousSession)
     const back = kept.take(next)
     if (left) kept.keep(previousSession, left)

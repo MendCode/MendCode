@@ -11,6 +11,7 @@ import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDi
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex, homeCodeRoots } from "./projects"
 import { syncTarget, type SyncConfig } from "./config"
+import { releaseCopiedChildren } from "./repair"
 import type { SyncPorts } from "./index"
 
 /** Requests one sync round may send: a large backlog drains over several rounds instead of holding the hub. */
@@ -179,7 +180,36 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     ;(kickTimer as { unref?(): void }).unref?.()
   }
   const save = (row: SyncSessionRow) => { rows.set(row.sessionId, row); state.sessions.put(row) }
-  const drop = (sessionId: string) => { rows.delete(sessionId); state.sessions.delete(sessionId) }
+  const drop = (sessionId: string) => { rows.delete(sessionId); state.sessions.delete(sessionId); void devicePorts?.then((forwards) => forwards.closeChat(sessionId as SessionId)) }
+
+  /** Port forwarding of a hub chat (docs/sync.md, "Ports of a hub chat"): the module loads on the first `/ports` or click, and holds nothing while no forward is open. */
+  let devicePorts: Promise<import("./device-ports").DevicePorts> | undefined
+  const portsService = () => devicePorts ??= (async () => {
+    const [{ createDevicePorts }, { loopbackPorts }, { createClient }] = await Promise.all([import("./device-ports"), import("@mendcode/protocol/loopback"), import("@mendcode/client")])
+    const named = (sessionId: SessionId) => {
+      const found: number[] = []
+      let after = Math.max(0, (state.sessionHead(sessionId)?.last_seq ?? 0) - 800)
+      for (let pages = 0; pages < 12; pages++) {
+        const page = ports.store.projectSync.sessionHistory(sessionId, after)
+        if (!page?.events.length) break
+        for (const event of page.events) for (const port of loopbackPorts(JSON.stringify(event))) { const at = found.indexOf(port); if (at >= 0) found.splice(at, 1); found.push(port) }
+        if (!page.hasMore) break
+        after = page.events.at(-1)!.seq
+      }
+      return found.slice(-12)
+    }
+    return createDevicePorts({
+      hub,
+      connect: async (name, timeoutMs) => {
+        const next = createClient({ name, remote: syncTarget(ports.dir, config), reconnect: false, timeoutMs, onGlobal: () => {} })
+        await next.connect()
+        return next as unknown as import("./device-ports").PortClient
+      },
+      forwardable: (sessionId) => { const row = rows.get(sessionId); return row?.role === "mirror" && row.state === "ok" && !isChild(sessionId) },
+      named,
+      log: ports.log,
+    })
+  })()
 
   function guard(sessionId: SessionId, type: string): string | undefined {
     const row = rows.get(sessionId)
@@ -1444,7 +1474,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     // The copy is deleted and made again with seqs it already had: a terminal showing it would stop hearing it, so none may.
     if (head && ports.watched?.(sessionId)) throw new SyncRefusal("busy", "the chat is open in a terminal; switch that terminal to another chat, repair, then open it again")
     if (head && !ports.deleteSession(sessionId)) throw new SyncRefusal("busy", "a turn is running here or the session is shared; wait for it to end")
-    for (const kid of ports.store.sessionChildren(sessionId)) if (rows.get(kid)?.role === "mirror") { ports.deleteSession(kid); drop(kid) }
+    const stayed = releaseCopiedChildren({ children: ports.store.sessionChildren(sessionId), isCopy: (kid) => rows.get(kid)?.role === "mirror", deleteSession: (kid) => ports.deleteSession(kid), forget: drop })
+    if (stayed.length) ports.log(`[SYNC]: session ${sessionId}: ${stayed.length} sub-agent${stayed.length === 1 ? "" : "s"} could not be removed (a turn is running or it is shared) and keep their copy of ${hub}`)
     drop(sessionId)
     live.delete(sessionId)
     let meta: Partial<Meta> = {}
@@ -1562,6 +1593,16 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     },
     openChild,
     workflows,
+    /** `/ports` of a hub chat: the ports its text names with the forwards open, and opening or closing one (`owner`: the asking client's lifetime). */
+    async portControl(input: { op: "list" | "open" | "close"; sessionId: SessionId; port?: number | undefined }, owner?: AbortSignal): Promise<Record<string, unknown>> {
+      const row = rows.get(input.sessionId)
+      if (row?.role !== "mirror" || isChild(input.sessionId)) throw new SyncRefusal("invalid", `this chat does not run on ${hub}, so it has no ports to forward`)
+      if (input.op === "close") return { closed: devicePorts ? (await devicePorts).close({ sessionId: input.sessionId, ...(input.port ? { port: input.port } : {}) }) : 0 }
+      const service = await portsService()
+      if (input.op === "list") return { hub, ...service.list(input.sessionId) }
+      if (!input.port) throw new SyncRefusal("invalid", "which port? `/ports open 5173`")
+      return { hub, ...(await service.open({ sessionId: input.sessionId, port: input.port, ...(owner ? { owner } : {}) })) }
+    },
     upload,
     stage,
     /** A round that starts now, after any one already running (`mendcode sync now`). */
@@ -1583,6 +1624,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await following.running
       await tailing
       await pushChain
+      if (devicePorts) (await devicePorts).stop()
       try { client?.close() } catch {}
       client = undefined
     },
