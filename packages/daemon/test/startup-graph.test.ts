@@ -91,6 +91,9 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["apps/cli/src/ui/app/home-bots.ts", "apps/cli/src/view/home-bots.ts"]) expect(inputs.has(file), file).toBe(false)
   // The compaction panel, its arcade and every game load with the first compaction that shows them.
   for (const file of ["compaction-live", "compaction-arcade", "arcade/pixels", "arcade/snake", "arcade/breakout", "arcade/game2048", "arcade/blocks", "arcade/mines", "arcade/pong", "arcade/cycles", "arcade/glide", "arcade/stars", "arcade/crossing"]) expect(inputs.has(`apps/cli/src/view/${file}.ts`), file).toBe(false)
+  // Compaction ahead loads in the engine with the first call past its start point, in the daemon with the first summary it announces,
+  // and its command with `mendcode compaction`.
+  for (const file of ["packages/engine-native/src/compaction-ahead.ts", "packages/daemon/src/compaction-ahead-host.ts", "apps/cli/src/compaction-automation.ts"]) expect(inputs.has(file), file).toBe(false)
   // /usage's breakdown views load with the page or the `usage`/`stats` command.
   expect(inputs.has("apps/cli/src/view/usage-breakdown.ts")).toBe(false)
   // /profiles and what it names of an override (labels, groups, summaries) load with the page.

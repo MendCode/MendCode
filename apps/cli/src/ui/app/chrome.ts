@@ -373,7 +373,7 @@ export function createChrome(ctx: AppContext, actions: {
         connection: state.connection,
         permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode], showPermission: state.tuiProfile.showPermission,
         ...(id ? { model: modelLabel(id, state.modelReport) } : {}),
-        ...(usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, threshold } } : {}),
+        ...(usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, threshold, ...aheadOf() } } : {}),
         ...(state.gitBranch ? { branch: state.gitBranch } : {}),
         ...(state.transcript.goal ? { goal: state.transcript.goal } : {}),
         // Adaptive reasoning applies to the daemon's own generations only (docs/reasoning.md): a Claude Code, Codex or pi model keeps its own level, unmarked.
@@ -526,8 +526,14 @@ export function createChrome(ctx: AppContext, actions: {
       ...(activity?.length ? { activity } : {}),
       ...(model ? { model: modelLabel(model, state.modelReport) } : {}), ...(effort ? { effort } : {}), ...(repo ? { repo } : {}),
       ...(state.gitBranch ? { branch: state.gitBranch } : {}),
-      ...(tokens !== undefined && threshold > 0 ? { contextPercent: Math.round(tokens / threshold * 100), ...(contextIsEngineWindow(usageInForce(state)) ? { contextLabel: "ctx" } : {}), ...(usageInForce(state)?.contextApprox ? { contextApprox: true } : {}) } : {}),
+      ...(tokens !== undefined && threshold > 0 ? { contextPercent: Math.round(tokens / threshold * 100), ...(contextIsEngineWindow(usageInForce(state)) ? { contextLabel: "ctx" } : {}), ...(usageInForce(state)?.contextApprox ? { contextApprox: true } : {}), ...((mark) => mark ? { contextAhead: mark } : {})(state.aheadStates.get(state.sessionId)) } : {}),
     }, room)
+  }
+
+  /** The session's summary written ahead, for the context figure (`compaction.ahead`). */
+  function aheadOf(): { ahead?: "writing" | "ready" } {
+    const mark = state.aheadStates.get(state.sessionId)
+    return mark ? { ahead: mark } : {}
   }
 
   /** The session's model, context fill and cost, as a multiplexer's rail shows them beside the pane (`herdr.ts`). */
@@ -643,7 +649,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(!border && profile.showModel && id && fastOn ? { fast: { mark: fastMark(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }), applies: fastApplies(state.effectiveModel?.model ?? id, state.modelReport) } } : {}),
       ...(!border && profile.showEffort && state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       ...(featureOn(state.settingsNow, "jev") && !externalEngine(state.effectiveModel?.model ?? id, state.modelReport) ? { adaptive: true } : {}),
-      ...(!border && usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, limit: threshold, ...(usage.contextApprox ? { approx: true } : {}) } } : {}),
+      ...(!border && usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, limit: threshold, ...(usage.contextApprox ? { approx: true } : {}), ...aheadOf() } } : {}),
       quotas: [...quotas.values()],
       ...((reviewing) => (reviewing ? { reviewing } : {}))(state.reviewActivity.length ? reviewActivityView()?.reviewFooterWord(state.reviewActivity, state.sessionId, state.transcript.activeTurn !== undefined) : undefined),
       ...(state.transcript.sessionCost !== undefined ? { costMicros: state.transcript.sessionCost } : {}),

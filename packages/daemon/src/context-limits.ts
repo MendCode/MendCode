@@ -1,6 +1,6 @@
 import { compactionThreshold, namespacedModel, thresholdPercent, type CompactionLimits } from "@mendcode/engine-native"
 import { ACP_MODEL_PREFIX } from "../../engine-acp/src/agents"
-import { compactEstimate, compactNoticePercent, featureOn, usageContext, type ContextSample, type TierSettings } from "@mendcode/protocol/wire"
+import { autoCompactionOn, compactEstimate, compactNoticePercent, featureOn,usageContext, type ContextSample, type TierSettings } from "@mendcode/protocol/wire"
 import { clampWindow, findModel, modelContextOf, type CompactionConfig, type ContextLimits, type ContextReport, type ModelInfo, type ProviderInfo, type SessionEvent, type Settings } from "@mendcode/protocol"
 
 type Usage = Extract<SessionEvent, { type: "usage.recorded" }>
@@ -125,7 +125,7 @@ function forecastOf(limits: ContextLimits, usage: readonly Usage[], notice: (Tie
 
 function measuredLimits(input: Parameters<typeof contextLimits>[0]): ContextLimits {
   const { report, lastUsage } = input
-  const autoCompact = input.settings.compaction?.auto !== false
+  const autoCompact = autoCompactionOn(input.settings.compaction)
   const measured = lastUsage && !input.packedSince ? usageContext(lastUsage) : undefined
   const context = measured !== undefined ? { contextTokens: measured, contextTokensSource: "last-call" as const }
     : report ? { contextTokens: report.estimatedTokens, contextTokensSource: "estimate" as const } : {}

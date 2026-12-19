@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { lazySchema } from "./lazy"
+import { AHEAD_MAX_TURNS_RANGE, AHEAD_START_RANGE, AHEAD_SWAP_RANGE, COMPACTION_MODES } from "./compaction-ahead-data"
 
 /** v1 names are retained for configuration migration; all limits are tokens or milliseconds. */
 export const CompactionOverride = lazySchema(() => z.strictObject({
@@ -29,5 +30,15 @@ export const CompactionConfig = lazySchema(() => CompactionOverride.extend({
   timeout_ms: z.number().int().min(1000).max(300_000).optional(),
   max_summary_tokens: z.number().int().min(512).max(8192).optional(),
   on_native_error: z.enum(["stop", "portable"]).optional(),
+  /** `ahead` (default) writes the summary in the background before the point; `classic` writes it at the point; `off` is `auto: false`. */
+  mode: z.enum(COMPACTION_MODES).optional(),
+  /** Percent of the compaction point where the background summary starts (default 90). */
+  ahead_start: z.number().int().min(AHEAD_START_RANGE.min).max(AHEAD_START_RANGE.max).optional(),
+  /** Percent of the compaction point where a ready summary replaces the history (default 100). */
+  ahead_swap: z.number().int().min(AHEAD_SWAP_RANGE.min).max(AHEAD_SWAP_RANGE.max).optional(),
+  /** A ready summary is applied as soon as the session is idle (default true). */
+  ahead_idle: z.boolean().optional(),
+  /** Turns after the start before an unused summary is dropped (default 20). */
+  ahead_max_turns: z.number().int().min(AHEAD_MAX_TURNS_RANGE.min).max(AHEAD_MAX_TURNS_RANGE.max).optional(),
 }))
 export type CompactionConfig = z.infer<typeof CompactionConfig>

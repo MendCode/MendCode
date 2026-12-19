@@ -52,7 +52,8 @@ import { batchEnd, orderedAsk, runsConcurrently } from "./parallel-calls"
 import { activeToolNames, COMPANION_TOOLS, createToolSearch, impliedTools, isPrimaryIn, MAX_DISCOVERED_TOOLS, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
 import { compactToolSchema } from "./tool-schema"
 import { CODE_TOOL } from "./code-mode"
-import { createIdFactory, tierIncludes, featureOn } from "@mendcode/protocol/wire"
+import { createIdFactory, tierIncludes, featureOn, aheadPolicy, autoCompactionOn, type AheadDiscardReason } from "@mendcode/protocol/wire"
+import type { AheadCompactions, AheadSummary } from "./compaction-ahead"
 import { bindComputerAuthority } from "./computer-authority"
 import { DEFAULT_STRUCTURED_RETRIES, STRUCTURED_NOTE, STRUCTURED_NUDGE, STRUCTURED_TOOL, structuredTool } from "./structured-output"
 
@@ -495,6 +496,8 @@ export function createNativeEngine(options: {
   /** Compact after a turn whose last model call used at least this many context tokens; a function is asked per session and model (a per-model setting). */
   compactAtTokens?: number | ((sessionId: SessionId, model: string | undefined) => number | undefined)
   compaction?(): CompactionConfig | undefined
+  /** Told when a session's summary written ahead starts, is ready, or is gone (docs/compaction.md, "Compaction ahead"): the host shows it and may apply a ready one in an idle session. */
+  compactionAhead?(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: AheadDiscardReason): void
   /** Debug (`MENDCODE_DEBUG_PROMPT_PREFIX=1`): receives one line per provider request with hashes of its instructions, tools, cache route and input items, and where it first differs from the session's previous request. Absent = no cost. */
   promptPrefixTrace?(line: string): void
   /** Saves a session's full transcript (the engine redacts secrets first) before a portable compaction and returns the local path the summary points to; absent or undefined = no transcript reference. */
@@ -1048,6 +1051,123 @@ export function createNativeEngine(options: {
     return limits.contextWindow || !fallback ? limits : { ...limits, contextWindow: fallback }
   }
   const compactAt = (sessionId: SessionId) => compactionThreshold(compactionConfig(), limitsFor(sessionId), typeof options.compactAtTokens === "function" ? options.compactAtTokens(sessionId, choiceFor(modelFor(sessionId, "main"), lastAgent.get(sessionId))?.model) : options.compactAtTokens)
+  /**
+   * Compaction ahead (`compaction-ahead.ts`, docs/compaction.md): from the start point a summary is written in the background, on the
+   * session's last request (the cached prefix) plus the summary prompt, while the session goes on; the compaction at the point installs
+   * it with no wait. Loaded the first time a session's context passes the start point, never before.
+   */
+  let ahead: AheadCompactions | undefined
+  let aheadLoading: Promise<AheadCompactions> | undefined
+  const loadAhead = () => (aheadLoading ??= import("./compaction-ahead").then((module) => (ahead = module.createAheadCompactions({ now: () => Date.now(), changed: (sessionId, state, reason) => options.compactionAhead?.(sessionId, state, reason) }))))
+  const aheadIds = createIdFactory()
+  /** The compaction prompt a summary was written with, as a short hash: a changed prompt (`COMPACTION.md`) drops a summary written ahead. */
+  const promptKey = (cwd: string) => createHash("sha256").update(compactionPromptFor(cwd)).digest("hex").slice(0, 16)
+  const modelKey = (choice: ModelChoice | undefined) => choice?.model ?? options.provider.model
+
+  /** After a main call: starts the summary ahead once the context is past the start point (cheap below it: a few comparisons). */
+  function considerAhead(sessionId: SessionId, last: SharedPrefix, messages: readonly ModelMessage[]) {
+    if (ahead?.has(sessionId) || options.compound?.(sessionId) || options.tasks?.isChild(sessionId)) return
+    const tokens = contextTokens.get(sessionId)
+    if (tokens === undefined || messages.length < last.sent) return
+    const policy = aheadPolicy(compactionConfig(), compactAt(sessionId))
+    if (!policy || tokens < policy.startAt) return
+    // The messages the call sent, as it sent them: a request that ends where that one did (no tool call without its result).
+    const snapshot = messages.slice(0, last.sent)
+    const generation = (checkpointOf(snapshot)?.generation ?? 0) + 1
+    const cwd = options.cwdFor(sessionId)
+    const key = { generation, model: modelKey(last.choice), prompt: promptKey(cwd) }
+    void loadAhead().then((compactions) => compactions.start(sessionId, key, (signal, record) => writeAhead({ sessionId, cwd, last, snapshot, generation, signal, record })))
+  }
+
+  /**
+   * The summary request of a portable compaction over `messages`: the evidence blocks, the transcript reference and the prompt, for
+   * the request of its own (`prompt`) and the shared one that repeats the session's last request (`sharedPrompt`).
+   */
+  async function summaryRequest(input: { sessionId: SessionId; cwd: string; messages: ModelMessage[]; portable: ModelMessage[]; selected: { head: ModelMessage[]; tail: ModelMessage[] }; reason: "auto" | "manual"; instructions?: string | undefined; generation: number; previous: CompactionCheckpoint | undefined; config: CompactionConfig; pause: () => Promise<void> }) {
+    const { sessionId, cwd, messages, portable, selected, config, pause } = input
+    const method = config.portable_mode ?? "legacy"
+    const source = pruneToolOutputs(portableHistory(method === "incremental" && selected.head.length ? selected.head : messages), config.prune !== false).messages
+    const priorSummary = !input.previous?.native && messages[0]?.role === "user" && messages[0].content.startsWith(SUMMARY_PREFIX) ? summaryBody(messages[0].content) : undefined
+    await pause()
+    // The whole history as markdown, redacted a piece at a time: in one piece this was most of a long compaction's stall.
+    const transcriptPath = options.transcript ? await redactSecretsSliced(renderTranscript(portable, { sessionId, generation: input.generation }), pause)
+      .then((redacted) => options.transcript!({ sessionId, generation: input.generation, markdown: redacted.text })).catch(() => undefined) : undefined
+    await pause()
+    const context = [
+      ...latestUserRequestContext(portable),
+      ...languageContinuityContext(portable),
+      ...imageAttachmentContext(portable),
+      ...assistantPhaseContext(portable),
+      ...preservedTailSnapshotContext(selected.tail),
+      ...transcriptReferenceContext(transcriptPath),
+      ...compactionTriggerContext({ reason: input.reason, messages: portable }),
+      ...todoContext(portable),
+      ...recentOperationalContext(portable),
+      ...subagentTaskContext(portable),
+    ]
+    let prompt = buildCompactionPrompt({ base: compactionPromptFor(cwd), hasPreviousSummary: priorSummary !== undefined, instructions: input.instructions, context })
+    const summaryTokens = config.max_summary_tokens ?? DEFAULT_SUMMARY_TOKENS
+    if (method === "incremental") prompt += `\n\nUpdate the previous accepted summary with newly uncovered turns. Preserve user intent, corrections, constraints, unfinished work, tool outcomes and transcript references. Keep the summary within ${summaryTokens} tokens.`
+    if (hooks?.has("compact.prompt", cwd)) prompt = (await hooks.compactPrompt?.({ sessionId, cwd, prompt })) ?? prompt
+    return { source, priorSummary, context, prompt, sharedPrompt: `${prompt}\n\n${SHARED_COMPACTION_NOTE}`, summaryTokens }
+  }
+
+  /**
+   * The summary written ahead: the shared request (the call `last` again, its messages as it sent them, plus the summary prompt), outside
+   * any turn. Its card is never shown while it is written; its usage is reported with the session's next turn or compaction.
+   */
+  async function writeAhead(input: { sessionId: SessionId; cwd: string; last: SharedPrefix; snapshot: ModelMessage[]; generation: number; signal: AbortSignal; record(event: EngineEvent): void }): Promise<AheadSummary | AheadDiscardReason> {
+    const { sessionId, last, snapshot, signal } = input
+    const pause = options.pause ?? breathe
+    await pause()
+    const { prefixFingerprint } = await import("./compaction-ahead")
+    const prefix = await prefixFingerprint(snapshot, pause)
+    const config = compactionConfig()
+    const limits = limitsFor(sessionId)
+    const selected = splitCompaction(snapshot, config, limits)
+    await pause()
+    const method = config.portable_mode ?? "legacy"
+    const request = await summaryRequest({ sessionId, cwd: input.cwd, messages: snapshot, portable: portableHistory(snapshot), selected, reason: "auto", generation: input.generation, previous: checkpointOf(snapshot), config, pause })
+    const ceiling = limits.inputLimit ?? limits.contextWindow
+    const repeated = last.contextTokens ?? requestEstimates(last.system, [], snapshot, [...last.tools, ...last.hostedTools]).total
+    if (ceiling && repeated + estimateTokens(request.sharedPrompt.length) + (limits.inputLimit ? 0 : request.summaryTokens) > ceiling) return "too_large"
+    if (signal.aborted) return "forgotten"
+    const meta = { compactionMethod: method as string, tailTurns: selected.tailTurns, tailTokens: historyTokens(selected.tail), cachedPrefix: true, ahead: true }
+    const callInput = { sessionId, newItemId: () => aheadIds("item"), emit: (event: EngineEvent) => { if (event.type === "usage") input.record(event) } } as Omit<CallInput, "signal">
+    const reply = await compactionDeadline(signal, config.timeout_ms ?? DEFAULT_COMPACTION_TIMEOUT_MS, (deadline) =>
+      callModel({ ...callInput, signal: deadline }, snapshot, "compaction", last.tools, "compaction", undefined, { meta, cacheMessages: snapshot, background: true, ...(method === "incremental" || config.max_summary_tokens ? { maxOutputTokens: request.summaryTokens } : {}), share: { prompt: request.sharedPrompt, last } }))
+    if (reply.toolCalls.length) return "failed"
+    const accepted = acceptSummary(reply.text)
+    if ("rejected" in accepted) return "failed"
+    return { summary: accepted.text, length: snapshot.length, fingerprint: prefix, boundary: selected.boundary, generation: input.generation, meta }
+  }
+
+  /**
+   * The summary written ahead for a compaction that starts now, when it still applies: the same compaction mode, model and prompt, and a
+   * history that still starts with the messages it covers. Waits for one still being written. The tail is the snapshot's verbatim tail
+   * and every message since, as they are.
+   */
+  async function takeAhead(input: { sessionId: SessionId; signal: AbortSignal; emit(event: EngineEvent): void }, messages: ModelMessage[], pause: () => Promise<void>) {
+    const compactions = ahead
+    if (!compactions?.has(input.sessionId)) return undefined
+    if (!aheadPolicy(compactionConfig(), compactAt(input.sessionId))) {
+      compactions.discard(input.sessionId, "mode_changed")
+      return undefined
+    }
+    const current = choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId))
+    const taken = await compactions.take(input.sessionId, { generation: (checkpointOf(messages)?.generation ?? 0) + 1, model: modelKey(current), prompt: promptKey(options.cwdFor(input.sessionId)) }, input.signal)
+    for (const event of compactions.takeUsage(input.sessionId)) input.emit(event)
+    if (!taken || typeof taken === "string") return undefined
+    const { prefixFingerprint } = await import("./compaction-ahead")
+    if (messages.length < taken.length || await prefixFingerprint(messages.slice(0, taken.length), pause) !== taken.fingerprint) {
+      compactions.discard(input.sessionId, "prefix_changed")
+      return undefined
+    }
+    const tail = pairToolCalls(messages.slice(taken.boundary))
+    const tailTurns = tail.filter((message) => message.role === "user" && !message.content.startsWith(SUMMARY_PREFIX)).length
+    return { summary: taken.summary, selected: { head: messages.slice(0, taken.boundary), tail, tailTurns, boundary: taken.boundary }, meta: { ...taken.meta, tailTurns, tailTokens: historyTokens(tail) } }
+  }
+
   const promptTrace = options.promptPrefixTrace ? createPromptTrace(options.promptPrefixTrace) : undefined
   /**
    * The tool results each session prunes until its next compaction (`generation`), and the turn that last decided: a request that changes
@@ -1138,9 +1258,9 @@ export function createNativeEngine(options: {
    * answers again cuts the wait short. An answer cut after some text is continued in the same item (the partial goes
    * back as history with the continuation prompt, and whatever the model repeats of it is trimmed).
    */
-  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix }, final = false) {
+  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix; /** A summary written ahead, beside the session's own work: it is not the session's context. */ background?: true }, final = false) {
     // A sub-agent's context is its own; the session's context size comes from its main calls only.
-    const trackContext = role !== "subagent"
+    const trackContext = role !== "subagent" && !compact?.background
     const share = compact?.share
     const fork = compact?.fork
     // The final, text-only step of a fork sends no tools, like any other.
@@ -1388,6 +1508,7 @@ export function createNativeEngine(options: {
         if (woke && !input.signal.aborted) throw new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network")
         if (continuation && !input.signal.aborted) showText(continuation.flush())
         if (step.textItem && !input.signal.aborted && hooks?.has("text.complete", cwd)) step.text = (await hooks.textComplete?.({ sessionId: input.sessionId, cwd, itemId: step.textItem, text: step.text })) ?? step.text
+        if (recorded && usageReported && !input.signal.aborted && !input.workflow) considerAhead(input.sessionId, recorded, messages)
         handedOver = true
         return step
       } catch (error) {
@@ -2529,6 +2650,7 @@ export function createNativeEngine(options: {
       // A deleted session's prompts, schemas and profiles go with it; a fork of it keeps its own copy (`forkPrefixes` of the fork).
       for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
       for (const key of [...earlyCards.keys()]) if (key.startsWith(`${sessionId}\n`)) earlyCards.delete(key)
+      ahead?.forget(sessionId)
     },
     async hostTools({ directory, sessionId }) {
       const toolset = await hostToolset(sessionId, directory)
@@ -2576,6 +2698,8 @@ export function createNativeEngine(options: {
       const compound = options.compound?.(input.sessionId)
       if (compound) input = { ...input, signal: AbortSignal.any([input.signal, compound.budget.signal]) }
       autoCompaction.delete(input.sessionId)
+      // A summary written ahead ran outside any turn: its usage is reported with this one.
+      for (const event of ahead?.takeUsage(input.sessionId) ?? []) input.emit(event)
       if (!compound) await hooks?.prepare?.({ sessionId: input.sessionId, cwd: options.cwdFor(input.sessionId) })
       const messages = (await options.history.load(input.sessionId)) ?? []
       // A custom command's inline shell runs here, as tool calls of this turn, before the message exists.
@@ -2774,7 +2898,23 @@ export function createNativeEngine(options: {
     },
     needsCompaction: (sessionId) => {
       if (options.compound?.(sessionId)) return false
-      const needed = compactionConfig().auto !== false && (contextTokens.get(sessionId) ?? 0) >= compactAt(sessionId)
+      const config = compactionConfig()
+      if (!autoCompactionOn(config)) {
+        ahead?.discard(sessionId, "mode_changed")
+        return false
+      }
+      const tokens = contextTokens.get(sessionId) ?? 0
+      const point = compactAt(sessionId)
+      let needed = tokens >= point
+      // A summary written ahead replaces the history from its own point (`compaction.ahead_swap`), once it is ready.
+      if (ahead?.has(sessionId)) {
+        const policy = aheadPolicy(config, point)
+        if (!policy) ahead.discard(sessionId, "mode_changed")
+        else {
+          ahead.turnEnded(sessionId, policy.maxTurns)
+          if (tokens >= policy.swapAt && ahead.ready(sessionId)) needed = true
+        }
+      }
       if (needed) autoCompaction.add(sessionId)
       return needed
     },
@@ -2790,7 +2930,8 @@ export function createNativeEngine(options: {
       // A compaction while idle pays only then: when it cannot (no such call on record after a daemon restart, a compound session, ...) it is
       // skipped, never run at the full input price. A manual or automatic one keeps its own smaller request instead (`sharedOff` says why).
       const last = options.compound?.(input.sessionId) ? undefined : lastMain.get(input.sessionId)
-      if (input.idle && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
+      for (const event of ahead?.takeUsage(input.sessionId) ?? []) input.emit(event)
+      if (input.idle && !ahead?.has(input.sessionId) && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
       const cwd = options.cwdFor(input.sessionId)
       await hooks?.prepare?.({ sessionId: input.sessionId, cwd })
       // Every pass over the whole history below is its own slice, with a turn of the event loop between them: a terminal that hosts
@@ -2799,6 +2940,11 @@ export function createNativeEngine(options: {
       const messages = (await options.history.load(input.sessionId)) ?? []
       if (messages.length === 0) return { status: "ok", empty: true, note: "Nothing to compact: this model has not run a turn of this session yet." }
       await pause()
+      // A `/compact` with instructions or another model asks for a summary of its own.
+      const tailored = reason === "manual" && (!!input.instructions || !!input.selection?.model)
+      // Compaction ahead: the summary written in the background, when it still applies, is installed as it is (waiting for it while it is written).
+      const early = tailored ? undefined : await takeAhead(input, messages, pause)
+      if (input.idle && !early && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
       const config = compactionConfig()
       // The summariser is the main call's model unless the user gave the `compaction` role its own (or picked a model for this `/compact`):
       // that is a choice of another summariser, and its request stays as it was. A compaction while idle always runs on the main call's model.
@@ -2809,14 +2955,14 @@ export function createNativeEngine(options: {
       const sentHistory = last && asLastSent(messages, last)
       if (last) await pause()
       let sharedOff: "no-call" | "native-strategy" | "other-model" | "history-changed" | "too-large" | "tool-call" | "empty" | "tool-call-cosplay" | "error" | undefined = !last ? "no-call" : config.strategy === "native" ? "native-strategy" : !input.idle && ownModel(last) ? "other-model" : !sentHistory ? "history-changed" : undefined
-      if (input.idle && sharedOff) return { status: "ok" }
+      if (input.idle && sharedOff && !early) return { status: "ok" }
       const original = await historyFingerprint(messages, pause)
       const previous = checkpointOf(messages)
       const limits = limitsFor(input.sessionId)
-      let selected = splitCompaction(messages, config, limits)
+      let selected = early?.selected ?? splitCompaction(messages, config, limits)
       await pause()
       const method = config.portable_mode ?? "legacy"
-      const meta = { compactionMethod: method as string, tailTurns: selected.tailTurns, tailTokens: historyTokens(selected.tail) }
+      const meta: { compactionMethod: string; tailTurns: number; tailTokens: number } & Record<string, string | number | boolean> = { compactionMethod: method, tailTurns: selected.tailTurns, tailTokens: historyTokens(selected.tail), ...early?.meta }
       let summary = ""
       if (hooks?.has("compact.before", cwd) && hooks.compactBefore) {
         const tokens = contextTokens.get(input.sessionId) ?? estimateTokens(messages.reduce((sum, message) => sum + messageChars(message), 0))
@@ -2830,10 +2976,16 @@ export function createNativeEngine(options: {
           input.emit({ type: "item.completed", itemId, status: "ok", text: clip(summary) })
         }
       }
+      if (!summary && early) {
+        // Written ahead: shown as the compaction's card, as a supplied summary is.
+        summary = early.summary
+        const itemId = input.newItemId()
+        input.emit({ type: "item.started", itemId, kind: "compaction", meta })
+        input.emit({ type: "item.completed", itemId, status: "ok", text: clip(summary) })
+      }
       let checkpoint: CompactionCheckpoint = { version: 1, generation: (previous?.generation ?? 0) + 1, method, tailTurns: selected.tailTurns }
       let nativeItemId: ItemId | undefined
       try {
-        const tailored = reason === "manual" && (!!input.instructions || !!input.selection?.model)
         // Whether the native compaction endpoint reads the prompt cache is not known, so a compaction while idle always writes a portable summary (and is not run at all under `strategy: native`).
         const wantsNative = !summary && !tailored && !input.idle && (config.strategy === "native" || config.strategy === "auto")
         const active = wantsNative ? choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId)) : undefined
@@ -2870,7 +3022,7 @@ export function createNativeEngine(options: {
             if (binding !== currentBinding) throw new NativeCompactionError("stale", "Native binding changed")
             // If the entire history fitted in the tail, it was compacted in full: never replay it twice.
             if (!selected.head.length) {
-              selected = { head: messages, tail: [], tailTurns: 0 }
+              selected = { head: messages, tail: [], tailTurns: 0, boundary: messages.length }
               Object.assign(meta, { tailTurns: 0, tailTokens: 0 })
             }
             checkpoint = { ...checkpoint, method: "native", native: { binding, fingerprint: contract, output: result.output, source: portableHistory(head), ...(result.requestId ? { requestId: result.requestId } : {}) }, ...(previous?.native ? { previous: { binding: previous.native.binding, fingerprint: previous.native.fingerprint, output: previous.native.output } } : {}) }
@@ -2891,32 +3043,9 @@ export function createNativeEngine(options: {
         const portable = portableHistory(messages)
         if (!summary) {
           // The retained tail supplies intent/evidence but remains verbatim after installation.
-          const source = pruneToolOutputs(portableHistory(method === "incremental" && selected.head.length ? selected.head : messages), config.prune !== false).messages
-          const priorSummary = !previous?.native && messages[0]?.role === "user" && messages[0].content.startsWith(SUMMARY_PREFIX) ? summaryBody(messages[0].content) : undefined
-          await pause()
-          // The whole history as markdown, redacted a piece at a time: in one piece this was most of a long compaction's stall.
-          const transcriptPath = options.transcript ? await redactSecretsSliced(renderTranscript(portable, { sessionId: input.sessionId, generation: checkpoint.generation }), pause)
-            .then((redacted) => options.transcript!({ sessionId: input.sessionId, generation: checkpoint.generation, markdown: redacted.text })).catch(() => undefined) : undefined
-          await pause()
-          const context = [
-            ...latestUserRequestContext(portable),
-            ...languageContinuityContext(portable),
-            ...imageAttachmentContext(portable),
-            ...assistantPhaseContext(portable),
-            ...preservedTailSnapshotContext(selected.tail),
-            ...transcriptReferenceContext(transcriptPath),
-            ...compactionTriggerContext({ reason, messages: portable }),
-            ...todoContext(portable),
-            ...recentOperationalContext(portable),
-            ...subagentTaskContext(portable),
-          ]
-          let prompt = buildCompactionPrompt({ base: compactionPromptFor(cwd), hasPreviousSummary: priorSummary !== undefined, instructions: input.instructions, context })
-          const summaryTokens = config.max_summary_tokens ?? DEFAULT_SUMMARY_TOKENS
-          if (method === "incremental") prompt += `\n\nUpdate the previous accepted summary with newly uncovered turns. Preserve user intent, corrections, constraints, unfinished work, tool outcomes and transcript references. Keep the summary within ${summaryTokens} tokens.`
-          if (hooks?.has("compact.prompt", cwd)) prompt = (await hooks.compactPrompt?.({ sessionId: input.sessionId, cwd, prompt })) ?? prompt
+          const { source, priorSummary, context, prompt, sharedPrompt, summaryTokens } = await summaryRequest({ sessionId: input.sessionId, cwd, messages, portable, selected, reason, instructions: input.instructions, generation: checkpoint.generation, previous, config, pause })
           const ceiling = limits.inputLimit ?? limits.contextWindow
           const rescue = (why: string) => localRescueSummary({ previousSummary: priorSummary, context, reason: why })
-          const sharedPrompt = `${prompt}\n\n${SHARED_COMPACTION_NOTE}`
           if (!sharedOff && ceiling) {
             // The shared request is the last call's whole request and reply (the provider's own count when it gave one), whatever the history
             // gained since, and the prompt; a window that also holds the output needs room for the summary. Near the window it cannot be sent.
@@ -3018,6 +3147,9 @@ export function createNativeEngine(options: {
       // The history is another one now: the request on record cannot be repeated on it, and a fork's inherited prefix is gone.
       lastMain.delete(input.sessionId)
       forkPrefixes.delete(input.sessionId)
+      // A summary written ahead is used, or covers a history that is gone.
+      if (early) ahead?.used(input.sessionId)
+      else ahead?.discard(input.sessionId, "compacted")
       if (hooks?.has("compact.after", cwd)) await hooks.compactAfter?.({ sessionId: input.sessionId, cwd, summary, reason })
       const continueAfterCompact = hooks?.has("compact.continue", cwd) ? await hooks.compactContinue?.({ sessionId: input.sessionId, cwd }) : undefined
       return { status: "ok", compacted: true, ...(continueAfterCompact === false ? { continueAfterCompact: false } : {}) }

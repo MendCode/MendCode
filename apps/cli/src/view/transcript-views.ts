@@ -22,7 +22,7 @@ const CHROME_GUTTER = 1000
 type Sized<M> = M & { width: number }
 
 export function compactionRows(m: Sized<CompactionCardModel>): Line[] {
-  const data = { turnId: m.turnId, reason: m.reason, ...(m.idle ? { idle: true as const } : {}), state: m.state, followUp: m.followUp, followUpQueueId: m.followUpQueueId, summary: m.summary, method: m.method, tailTurns: m.tailTurns, tailTokens: m.tailTokens, fallbackReason: m.fallbackReason, ...(m.cachedPrefix ? { cachedPrefix: true as const } : {}) } as unknown as Compaction
+  const data = { turnId: m.turnId, reason: m.reason, ...(m.idle ? { idle: true as const } : {}), state: m.state, followUp: m.followUp, followUpQueueId: m.followUpQueueId, summary: m.summary, method: m.method, tailTurns: m.tailTurns, tailTokens: m.tailTokens, fallbackReason: m.fallbackReason, ...(m.cachedPrefix ? { cachedPrefix: true as const } : {}), ...(m.ahead ? { ahead: true as const } : {}) } as unknown as Compaction
   const profile: TuiProfile = { ...DEFAULT_TUI_PROFILE, compactionStyle: m.style as TuiProfile["compactionStyle"], presentation: m.presentation as TuiProfile["presentation"], compactionProgress: m.progress, compactionScratchpad: m.scratchpad }
   return renderCompactionPanel({ data, profile, width: m.width, expanded: m.expanded, summaryRows: m.expanded ? renderMarkdown(m.summary, Math.max(1, m.width - 4)) : [] })
 }

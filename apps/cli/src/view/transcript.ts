@@ -830,7 +830,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const model: CompactionCardModel = {
         itemId: block.itemId, turnId: block.turnId, state: data.state, reason: data.reason, summary: data.summary, followUp: data.followUp,
         ...(data.followUpQueueId ? { followUpQueueId: data.followUpQueueId } : {}), ...(data.idle ? { idle: true as const } : {}),
-        ...(data.method !== undefined ? { method: data.method } : {}), ...(data.tailTurns !== undefined ? { tailTurns: data.tailTurns } : {}), ...(data.tailTokens !== undefined ? { tailTokens: data.tailTokens } : {}), ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}), ...(data.cachedPrefix ? { cachedPrefix: true as const } : {}),
+        ...(data.method !== undefined ? { method: data.method } : {}), ...(data.tailTurns !== undefined ? { tailTurns: data.tailTurns } : {}), ...(data.tailTokens !== undefined ? { tailTokens: data.tailTokens } : {}), ...(data.fallbackReason !== undefined ? { fallbackReason: data.fallbackReason } : {}), ...(data.cachedPrefix ? { cachedPrefix: true as const } : {}), ...(data.ahead ? { ahead: true as const } : {}),
         style: compactionStyle({ ...appearance, presentation }), presentation, progress: appearance.compactionProgress, scratchpad: appearance.compactionScratchpad, expanded,
       }
       const prepare = (shown: CompactionCardModel): CompactionCardModel => ({ ...shown, summaryRows: shown.expanded ? renderMarkdown(shown.summary, Math.max(1, width - 4)) : [] })

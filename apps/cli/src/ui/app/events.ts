@@ -227,6 +227,12 @@ export function createEvents(ctx: AppContext, actions: {
       requestFrame()
       return
     }
+    // A summary written ahead: the context figure of that session's footer and status line says it is being written or ready.
+    if (event.type === "compaction.ahead") {
+      if (event.state === "none") state.aheadStates.delete(event.sessionId)
+      else state.aheadStates.set(event.sessionId, event.state)
+      return requestFrame()
+    }
     // `api.toast` from a daemon extension: the toast line only. The prompt, its focus and the transcript are untouched, and nothing reaches the model.
     if (event.type === "children.waiting") {
       const before = state.childWaiting.get(event.launcher)

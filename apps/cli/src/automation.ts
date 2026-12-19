@@ -43,6 +43,7 @@ import { worktreeText } from "./worktree-output"
 import { UNINSTALL_USAGE } from "@mendcode/upgrade/uninstall-args"
 import { versionLine } from "@mendcode/upgrade/releases"
 import { CACHE_USAGE, parseCache, type CacheAutomation } from "./cache-args"
+import { COMPACTION_USAGE, parseCompaction, type CompactionAutomation } from "./compaction-args"
 import { WORKTREES_USAGE, parseWorktrees, type WorktreesAutomation } from "./worktrees-args"
 import { APPLY_USAGE, parseApply, type ApplyAutomation } from "./apply-args"
 import { packageArguments, packageCatalogText, type PackageAutomation } from "./package-args"
@@ -140,7 +141,7 @@ export type Automation = Common &
     | LoopAutomation
     | ProjectAutomation
     | WorktreeAutomation
-    | CacheAutomation | ApplyAutomation | WorktreesAutomation
+    | CacheAutomation | CompactionAutomation | ApplyAutomation | WorktreesAutomation
     | PackageAutomation
     | { kind: "plugin.install"; spec: string; global: boolean; force: boolean }
     | { kind: "plugin.auth"; provider?: string; method: number }
@@ -356,6 +357,7 @@ export const USAGE: Record<string, string> = {
   mflow: MFLOW_USAGE,
   uninstall: UNINSTALL_USAGE,
   cache: CACHE_USAGE,
+  compaction: COMPACTION_USAGE,
   apply: APPLY_USAGE,
   "ai-config": AI_CONFIG_USAGE,
   daemon: DAEMON_USAGE.trimEnd(),
@@ -452,6 +454,8 @@ export function parseAutomation(argv: string[]): ParseResult {
   if (argv[0] === "workflows") argv = ["workflow", ...(argv.length === 1 ? ["list"] : argv.slice(1))]
   const cache = parseCache(argv)
   if (cache) return cache
+  const compaction = parseCompaction(argv)
+  if (compaction) return compaction
   const apply = parseApply(argv)
   if (apply) return apply
   const aiConfig = parseAIConfig(argv)
@@ -1399,6 +1403,10 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     case "cache": {
       const { createCacheAutomation } = await import("./cache-automation")
       return createCacheAutomation({ client, directory: dir, result, fail })(command)
+    }
+    case "compaction": {
+      const { createCompactionAutomation } = await import("./compaction-automation")
+      return createCompactionAutomation({ client, result, fail })(command)
     }
     case "debug":
     case "debug.wait":

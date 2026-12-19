@@ -223,6 +223,7 @@ export function createApp(input: AppInput) {
     acpState: { selected: 0 },
     agentSessions: new Map<string, AgentSession>(),
     childWaiting: new Map(),
+    aheadStates: new Map(),
     agentTitles: new Map<string, string>(),
     agentParents: new Map<string, string>(),
     reviewActivity: [],
