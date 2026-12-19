@@ -311,3 +311,15 @@ test("the repository's CHANGELOG.md has one item per line: a merge never glues t
   const glued = text.split("\n").filter((line) => line.startsWith("- ") && /[.)`]- [A-Z`*]/.test(line))
   expect(glued).toEqual([])
 })
+
+test("every release section of the real CHANGELOG gives notes: a summary, and its items under their groups", () => {
+  const text = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8")
+  for (const name of parseChangelog(text).keys()) {
+    if (name === "Unreleased") continue
+    const written = text.split(/^## /m).find((part) => part.startsWith(`${name} `) || part.startsWith(`${name}\n`))!
+    const items = Object.values(parseChangelog(text).get(name)!.items).flat()
+    // An item above the first `###` heading is in no group, so the release would leave it out (or stop).
+    expect({ name, items: items.length }).toEqual({ name, items: written.split("\n").filter((line) => line.startsWith("- ")).length })
+    expect(releaseNotes(input(name, { releases: [], changelog: text, tagChangelog: text })).length).toBeGreaterThan(0)
+  }
+})
