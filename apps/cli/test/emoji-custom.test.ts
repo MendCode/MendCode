@@ -7,11 +7,12 @@ import { EMOJI_USAGE, parseEmojiCommand, runEmojiCommand } from "../src/emoji-co
 import { createEmojiGate } from "../src/emoji/gate"
 import { createEmojiScene, frameAt } from "../src/emoji/render"
 import { decodeStored, EMOJI_SIDE, encodeEmoji, normalizeEmoji } from "../src/emoji/image"
-import { checkUrl, fetchBytes, privateHost } from "../../../packages/tools/src/emoji-fetch"
+import { checkUrl, fetchBytes, privateHost, publicAddresses } from "../../../packages/tools/src/emoji-fetch"
 import { addEmoji, exportPack, importPack, listEmojis, removeEmoji, removePack } from "../src/emoji/store"
 import { readZip, writeZip } from "../src/emoji/zip"
 import { encodeImagePng } from "../src/ui/image-protocol"
 import type { Line } from "../src/ui/theme"
+import { bodyText, drawnCol, wordSpan, type SelectionMap } from "../src/ui/selection"
 
 const temps: string[] = []
 const temp = () => { const dir = mkdtempSync(path.join(tmpdir(), "mend-emoji-")); temps.push(dir); return dir }
@@ -63,6 +64,13 @@ describe("normalizing a picture", () => {
     expect(image.delays).toEqual([500, 100])
   })
 
+  test("a GIF frame far larger than its canvas is refused before it is laid out", async () => {
+    const bytes = gif()
+    const frame = bytes.indexOf(0x2c)
+    bytes.set([255, 255, 255, 255], frame + 5)
+    await expect(normalizeEmoji(bytes)).rejects.toThrow("too large")
+  })
+
   test("a file that is not a picture, or is over 1 MB, is refused", async () => {
     await expect(normalizeEmoji(Buffer.from("hello, not a picture"))).rejects.toThrow("not a PNG")
     await expect(normalizeEmoji(new Uint8Array(1024 * 1024 + 1))).rejects.toThrow("limit is 1024 KB")
@@ -89,6 +97,15 @@ describe("downloads", () => {
     await expect(fetchBytes({ url: "https://example.com/a", maxBytes: 1000, types: ["image/png"], fetcher: only(answer("<html>", { "content-type": "text/html" })) })).rejects.toThrow("expected image/png")
     await expect(fetchBytes({ url: "https://example.com/a", maxBytes: 10, types: ["image/png"], fetcher: only(answer("x".repeat(100), { "content-type": "image/png" })) })).rejects.toThrow("over 0 KB")
     await expect(fetchBytes({ url: "https://example.com/a", maxBytes: 10, types: ["image/png"], fetcher: only(answer("x", { "content-type": "image/png", "content-length": "99999" })) })).rejects.toThrow("limit is")
+  })
+
+  test("a name that leads to a private address is refused, whatever it is called", async () => {
+    const to = (...addresses: string[]) => async () => addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }))
+    await expect(publicAddresses("cdn.example.com", to("93.184.216.34", "10.0.0.5"))).rejects.toThrow("private network")
+    await expect(publicAddresses("cdn.example.com", to("::ffff:127.0.0.1"))).rejects.toThrow("private network")
+    // A resolver that never answers does not outlast the download's own time limit.
+    await expect(publicAddresses("cdn.example.com", () => new Promise(() => undefined), AbortSignal.timeout(20))).rejects.toThrow("timed out")
+    expect(await publicAddresses("cdn.example.com", to("2606:2800:220:1::1", "93.184.216.34"))).toEqual(["93.184.216.34", "2606:2800:220:1::1"])
   })
 
   test("a redirect to http or to a private host is refused, one to https is followed", async () => {
@@ -200,7 +217,13 @@ describe("packs", () => {
     await importPack({ dataDir: dir, source: folder })
     removeEmoji(dir, "pk_one")
     expect(listEmojis(dir).packs[0]!.emojis).toEqual(["pk_two"])
-    expect(removePack(dir, "set")).toEqual(["pk_two"])
+    // A pack left with no emoji still takes its name, so the list shows it.
+    removeEmoji(dir, "pk_two")
+    let shown = ""
+    expect(await runEmojiCommand(parseEmojiCommand(["emoji", "list"])!, { dataDir: dir, out: { write: (text) => { shown += text } }, err: { write: () => undefined } })).toBe(0)
+    expect(shown).toContain("no custom emoji")
+    expect(shown).toContain("pack set: 0 emoji")
+    expect(removePack(dir, "set")).toEqual([])
     expect(listEmojis(dir)).toEqual({ emojis: [], packs: [] })
     expect(() => removePack(dir, "set")).toThrow("no pack")
   })
@@ -288,6 +311,34 @@ describe("drawing", () => {
     const [placed] = drawn.placements(5)
     expect(placed).toMatchObject({ row: 5, col: 3, cols: 2, rows: 1 })
     expect(drawn.placements(0)).toHaveLength(1)
+  })
+
+  test("what is selected on a row with pictures is what is drawn there, and a picture copies as its name", async () => {
+    const scene = createEmojiScene({ dataDir: await dataWith() })
+    const row = line("hi :blob: big :blob: world")
+    const pictures = scene.pictures(row, { names, version: 1 })
+    const drawn = texts(scene.lines({ lines: [row], names, version: 1, pictures: true, at: 0 }).lines)[0]!
+    const at = drawn.indexOf("world")
+    expect(wordSpan(row[0]!.text, at, pictures)).toEqual([at, at + 5])
+    expect(drawnCol(pictures, row[0]!.text.indexOf("world"))).toBe(at)
+    const map = { width: 80, bodyTop: 0, body: [{ text: row[0]!.text, gutter: 0, pictures }], promptTop: 5, promptRows: 0, promptFirst: 0, promptInset: 0, promptLines: [] } as SelectionMap
+    const copied = (from: number, to: number) => bodyText(map, { area: "body", moved: true, anchor: { row: 0, col: from }, focus: { row: 0, col: to } })
+    expect(copied(at, at + 4)).toBe("world")
+    expect(copied(0, at + 4)).toBe(row[0]!.text)
+  })
+
+  test("a picture replaced under its name is read again, and two that differ in one pixel are two pictures", async () => {
+    const dir = await dataWith()
+    const scene = createEmojiScene({ dataDir: dir })
+    const key = (version: number) => scene.lines({ lines: [line(":blob:")], names, version, pictures: true, at: 0 }).placements(0)[0]!.key
+    const pixels = solid(EMOJI_SIDE, EMOJI_SIDE, [1, 2, 3, 255])
+    const put = () => writeFileSync(path.join(dir, "emojis", "blob.png"), encodeImagePng(pixels))
+    put()
+    const first = key(1)
+    pixels.rgba[4] = 200
+    put()
+    expect(key(1)).toBe(first)
+    expect(key(2)).not.toBe(first)
   })
 
   test("without pictures the text stays and turns muted; an unknown name is untouched", async () => {

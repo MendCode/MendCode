@@ -311,6 +311,12 @@ describe("plan validation and order", () => {
     expect(check({ groups: [{ tabIds: [1] }] })).toContain("tab 1 is pinned: unpin it before grouping")
     expect(check({ groups: [{ tabIds: [2] }, { tabIds: [2] }] })).toContain("tab 2 is in two groups")
     expect(check({ groups: [{ tabIds: [2], groupId: 77 }] })).toContain("group 77 does not exist")
+    const inGroup = tabs.map((tab) => tab.id === 3 ? { ...tab, groupId: 9 } : tab)
+    const empties = (plan: unknown) => extension.validatePlan!(plan, inGroup, [{ id: 9 }])
+    expect(empties({ groups: [{ tabIds: [2], groupId: 9 }] })).toEqual([])
+    // Its last tab goes first: Chrome ends the group, and the change would stop halfway.
+    expect(empties({ close: [3], groups: [{ tabIds: [2], groupId: 9 }] })[0]).toContain("group 9 is empty by then")
+    expect(empties({ groups: [{ title: "New", tabIds: [3] }, { tabIds: [2], groupId: 9 }] })[0]).toContain("group 9 is empty by then")
     expect(check({ groups: [{ tabIds: [2], color: "teal" }] })).toContain("unknown group color teal")
     expect(check({ move: [{ tabId: 3, index: 0 }], close: [3] })).toContain("tab 3 is both moved and closed")
     expect(check(null)).toEqual(["the plan is missing"])
@@ -402,6 +408,16 @@ describe("organize and undo", () => {
     await extension.performTabs!({ op: "organize_tabs", plan: { close: [4] } })
     await extension.performTabs!({ op: "undo_tabs" })
     await expect(extension.performTabs!({ op: "undo_tabs" })).rejects.toThrow("nothing to undo")
+    expect(state.tabs).toHaveLength(5)
+  })
+
+  test("a change asked while an undo runs waits for it, and keeps its own undo", async () => {
+    const { state, extension } = fakeBrowser({ organizeTabs: true, tabs: sample() })
+    await extension.performTabs!({ op: "organize_tabs", plan: { close: [4] } })
+    await Promise.all([extension.performTabs!({ op: "undo_tabs" }), extension.performTabs!({ op: "organize_tabs", plan: { close: [5] } })])
+    expect(state.tabs.map((tab) => tab.id)).not.toContain(5)
+    expect(state.store.tabSnapshot).toBeDefined()
+    await extension.performTabs!({ op: "undo_tabs" })
     expect(state.tabs).toHaveLength(5)
   })
 

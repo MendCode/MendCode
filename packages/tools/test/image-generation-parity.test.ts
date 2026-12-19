@@ -213,6 +213,12 @@ test("the ChatGPT login reads the final image of the Responses stream, ignoring 
   expect(sent[0]?.body.stream).toBe(true)
 })
 
+test("an image over 50 MB is refused, as with every other image service", async () => {
+  const big = Buffer.alloc(50 * 1024 * 1024 + 3)
+  PNG.copy(big)
+  expect(await run(codexApi(async () => sse([{ type: "response.output_item.done", item: { type: "image_generation_call", status: "completed", result: big.toString("base64") } }])))).toMatchObject({ ok: false, message: expect.stringContaining("50 MB") })
+})
+
 test("a stream with only a preview is an error after one retry, never a saved image", async () => {
   let calls = 0
   const result = await run(codexApi(async () => (calls++, sse([{ type: "response.image_generation_call.partial_image", partial_image_b64: PNG.toString("base64") }, { type: "response.completed" }]))))
@@ -222,6 +228,8 @@ test("a stream with only a preview is an error after one retry, never a saved im
 
 test("a stream that fails says why, and a 401 on the route is not blamed on the model", async () => {
   expect(await run(codexApi(async () => sse([{ type: "response.failed", response: { error: { message: "content policy" } } }])))).toMatchObject({ ok: false, message: expect.stringContaining("content policy") })
+  // An image that came before the failure is not a finished one.
+  expect(await run(codexApi(async () => sse([...finalEvents(), { type: "response.failed", response: { error: { message: "content policy" } } }])))).toMatchObject({ ok: false, message: expect.stringContaining("content policy") })
   const denied = await run(codexApi(async () => new Response('{"error":"no_matching_rule"}', { status: 401 })))
   expect(denied).toMatchObject({ ok: false, message: expect.stringContaining("HTTP 401") })
 })

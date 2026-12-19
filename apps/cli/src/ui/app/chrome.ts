@@ -784,10 +784,11 @@ export function createChrome(ctx: AppContext, actions: {
   /** Columns the chat (transcript, prompt, panels) is laid out in: the screen, less the sidebar when it shows. */
   function chatWidth() {
     const { width } = input.screen.size
+    const left = state.leftListCells = sidebarShown(width) ? sidebarCells(width) + SIDEBAR_GAP : 0
     const bar = rightWanted() ? rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) }) : undefined
     if (bar) state.rightBarCollapsed = bar.collapsed
     const right = bar?.cells ? bar.cells + 1 : 0
-    return (sidebarShown(width) ? width - sidebarCells(width) - SIDEBAR_GAP : width) - right
+    return width - left - right
   }
 
   /**

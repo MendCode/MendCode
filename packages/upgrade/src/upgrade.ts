@@ -85,10 +85,13 @@ const STATUS_OF: Record<Decision, UpgradeStatus> = { update: "update-available",
 export async function runUpgrade(request: UpgradeRequest, ports: UpgradePorts): Promise<UpgradeResult> {
   if (request.method && !["direct", "curl"].includes(request.method)) throw new UpgradeError("unsupported-method", `MendCode ${request.method} upgrades are done by ${request.method} itself; use --method direct for the verified binary installer`)
   const dataDir = resolveDataDir({ dataDir: request.dataDir, home: request.home })
-  const packageManager = packageManagerOf(request.installPath)
+  const packageManager = packageManagerOf(request.installPath, request.channel)
   // A program a package manager installed is updated by it; an explicit --method direct still replaces it in place.
   if (packageManager && !request.check && !request.method) throw new UpgradeError("package-managed", `${request.installPath} was installed by ${packageManager.name}; update it with ${packageManager.update}`)
-  if (request.check) return withPackageManager(await performUpgrade(request, ports), packageManager)
+  if (request.check) {
+    const result = await performUpgrade(request, ports)
+    return withPackageManager(result, packageManagerOf(request.installPath, result.channel))
+  }
   const release = await ports.fs.lock(dataDir)
   try {
     await adoptLegacyBin(ports.fs, dataDir)

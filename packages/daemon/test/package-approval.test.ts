@@ -82,7 +82,7 @@ describe("a profile of the size of a real skill pack is approved from chat", () 
     const root = temp()
     sedaShaped(root)
     const { readPackageTree } = await import("../src/package-tree")
-    const { summary } = readPackageTree(root)
+    const { summary } = await readPackageTree(root)
     expect(summary.files).toBeGreaterThan(256)
     expect(summary.bytes).toBeGreaterThan(2 * 1024 * 1024)
     expect(summary.files).toBeLessThan(TREE_LIMITS.files)
@@ -195,6 +195,12 @@ describe("install and update from a local folder in chat, like profile install <
     expect(summary).toMatchObject({ name: "kit", version: "0.2.3", replaces: "0.2.2", from: folder, to: "user:kit", runnable: KIT_CHECKS + 2 })
     await port.run(fromFolder(folder, { replace: true }))
     expect(installedVersion("kit")).toBe("0.2.3")
+  })
+
+  test("a Windows drive path is a folder, an address with a scheme is not", async () => {
+    const { port } = await fixture()
+    await expect(port.preview(fromFolder("C:\\profiles\\kit"))).rejects.toThrow("No profile folder at")
+    await expect(port.preview(fromFolder("https://example.test/kit"))).rejects.toThrow("Remote profiles need manual")
   })
 
   test("a byte changed in the folder after the approval voids it and nothing is installed", async () => {

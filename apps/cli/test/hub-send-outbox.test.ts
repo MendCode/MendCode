@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { CommandInput, CommandReply } from "@mendcode/client"
+import type { SessionEvent } from "@mendcode/protocol"
 import { appHarness, cleanTemps, conversation, tempDir } from "./session-ui-harness"
 
 afterEach(cleanTemps)
@@ -8,7 +9,7 @@ const HELD = { ok: true, result: { held: true } } as CommandReply
 const GIVEN_UP = { ok: false, error: { code: "forbidden", message: "[SYNC]: vps could not be reached for 10 minutes, so this message was not sent" } } as CommandReply
 
 /** A chat another machine (`vps`) runs, on a fake daemon whose answer to a prompt the test sets (`next`) or holds back (`pending`). */
-function hubChat() {
+function hubChat(/** Events of the chat that are not loaded. */ before = 0) {
   const control: { next: CommandReply; pending?: Promise<CommandReply> } = { next: HELD }
   const h = appHarness({ dataDir: tempDir(), directory: "/repo", reply: (command: CommandInput) => {
     if (command.type === "user.submit") return (control.pending ?? control.next) as CommandReply
@@ -19,7 +20,7 @@ function hubChat() {
   } })
   h.app.applySettings({ onboarded: true })
   h.app.onConnection("connected")
-  const chat = conversation(h.sessionId, h.app.onEvent)
+  const chat = conversation(h.sessionId, (event) => h.app.onEvent({ ...event, seq: event.seq + before }))
   chat.exchange("earlier", "an answer")
   return Object.assign(h, { control, chat })
 }
@@ -48,6 +49,18 @@ function hubTurn(h: Bench, text: string) {
 const requestIds = (h: Bench) => (h.sentOf("user.submit") as Array<{ clientRequestId?: string }>).map((command) => command.clientRequestId)
 
 describe("a message for a chat another machine runs never vanishes", () => {
+  test("an older page with the same words takes nothing of a message that still waits", async () => {
+    const h = hubChat(100)
+    await h.type("continue\r")
+    expect(screen(h)).toContain("out of reach")
+    const older: SessionEvent[] = []
+    conversation(h.sessionId, (event) => older.push(event)).exchange("continue", "an older answer")
+    h.app.transcript.prepend(older)
+    expect(h.app.transcript.sending.count).toBe(1)
+    expect(screen(h)).toContain("out of reach")
+    expect(shown(h, "continue")).toBe(2)
+  })
+
   test("held for the hub, it shows in the chat saying it waits; asked about again with the same request id, it is the chat's own message once it arrives", async () => {
     const h = hubChat()
     await h.type("hello hub\r")

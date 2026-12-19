@@ -45,14 +45,21 @@ export function createMemoryProfiles(db: Database, now: () => number) {
       const raw = db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(`${KEY}${area}`)?.value
       return raw ? parse(raw) : undefined
     },
-    /** Keeps the rules whose memories are still what they were at `profile.at`: the user may have changed one while the profile was being written. */
+    /**
+     * Keeps the rules whose memories are still what they were at `profile.at`: the user may have changed one while the profile was being
+     * written. An archive that landed meanwhile changes no text, so a memory a stored rule still folds counts too (an edit drops that rule).
+     * What the previous profile folded and no kept rule carries is saved again; with no rule left to keep, the previous profile stays.
+     */
     write(area: string, profile: MemoryProfile) {
-      const standing = db.query<{ id: string }, [string, string, number, string]>("SELECT id FROM memories WHERE id = ? AND scope = 'user' AND profile = ? AND (status = 'saved' AND updated_at <= ? OR status = 'archived' AND reason = ?)")
+      const standing = db.query<{ id: string }, [string, string, string, number, number]>("SELECT id FROM memories WHERE id = ? AND scope = 'user' AND profile = ? AND (status = 'saved' OR status = 'archived' AND reason = ?) AND (updated_at <= ? OR status = 'archived' AND ?)")
       const owner = area === DEFAULT_AREA ? "" : area
       db.transaction(() => {
-        const rules = profile.rules.filter((rule) => rule.sources.every((id) => standing.get(id, owner, profile.at, MEMORY_PROFILE_REASON)))
-        if (rules.length) put(`${KEY}${area}`, { ...profile, rules })
-        release(profile.rules.filter((rule) => !rules.includes(rule)), this.read(area)?.rules ?? [])
+        const previous = this.read(area)?.rules ?? []
+        const folded = new Set(previous.flatMap((rule) => rule.sources))
+        const rules = profile.rules.filter((rule) => rule.sources.every((id) => standing.get(id, owner, MEMORY_PROFILE_REASON, profile.at, folded.has(id) ? 1 : 0)))
+        const replaced = rules.length > 0 || !profile.rules.length
+        if (replaced) put(`${KEY}${area}`, { ...profile, rules })
+        release([...previous, ...profile.rules], replaced ? rules : previous)
       })()
     },
     /** Whether a rule stands for this memory. */

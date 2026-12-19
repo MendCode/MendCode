@@ -115,6 +115,12 @@ export function createHubPorts(options: { now(): number; dial?(port: number): Pr
       if (!stream.socket.write(bytes)) await new Promise<void>((resolve) => { const done = () => { stream.socket.off("drain", done); stream.socket.off("close", done); resolve() }; stream.socket.once("drain", done); stream.socket.once("close", done) })
       return { ok: true }
     },
+    /** The device sends nothing more; what the server still answers is read as before. */
+    end(holder: string, input: { stream: string }) {
+      const stream = own(holder, input.stream)
+      if (!stream.ended) stream.socket.end()
+      return { ok: true }
+    },
     close(holder: string, input: { stream: string }) {
       const stream = streams.get(input.stream)
       if (stream && stream.holder === holder) drop(stream)

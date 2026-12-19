@@ -1,4 +1,6 @@
+import { lookup } from "node:dns/promises"
 import { isIP } from "node:net"
+import { isPrivateAddress } from "./tools/webfetch"
 
 const MAX_REDIRECTS = 3
 
@@ -6,13 +8,7 @@ const MAX_REDIRECTS = 3
 export function privateHost(host: string): boolean {
   const name = host.replace(/^\[|\]$/g, "").toLowerCase()
   if (name === "localhost" || name.endsWith(".localhost") || name.endsWith(".local") || name.endsWith(".internal")) return true
-  const kind = isIP(name)
-  if (kind === 4) {
-    const [a, b] = name.split(".").map(Number) as [number, number]
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
-  }
-  if (kind === 6) return name === "::1" || name === "::" || name.startsWith("fc") || name.startsWith("fd") || name.startsWith("fe80") || name.startsWith("::ffff:")
-  return false
+  return isIP(name) !== 0 && isPrivateAddress(name)
 }
 
 /** The URL if it is one this may fetch: https, a public host, no credentials. */
@@ -25,6 +21,38 @@ export function checkUrl(text: string): URL {
   return url
 }
 
+export type Resolve = (host: string) => Promise<ReadonlyArray<{ address: string; family: number }>>
+
+/** The addresses of `host`, IPv4 first; refused when any of them is this machine or a private network. A lookup takes no signal of its own, so the wait for it ends with `signal`. */
+export async function publicAddresses(host: string, resolve: Resolve = (name) => lookup(name, { all: true }), signal?: AbortSignal): Promise<string[]> {
+  const bare = host.replace(/^\[|\]$/g, "")
+  const found = isIP(bare) ? [{ address: bare, family: isIP(bare) }] : await (signal ? beforeAbort(resolve(bare), signal) : resolve(bare))
+  if (!found.length) throw new Error(`[EMOJI]: ${host} has no address`)
+  if (found.some(({ address }) => isPrivateAddress(address))) throw new TypeError(`[EMOJI]: ${host} is on this machine or a private network, so it is not fetched`)
+  return [...found].sort((a, b) => a.family - b.family).map(({ address }) => address)
+}
+
+function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    if (signal.aborted) stop()
+    else signal.addEventListener("abort", stop, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop))
+  })
+}
+
+/** Connects to an address that was checked, not to whatever the name says a moment later; the certificate is still the name's. */
+async function fetchPinned(url: string, init: Parameters<Fetcher>[1]): Promise<Response> {
+  const { host, hostname } = new URL(url)
+  let failed: unknown
+  for (const address of await publicAddresses(hostname, undefined, init.signal)) {
+    const at = new URL(url)
+    at.hostname = address.includes(":") ? `[${address}]` : address
+    try { return await fetch(at, { ...init, headers: { ...init.headers, host }, tls: { serverName: hostname } } as BunFetchRequestInit) } catch (error) { failed = error; init.signal.throwIfAborted() }
+  }
+  throw failed
+}
+
 export type Fetcher = (url: string, init: { redirect: "manual"; signal: AbortSignal; headers: Record<string, string> }) => Promise<Response>
 
 /**
@@ -32,7 +60,7 @@ export type Fetcher = (url: string, init: { redirect: "manual"; signal: AbortSig
  * is followed by hand, and only to another https URL on a public host. The body is counted as it streams and cut off at the limit.
  */
 export async function fetchBytes(input: { url: string; maxBytes: number; types: readonly string[]; fetcher?: Fetcher; timeoutMs?: number }): Promise<Uint8Array> {
-  const fetcher: Fetcher = input.fetcher ?? ((url, init) => fetch(url, init))
+  const fetcher: Fetcher = input.fetcher ?? fetchPinned
   let url = checkUrl(input.url)
   const signal = AbortSignal.timeout(input.timeoutMs ?? 15_000)
   for (let hop = 0; ; hop++) {

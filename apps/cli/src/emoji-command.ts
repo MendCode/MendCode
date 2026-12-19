@@ -92,8 +92,8 @@ export async function runEmojiCommand(command: EmojiCommand, io: Io): Promise<nu
     } else if (command.action === "list") {
       const listing = store.listEmojis(dataDir)
       if (command.json) io.out.write(`${JSON.stringify(listing)}\n`)
-      else if (!listing.emojis.length) io.out.write("no custom emoji. Add one with: emoji add NAME FILE|URL\n")
       else {
+        if (!listing.emojis.length) io.out.write("no custom emoji. Add one with: emoji add NAME FILE|URL\n")
         for (const emoji of listing.emojis) io.out.write(`:${emoji.name}:`.padEnd(36) + `${emoji.animated ? "animated" : "still"}${emoji.pack ? `  pack ${emoji.pack}` : ""}\n`)
         for (const pack of listing.packs) io.out.write(`pack ${pack.name}: ${pack.emojis.length} emoji\n`)
       }

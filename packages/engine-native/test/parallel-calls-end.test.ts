@@ -57,6 +57,18 @@ test("a denied call ends the turn: the calls beside it stop, none asks anything 
   expect(r.requests).toHaveLength(1)
 })
 
+test("a call that throws ends the turn only after the calls beside it stopped", async () => {
+  const state = { running: 0, ran: 0 }
+  const broken = defineTool({ name: "broken", description: "throws", permission: "read", concurrent: true, args: z.object({}), execute: async () => { await Bun.sleep(20); throw new Error("the tool broke") } })
+  const r = start([slow(state), broken], [calls(["broken", {}], ["slow", { id: "b", ms: 8_000 }]), stop("never")])
+  const from = performance.now()
+  await r.done.catch(() => undefined)
+  expect(performance.now() - from).toBeLessThan(4_000)
+  expect(state.ran).toBe(1)
+  expect(state.running).toBe(0)
+  expect(r.requests).toHaveLength(1)
+})
+
 test("once the batch ended, a call still waiting for its turn to ask is abandoned without asking", async () => {
   const ended = new AbortController()
   let asked = 0

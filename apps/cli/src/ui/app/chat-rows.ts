@@ -65,7 +65,7 @@ import { CHART_KEY } from "../../view/chart-picture"
 import type { StripTask } from "../../view/agents-strip"
 import type { ItemId } from "@mendcode/protocol"
 import { promptWindow } from "../../view/prompt-window"
-import { bodyHighlight,footerHighlight, bodyPoint, highlightLine, promptRange, type BodyLine, type SelectionMap } from "../selection"
+import { bodyHighlight,footerHighlight, bodyPoint, highlightLine, drawnCol, promptRange, type BodyLine, type SelectionMap } from "../selection"
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
 import { overlayRule, ruleRight } from "../../view/status-line"
@@ -475,7 +475,9 @@ export function createChatRows(ctx: AppContext, actions: {
       const current = find.matches[find.index]
       for (let at = 0; at < visible.length; at++) {
         const hits = find.matches.filter((match) => match.line === shownFrom + at).map((match) => ({ match, current: match === current }))
-        if (hits.length) body[padTop + at] = paintMatches(body[padTop + at]!, hits)
+        if (!hits.length) continue
+        const pictures = emojiGate.pictures(visible[at]!.spans)
+        body[padTop + at] = paintMatches(body[padTop + at]!, pictures ? hits.map((hit) => ({ ...hit, match: { ...hit.match, from: drawnCol(pictures, hit.match.from), to: drawnCol(pictures, hit.match.to) } })) : hits)
       }
     }
     // Commented passages get a margin mark, the passage being written about a fill, and a kept selection its hint (docs/editor.md). Nothing runs without comments.
@@ -520,7 +522,8 @@ export function createChatRows(ctx: AppContext, actions: {
     // What a mouse selection reads: the transcript rows as laid out (not as decorated above) and where the prompt landed.
     // A row between turns (a turn's closing line, a note) belongs to no message: like a blank row it is not what a comment quotes or
     // what the open-path key reads as "the item in view".
-    const bodyLine = (line: { text: string; gutter?: number; soft?: "space" | "none"; itemId?: string; kind?: string; fold?: number; copy?: BodyLine["copy"] }): BodyLine => ({ text: line.text, gutter: line.gutter ?? 0, ...(line.itemId && line.kind !== "status" ? { itemId: line.itemId } : {}), ...(line.soft ? { soft: line.soft } : {}), ...(line.fold !== undefined && line.itemId ? { fold: { itemId: line.itemId, ordinal: line.fold } } : {}), ...(line.copy ? { copy: line.copy } : {}) })
+    const picturesOf = (spans: Line) => { const pictures = emojiGate.pictures(spans); return pictures ? { pictures } : {} }
+    const bodyLine = (line: { text: string; spans: Line; gutter?: number; soft?: "space" | "none"; itemId?: string; kind?: string; fold?: number; copy?: BodyLine["copy"] }): BodyLine => ({ text: line.text, gutter: line.gutter ?? 0, ...picturesOf(line.spans), ...(line.itemId && line.kind !== "status" ? { itemId: line.itemId } : {}), ...(line.soft ? { soft: line.soft } : {}), ...(line.fold !== undefined && line.itemId ? { fold: { itemId: line.itemId, ordinal: line.fold } } : {}), ...(line.copy ? { copy: line.copy } : {}) })
     const bodyLines: Array<BodyLine | undefined> = home || cleared ? body.map(() => undefined) : [...body.slice(0, padTop).map(() => undefined), ...visible.map(bodyLine), ...body.slice(padTop + visible.length).map(() => undefined)]
     // A scrolling transcript keeps its selection in transcript rows, so a drag past the edge can scroll and still copy what left the screen.
     const scrolls = !inlineBody && !home && !cleared

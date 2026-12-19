@@ -847,8 +847,8 @@ def grab_focus(ref):
     if element is not None and "Component" in interfaces(element) and not states(element)("FOCUSED"):
         safe(Atspi.Component.grab_focus, False, element)
 
-def refuse_secure_focus(pid):
-    """Real keys go to whatever has the focus in the app, not to the node named: never to a password."""
+def focused_field(pid):
+    """The element that has the keyboard focus in the app's active window, or None when the app does not tell."""
     app = atspi_app(pid) if Atspi is not None else None
     for frame in frames(app) if app is not None else []:
         if not states(frame)("ACTIVE"):
@@ -857,9 +857,36 @@ def refuse_secure_focus(pid):
         while stack and visited < 3000:
             element = stack.pop()
             visited += 1
-            if states(element)("FOCUSED") and role_of(element, states(element)) == "AXSecureTextField":
-                fail("A secure field has the keyboard focus, so no key was sent to it")
+            if element is not frame and states(element)("FOCUSED"):
+                return element
             stack.extend(children(element)[:200])
+    return None
+
+def refuse_secure_focus(pid):
+    """Real keys go to whatever has the focus in the app, not to the node named: never to a password, nor to a field nothing is known of."""
+    deadline = time.time() + 0.4
+    while True:
+        element = focused_field(pid)
+        # A focus that just moved takes a moment to show.
+        if element is not None or time.time() > deadline:
+            break
+        time.sleep(0.05)
+    if element is None or role_of(element, states(element)) == "AXSecureTextField":
+        fail("A secure field has the keyboard focus, or the app does not say which field has it, so no key was sent")
+
+def own_point(x, y, pid, xid):
+    """The window that would take a click here is the app's: one of another app may lie over it, also while the app has the focus."""
+    window = root()
+    for _ in range(32):
+        left, top, child = c_int(), c_int(), Window()
+        if not x11.XTranslateCoordinates(display, root(), window, int(x), int(y), byref(left), byref(top), byref(child)) or not child.value:
+            break
+        window = child.value
+        leader = prop(window, "WM_CLIENT_LEADER")
+        # A window manager's frame has a process of its own: the app's window is inside it.
+        if window == xid or window_pid(window) == pid or (leader and window_pid(int(leader[0])) == pid):
+            return
+    fail("Another app's window covers this point, so no pointer input was sent to it; move that window away and observe again")
 
 def perform(step, target):
     global last_rung
@@ -936,6 +963,8 @@ def perform(step, target):
                         refuse_secure_focus(pid)
             return
         x, y = center(ref)
+        pid, xid = running(target, foreground=True), ref["xid"]
+        own_point(x, y, pid, xid)
         before = pointer()
         try:
             if name == "scroll":
@@ -948,7 +977,9 @@ def perform(step, target):
             if name == "click":
                 number = 3 if data.get("button") == "right" else 1
                 effect(); move(x, y)
-                for _ in range(min(2, max(1, int(data.get("count") or 1)))):
+                for index in range(min(2, max(1, int(data.get("count") or 1)))):
+                    if index:
+                        own_point(x, y, pid, xid)
                     button(number, True)
                     held.hold(lambda n=number: button(n, False))
                     held.release()
@@ -957,6 +988,7 @@ def perform(step, target):
                 destination = step["destination"]
                 validate(destination, target, step.get("destination_stable", False))
                 ex, ey = center(destination)
+                own_point(ex, ey, pid, destination["xid"])
                 effect(); move(x, y)
                 button(1, True)
                 held.hold(lambda: button(1, False))
@@ -1248,20 +1280,7 @@ def navigation(request):
     key = request.get("key") or ""
     if key not in KEYSYMS:
         fail("Unsupported key")
-    if Atspi is not None:
-        app = atspi_app(pid)
-        focused = None
-        for frame in frames(app) if app is not None else []:
-            if states(frame)("ACTIVE"):
-                focused = frame
-        if focused is not None:
-            stack, visited = [focused], 0
-            while stack and visited < 3000:
-                element = stack.pop()
-                visited += 1
-                if states(element)("FOCUSED") and role_of(element) == "AXSecureTextField":
-                    fail("Cannot send a key to a secure focused element")
-                stack.extend(children(element)[:200])
+    refuse_secure_focus(pid)
     require_control()
     tap(KEYSYMS[key])
     return {"method": "system_input"}
