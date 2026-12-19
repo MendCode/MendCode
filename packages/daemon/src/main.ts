@@ -19,7 +19,7 @@ import { dropHostSessionEnv, droppedEnvLog, parseDroppedEnv, restartWithoutHostS
 import { completeToolPath } from "./tool-path"
 import { claudeStatus, codexStatus } from "./harness-status"
 import { createProviderMetadataAuth } from "./provider-metadata-auth"
-import { homedir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import {
   CHATGPT_CODEX_BASE_URL,
@@ -256,7 +256,9 @@ const userBrowserPort: import("@mendcode/tools").UserBrowserPort = {
     return (await loadUserBrowser()).port().run(input, signal)
   },
 }
-const mcp = createLazyMcp({ configLoader: createMcpConfigLoader({ userDir: dir, layers: (directory) => layersFor(directory), allowed: mcpAllowed, trustedDirs: () => extractionSettings().trustedToolDirs, extensionServers: (directory) => extensionMcpServers(directory) }), load: async (configLoader) => { const { createMcpManager, createMcpAuth } = await import("@mendcode/mcp"); return createMcpManager({ configLoader, auth: createMcpAuth({ dir }) }) } })
+/** The `/env` credentials an MCP server's `env` and `headers` may use; set once the store is open (the engine is built). */
+let mcpCredentials: ((directory: string) => Record<string, string>) | undefined
+const mcp = createLazyMcp({ configLoader: createMcpConfigLoader({ userDir: dir, layers: (directory) => layersFor(directory), allowed: mcpAllowed, trustedDirs: () => extractionSettings().trustedToolDirs, extensionServers: (directory) => extensionMcpServers(directory), credentials: (directory) => mcpCredentials?.(directory) ?? {} }), load: async (configLoader) => { const { createMcpManager, createMcpAuth } = await import("@mendcode/mcp"); return createMcpManager({ configLoader, auth: createMcpAuth({ dir }) }) } })
 /** Language servers are lazy, provisioned only from offline caches, and stopped after 5 idle minutes. */
 /**
  * After a write: a configured formatter finishes first (4 s limit per file). Diagnostics come only from a language server that is already
@@ -717,6 +719,10 @@ export const daemon = await startDaemon({
     const toolOutputs = createToolOutputs(dir, Date.now, store.writeStoredFile)
     // `/env` credentials for the engines that run their own tools; `engineEnvironment: false` keeps them native-only.
     const credentialsFor = (sessionId: Parameters<typeof store.sessionModel>[0]) => engineEnvironment({ enabled: store.settings.get().engineEnvironment !== false, values: () => secrets.environment?.(sessionId) ?? {} })
+    // MCP servers read `${NAME}` from `/env` when they start; a save drops the read configs, so the next start (and a running server whose
+    // values changed, at its next use) gets the current ones. Nothing is loaded for it: a manager not yet started only forgets configs.
+    mcpCredentials = (directory) => store.environment.directoryValues(directory)
+    store.environment.subscribe(() => void mcp.invalidate(undefined).catch(() => undefined))
     // What an engine with its own system prompt (Claude Code, Codex, pi, ACP) is told after it: what MendCode draws and where its
     // docs are. Read on the first such engine's start only (P5). The minimal prompt mode adds nothing to any engine's prompt.
     // An engine with a todo or plan tool of its own (all but pi) is told that its list is pinned too, while `visible_plan` is on.
@@ -853,6 +859,10 @@ export const daemon = await startDaemon({
                 return { ...cache, ...subagent, ...compact, ...limited, ...leanEnv, ...background }
               },
               environment: credentialsFor,
+              // An `/env` save reaches a running Claude Code's next Bash command. Its private updates folder is in the user's temporary
+              // folder, one per data directory (never in a copy of the data directory); the next daemon empties what a crash left there.
+              onEnvironmentChange: (listener) => store.environment.subscribe(listener),
+              environmentDir: path.join(tmpdir(), `mendcode-claude-env-${Bun.hash(dir).toString(36)}`),
               readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
               ...(process.env.MENDCODE_CLAUDE_TRACE
                 ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_CLAUDE_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }

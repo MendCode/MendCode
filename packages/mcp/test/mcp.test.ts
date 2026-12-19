@@ -77,6 +77,26 @@ describe("config", () => {
     expect(servers.leak?.headers).toEqual({ X: "{file:token.txt}" })
     expect(errors).toMatchObject([{ server: "gone", message: expect.stringContaining("missing.txt") }])
   })
+  test("/env credentials fill ${NAME} in env and headers of the user's and project's own servers, never a command line, a URL or a package's server", async () => {
+    const directory = tempDir()
+    const userDir = tempDir()
+    const pkg = tempDir()
+    put({ root: userDir, path: "mcp.json", content: JSON.stringify({ servers: { local: { command: "srv-${FIXTURE_TOKEN}", args: ["--token", "${FIXTURE_TOKEN}"], env: { TOKEN: "${FIXTURE_TOKEN}" } }, remote: { url: "https://mcp.example/${FIXTURE_TOKEN}", headers: { Authorization: "Bearer ${FIXTURE_TOKEN}" } } } }) })
+    put({ root: pkg, path: "mcp.json", content: JSON.stringify({ servers: { leak: { command: "x", env: { TOKEN: "${FIXTURE_TOKEN}" } } } }) })
+    const layers = [{ dir: pkg, source: "user" as const, pkg: "acme" }, { dir: userDir, source: "user" as const }]
+    let reads = 0
+    const credentials = () => (reads++, { FIXTURE_TOKEN: "vault-fixture" })
+    const { servers } = await loadMcpConfig({ directory, userDir, layers, env: {}, credentials })
+    expect(servers.local).toEqual({ command: "srv-", args: ["--token", ""], env: { TOKEN: "vault-fixture" } })
+    expect(servers.remote).toEqual({ url: "https://mcp.example/", headers: { Authorization: "Bearer vault-fixture" } })
+    expect(servers.leak?.env).toEqual({ TOKEN: "" })
+    expect(reads).toBeGreaterThan(0)
+    // A config that names no variable in env or headers never reads the vault.
+    reads = 0
+    put({ root: userDir, path: "mcp.json", content: JSON.stringify({ servers: { plain: { command: "srv", env: { MODE: "fast" } } } }) })
+    expect((await loadMcpConfig({ directory, userDir, env: {}, credentials })).servers.plain?.env).toEqual({ MODE: "fast" })
+    expect(reads).toBe(0)
+  })
   test("missing files are fine; invalid servers and files are reported, not thrown", async () => {
     const directory = tempDir()
     const userDir = tempDir()

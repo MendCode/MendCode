@@ -627,6 +627,8 @@ export type AppState = {
   usageTick: ReturnType<typeof setInterval> | undefined
   /** 1 s tick for the background row's run times: only while this session has something running in the background. */
   backgroundTick: ReturnType<typeof setInterval> | undefined
+  /** One frame when the next sub-agent that ended a moment ago leaves the Agents strip (`stripSettlesAt`); none while nothing lingers. */
+  stripSettle?: { at: number; timer: ReturnType<typeof setTimeout> } | undefined
   /** Ctrl+P command palette: open only from the chat page (every other page uses ctrl+p as "up"). */
   palette: PaletteState | undefined
   /** The file paths the palette lists while it is titled "Open file" (the `file.open` key found several). */

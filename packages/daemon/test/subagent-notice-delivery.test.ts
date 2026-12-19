@@ -45,6 +45,8 @@ test("a child that finishes while its owner's turn still calls tools is announce
   expect(seen[0]).toContain(task.taskId)
   expect(seen[0]).toContain("Found the native entry point")
   expect(seen[0]).toContain("untrusted evidence")
+  // What the run was on and how long it took, so the parent's chat draws the child's finished row from its own log.
+  expect(seen[0]).toMatch(/\nRan: \S+ · \S+ · \d+s\n/)
   // After the tool result that was running, at the tail: what the model had read before is unchanged.
   expect(h.requests[2]!.messages.at(-1)).toMatchObject({ role: "user", content: seen[0]! })
   expect(h.requests[2]!.messages.at(-2)).toMatchObject({ role: "tool", output: "probed" })

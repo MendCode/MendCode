@@ -107,3 +107,43 @@ test("vault RPCs import atomically and native tools use env without values reach
   expect(readFileSync(path.join(dir, "mendd.db")).includes(Buffer.from("configured voice service"))).toBe(false)
   expect(readFileSync(path.join(dir, "environment.enc")).includes(Buffer.from(value))).toBe(false)
 }, 20_000)
+
+test("a credential saved while a session is open reaches its next shell command, a removal takes it away, and the value stays out of the model, events, logs and disk", async () => {
+  const dir = temp(), project = temp()
+  const value = "live-fixture-token-7f3a"
+  const requests: ModelRequest[] = [], events: SessionEvent[] = [], logs: string[] = []
+  let call = 0
+  const daemon = await startDaemon({ dir, defaultDirectory: project, socketPath: path.join(dir, "d.sock"), info: { engine: "native" }, log: (_level, message) => void logs.push(message), engine: ({ store, secrets }) => createNativeEngine({
+    provider: { id: "fake", model: "fake", async *stream(request) {
+      requests.push({ ...request, messages: structuredClone(request.messages) })
+      // Each turn: one shell call that prints the variable, then an answer.
+      if (call++ % 2 === 0) { yield { type: "tool_call", call: { callId: `probe-${call}`, name: "shell", args: { command: "printf 'seen:%s' \"${LIVE_TOKEN-unset}\"" } } }; yield { type: "finish", reason: "tool_calls" } }
+      else { yield { type: "text", delta: "done" }; yield { type: "finish", reason: "stop" } }
+    } }, tools: [shell], secrets, readStoredFile: store.readStoredFile, history: memoryHistory(), cwdFor: () => project, system: () => "BASE", compactionPrompt: "SUM", permissionPolicy: () => ({ permission: "allow" }),
+  }) })
+  cleanups.push(() => daemon.stop())
+  const client = createClient({ socketPath: daemon.socketPath, name: "env-live-test", onEvent: (event) => { events.push(event) } })
+  await client.connect(); cleanups.push(() => client.close())
+  const created = await client.send({ type: "session.create", directory: project })
+  const sessionId = (created.ok ? created.result?.sessionId : "") as SessionId
+  await client.subscribe(sessionId, 0)
+  await client.send({ type: "session.permission.set", sessionId, mode: "full" })
+  const turn = async () => {
+    const before = events.filter((event) => event.type === "turn.completed").length
+    expect((await client.send({ type: "user.submit", sessionId, text: "check the token", attachments: [] })).ok).toBe(true)
+    const deadline = Date.now() + 8000
+    while (events.filter((event) => event.type === "turn.completed").length === before && Date.now() < deadline) await Bun.sleep(10)
+    const result = JSON.stringify(requests.at(-1)?.messages.at(-1))
+    return /seen:([^"\\]*)/.exec(result)?.[1]
+  }
+  // The session is open and has run before the credential exists.
+  expect(await turn()).toBe("unset")
+  expect((await client.send({ type: "env.set", sessionId, name: "LIVE_TOKEN", value, scope: "project" })).ok).toBe(true)
+  // The next command of the same open session has it (masked before the model sees it), with no restart.
+  expect(await turn()).toBe("‹env:LIVE_TOKEN›")
+  expect((await client.send({ type: "env.remove", sessionId, name: "LIVE_TOKEN", scope: "project" })).ok).toBe(true)
+  expect(await turn()).toBe("unset")
+  expect(events.find((event) => event.type === "turn.failed")).toBeUndefined()
+  expect(JSON.stringify([requests, events, logs])).not.toContain(value)
+  expect(readFileSync(path.join(dir, "mendd.db")).includes(Buffer.from(value))).toBe(false)
+}, 30_000)

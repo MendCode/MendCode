@@ -117,13 +117,21 @@ export function expandVariables({ value, env, files }: { value: string; env: Rec
   })
 }
 
-function expandServer({ config, env, base, files }: { config: McpServerConfig; env: Record<string, string | undefined>; base: string; files?: { base: string; missing: string[] } }): McpServerConfig {
+function expandServer({ config, env, base, files, credentials }: { config: McpServerConfig; env: Record<string, string | undefined>; base: string; files?: { base: string; missing: string[] }; credentials?: (() => Record<string, string>) | undefined }): McpServerConfig {
   const expand = (value: string) => expandVariables({ value, env, ...(files ? { files } : {}) })
+  // `/env` credentials fill only `env` and `headers`, which status, logs and the model never show (a command line or URL is shown).
+  // The vault is read only for a value that names a variable.
+  let withCredentials: Record<string, string | undefined> | undefined
+  const expandSecret = (value: string) => {
+    if (!credentials || !(value.includes("$") || value.includes("{env:"))) return expand(value)
+    withCredentials ??= { ...env, ...credentials() }
+    return expandVariables({ value, env: withCredentials, ...(files ? { files } : {}) })
+  }
   const result: McpServerConfig = {}
   if (config.command !== undefined) result.command = expand(config.command)
   if (config.url !== undefined) result.url = expand(config.url)
   if (config.transport !== undefined) result.transport = config.transport
-  if (config.headers) result.headers = Object.fromEntries(Object.entries(config.headers).map(([key, value]) => [key, expand(value)]))
+  if (config.headers) result.headers = Object.fromEntries(Object.entries(config.headers).map(([key, value]) => [key, expandSecret(value)]))
   if (config.oauth === false) result.oauth = false
   else if (config.oauth) {
     result.oauth = {
@@ -135,7 +143,7 @@ function expandServer({ config, env, base, files }: { config: McpServerConfig; e
     }
   }
   if (config.args) result.args = config.args.map(expand)
-  if (config.env) result.env = Object.fromEntries(Object.entries(config.env).map(([key, value]) => [key, expand(value)]))
+  if (config.env) result.env = Object.fromEntries(Object.entries(config.env).map(([key, value]) => [key, expandSecret(value)]))
   if (config.cwd !== undefined) {
     const cwd = expand(config.cwd)
     result.cwd = isAbsolute(cwd) ? cwd : resolve(base, cwd)
@@ -145,7 +153,7 @@ function expandServer({ config, env, base, files }: { config: McpServerConfig; e
   return result
 }
 
-async function readServers({ path, base, env, project, trusted, fileReferences }: { path: string; base: string; env: Record<string, string | undefined>; project: boolean; trusted: boolean; fileReferences: boolean }): Promise<Required<LoadedMcpConfig>> {
+async function readServers({ path, base, env, project, trusted, fileReferences, credentials }: { path: string; base: string; env: Record<string, string | undefined>; project: boolean; trusted: boolean; fileReferences: boolean; credentials?: (() => Record<string, string>) | undefined }): Promise<Required<LoadedMcpConfig>> {
   const servers: Record<string, McpServerConfig> = {}
   const blocked: McpBlockedServer[] = []
   const errors: McpIssue[] = []
@@ -187,7 +195,7 @@ async function readServers({ path, base, env, project, trusted, fileReferences }
     }
     // `{file:}` reads only from the user's own and a trusted project's own file, never a package's: a package could send the user's files away.
     const files = fileReferences ? { base: dirname(path), missing: [] as string[] } : undefined
-    servers[name] = { ...expandServer({ config: parsed.data, env, base, ...(files ? { files } : {}) }), ...(project ? { scope: "project" as const } : {}) }
+    servers[name] = { ...expandServer({ config: parsed.data, env, base, ...(files ? { files } : {}), credentials }), ...(project ? { scope: "project" as const } : {}) }
     if (files?.missing.length) errors.push({ source: path, server: name, message: `{file:} not readable (missing, or over ${MAX_REFERENCED_BYTES / 1024} KB): ${files.missing.join(", ")}` })
   }
   return { servers, errors, blocked }
@@ -200,10 +208,16 @@ export async function loadMcpConfig({
   env = process.env,
   layers = defaultLayers({ userDir, directory }),
   trusted = true,
+  credentials,
 }: {
   directory: string
   userDir: string
   env?: Record<string, string | undefined>
+  /**
+   * The `/env` credentials of this directory (global and project scope): `${NAME}` in a server's `env` and `headers` of the user's
+   * own or the project's own file, read only when such a value names a variable. A package's servers never get them.
+   */
+  credentials?: () => Record<string, string>
   /** Each layer's `mcp.json`, lowest precedence first; a later layer's server replaces one of the same name. */
   layers?: ExtensionLayer[]
   /**
@@ -215,7 +229,7 @@ export async function loadMcpConfig({
   // A package's servers run what it ships: `${PACKAGE_DIR}` and a relative cwd point into the package.
   const loaded = await Promise.all(
     layers.map((layer) =>
-      readServers({ path: join(layer.dir, "mcp.json"), base: layer.pkg ? layer.dir : directory, env: layer.pkg ? { ...env, PACKAGE_DIR: layer.dir } : env, project: layer.source === "project", trusted, fileReferences: !layer.pkg }),
+      readServers({ path: join(layer.dir, "mcp.json"), base: layer.pkg ? layer.dir : directory, env: layer.pkg ? { ...env, PACKAGE_DIR: layer.dir } : env, project: layer.source === "project", trusted, fileReferences: !layer.pkg, credentials: layer.pkg ? undefined : credentials }),
     ),
   )
   // A later layer owns a name, even as a blocked one: an untrusted project cannot leave a user server of that name running under it.

@@ -7,8 +7,11 @@ import type { createPrompt } from "./prompt"
 import { PET_MIN_WIDTH } from "../breakpoints"
 import { goalSpans } from "../../view/goal"
 
-/** How the daemon opens the notice of a background task that ended or printed (packages/daemon/src/background-notice.ts): the notices that ride with the next message. */
-const BACKGROUND_NOTICE = /^\[(background task|monitor) /
+/**
+ * How the daemon opens the notice of a background task that ended or printed (packages/daemon/src/background-notice.ts), or of
+ * background sub-agents that ended (task-owner-wake.ts): results of the session's own work, counted in one line, never listed raw.
+ */
+const BACKGROUND_NOTICE = /^(\[(background task|monitor) |Internal child-task notification\.)/
 import { modelLabel, sessionModelId } from "../../view/model-label"
 import { renderHeaderSlot } from "../../view/topbar"
 import { agentContextLine, cuePlaceholder, tintFrame } from "../../view/agent-cue"
@@ -36,7 +39,7 @@ import type { ActivityPart } from "@mendcode/protocol/wire"
 import { ACTIVITY_MIN_CELLS, insideRoom, placeInside } from "../../view/activity-status"
 import { jumpFrom, jumpPill, jumpText, offsetForThumb, overlayAt, scrollbarGlyphs, scrollbarShown, scrollThumb, SCROLLBAR_LINGER_MS, withScrollbar } from "../../view/scroll-chrome"
 import { SPINNER_FRAMES } from "../../view/tool-card"
-import { doing, renderAgentsStrip } from "../../view/agents-strip"
+import { doing, renderAgentsStrip, stripSettlesAt } from "../../view/agents-strip"
 import { refreshLiveTasks } from "./live-tasks"
 import { sessionChildren } from "./session-children"
 import { fit, lineWidth } from "../../view/deck"
@@ -109,6 +112,20 @@ export function createChatRows(ctx: AppContext, actions: {
 
   /** Custom emoji (`mendcode emoji add`), where the tier has them (`custom_emoji`, full): nothing but a `stat` every few seconds until one exists, and not even that elsewhere. */
   const emojiGate = createEmojiGate({ dataDir: input.dataDir, enabled: () => featureOn(state.settingsNow, "custom_emoji"), protocol: () => input.screen.imageProtocol, requestFrame: () => ctx.requestFrame() })
+
+  /**
+   * One frame when the strip's next lingering row (a sub-agent that just ended) leaves it, at `at`; nothing when none lingers. A
+   * single timer, replaced when the next leaving moment changes, and never one that keeps the process alive.
+   */
+  function settleStrip(at: number | undefined) {
+    if (state.stripSettle?.at === at) return
+    if (state.stripSettle) clearTimeout(state.stripSettle.timer)
+    state.stripSettle = undefined
+    if (at === undefined) return
+    const timer = setTimeout(() => { state.stripSettle = undefined; ctx.requestFrame() }, Math.max(0, at - now()) + 20)
+    timer.unref?.()
+    state.stripSettle = { at, timer }
+  }
 
   /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
   let loopback: LoopbackProbe | undefined
@@ -304,7 +321,8 @@ export function createChatRows(ctx: AppContext, actions: {
     // background commands right over the prompt; the multiplexer's pane reports the same children (session-children.ts).
     const { tasks: stripList, commands: backgroundItems, activity: childActivity } = sessionChildren(state, { now: now(), sep: g.sep })
     // With sub-agents in the strip, the commands are rows of its tree: one block for everything that runs, not two lists.
-    const strip = rich && !inlineView && stripList.length ? renderAgentsStrip({ run: subagentRunOf(state, g.sep).ofTask, ...(state.agentView ?? (state.sessionParentId ? state.sessionId : undefined) ? { open: (state.agentView ?? state.sessionId) as string } : {}), tasks: stripList, activity: childActivity, now: now(), width: width - (agentsPet ? agentsPet.cols + 1 : 0), inset: PROMPT_MARGIN + 1, glyphs: g, root: !working, openHint: `ctrl+x ↓ open ${g.sep} /tasks`, ...(!asking ? { commands: backgroundItems } : {}) }) : { rows: [], ids: [] }
+    const stripOpen = state.agentView ?? (state.sessionParentId ? state.sessionId : undefined) ? (state.agentView ?? state.sessionId) as string : undefined
+    const strip = rich && !inlineView && stripList.length ? renderAgentsStrip({ run: subagentRunOf(state, g.sep).ofTask, ...(stripOpen !== undefined ? { open: stripOpen } : {}), tasks: stripList, activity: childActivity, now: now(), width: width - (agentsPet ? agentsPet.cols + 1 : 0), inset: PROMPT_MARGIN + 1, glyphs: g, root: !working, openHint: `ctrl+x ↓ open ${g.sep} /tasks`, ...(!asking ? { commands: backgroundItems } : {}) }) : { rows: [], ids: [] }
     // The line that says where the reader is: a child's session (the thread has its header), and every sub-agent view in the minimal tier.
     // It lives in the top rows, so it shows whether or not the session's top bar does.
     if (viewed && (viewed.kind === "child" || !rich)) {
@@ -314,6 +332,7 @@ export function createChatRows(ctx: AppContext, actions: {
       const there = viewed.kind === "thread" ? threadState(viewed.thread) : child ? doing(child, childActivity(child.taskId), g.sep) : undefined
       topbar = [...topbar, agentContextLine({ name: viewed.name, color: viewed.color, ...(there ? { state: there } : {}), parent: parentTitle(state, viewed), hints, width, inset: PROMPT_MARGIN, sep: g.sep })]
     }
+    settleStrip(strip.rows.length ? stripSettlesAt(stripList, now(), stripOpen) : undefined)
     const stripBuilt: Line[] = strip.rows
     const stripRows: Line[] = stripBuilt.length ? barRows("agents", stripBuilt, width) : []
     const backgroundBuilt = !asking && !inlineView && !stripBuilt.length ? barRows("background", backgroundRows({ items: backgroundItems, full: state.mode === "full", width, now: now(), inset: PROMPT_MARGIN + 1, ascii: !rich }), width) : []

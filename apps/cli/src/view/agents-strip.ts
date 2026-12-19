@@ -10,8 +10,17 @@ import { markOpenRow } from "./agent-cue"
 
 /** Rows of sub-agents the strip keeps when commands fill their share too; with fewer commands the sub-agents take the rows left. */
 export const AGENTS_SHOWN = 4
-/** A sub-agent that just ended stays in the strip this long, so its outcome is seen before the row goes. */
-export const AGENT_DONE_MS = 8_000
+/**
+ * A sub-agent that just ended stays in the strip this long, then leaves it: the list is what still runs or waits. Its finished row in
+ * the chat (`child-done.ts`) and `/tasks` keep it reachable.
+ */
+export const AGENT_DONE_MS = 3_000
+
+/**
+ * Whether a sub-agent that ended still lingers in the strip at `now`. Its end is read on another clock (the daemon's, a hub's), so
+ * an end that reads as later than `now` lingers only within the same few seconds, never until that clock is caught up.
+ */
+const lingers = (task: StripTask, now: number) => Math.abs(now - task.updatedAt) < AGENT_DONE_MS
 /** Background commands the strip keeps when sub-agents fill their share too; with fewer sub-agents the commands take the rows left. */
 export const COMMANDS_SHOWN = 3
 /** Rows of sub-agents and commands together before the rest fold into `+N more`. */
@@ -47,8 +56,22 @@ export type AgentActivity = { state: ForegroundState; since?: number; tool?: str
  * The one open in the chat (`open`) keeps its row however long ago it ended, so the list never loses the agent being read.
  */
 export function stripTasks<T extends StripTask>(tasks: readonly T[], now: number, open?: string): T[] {
-  const shown = tasks.filter((task) => ACTIVE.has(task.state) || task.stoppedByUser || task.taskId === open || now - task.updatedAt < AGENT_DONE_MS)
+  const shown = tasks.filter((task) => ACTIVE.has(task.state) || task.stoppedByUser || task.taskId === open || lingers(task, now))
   return [...shown.filter((task) => ACTIVE.has(task.state)), ...shown.filter((task) => !ACTIVE.has(task.state))]
+}
+
+/**
+ * When the next row of the strip that only lingers (it ended a moment ago) leaves it, or undefined when none does: the chat draws one
+ * frame then, so a row never stays on a screen that has nothing else to redraw.
+ */
+export function stripSettlesAt(tasks: readonly StripTask[], now: number, open?: string): number | undefined {
+  let at: number | undefined
+  for (const task of tasks) {
+    if (ACTIVE.has(task.state) || task.stoppedByUser || task.taskId === open || !lingers(task, now)) continue
+    const leaves = Math.min(task.updatedAt, now) + AGENT_DONE_MS
+    if (at === undefined || leaves < at) at = leaves
+  }
+  return at
 }
 
 /** Whether any sub-agent in the strip is still at work (the strip then animates and counts time). */

@@ -4,7 +4,7 @@ import { topbarAnimates } from "../../view/topbar"
 import { PROMPT_MARGIN } from "../../view/prompt-chrome"
 import type { AppContext } from "./context"
 import { BUSY } from "./constants"
-import { stripTasks } from "../../view/agents-strip"
+import { stripActive } from "../../view/agents-strip"
 import { sessionDisplayTitle } from "./display-title"
 import { sidebarListsAll } from "../../view/tui-profile"
 import { restingWorkflow } from "../../view/sidebar"
@@ -27,8 +27,9 @@ export function createTicks(ctx: AppContext, actions: {
     const busy =BUSY.has(state.transcript.foreground) || state.transcript.foreground === "waiting_approval" || state.turnState.retry !== undefined
     const preview = state.page === "settings" && state.settingsPageState.row < 5
     // The appearance sample uses the same bounded pulse as a busy turn.
-    // Sub-agents under an idle session keep the strip's spinner and clocks moving, until the last one that just ended has left it.
-    const agents = state.page === "chat" && state.liveTasks !== undefined && stripTasks(state.liveTasks, Date.now()).length > 0
+    // Sub-agents under an idle session keep the strip's clocks moving while one works. A row that only lingers after its end is still:
+    // the chat draws one frame when it leaves (`stripSettlesAt`), not a pulse for it.
+    const agents = state.page === "chat" && state.liveTasks !== undefined && stripActive(state.liveTasks)
     // The home's Agent View: its spinners and clocks move while a session of this project works elsewhere.
     const home = state.page === "chat" && state.transcript.blocks().length === 0 && [...state.agentSessions.values()].some((s) => HOME_WORKING.has(s.state) && inProject(s.directory, ctx.input.directory))
     // A sub-agent's thread open in the chat's place: its own working row moves while that agent runs.

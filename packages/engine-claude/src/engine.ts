@@ -32,6 +32,7 @@ import {
 } from "./protocol"
 import { backoffMs, probeUrl, waitToRetry } from "@mendcode/engine-native/network-wait"
 import { spawnClaude, type ClaudeTransport } from "./transport"
+import { createEnvironmentRefresh, environmentDelta } from "./environment-refresh"
 import { createClaudePlan, type ClaudePlan } from "./plan"
 import { claudePlanFile } from "./plan-file"
 import { aheadProcess, aheadPromptFile, ensureAheadPlugin } from "./compaction-ahead"
@@ -280,6 +281,10 @@ type Connection = {
   lifecycle?: boolean
   /** `environmentKey` of the credentials the process started with. */
   envKey: string
+  /** The credential names it started with (never the values), so a removed one is unset in its next Bash command. */
+  envNames: string[]
+  /** Its file of credential updates (`environment-refresh.ts`), sourced before each Bash command. */
+  envDelta?: string
   /** The compaction window this process was started with (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`): what it really compacts at, whatever the settings say now. */
   compactAt: number | undefined
   /** Ended turns whose background agents still run: their records go on to that turn's mapper, and from it to the daemon. */
@@ -403,6 +408,15 @@ export function createClaudeEngine(options: {
   env?(sessionId: SessionId, model: ClaudeModelChoice): Record<string, string> | undefined
   /** The session's `/env` credentials: in the process environment, and their names in the appended system prompt. */
   environment?(sessionId: SessionId): EngineEnvironment | undefined
+  /**
+   * Subscribes to `/env` saves. With it, a credential saved, changed or removed while a process runs reaches that process's next Bash
+   * command (`environment-refresh.ts`); the process is still replaced between turns when it can be, so its model learns the names.
+   */
+  onEnvironmentChange?(listener: () => void): () => void
+  /** Where the running processes' credential updates are kept (private, emptied on first use); a temporary folder without it. */
+  environmentDir?: string
+  /** A bridged turn's own engine shares its parent's updates folder. */
+  environmentRefresh?: ReturnType<typeof createEnvironmentRefresh>
   transportFactory?(input: { args: string[]; cwd: string; env?: Record<string, string> }): ClaudeTransport
   /**
    * A session's Claude Code process started with this pid. The daemon records it as the session's own, so a `mendcode` client
@@ -442,6 +456,17 @@ export function createClaudeEngine(options: {
   const stall = options.stall === false ? undefined : options.stall ?? { checkMs: STALL_CHECK_MS, socketlessMs: STALL_SOCKETLESS_MS, limitMs: STALL_LIMIT_MS }
   const sockets = options.sockets ?? (async (pid: number) => (await import("./sockets")).hasInternetSockets(pid))
   const connections = new Map<SessionId, Connection>()
+  // Only with credentials to pass on; a bridged turn's engine shares its parent's (one folder, one owner).
+  const envRefresh = options.environment ? options.environmentRefresh ?? createEnvironmentRefresh({ dir: options.environmentDir, inherited: process.env.CLAUDE_ENV_FILE }) : undefined
+  /** After an `/env` save: each running process gets the session's current credentials in its delta, or loses the delta when they match what it started with. */
+  const refreshEnvironment = () => {
+    for (const connection of connections.values()) {
+      if (connection.closed || !connection.envDelta || !envRefresh) continue
+      const environment = options.environment?.(connection.sessionId)
+      envRefresh.write(connection.envDelta, environmentKey(environment) === connection.envKey ? "" : environmentDelta(environment?.values ?? {}, connection.envNames))
+    }
+  }
+  const stopEnvironmentWatch = envRefresh ? options.onEnvironmentChange?.(refreshEnvironment) : undefined
   /** Turns that took a session's process (or are starting it, or reading their attachments) and have not installed `connection.turn` yet: the process is not idle. */
   const preparing = new Map<SessionId, number>()
   const isolatedEngines = new Set<ReturnType<typeof createClaudeEngine>>()
@@ -518,6 +543,7 @@ export function createClaudeEngine(options: {
     endOverlaps(connection)
     connection.idle?.cancel()
     if (connections.get(connection.sessionId) === connection) connections.delete(connection.sessionId)
+    if (connection.envDelta) envRefresh?.end(connection.envDelta)
     connection.transport.close()
     // The sub-agents of ended turns ran in this process: they end with it, said under their turns, so none stays counted as running.
     for (const mapper of connection.agentTurns) mapper.stopBackground({ reason: ENGINE_EXITED })
@@ -1084,12 +1110,13 @@ export function createClaudeEngine(options: {
     const environment = options.environment?.(sessionId)
     // Fast mode and a session's run limits may each bring `--settings`: one merged value, so neither depends on how a repeated option is read.
     const args = mergeSettingsArgs([...claudeArgs({ ...model, permission, resume: options.bindings?.get(sessionId), thinkingDisplay: withThinkingDisplay, appendSystem: [options.appendSystem?.(cwd, sessionId), MCP_RELOAD_NOTE, options.replyLanguage ? REPLY_LANGUAGE_NOTE : undefined, environment?.note].filter(Boolean).join("\n\n") }), ...compactLanguageArgs(sessionId), ...(ahead?.args ?? []), ...(options.sessionArgs?.(sessionId) ?? []), ...(options.processArgs ?? [])])
-    const extra = { ...options.env?.(sessionId, model), ...environment?.values, ...ahead?.env }
+    const refresh = envRefresh?.start()
+    const extra = { ...options.env?.(sessionId, model), ...environment?.values, ...ahead?.env, ...refresh?.env }
     const env = Object.keys(extra).length ? { env: extra } : {}
     const transport = options.transportFactory?.({ args, cwd, ...env }) ?? spawnClaude({ bin: options.bin ?? "claude", args, cwd, ...env })
     // A new conversation's running total starts at zero; a resumed one's starts from what the session spent before, unknown until its first result.
     const spendMark: ClaudeSpendMark = options.bindings?.get(sessionId) ? {} : { spend: {} }
-    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), compactAt: compactWindow(extra), plan: createClaudePlan(), spendMark, records: 0 }
+    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), envNames: Object.keys(environment?.values ?? {}), ...(refresh ? { envDelta: refresh.delta } : {}), compactAt: compactWindow(extra), plan: createClaudePlan(), spendMark, records: 0 }
     connections.set(sessionId, connection)
     if (options.onProcess && transport.pid) {
       const ended = options.onProcess(sessionId, transport.pid)
@@ -1265,7 +1292,7 @@ export function createClaudeEngine(options: {
         const sessionId = input.sessionId
         // Its background agents ending is when a process kept for them stops.
         // `retries: 0, networkRetries: 0`: this engine's wrapper owns the network retries of a bridged turn, so the budget is spent once, not once per layer.
-        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, retries: 0, networkRetries: 0, get processArgs() { return bridge.current.args }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
+        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, ...(envRefresh ? { environmentRefresh: envRefresh } : {}), retries: 0, networkRetries: 0, get processArgs() { return bridge.current.args }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
           onBackground: (id, tasks, stop) => { options.onBackground?.(id, tasks, stop); if (!tasks.length) queueMicrotask(() => settle(sessionId, isolated)) } })
         isolatedEngines.add(isolated)
         bridges.set(isolated, bridge)
@@ -1515,6 +1542,9 @@ export function createClaudeEngine(options: {
       isolatedEngines.clear()
       kept.clear()
       for (const connection of [...connections.values()]) each(() => close(connection, reason))
+      stopEnvironmentWatch?.()
+      // A bridged turn's engine leaves the shared folder to its parent.
+      if (!options.environmentRefresh) envRefresh?.stop()
     },
   }
   // A turn Claude Code ended on a network or provider failure is resumed in the same session after the native engine's backoff.

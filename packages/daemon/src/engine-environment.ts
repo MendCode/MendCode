@@ -18,6 +18,6 @@ export function engineEnvironment(input: { enabled: boolean; values(): Record<st
   if (!names.length) return undefined
   return {
     values,
-    note: `MendCode credentials (set by the user in /env) are in your shell's environment: ${names.join(", ")}. Use them directly when a task needs them (for example "$${names[0]}" in a command); do not ask the user for them, and never print, echo or write their values.`,
+    note: `MendCode credentials (set by the user in /env) are in your shell's environment: ${names.join(", ")}. Use them directly when a task needs them (for example "$${names[0]}" in a command); do not ask the user for them, and never print, echo or write their values. One the user saves in /env later reaches your commands without a restart (at the latest from their next message): never ask them to restart the session or paste it.`,
   }
 }

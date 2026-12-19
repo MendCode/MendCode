@@ -5,10 +5,14 @@ Run `/compact` to queue a compaction behind active work, or open `/compaction` t
 
 ## Open and customize the panel
 
-`/compaction` also reopens completed panels from loaded session history. The transcript uses a bordered cockpit by default.
+`/compaction` also reopens completed panels from loaded session history. In the transcript a finished compaction is one
+divider, like the goal's: `── Context packed · auto · 64% → 9% · /compaction ──`. It says who started it, the context before
+and at the first call after it (a share of the point the session packs at, or tokens when that point is unknown; left out until
+both are known), and where to see the rest. A click on the divider, or the details key, opens the compacted memory under it. On
+a narrow screen the facts give way one by one.
 
-In `/customize` → Compaction, select `auto|minimal|cockpit|quiet`, stage progress and the scratchpad.
-`auto` uses quiet for raw presentation, minimal for minimal, and cockpit for MendCode.
+In `/customize` → Compaction, select `auto|minimal|cockpit|quiet`, stage progress and the scratchpad. `quiet` keeps the plain
+rule with the title only; the other styles draw the divider. `auto` uses quiet for raw presentation.
 
 The same keys (`compactionStyle`, `compactionProgress`, `compactionScratchpad`) work through extension settings and `tui.change`.
 
@@ -584,8 +588,8 @@ does not fit) it is skipped, and a reply that calls a tool or is empty installs 
  It is a compaction turn like `/compact`: a message sent while it runs waits in the queue behind it and starts when it
 ends.
 
-Its `compaction.updated` events carry `reason: "auto"` and `idle: true`, and the card's muted line reads
-`Compacted while idle, before the prompt cache expired`; `/compaction` reopens it like any other.
+Its `compaction.updated` events carry `reason: "auto"` and `idle: true`, and the divider reads
+`Compacted while idle, before the prompt cache expired` (`idle` where the row is narrow); `/compaction` reopens it like any other.
 
 `mendcode context <sessionID>` adds
 a line for it after the limits, and `--json` the same as `limits.idleCompaction` (`scheduled`, `at`, `reason`, `atTokens`, `provider`,
