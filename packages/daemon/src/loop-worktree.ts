@@ -48,8 +48,8 @@ export function createGitWorktrees(options: { root: string }): WorktreePort {
       const target = path.join(root, key)
       if (existsSync(target)) return { ok: false, message: `${target} already exists` }
       const branch = `loop/${slug(label)}-${key}`
-      const added = await git(["worktree", "add", "-b", branch, target, base.out], top.out)
-      if (!added.ok) return { ok: false, message: added.err.split("\n").at(-1) || "git worktree add failed" }
+      const added = await (await import("./light-worktree")).addWorktree({ repo: top.out, target, base: base.out, branch })
+      if (!added.ok) return { ok: false, message: added.message }
       return { ok: true, path: target, branch, base: base.out }
     },
     async release({ directory, path: target, branch, base }) {

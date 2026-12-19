@@ -2651,9 +2651,29 @@ export async function startDaemon(options: DaemonOptions) {
       const worktreeGcDays = effectiveWorktreeGcDays(store.settings.get().worktreeGcDays)
       // Retention also compacts: what the daily pass keeps is moved into the compact forms.
       if (retentionDays || worktreeGcDays) {
-        void cleanStorage({ olderThanDays: retentionDays ?? 0, ...(retentionDays ? { compact: true } : {}), ...(worktreeGcDays ? { worktrees: true, worktreeIdleDays: worktreeGcDays } : {}) }).catch((error: unknown) => logLine("warn", `[DAEMON]: daily storage pass failed: ${error instanceof Error ? error.message : String(error)}`))
+        void cleanStorage({ olderThanDays: retentionDays ?? 0, ...(retentionDays ? { compact: true } : {}), ...(worktreeGcDays ? { worktrees: true, worktreeIdleDays: worktreeGcDays } : {}) })
+          .then(() => worktreeGcDays ? cleanWorktrees({ artifacts: true, worktreeIdleDays: worktreeGcDays }) : undefined)
+          .catch((error: unknown) => logLine("warn", `[DAEMON]: daily storage pass failed: ${error instanceof Error ? error.message : String(error)}`))
       }
       armRetentionSchedule()
+    })
+  }
+
+  /**
+   * The worktree half of the daily pass, once, a while after the daemon starts: a machine that sleeps through 03:30 still
+   * gets it. Removes what is safe, then clears the dependency and build folders of idle worktrees that must stay.
+   */
+  const WORKTREE_START_PASS_MS = 10 * 60_000
+  let worktreeStartTimer: TimerHandle | undefined
+  function armWorktreeStartPass() {
+    if (options.dev || !effectiveWorktreeGcDays(store.settings.get().worktreeGcDays)) return
+    worktreeStartTimer = clock.setTimer(WORKTREE_START_PASS_MS, () => {
+      worktreeStartTimer = undefined
+      const idleDays = effectiveWorktreeGcDays(store.settings.get().worktreeGcDays)
+      if (!idleDays) return
+      void cleanWorktrees({ worktreeIdleDays: idleDays })
+        .then(() => cleanWorktrees({ artifacts: true, worktreeIdleDays: idleDays }))
+        .catch((error: unknown) => logLine("warn", `[DAEMON]: worktree pass after start failed: ${error instanceof Error ? error.message : String(error)}`))
     })
   }
 
@@ -3949,6 +3969,7 @@ export async function startDaemon(options: DaemonOptions) {
   workflows.boot()
   armDreamSchedule()
   armRetentionSchedule()
+  armWorktreeStartPass()
   // Images pasted and never sent leave a file no row owns; the first idle step after start removes week-old ones.
   let straysSwept = false
   // Each step does one small piece (a few milliseconds on a large store, docs/performance.md) and the next follows soon after:
@@ -4108,6 +4129,8 @@ export async function startDaemon(options: DaemonOptions) {
     return projectRest ??= createProjectRest({
       dir: options.dir, defaultDirectory: options.defaultDirectory ?? process.cwd(), store, workspaces: workspaceCatalog, manager: worktrees,
       occupied: (directory) => store.listSessions({ directory, roots: false, archived: true, limit: 1 }).length > 0 || loops.list(directory).length > 0 || store.workflows.all().some((run) => run.directory === directory || workflowWorktreeHeld({ dir: options.dir, run, directory })),
+      active: (directory) => store.listSessions({ directory, roots: false, archived: true, limit: 100 }).some((session) => Boolean(actors.get(session.sessionId)?.snapshot().turnId || store.lastTurnStatus(session.sessionId) === "running" || store.queueOf(session.sessionId).length)) || loops.list(directory).length > 0 || store.workflows.all().some((run) => workflowWorktreeHeld({ dir: options.dir, run, directory })),
+      repositories: () => [...new Set(store.workflows.all().map((run) => run.directory))],
       busy: (id) => Boolean(actors.get(id)?.snapshot().turnId || store.lastTurnStatus(id) === "running" || store.queueOf(id).length || busyAside(id)),
       busyAside,
       // A move during the session's own turn (the `worktree` tool) keeps the turn and drops only the approvals.
@@ -8256,6 +8279,7 @@ export async function startDaemon(options: DaemonOptions) {
     if (compound) await (await compound).dispose()
     dreamTimer?.cancel()
     retentionTimer?.cancel()
+    worktreeStartTimer?.cancel()
     idleDeltaFold.dispose()
     idleSettledPrune.dispose()
     idleCompaction.dispose()

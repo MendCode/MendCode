@@ -1017,12 +1017,14 @@ export type StorageReport = z.infer<typeof StorageReport>
 
 export const StorageWorktree = lazySchema(() => z.strictObject({
   directory: z.string().max(4096),
-  /** Who made it: a project sandbox, a loop, fan-out, workflow, workflow merge or compound run, or a worktree git lists that MendCode did not make. */
-  kind: z.enum(["sandbox", "loop", "fanout", "workflow", "merge", "compound", "external"]).optional(),
+  /** Who made it: a project sandbox, a loop, fan-out, workflow, workflow merge, compound run, isolated task, a workflow item's worktree under `<repo>/.mend/worktrees`, or a worktree git lists that MendCode did not make. */
+  kind: z.enum(["sandbox", "loop", "fanout", "workflow", "merge", "compound", "task", "item", "external"]).optional(),
   branch: z.string().max(300).nullable(),
   bytes: z.number().int().nonnegative(),
   /** merged: branch is in the project's HEAD · unmerged: has commits not merged · missing: directory is gone. */
   state: z.enum(["merged", "unmerged", "missing"]),
+  /** Unmerged, but its commits stay after the worktree goes: on MendCode's own branch for it, or pushed. */
+  recorded: z.literal(true).optional(),
   clean: z.boolean(),
   /** false: `bytes` is 0 because the size has not been measured yet (a listing answers without measuring; `worktrees size` does). */
   bytesKnown: z.literal(false).optional(),
@@ -1057,6 +1059,8 @@ export const StorageWorktreesReport = lazySchema(() => z.strictObject({
   managedBytes: z.number().int().nonnegative().optional(),
   /** How many worktrees have no measured size yet. */
   unmeasured: z.number().int().positive().optional(),
+  /** Free bytes on the disk that holds the daemon's data directory; new worktrees are refused below 2 GB. */
+  freeBytes: z.number().int().nonnegative().optional(),
   /** Heavy ignored output (dist, target, .next, node_modules) of idle worktrees and stale `bun build` leftovers; listed only when asked. */
   artifacts: z.array(StorageArtifact).max(500).optional(),
   artifactBytes: z.number().int().nonnegative().optional(),

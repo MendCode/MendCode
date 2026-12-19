@@ -92,6 +92,19 @@ export const humanSession = (session: Pick<Ranked, "origin" | "lastHumanAt">) =>
 export const SETTLE_MS = 60_000
 
 /**
+ * Whether the projects list draws a session's folder: the opened one, a project, or (by path alone) a folder used in the last day; a
+ * folder hidden by hand never. A session in a folder it skips (a dot folder, a temp root, an old non-project) has no row, so it is not
+ * counted on the Active button nor moves the activity tick.
+ */
+export function projectListsSession({ session, opened, now, isProject, eligible, hidden }: { session: { directory: string; updatedAt: number }; opened: string; now: number; isProject: (directory: string) => boolean; eligible?: ((directory: string) => boolean) | undefined; hidden?: ReadonlySet<string> | undefined }): boolean {
+  const directory = session.directory
+  if (directory === opened) return true
+  if (hidden?.has(directory)) return false
+  // A folder used in the last day is a project whether or not it is a git root, and stays listed after the opened folder moves on.
+  return isProject(directory) || (eligible?.(directory) === true && now - session.updatedAt <= FRESH_MS)
+}
+
+/**
  * The projects to draw, the one a person wrote in last first. The opened folder, the ones with a session working or waiting and the ones
  * used today always show; the others fill up to `count` in the same order. Which folder is open never moves a group: the rank is
  * the latest `sessionOrderAt` of its sessions (a message a person typed, else a session made; not a reply, a read, an open or a draft). `rest` keeps the ranking for the "more
@@ -102,11 +115,9 @@ export function rankProjects({ sessions, opened, now, count, busy, isProject, el
   const facts = new Map<string, { latest: number; recent: number; busy: boolean; fresh: boolean; human: boolean }>()
   for (const session of sessions) {
     const directory = session.directory
-    if (hidden?.has(directory) && directory !== opened) continue
+    if (!projectListsSession({ session, opened, now, isProject, eligible, hidden })) continue
     const at = session.updatedAt
-    // A folder used in the last day is a project whether or not it is a git root, and stays listed after the opened folder moves on.
     const fresh = directory !== opened && !isProject(directory) && eligible?.(directory) === true && now - at <= FRESH_MS
-    if (directory !== opened && !isProject(directory) && !fresh) continue
     const fact = facts.get(directory) ?? { latest: 0, recent: 0, busy: false, fresh: false, human: false }
     // The rank is the last time a person wrote in the project (else when its newest session was made): an agent at work never lifts a group.
     fact.latest = Math.max(fact.latest, sessionOrderAt(session))

@@ -1,9 +1,10 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs"
 import { lstat, readdir } from "node:fs/promises"
 import path from "node:path"
 import type { ProjectRestInfo, StorageArtifact, StorageWorktree, StorageWorktreesReport } from "@mendcode/protocol"
 import { DEFAULT_WORKTREE_GC_DAYS } from "@mendcode/protocol"
 import { readGitBranch } from "./git-branch"
+import { freeDiskBytes } from "./light-worktree"
 import { captureOutput } from "@mendcode/tools"
 import { defaultBranch, projectGit } from "./project-git"
 
@@ -16,10 +17,13 @@ export const DEFAULT_WORKTREE_IDLE_DAYS = DEFAULT_WORKTREE_GC_DAYS
 export const STALE_BUN_BUILD_MS = 10 * 60_000
 const BUN_BUILD_FILE = /^\..+\.bun-build$/
 /** Ignored build output worth reclaiming from an idle worktree; all of it is rebuilt or reinstalled by the project's own commands. */
-const ARTIFACT_DIRS = ["dist", "build", "out", "target", ".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache", "coverage", "node_modules"]
-/** Containers whose children may hold their own artifact directories (monorepo packages). */
-const ARTIFACT_PARENTS = ["apps", "packages"]
+const ARTIFACT_DIRS = new Set(["dist", "build", "out", "target", ".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache", "coverage", "node_modules", ".venv", "venv"])
 const ARTIFACT_LIMIT = 500
+/** Ignored names a worktree may hold and still be removed: installs, builds and caches its commands make again. Anything else (a script's evidence under `.mend/`, notes, local data) keeps it. */
+const REGENERABLE = new Set([...ARTIFACT_DIRS, "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".eslintcache", ".DS_Store"])
+const REGENERABLE_SUFFIX = /\.(egg-info|tsbuildinfo|pyc)$/
+/** Where workflow scripts (the mend-autopilot kit) put one worktree per item, inside the repository they run in. */
+const ITEM_WORKTREES = [".mend", "worktrees"]
 /** Directories the leftover search does not enter: huge, and never where `bun build` puts its temp files. */
 const SKIPPED_WALK = new Set([".git", "node_modules", "target"])
 
@@ -93,6 +97,7 @@ const MANAGED_ROOTS: Array<{ kind: Kind; parts: string[]; depth: 1 | 2 }> = [
   { kind: "compound", parts: ["compound-worktrees"], depth: 1 },
   { kind: "merge", parts: ["workflows", "merge"], depth: 1 },
   { kind: "workflow", parts: ["workflows", "workspaces"], depth: 2 },
+  { kind: "task", parts: ["tasks", "worktrees"], depth: 1 },
 ]
 
 const normal = (directory: string) => { try { return realpathSync(directory) } catch { return path.resolve(directory) } }
@@ -106,6 +111,42 @@ function repoOf(directory: string): string | undefined {
     const common = path.dirname(path.dirname(gitdir))
     return path.basename(path.dirname(gitdir)) === "worktrees" && path.basename(common) === ".git" ? path.dirname(common) : undefined
   } catch { return undefined }
+}
+
+/** Ignored files and folders of a checkout, folders listed whole without walking inside; undefined when git cannot say. */
+async function ignoredEntries(directory: string, signal?: AbortSignal): Promise<string[] | undefined> {
+  const listed = await projectGit(directory, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"], signal, 2_000_000, 30_000).catch(() => undefined)
+  return listed?.ok ? listed.out.split("\0").map((entry) => entry.replace(/\/$/, "")).filter(Boolean) : undefined
+}
+
+/** The working directories of this user's processes (`lsof` on macOS, `/proc` on Linux); undefined when they cannot be read. */
+export async function runningDirectories(): Promise<string[] | undefined> {
+  if (process.platform === "linux") {
+    const found: string[] = []
+    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+      try { found.push(readlinkSync(`/proc/${pid}/cwd`)) } catch { /* another user's process, or gone */ }
+    }
+    return found
+  }
+  if (process.platform !== "darwin") return undefined
+  try {
+    const { out, stopped } = await captureOutput(["lsof", "-a", "-d", "cwd", "-F", "n", "-u", String(process.getuid?.() ?? "")], { limit: 4_000_000, timeoutMs: 15_000 })
+    const found = out.split("\n").filter((line) => line.startsWith("n/")).map((line) => line.slice(1))
+    // Every process has a working directory, the daemon included: nothing listed means lsof did not answer.
+    return stopped || found.length === 0 ? undefined : found
+  } catch { return undefined }
+}
+
+/** The top of the checkout that holds `directory` (the nearest folder with a `.git`), without spawning git. */
+function checkoutTop(directory: string): string | undefined {
+  let current = normal(directory)
+  for (let depth = 0; depth < 64; depth++) {
+    if (existsSync(path.join(current, ".git"))) return current
+    const parent = path.dirname(current)
+    if (parent === current) return undefined
+    current = parent
+  }
+  return undefined
 }
 
 type Candidate = { directory: string; kind: Kind; repo: string; project?: ProjectRestInfo; locked?: boolean }
@@ -129,6 +170,12 @@ export function createWorktreeGc(input: {
   /** Drops the registry entries of a removed (or vanished) worktree. */
   forget(project: ProjectRestInfo, directory: string): void
   now(): number
+  /** Narrower than `occupied`: something runs in `directory` now (a turn, a queued message, a loop, a workflow), not only a session that once worked there. */
+  active?(directory: string): boolean
+  /** Directories workflows ran in: their repositories' `.mend/worktrees` hold one worktree per item. */
+  repositories?(): string[]
+  /** Directories some process on the machine is working in; read once per scan, only when a worktree could go. */
+  processDirectories?(): Promise<string[] | undefined>
 }) {
   const { dir } = input
 
@@ -217,7 +264,15 @@ export function createWorktreeGc(input: {
     return held?.ok === true && held.out !== ""
   }
 
-  async function inspect(candidate: Candidate, idleDays: number, bases: Map<string, ReturnType<typeof defaultBranch>>, signal?: AbortSignal): Promise<Target> {
+  /** True when the branch's commits stay after the worktree goes: MendCode's own worktrees keep their branch, any branch may be pushed. */
+  async function recorded(candidate: Candidate, branch: string | null, signal?: AbortSignal) {
+    if (!branch) return false
+    if (candidate.kind !== "sandbox" && candidate.kind !== "external") return true
+    const held = await projectGit(candidate.repo, ["for-each-ref", "--contains", branch, "--count=1", "--format=%(refname)", "refs/remotes", "refs/tags"], signal).catch(() => undefined)
+    return held?.ok === true && held.out !== ""
+  }
+
+  async function inspect(candidate: Candidate, idleDays: number, bases: Map<string, ReturnType<typeof defaultBranch>>, signal?: AbortSignal, processes: () => Promise<string[] | undefined> = async () => []): Promise<Target> {
     const { directory } = candidate
     const occupied = input.occupied(directory)
     const common = { candidate, kind: candidate.kind, directory, occupied }
@@ -231,16 +286,30 @@ export function createWorktreeGc(input: {
     if (!bases.has(candidate.repo)) bases.set(candidate.repo, defaultBranch(candidate.repo, signal))
     const base = await bases.get(candidate.repo)!.catch(() => undefined)
     const merged = await integrated(candidate, branch, base, signal)
+    const kept = !merged && await recorded(candidate, branch, signal)
     const idle = Math.max(0, Math.floor((input.now() - lastTouched(directory)) / DAY_MS))
-    const keep = !existsSync(candidate.repo) ? "its repository is gone"
+    let keep = !existsSync(candidate.repo) ? "its repository is gone"
       : candidate.locked ? "locked with git worktree lock"
       : occupied ? "a session, loop or workflow works in it"
       : !clean ? "uncommitted or untracked changes"
-      : !merged ? (branch ? "branch has commits that are not merged" : "detached HEAD with commits no branch holds")
+      : !merged && !kept ? (branch ? "branch has commits that are not merged" : "detached HEAD with commits no branch holds")
       : idle < idleDays ? `used ${idle} day${idle === 1 ? "" : "s"} ago` : undefined
+    // Ignored files git would delete with the worktree: only output a build or install makes again may go with it.
+    if (keep === undefined) {
+      const ignored = await ignoredEntries(directory, signal)
+      const kept = ignored === undefined ? "its ignored files could not be listed" : ignored.find((entry) => !REGENERABLE.has(path.basename(entry)) && !REGENERABLE_SUFFIX.test(entry))
+      if (kept) keep = ignored === undefined ? kept : `ignored files that are not build output: ${kept.slice(0, 120)}`
+    }
+    // Last and only for what could go: reading every process's directory is the slowest question.
+    if (keep === undefined) {
+      const inside = `${normal(directory)}${path.sep}`
+      const cwds = await processes()
+      if (!cwds) keep = "running processes could not be read"
+      else if (cwds.some((cwd) => cwd === normal(directory) || cwd.startsWith(inside))) keep = "a running process works in it"
+    }
     // Sizes come from the cache here; `sizeTargets` measures the rest when the caller wants them.
     const known = cachedBytes(directory)
-    return { ...common, branch, bytes: known ?? 0, ...(known === undefined ? { bytesKnown: false } : {}), state: merged ? "merged" : "unmerged", clean, idleDays: idle, removable: keep === undefined, idleOnly: keep?.startsWith("used ") === true, ...(keep ? { keep } : {}) }
+    return { ...common, branch, bytes: known ?? 0, ...(known === undefined ? { bytesKnown: false } : {}), state: merged ? "merged" : "unmerged", ...(kept ? { recorded: true as const } : {}), clean, idleDays: idle, removable: keep === undefined, idleOnly: keep?.startsWith("used ") === true, ...(keep ? { keep } : {}) }
   }
 
   /** The worktrees under the daemon's own roots. */
@@ -252,6 +321,16 @@ export function createWorktreeGc(input: {
       for (const directory of root.depth === 1 ? top : top.flatMap(children)) {
         const repo = repoOf(directory)
         if (repo) found.push({ directory, kind: root.kind, repo })
+      }
+    }
+    const tops = new Set<string>()
+    for (const directory of [...input.projects().map((project) => project.worktree), ...(input.repositories?.() ?? [])]) {
+      const top = checkoutTop(directory)
+      if (!top || tops.has(top)) continue
+      tops.add(top)
+      for (const item of children(path.join(top, ...ITEM_WORKTREES))) {
+        const repo = repoOf(item)
+        if (repo) found.push({ directory: item, kind: "item", repo })
       }
     }
     return found
@@ -293,7 +372,9 @@ export function createWorktreeGc(input: {
     if (scope.external) for (const candidate of await externalCandidates(known, signal)) add(candidate)
     // A few git questions at a time: enough to be quick, few enough not to starve the daemon.
     const bases = new Map<string, ReturnType<typeof defaultBranch>>()
-    return pool(candidates, SCAN_CONCURRENCY, (candidate) => inspect(candidate, idleDays, bases, signal))
+    let cwds: Promise<string[] | undefined> | undefined
+    const processes = () => (cwds ??= input.processDirectories ? input.processDirectories().catch(() => undefined) : Promise.resolve([]))
+    return pool(candidates, SCAN_CONCURRENCY, (candidate) => inspect(candidate, idleDays, bases, signal, processes))
   }
 
   /** Measures the targets whose size is not known yet, a couple of `du` at a time; a tree that cannot be measured stays flagged. */
@@ -382,7 +463,7 @@ export function createWorktreeGc(input: {
 
   /** Heavy ignored directories of `directory`: git must ignore them and track nothing inside. */
   async function artifactDirectories(directory: string, signal?: AbortSignal): Promise<StorageArtifact[]> {
-    const names = ARTIFACT_DIRS.flatMap((name) => [name, ...ARTIFACT_PARENTS.flatMap((parent) => { try { return readdirSync(path.join(directory, parent)).map((child) => path.join(parent, child, name)) } catch { return [] } })])
+    const names = ((await ignoredEntries(directory, signal)) ?? []).filter((entry) => ARTIFACT_DIRS.has(path.basename(entry))).slice(0, ARTIFACT_LIMIT)
     const found: StorageArtifact[] = []
     for (const relative of names) {
       const full = path.join(directory, relative)
@@ -402,8 +483,15 @@ export function createWorktreeGc(input: {
   async function artifacts(targets: Target[], idleDays: number, signal?: AbortSignal): Promise<StorageArtifact[]> {
     const found: StorageArtifact[] = []
     const covered = new Set<string>()
+    let cwds: Array<string> | undefined | null = null
     for (const target of targets) {
-      if (target.kind === "external" || target.state === "missing" || target.occupied || target.idleDays < idleDays || !existsSync(target.directory)) continue
+      // A session that worked here keeps the worktree itself (it may be resumed in it), but not its installs and builds while nothing runs.
+      const busy = target.occupied && (input.active ? input.active(target.directory) : true)
+      if (target.kind === "external" || target.state === "missing" || busy || target.idleDays < idleDays || !existsSync(target.directory)) continue
+      // A dev server or watcher may run from an idle checkout: its dependencies stay while any process works in it.
+      if (cwds === null) cwds = input.processDirectories ? await input.processDirectories().catch(() => undefined) : []
+      const inside = normal(target.directory)
+      if (!cwds || cwds.some((cwd) => cwd === inside || cwd.startsWith(`${inside}${path.sep}`))) continue
       const heavy = await artifactDirectories(target.directory, signal)
       covered.add(normal(target.directory))
       found.push(...heavy, ...await bunBuildLeftovers(target.directory, new Set(heavy.map((item) => path.join(target.directory, item.path)))))
@@ -430,7 +518,9 @@ export function createWorktreeGc(input: {
     const worktrees = targets.map(({ candidate: _candidate, idleOnly: _idleOnly, ...rest }): StorageWorktree => rest)
     const managedBytes = targets.filter((target) => target.kind !== "external").reduce((sum, target) => sum + target.bytes, 0)
     const found = scope.artifacts ? await artifacts(targets, idleDays, signal) : undefined
+    const free = freeDiskBytes(dir)
     return {
+      ...(free === undefined ? {} : { freeBytes: Math.floor(free) }),
       worktrees,
       totalBytes: worktrees.reduce((sum, item) => sum + item.bytes, 0),
       removableBytes: worktrees.filter((item) => item.removable).reduce((sum, item) => sum + item.bytes, 0),

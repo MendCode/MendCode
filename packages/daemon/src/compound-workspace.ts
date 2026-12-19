@@ -33,7 +33,8 @@ export async function createCompoundWorkspace(root: string, directory: string, r
   if (!/^[a-f0-9]{40,64}$/.test(base)) throw new Error("Compound requires a committed git checkout")
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const target = path.join(root, runId)
-  await git(directory, ["worktree", "add", "--detach", target, base], signal)
+  const added = await (await import("./light-worktree")).addWorktree({ repo: directory, target, base, signal })
+  if (!added.ok) throw new Error(`Compound worktree unavailable: ${added.message}`)
   return { path: target, base }
 }
 

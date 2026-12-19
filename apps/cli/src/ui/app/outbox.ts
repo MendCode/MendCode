@@ -18,6 +18,8 @@ export type OutboxEntry = {
   text: string
   /** What was typed, whole: it goes back into the prompt when the message is refused. */
   typed?: string
+  /** Shown in the chat as sent (a chat another machine runs), under this key: no waiting row of its own, the message says it waits. */
+  inChat?: { transcript: Pick<import("../../view/transcript").Transcript, "sending">; key: string }
 }
 
 /** Failures that say the link was down, not that the daemon refused the message. */
@@ -32,7 +34,12 @@ export function heldForHub(reply: SendReply): boolean {
   return reply.ok && reply.result?.held === true
 }
 
-export const OUTBOX_NOTICE = "offline · will send when reconnected"
+/** The line under a message that did not go: the refusal without its `[TAG]: ` prefix. */
+export function notSent(message: string): string {
+  return `not sent · ${message.replace(/^\[[A-Z_]+\]:\s*/, "")}`
+}
+
+export const OUTBOX_NOTICE ="offline · will send when reconnected"
 export const OUTBOX_HUB_NOTICE = "the machine that runs this chat is out of reach · will send when it is back"
 /** Pauses between retries while the connection looks up but the daemon does not answer; the last one repeats. */
 export const OUTBOX_RETRY_MS = [3_000, 8_000, 20_000, 45_000] as const

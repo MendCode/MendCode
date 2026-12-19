@@ -61,3 +61,36 @@ test("gc previews without --yes and removes with it, never touching sessions or 
   expect(artifacts.sent.at(-1)).toEqual({ type: "storage.clean", olderThanDays: 0, worktreesOnly: true, artifacts: true, dryRun: true })
   expect(artifacts.out.join("")).toContain("dist")
 })
+
+test("add parses its path and options, and refuses gc's options", () => {
+  expect(parsed(["worktrees", "add", "../wt", "--branch", "mend/one", "--base", "main", "--repo", "/work/repo"])).toMatchObject({ kind: "worktrees", action: "add", path: "../wt", branch: "mend/one", base: "main", repo: "/work/repo" })
+  for (const args of [["worktrees", "add"], ["worktrees", "add", "a", "b"], ["worktrees", "add", "a", "--yes"], ["worktrees", "gc", "--branch", "x"]]) expect(parseAutomation(args).ok).toBe(false)
+  expect(helpText("worktrees")).toContain("add <path>")
+})
+
+test("add makes the worktree here without asking the daemon", async () => {
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const path = await import("node:path")
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "mend-wt-add-")))
+  try {
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.invalid" }
+    const git = (...argv: string[]) => Bun.spawnSync(["git", "-C", root, ...argv], { env }).exitCode
+    expect(git("init", "-q", "-b", "main")).toBe(0)
+    writeFileSync(path.join(root, "a.txt"), "a\n")
+    expect(git("add", "a.txt")).toBe(0)
+    expect(git("commit", "-q", "-m", "base")).toBe(0)
+    const h = harness()
+    const target = path.join(root, ".mend", "worktrees", "one")
+    expect(await h.run(["worktrees", "add", target, "--repo", root, "--branch", "mend/one"])).toBe(0)
+    expect(h.sent).toEqual([])
+    expect(h.out.join("")).toContain(`${target} · branch mend/one`)
+    expect(Bun.spawnSync(["git", "-C", target, "branch", "--show-current"]).stdout.toString().trim()).toBe("mend/one")
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test("list and size show the free disk", () => {
+  expect(worktreesListText({ ...report, freeBytes: 50 * GB })).toContain("disk: 50.0 GB free")
+  expect(worktreesSizeText({ ...report, freeBytes: 50 * GB })).toContain("disk: 50.0 GB free")
+  expect(worktreesListText({ ...report, worktrees: [], freeBytes: GB })).toContain("no worktrees\ndisk:")
+})

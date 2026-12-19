@@ -15,7 +15,7 @@ import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import { moveLongPastes } from "./paste-upload"
-import { createOutbox, heldForHub, linkDown, OUTBOX_HUB_NOTICE, OUTBOX_NOTICE } from "./outbox"
+import { createOutbox, heldForHub, linkDown, notSent, OUTBOX_HUB_NOTICE, OUTBOX_NOTICE } from "./outbox"
 
 /** Plain text split over several terminal reads still counts as one paste while the reads follow each other this closely. */
 export const PASTE_BURST_MS = 40
@@ -79,14 +79,20 @@ export function createInput(ctx: AppContext, actions: {
     send: (command) => input.send(command),
     connected: () => state.connection === "connected",
     changed: (entries) => {
-      state.optimisticQueue = [...(state.optimisticQueue ?? []).filter((entry) => !entry.offline), ...entries.map((entry) => ({ sessionId: entry.sessionId, preview: entry.text, offline: true as const }))]
+      // A message the chat already shows as sent says it waits under itself, not in a row of its own.
+      state.optimisticQueue = [...(state.optimisticQueue ?? []).filter((entry) => !entry.offline), ...entries.filter((entry) => !entry.inChat).map((entry) => ({ sessionId: entry.sessionId, preview: entry.text, offline: true as const }))]
       requestFrame()
     },
-    sent: (entry) => {
-      if (state.sessionId === entry.sessionId) say("sent", "info")
+    sent: (entry, reply) => {
+      if (entry.inChat) {
+        // Answered without a turn (an `@agent` handed on): no item of its own follows, so the message leaves; otherwise it stays as sent until it arrives.
+        if (reply.ok && (reply.result?.handled === true || reply.result?.task)) entry.inChat.transcript.sending.drop(entry.inChat.key)
+        else entry.inChat.transcript.sending.sent(entry.inChat.key)
+      } else if (state.sessionId === entry.sessionId) say("sent", "info")
       requestFrame()
     },
     refused: (entry, message) => {
+      entry.inChat?.transcript.sending.failed(entry.inChat.key, notSent(message))
       fail(message)
       const typed = entry.typed ?? entry.text
       // Back into the prompt it left when that is empty; otherwise one ↑ away in the prompt history.
@@ -399,15 +405,20 @@ export function createInput(ctx: AppContext, actions: {
     // What the message was made of (its pastes, its images and files) is kept for this run, so it comes back into the prompt as it was composed.
     if (!executable) actions.rememberComposed({ texts: [text, composed.text], pastes: livePastes(typed.pastes, typed.text), attachments: sending })
     state.clearPending = stillHere && state.tuiProfile.submitScroll === "clear"
-    // Sent while a turn runs, it is queued: the row shows now, and the daemon's own queue (or the reply) takes its place. A chat another
-    // machine runs shows it now too: its answer comes back from that machine, and the message must not look gone meanwhile.
-    const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
-    const optimistic = !executable && stillHere && (state.transcript.foreground !== "idle" || hubChat) ? { sessionId: submissionSession as string, preview: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), delivery } : undefined
+    const shownText = typeof expanded === "string" || ide.text ? text : composed.text
+    const clientRequestId = crypto.randomUUID()
+    // Sent while a turn runs, it is queued: the row shows now, and the daemon's own queue (or the reply) takes its place.
+    const optimistic = !executable && stillHere && state.transcript.foreground !== "idle" ? { sessionId: submissionSession as string, preview: shownText.slice(0, 200), delivery } : undefined
     if (optimistic) { (state.optimisticQueue ??= []).push(optimistic); requestFrame() }
+    // Sent to an idle chat another machine runs, it shows in the chat as sent now, as in a chat this machine runs: that machine's copy of
+    // the message takes its place when it arrives, and meanwhile nothing calls it queued.
+    const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
+    const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
+    if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
     let reply: Awaited<ReturnType<typeof input.send>>
     let sentCommand: Parameters<typeof input.send>[0] | undefined
     try {
-      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId: crypto.randomUUID(), ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
     }
@@ -418,10 +429,15 @@ export function createInput(ctx: AppContext, actions: {
     const forHub = sentCommand?.type === "user.submit" && heldForHub(reply)
     if (sentCommand?.type === "user.submit" && (forHub || !reply.ok && linkDown(reply.error.message))) {
       state.clearPending = false
-      outbox.hold({ sessionId: submissionSession, command: sentCommand, text: (typeof expanded === "string" || ide.text ? text : composed.text).slice(0, 200), typed: text }, forHub)
-      say(forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE, "info")
+      outbox.hold({ sessionId: submissionSession, command: sentCommand, text: shownText.slice(0, 200), typed: text, ...(inChat ? { inChat } : {}) }, forHub)
+      if (inChat) inChat.transcript.sending.waiting(inChat.key, forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE)
+      else say(forHub ? OUTBOX_HUB_NOTICE : OUTBOX_NOTICE, "info")
       return requestFrame()
     }
+    // Refused (the hub said no, or could not be reached): the message shown as sent says it was not, and why.
+    if (inChat && !reply.ok) inChat.transcript.sending.failed(inChat.key, notSent(reply.error.message))
+    // Answered without a turn (an `@agent` handed on, a hook that stopped it): no item of its own follows, so the message leaves.
+    if (inChat && reply.ok && (reply.result?.handled === true || reply.result?.task)) inChat.transcript.sending.drop(inChat.key)
     // A message that could not go comes back to the prompt it left, unless something newer is there now (another session,
     // text typed while it was sent): that stays, and the message is one ↑ away in the prompt history.
     const restorable = state.sessionId === submissionSession && editor.isEmpty() && state.attachments.length === 0
