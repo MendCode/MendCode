@@ -19,8 +19,9 @@ function hubChat() {
   } })
   h.app.applySettings({ onboarded: true })
   h.app.onConnection("connected")
-  conversation(h.sessionId, h.app.onEvent).exchange("earlier", "an answer")
-  return Object.assign(h, { control })
+  const chat = conversation(h.sessionId, h.app.onEvent)
+  chat.exchange("earlier", "an answer")
+  return Object.assign(h, { control, chat })
 }
 type Bench = ReturnType<typeof hubChat>
 const screen = (h: Bench) => { h.app.render(); return h.text().join("\n") }
@@ -30,21 +31,40 @@ async function reconnect(h: Bench) {
   h.app.onConnection("connected")
   await Bun.sleep(5)
 }
+/** How many times `text` is on screen. */
+const shown = (h: Bench, text: string) => screen(h).split(text).length - 1
+/** The machine that runs the chat passes the message through its queue and starts its turn: the events its copy brings here. */
+function hubTurn(h: Bench, text: string) {
+  const queueId = "q-hub"
+  h.chat.emit({ type: "queue.changed", queue: [{ queueId, preview: text }] })
+  expect(screen(h)).not.toContain("queued")
+  expect(shown(h, text)).toBe(1)
+  h.chat.emit({ type: "turn.started", turnId: "t-hub", queueId })
+  h.chat.emit({ type: "queue.changed", queue: [] })
+  h.chat.emit({ type: "foreground.state", state: "generating" })
+  h.chat.emit({ type: "item.started", turnId: "t-hub", itemId: "i-hub", kind: "user_message" })
+  h.chat.emit({ type: "item.completed", itemId: "i-hub", status: "ok", text })
+}
 const requestIds = (h: Bench) => (h.sentOf("user.submit") as Array<{ clientRequestId?: string }>).map((command) => command.clientRequestId)
 
 describe("a message for a chat another machine runs never vanishes", () => {
-  test("held for the hub, it stays a waiting row; asked about again with the same request id, it goes once it was sent", async () => {
+  test("held for the hub, it shows in the chat saying it waits; asked about again with the same request id, it is the chat's own message once it arrives", async () => {
     const h = hubChat()
     await h.type("hello hub\r")
     expect(h.app.editor.text).toBe("")
-    expect(screen(h)).toContain("hello hub")
-    // Still waiting: the row stays.
+    expect(shown(h, "hello hub")).toBe(1)
+    expect(screen(h)).toContain("out of reach")
+    expect(screen(h)).not.toContain("queued")
+    // Still waiting: the message stays, once.
     await reconnect(h)
-    expect(screen(h)).toContain("hello hub")
-    // Sent: the daemon answers with the hub's answer and the row goes.
+    expect(shown(h, "hello hub")).toBe(1)
+    // Sent: the daemon answers with the hub's answer; the message stays as sent, no longer waiting.
     h.control.next = { ok: true, result: { queueId: "q1" } } as CommandReply
     await reconnect(h)
-    expect(screen(h)).not.toContain("hello hub")
+    expect(shown(h, "hello hub")).toBe(1)
+    expect(screen(h)).not.toContain("out of reach")
+    hubTurn(h, "hello hub")
+    expect(shown(h, "hello hub")).toBe(1)
     const ids = requestIds(h)
     expect(ids.length).toBe(3)
     expect(new Set(ids).size).toBe(1)
@@ -71,14 +91,61 @@ describe("a message for a chat another machine runs never vanishes", () => {
     expect(h.sentOf("prompt.record")).toEqual([expect.objectContaining({ text: "first", kind: "draft" })])
   })
 
-  test("the row shows at once, before the machine that runs the chat answers", async () => {
+  test("sent to an idle chat, it shows at once as a sent message, never as queued, and the chat's own copy takes its place without a gap or a second one", async () => {
     const h = hubChat()
     let answer!: (reply: CommandReply) => void
     h.control.pending = new Promise<CommandReply>((resolve) => { answer = resolve })
     const sending = h.type("right away\r")
     await Bun.sleep(5)
-    expect(screen(h)).toContain("right away")
-    answer({ ok: true, result: { queueId: "q1" } } as CommandReply)
+    expect(shown(h, "right away")).toBe(1)
+    expect(screen(h)).not.toContain("queued")
+    answer({ ok: true, result: { queueId: "q-hub" } } as CommandReply)
     await sending
+    // Answered, the hub's events not here yet: still shown, still not queued.
+    expect(shown(h, "right away")).toBe(1)
+    expect(screen(h)).not.toContain("queued")
+    hubTurn(h, "right away")
+    expect(shown(h, "right away")).toBe(1)
+    // The chat's own copy is the one left: its answer follows it, not the other way round.
+    h.chat.emit({ type: "item.started", turnId: "t-hub", itemId: "i-answer", kind: "agent_message" })
+    h.chat.emit({ type: "item.completed", itemId: "i-answer", status: "ok", text: "the answer" })
+    const rows = screen(h)
+    expect(rows.indexOf("right away")).toBeLessThan(rows.indexOf("the answer"))
+  })
+
+  test("sent while the chat's turn runs, it is queued as in a chat this machine runs", async () => {
+    const h = hubChat()
+    h.chat.emit({ type: "turn.started", turnId: "t-busy", queueId: "q-busy" })
+    h.chat.emit({ type: "foreground.state", state: "generating" })
+    let answer!: (reply: CommandReply) => void
+    h.control.pending = new Promise<CommandReply>((resolve) => { answer = resolve })
+    const sending = h.type("after this\r")
+    await Bun.sleep(5)
+    expect(screen(h)).toContain("1 queued")
+    expect(shown(h, "after this")).toBe(1)
+    answer({ ok: true, result: { queueId: "q2" } } as CommandReply)
+    await sending
+  })
+
+  test("refused by the machine that runs the chat, the message says it was not sent and why, and its text is back in the prompt", async () => {
+    const h = hubChat()
+    h.control.next = { ok: false, error: { code: "forbidden", message: "[SYNC]: vps refused this prompt" } } as CommandReply
+    await h.type("will fail\r")
+    expect(screen(h)).toContain("not sent · vps refused this prompt")
+    expect(screen(h)).not.toContain("queued")
+    expect(h.app.editor.text).toBe("will fail")
+    // Sent again, the failed one gives way to the new one.
+    h.control.next = { ok: true, result: { queueId: "q3" } } as CommandReply
+    await h.type("\r")
+    expect(screen(h)).not.toContain("not sent")
+    expect(shown(h, "will fail")).toBe(1)
+  })
+
+  test("held, then given up, the message says it was not sent", async () => {
+    const h = hubChat()
+    await h.type("given up later\r")
+    h.control.next = GIVEN_UP
+    await reconnect(h)
+    expect(screen(h)).toContain("not sent · vps could not be reached")
   })
 })

@@ -244,15 +244,35 @@ export function daemonInUse(status: Record<string, unknown> | undefined) {
   return Number(status.activeTurns ?? 0) > 0 || Number(status.backgroundJobs ?? 0) > 0 || Number(loops?.running ?? 0) > 0 || Number(status.clients ?? 1) > 1
 }
 
+/** The size, change time and inode of a file, or undefined when it cannot be read. */
+function fileStamp(file: string) {
+  try { const stat = statSync(file); return `${stat.size}:${stat.mtimeMs}:${stat.ino}` } catch { return undefined }
+}
+const compiledBinary = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main)
+/** This process's own binary as it started: one `stat`, taken before any later install can replace the file. */
+const launchedStamp = compiledBinary ? fileStamp(process.execPath) : undefined
+
+/**
+ * An install replaced the binary this process runs since it started: it is the older build, and a daemon with another build id is the
+ * newer one (started from the installed file); stopping it would only start the same build again.
+ */
+export function selfReplaced({ launched = launchedStamp, current = () => fileStamp(process.execPath) }: { launched?: string; current?(): string | undefined } = {}) {
+  if (launched === undefined) return false
+  const now = current()
+  return now !== undefined && now !== launched
+}
+
 /**
  * Version skew: a daemon started by an older build keeps running after an update. If it is idle (no turns, jobs
  * or running loops, and no other client attached) it is asked to stop and the caller relaunches; otherwise it is
- * left alone and "busy" is returned. Daemons from before the handshake carried a build id cannot be stopped over
+ * left alone and "busy" is returned. A terminal whose own binary was replaced is the older side and leaves the daemon
+ * alone ("busy"). Daemons from before the handshake carried a build id cannot be stopped over
  * the protocol; one that predates `clients` in its status is judged by its work alone.
  */
-export async function stopIfStale(client: Shutdownable, expectedBuildId: string, { stopping }: { /** The pid of the daemon that agreed to stop, when its status gave one: the next daemon can start beside it (`ensureDaemon({ after })`). */ stopping?(pid: number | undefined): void } = {}): Promise<"fresh" | "stopped" | "busy" | "legacy"> {
+export async function stopIfStale(client: Shutdownable, expectedBuildId: string, { stopping, replaced = selfReplaced }: { /** The pid of the daemon that agreed to stop, when its status gave one: the next daemon can start beside it (`ensureDaemon({ after })`). */ stopping?(pid: number | undefined): void; replaced?(): boolean } = {}): Promise<"fresh" | "stopped" | "busy" | "legacy"> {
   if (client.daemonBuildId === expectedBuildId) return "fresh"
   if (!client.daemonBuildId || client.daemonBuildId === "unknown") return "legacy"
+  if (replaced()) return "busy"
   const status = await client.send({ type: "daemon.status" })
   if (status.ok && daemonInUse(status.result)) return "busy"
   const reply = await client.send({ type: "daemon.shutdown" })
