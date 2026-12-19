@@ -222,6 +222,30 @@ jobs:
           bun scripts/sbom.ts "$VERSION" dist/SBOM.cdx.json
           bun scripts/release-index.ts "$TAG" "$GITHUB_REPOSITORY" dist
           cp scripts/install.sh scripts/install.ps1 dist/
+      # A stable or beta release also carries a .deb and an .rpm of each Linux binary (nfpm, pinned by its SHA256), made from the
+      # binaries above and then signed and hashed with everything else. The configs come from scripts/packaging/generate.ts, which
+      # reads the release index and the binaries' SHA256SUMS (written here to a scratch directory; the real one comes after signing).
+      - name: Build the .deb and .rpm packages
+        if: ${{ !contains(env.TAG, '-nightly.') && !startsWith(env.TAG, 'dev-') }}
+        env:
+          NFPM_VERSION: 2.49.0
+          NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/nfpm.tar.gz" "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
+          scratch="$RUNNER_TEMP/linux-packages"
+          mkdir -p "$scratch/release"
+          cp dist/mendcode-"$VERSION"-* dist/release-index.json "$scratch/release/"
+          bun scripts/checksums.ts "$scratch/release"
+          bun scripts/packaging/generate.ts nfpm --release "$scratch/release" --out "$scratch/config"
+          for arch in amd64 arm64; do
+            rpm_arch=x86_64
+            if [ "$arch" = arm64 ]; then rpm_arch=aarch64; fi
+            "$RUNNER_TEMP/nfpm" package --config "$scratch/config/$arch.yaml" --packager deb --target "dist/mendcode_${VERSION}_$arch.deb"
+            "$RUNNER_TEMP/nfpm" package --config "$scratch/config/$arch.yaml" --packager rpm --target "dist/mendcode-$VERSION.$rpm_arch.rpm"
+          done
+          ls -l dist/*.deb dist/*.rpm
       - name: Skip GitHub provenance on private repositories
         if: github.event.repository.private
         run: echo "GitHub build provenance skipped on private repositories (requires Enterprise Cloud); cosign signing and SBOM still run."
@@ -242,7 +266,8 @@ jobs:
           cosign-release: v2.6.1
       - name: Sign release payloads with keyless OIDC
         run: |
-          for file in dist/mendcode-* dist/SBOM.cdx.json dist/install.sh dist/install.ps1; do
+          shopt -s nullglob
+          for file in dist/mendcode-* dist/mendcode_*.deb dist/SBOM.cdx.json dist/install.sh dist/install.ps1; do
             cosign sign-blob --yes --new-bundle-format --bundle "$file.sigstore.json" "$file"
           done
       - name: Hash every payload and signature, then sign the manifest
@@ -291,3 +316,308 @@ jobs:
           else
             gh release create nightly dist/* "${flags[@]}" --verify-tag
           fi
+
+  # Package managers, once the release is published. Each one publishes only when its secret is set, so a channel nobody has set up
+  # yet is skipped (and the summary says so) instead of failing the release. Every job downloads what it needs from the published
+  # release and verifies it first (.github/actions/release-assets: the cosign signature of SHA256SUMS, then each file's SHA256), and
+  # scripts/packaging/generate.ts writes the files from those checksums. npm takes betas under its `beta` tag; the others follow
+  # stable releases only. Nightlies and dev builds stay on the installer.
+  packages:
+    needs: [checks, release]
+    if: ${{ !contains(inputs.tag || github.ref_name, '-nightly.') && !startsWith(inputs.tag || github.ref_name, 'dev-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      npm: ${{ steps.gate.outputs.npm }}
+      homebrew: ${{ steps.gate.outputs.homebrew }}
+      scoop: ${{ steps.gate.outputs.scoop }}
+      winget: ${{ steps.gate.outputs.winget }}
+      aur: ${{ steps.gate.outputs.aur }}
+      nix: ${{ steps.gate.outputs.nix }}
+      cloudsmith: ${{ steps.gate.outputs.cloudsmith }}
+    steps:
+      - name: Decide which package managers this release goes to
+        id: gate
+        env:
+          PRERELEASE: ${{ needs.checks.outputs.prerelease }}
+          HAS_NPM: ${{ secrets.NPM_TOKEN != '' }}
+          HAS_HOMEBREW: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+          HAS_SCOOP: ${{ secrets.SCOOP_BUCKET_TOKEN != '' }}
+          HAS_WINGET: ${{ secrets.WINGET_TOKEN != '' }}
+          HAS_AUR: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+          HAS_NIX: ${{ secrets.NIX_FLAKE_TOKEN != '' }}
+          HAS_CLOUDSMITH: ${{ secrets.CLOUDSMITH_API_KEY != '' }}
+        run: |
+          decide() {
+            local channel=$1 secret=$2 has=$3 takes=$4
+            if [ "$has" != true ]; then
+              echo "$channel=false" >> "$GITHUB_OUTPUT"
+              echo "- $channel: skipped, the secret $secret is not set" >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$PRERELEASE" = true ] && [ "$takes" != betas ]; then
+              echo "$channel=false" >> "$GITHUB_OUTPUT"
+              echo "- $channel: skipped, it follows stable releases only" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$channel=true" >> "$GITHUB_OUTPUT"
+              echo "- $channel: publishing" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          echo "### Package managers" >> "$GITHUB_STEP_SUMMARY"
+          decide npm NPM_TOKEN "$HAS_NPM" betas
+          decide homebrew HOMEBREW_TAP_TOKEN "$HAS_HOMEBREW" stable
+          decide scoop SCOOP_BUCKET_TOKEN "$HAS_SCOOP" stable
+          decide winget WINGET_TOKEN "$HAS_WINGET" stable
+          decide aur AUR_SSH_PRIVATE_KEY "$HAS_AUR" stable
+          decide nix NIX_FLAKE_TOKEN "$HAS_NIX" stable
+          decide cloudsmith CLOUDSMITH_API_KEY "$HAS_CLOUDSMITH" stable
+
+  # `mendcode` on npm: the launcher and one package per platform carrying its binary (scripts/packaging/channels/npm.ts). The
+  # platform packages go first, so the launcher never names a version that is not there; a version already published is skipped,
+  # so a rerun finishes what a failed run started. Provenance links each package to this run.
+  npm:
+    needs: [checks, packages]
+    if: needs.packages.outputs.npm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+      PRERELEASE: ${{ needs.checks.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.16.0
+          registry-url: https://registry.npmjs.org
+      - uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ env.TAG }}
+          files: mendcode-${{ env.VERSION }}-darwin-arm64 mendcode-${{ env.VERSION }}-darwin-x64 mendcode-${{ env.VERSION }}-linux-x64 mendcode-${{ env.VERSION }}-linux-arm64 mendcode-${{ env.VERSION }}-windows-x64.exe
+          directory: ${{ runner.temp }}/release
+          token: ${{ github.token }}
+      - name: Generate the packages
+        run: bun scripts/packaging/generate.ts npm --release "$RUNNER_TEMP/release" --out "$RUNNER_TEMP/npm"
+      - name: Publish the platform packages, then the launcher
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PROVENANCE: ${{ !github.event.repository.private }}
+        run: |
+          dist_tag=latest
+          if [ "$PRERELEASE" = true ]; then dist_tag=beta; fi
+          flags=(--access public --tag "$dist_tag")
+          if [ "$PROVENANCE" = true ]; then flags+=(--provenance); fi
+          for dir in "$RUNNER_TEMP"/npm/cli-* "$RUNNER_TEMP/npm/mendcode"; do
+            name=$(node -p 'require(process.argv[1]).name' "$dir/package.json")
+            if [ "$(npm view "$name@$VERSION" version 2> /dev/null)" = "$VERSION" ]; then
+              echo "$name@$VERSION is already on npm"
+              continue
+            fi
+            npm publish "$dir" "${flags[@]}"
+          done
+
+  # Formula/mendcode.rb in the tap <owner>/homebrew-tap: `brew install MendCode/tap/mendcode`.
+  homebrew:
+    needs: [checks, packages]
+    if: needs.packages.outputs.homebrew == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ env.TAG }}
+          directory: ${{ runner.temp }}/release
+          token: ${{ github.token }}
+      - name: Generate the formula and commit it to the tap
+        env:
+          PUSH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          bun scripts/packaging/generate.ts homebrew --release "$RUNNER_TEMP/release" --out "$RUNNER_TEMP/homebrew"
+          bash scripts/packaging/push-repo.sh "$OWNER/homebrew-tap" "$RUNNER_TEMP/homebrew" "mendcode $VERSION"
+
+  # bucket/mendcode.json in <owner>/scoop-bucket: `scoop bucket add mendcode https://github.com/MendCode/scoop-bucket`.
+  scoop:
+    needs: [checks, packages]
+    if: needs.packages.outputs.scoop == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ env.TAG }}
+          directory: ${{ runner.temp }}/release
+          token: ${{ github.token }}
+      - name: Generate the manifest and commit it to the bucket
+        env:
+          PUSH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          bun scripts/packaging/generate.ts scoop --release "$RUNNER_TEMP/release" --out "$RUNNER_TEMP/scoop"
+          bash scripts/packaging/push-repo.sh "$OWNER/scoop-bucket" "$RUNNER_TEMP/scoop" "mendcode $VERSION"
+
+  # flake.nix, package.nix and sources.json in <owner>/nix: `nix run github:MendCode/nix`.
+  nix:
+    needs: [checks, packages]
+    if: needs.packages.outputs.nix == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ env.TAG }}
+          directory: ${{ runner.temp }}/release
+          token: ${{ github.token }}
+      - name: Generate the flake and commit it
+        env:
+          PUSH_TOKEN: ${{ secrets.NIX_FLAKE_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          bun scripts/packaging/generate.ts nix --release "$RUNNER_TEMP/release" --out "$RUNNER_TEMP/nix"
+          bash scripts/packaging/push-repo.sh "$OWNER/nix" "$RUNNER_TEMP/nix" "mendcode $VERSION"
+
+  # The three manifests of the version, submitted to microsoft/winget-pkgs as a pull request by wingetcreate (pinned by SHA256),
+  # from a fork it makes under the token's account. Microsoft's validation and review merge it: `winget install MendCode.MendCode`.
+  winget:
+    needs: [checks, packages]
+    if: needs.packages.outputs.winget == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ env.TAG }}
+          directory: out/release
+          token: ${{ github.token }}
+      - name: Generate the manifests and submit them
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGETCREATE_VERSION: 1.28.1.0
+          WINGETCREATE_SHA256: 63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413
+        run: |
+          bun scripts/packaging/generate.ts winget --release out/release --out out/winget
+          curl -fsSL -o out/wingetcreate.exe "https://github.com/microsoft/winget-create/releases/download/v$WINGETCREATE_VERSION/wingetcreate.exe"
+          echo "$WINGETCREATE_SHA256  out/wingetcreate.exe" | sha256sum --check --strict
+          ./out/wingetcreate.exe submit --token "$WINGET_TOKEN" --prtitle "New version: MendCode.MendCode version $VERSION" "out/winget/manifests/m/MendCode/MendCode/$VERSION"
+
+  # PKGBUILD and .SRCINFO of mendcode-bin, checked by makepkg in an Arch Linux container (which also downloads the x86_64 source and
+  # checks its SHA256), then pushed to the AUR over SSH: `yay -S mendcode-bin`. The AUR's host key is pinned below.
+  aur:
+    needs: [checks, packages]
+    if: needs.packages.outputs.aur == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ env.TAG }}
+          directory: ${{ runner.temp }}/release
+          token: ${{ github.token }}
+      - name: Generate the PKGBUILD and check it with makepkg
+        run: |
+          bun scripts/packaging/generate.ts aur --release "$RUNNER_TEMP/release" --out "$RUNNER_TEMP/aur"
+          docker run --rm -v "$RUNNER_TEMP/aur:/pkg:ro" archlinux:base-devel bash -euc '
+            useradd -m builder
+            cp -r /pkg /home/builder/pkg
+            chown -R builder /home/builder/pkg
+            cd /home/builder/pkg
+            su builder -c "makepkg --printsrcinfo" > /tmp/srcinfo
+            diff -u .SRCINFO /tmp/srcinfo
+            su builder -c "makepkg --verifysource --noconfirm"'
+      - name: Push to the AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_HOST_KEY: aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          printf '%s\n' "$AUR_HOST_KEY" > ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          git clone --quiet ssh://aur@aur.archlinux.org/mendcode-bin.git "$RUNNER_TEMP/aur-repo"
+          cp "$RUNNER_TEMP/aur/PKGBUILD" "$RUNNER_TEMP/aur/.SRCINFO" "$RUNNER_TEMP/aur-repo/"
+          cd "$RUNNER_TEMP/aur-repo"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then echo "the AUR already has mendcode-bin $VERSION"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --quiet -m "mendcode-bin $VERSION"
+          git push --quiet origin HEAD:master
+
+  # The .deb and .rpm of this release, pushed to the Cloudsmith repository CLOUDSMITH_REPOSITORY (owner/repo, default
+  # mendcode/mendcode), which serves them as signed apt and dnf/yum repositories.
+  cloudsmith:
+    needs: [checks, packages]
+    if: needs.packages.outputs.cloudsmith == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ env.TAG }}
+          files: mendcode_${{ env.VERSION }}_amd64.deb mendcode_${{ env.VERSION }}_arm64.deb mendcode-${{ env.VERSION }}.x86_64.rpm mendcode-${{ env.VERSION }}.aarch64.rpm
+          directory: ${{ runner.temp }}/release
+          token: ${{ github.token }}
+      - name: Push the packages
+        env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
+          CLOUDSMITH_REPOSITORY: ${{ vars.CLOUDSMITH_REPOSITORY || 'mendcode/mendcode' }}
+        run: |
+          python3 -m pip install --quiet --user cloudsmith-cli==1.32.0
+          for file in "$RUNNER_TEMP"/release/*.deb; do cloudsmith push deb "$CLOUDSMITH_REPOSITORY/any-distro/any-version" "$file" --republish; done
+          for file in "$RUNNER_TEMP"/release/*.rpm; do cloudsmith push rpm "$CLOUDSMITH_REPOSITORY/any-distro/any-version" "$file" --republish; done
