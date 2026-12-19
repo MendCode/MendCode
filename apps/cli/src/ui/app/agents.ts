@@ -97,6 +97,7 @@ export function createAgents(ctx: AppContext) {
         ...(event.tool ? { tool: event.tool } : {}),
         ...(event.pending ? { pending: event.pending } : {}),
         ...(event.paused ? { paused: true } : {}),
+        ...(event.sharing ? { sharing: true } : {}),
       })
   }
 

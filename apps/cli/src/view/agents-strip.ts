@@ -40,7 +40,7 @@ export function runSpans(run: NonNullable<TaskRecord["run"]>, shownModel: (id: s
 }
 
 /** What the daemon's activity push says of a sub-agent's session while its turn runs. */
-export type AgentActivity = { state: ForegroundState; since?: number; tool?: string; pending?: string; paused?: boolean }
+export type AgentActivity = { state: ForegroundState; since?: number; tool?: string; pending?: string; paused?: boolean; /** A call of it runs beside another one in the same checkout (overlap notes). */ sharing?: boolean }
 
 /**
  * The sub-agents of the open session worth a row now: the ones at work, then the ones that ended a moment ago or that the user stopped.
@@ -152,7 +152,9 @@ export function renderAgentsStrip(input: { tasks: readonly StripTask[]; /** The 
       ...(modeWidth ? [{ text: `  ${(task.background ? "async" : "await").padEnd(modeWidth)}`, fg: task.background ? ("muted" as const) : ("accent" as const) }] : []),
       ...(runWidth ? [{ text: "  " }, ...fit(clip(inline.get(task.taskId) ?? [], runWidth), runWidth)] : []),
       { text: "  " },
-      { ...status, text: truncateEnd(status.text, statusWidth) },
+      // Sharing its checkout with another running call right now (overlap notes): a mark before what it does.
+      ...(running && activity?.sharing ? [{ text: `${g.shared} `, fg: "warning" as const }] : []),
+      { ...status, text: truncateEnd(status.text, running && activity?.sharing ? Math.max(1, statusWidth - 2) : statusWidth) },
     ]
     const ctx = contexts.get(task.taskId)
     // The sub-agent being read has its whole row filled, so the reader sees which one they are inside.
