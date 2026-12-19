@@ -11,7 +11,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
-- `/reviews` stays open in the chat you opened it in: switch to another chat and back, and the page returns with its tab, row and filter.
+- An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
 
 ## v0.0.22 - 2026-12-18
 
