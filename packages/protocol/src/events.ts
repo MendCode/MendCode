@@ -510,6 +510,8 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   /** Set on a copy of a chat the sync hub owns and runs: the hub's name and its folder of the chat, as `session.list` carries them, so a terminal that was open before the copy appeared labels it. */
   hub: z.string().max(64).optional(),
   hubDirectory: z.string().max(4096).optional(),
+  /** Set on such a copy while the link to its hub is down: when it went down (ms). The copy's running state is then the last the hub reported, not live. */
+  hubAway: z.number().int().nonnegative().optional(),
 }))
 
 /** A loop changed (created, woke, finished a run, paused…); carries the whole bounded record. */
