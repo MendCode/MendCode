@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from "node:path"
 import { KEYBINDINGS_FILE } from "@mendcode/extension-api"
 import type { TuiActions } from "@mendcode/extension-api"
+import { CMD_K } from "../ui/keyboard-protocol"
 import { actionLabel, createBindings, KEY_ACTIONS, KEY_CONTEXTS, LEADER_KEY, MOUSE_GESTURES, type Bindings, type ContextEntry, type MouseGesture, type Bound, type BindingAction, type KeyAction, type KeyOverride } from "../ui/keymap"
 
 /**
@@ -53,6 +54,7 @@ export function parseKeySpec(spec: string): KeySpec {
   if (["enter", "return", "esc", "escape", "tab", "backspace"].includes(name)) return { ok: false, error: `${name} is reserved` }
   const fn = FUNCTION_KEYS[name]
   if (fn) return { ok: true, target: { kind: "direct", seqs: fn, label: name } }
+  if (name === "cmd+k") return { ok: true, target: { kind: "direct", seqs: [CMD_K], label: name } }
   const named = NAMED[name]
   if (named) return { ok: true, target: { kind: "direct", seqs: named, label: name } }
   const modified = /^(ctrl\+shift|alt\+shift|shift|ctrl|alt)\+(.+)$/.exec(name)

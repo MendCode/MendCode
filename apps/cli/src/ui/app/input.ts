@@ -158,7 +158,7 @@ export function createInput(ctx: AppContext, actions: {
       else if (state.page === "chat") {
         // The left list's search takes a paste as it takes keys (keys.ts): into its query, never the prompt behind it.
         if (state.sidebarSearch?.paste(token.text)) continue
-        if (state.sidebarPicker?.paste(token.text)) continue
+        if (state.goTo?.paste(token.text)) continue
         if (state.promptSearch && actions.composer.searchPaste(token.text)) continue
         if (state.find && !state.palette && actions.findPaste(token.text)) continue
         if (state.palette) {

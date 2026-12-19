@@ -1,0 +1,163 @@
+import { expect, test } from "bun:test"
+import type { BotListReport, SessionSummary } from "@mendcode/protocol"
+import { createGoTo, type GoToRequest } from "../src/ui/app/go-to"
+import type { AppContext } from "../src/ui/app/context"
+
+const DOWN = "\x1b[B"
+const CTRL_N = "\x0e"
+const TAB = "\t"
+const SHIFT_TAB = "\x1b[Z"
+const chat = (sessionId: string, title: string, directory: string, updatedAt: number, more: Partial<SessionSummary> = {}) => ({ sessionId, title, directory, status: "idle", updatedAt, createdAt: updatedAt, lastPromptAt: updatedAt, ...more }) as unknown as SessionSummary
+
+const sessions = [
+  chat("ses_open", "Parser cleanup", "/work/app", 900),
+  chat("ses_site", "Landing page copy", "/work/site", 800, { status: "running" } as never),
+  chat("ses_bot", "Weekly report", "/work/site", 700),
+  chat("ses_hub", "Nightly import", "/mirror/data", 600, { hub: "vps", hubDirectory: "/srv/data" } as never),
+  chat("ses_child", "A sub-agent", "/work/app", 950, { parentId: "ses_open" } as never),
+]
+const bots = {
+  bots: [
+    { name: "calm", description: "Writes the weekly report", identity: { origin: "mendcode", displayName: "Calm" }, state: "idle", projects: [{ directory: "/work/site", sessions: [{ sessionId: "ses_old", title: "Old one", updatedAt: 100 }, { sessionId: "ses_bot", title: "Weekly report", updatedAt: 700 }] }] },
+    { name: "fresh", description: "", identity: { origin: "mendcode" }, state: "idle", projects: [] },
+  ],
+  external: [], origins: [],
+} as unknown as BotListReport
+
+function setup(over: Partial<GoToRequest> = {}, given = { sessions, bots }) {
+  const did: string[] = []
+  const said: string[] = []
+  const ctx = { state: { page: "chat", tuiProfile: {}, glyphMode: "unicode" }, now: () => 1000, requestFrame() {}, say: (text: string) => { said.push(text) } } as unknown as AppContext
+  const goTo = createGoTo(ctx)
+  const request: GoToRequest = {
+    title: "Go to", folders: ["/work/app", "/work/site"], base: "/work/app", home: "/home/me", remote: false,
+    async start(directory) { did.push(`start ${directory}`) },
+    hubStart: { name: "vps", folders: ["/srv/data"], list: async (directory) => ({ directory, names: [] }), async start(directory) { did.push(`hub ${directory}`) } },
+    chats: {
+      ...given, current: "ses_open", folderAt: new Map([["/work/app", 900], ["/work/site", 800]]),
+      botOf: (session) => session.sessionId === "ses_bot" ? { id: "bot:calm", name: "calm" } : undefined,
+      async open(id) { did.push(`open ${id}`) },
+      async chatWith(id, directory) { did.push(`chat ${id}${directory ? ` in ${directory}` : ""}`) },
+    },
+    ...over,
+  }
+  const names = () => goTo.rows().map((row) => row.name)
+  const type = async (text: string) => { for (const letter of text) await goTo.key(letter) }
+  /** Moves the pick to the row with that name. */
+  const pick = async (name: string) => { for (let step = 0; step < 40 && goTo.selected()?.name !== name; step++) await goTo.key(DOWN); expect(goTo.selected()?.name).toBe(name) }
+  const draw = (width = 120, height = 40) => goTo.overlay({ width, height, ascii: false })!.rows.map((row) => row.map((span) => span.text).join(""))
+  return { goTo, request, did, said, names, type, pick, draw }
+}
+
+test("All lists chats, bots, projects and devices in one go, without sub-agent chats; Tab and Shift+Tab walk the sections, wrapping", async () => {
+  const { goTo, request, names } = setup()
+  await goTo.show(request)
+  expect(names()).toEqual(["Parser cleanup", "Landing page copy", "Weekly report", "Nightly import", "Old one", "Calm", "fresh", "app", "site", "data", "This computer", "vps"])
+  const seen: string[][] = []
+  for (let step = 0; step < 4; step++) { await goTo.key(TAB); seen.push([...new Set(goTo.rows().map((row) => row.kind))]) }
+  expect(seen).toEqual([["chat"], ["bot"], ["project", "folder"], ["device"]])
+  await goTo.key(TAB)
+  expect(goTo.tab()).toBe(0)
+  await goTo.key(SHIFT_TAB)
+  expect(goTo.tab()).toBe(4)
+})
+
+test("it opens on the chat before the open one, so the key and Enter go back to it", async () => {
+  const { goTo, request, did } = setup()
+  await goTo.show(request)
+  expect(goTo.selected()?.id).toBe("ses_site")
+  await goTo.key("\r")
+  expect(did).toEqual(["open ses_site"])
+  expect(goTo.isOpen()).toBe(false)
+})
+
+test("typing filters every section at once, the section of the best match first", async () => {
+  const { goTo, request, names, type } = setup()
+  await goTo.show(request)
+  await type("calm")
+  expect(goTo.selected()?.kind).toBe("bot")
+  await goTo.key("\x15")
+  await type("site")
+  expect(names()[0]).toBe("site")
+  await goTo.key("\x15")
+  await type("zzzz")
+  expect(names()).toEqual([])
+})
+
+test("Enter on a bot opens its newest chat, or a new one when it has none; Ctrl+N always starts a new one", async () => {
+  const { goTo, request, did, pick } = setup()
+  for (const [name, key] of [["Calm", "\r"], ["Calm", CTRL_N], ["fresh", "\r"]] as const) { await goTo.show(request); await pick(name); await goTo.key(key) }
+  expect(did).toEqual(["open ses_bot", "chat bot:calm", "chat bot:fresh"])
+})
+
+test("Ctrl+N on a chat starts a new one where it lives: its folder, its bot, or the hub", async () => {
+  const { goTo, request, did, pick } = setup()
+  for (const name of ["Landing page copy", "Weekly report", "Nightly import"]) { await goTo.show(request); await pick(name); await goTo.key(CTRL_N) }
+  expect(did).toEqual(["start /work/site", "chat bot:calm in /work/site", "hub /srv/data"])
+})
+
+test("a project starts a chat in its folder, the hub's on the hub; a device shows its projects and Ctrl+N starts in its first one", async () => {
+  const { goTo, request, did, pick, names } = setup()
+  for (const name of ["site", "data"]) { await goTo.show(request); await pick(name); await goTo.key("\r") }
+  expect(did).toEqual(["start /work/site", "hub /srv/data"])
+  await goTo.show(request)
+  await pick("This computer")
+  await goTo.key("\r")
+  expect(goTo.tab()).toBe(3)
+  expect(names()).toEqual(["app", "Browse folders…", "site"])
+  await goTo.key("\x7f")
+  expect(names()).toContain("data")
+  await goTo.key("\x1b")
+  for (const name of ["This computer", "vps"]) { await goTo.show(request); await pick(name); await goTo.key(CTRL_N) }
+  expect(did.slice(2)).toEqual(["start /work/app", "hub /srv/data"])
+})
+
+test("opened for a new chat it shows the projects with the open folder picked", async () => {
+  const { goTo, request, did } = setup({ tab: "projects" })
+  await goTo.show(request)
+  expect(goTo.tab()).toBe(3)
+  await goTo.key("\r")
+  expect(did).toEqual(["start /work/app"])
+})
+
+test("the daemon's answer joins the rows without moving the pick, and one that arrives after Esc is dropped", async () => {
+  const { goTo, request, names, pick } = setup()
+  let answer!: (next: GoToRequest) => void
+  const more = { ...request, chats: { ...request.chats!, sessions: [chat("ses_new", "Just now", "/work/app", 990), ...sessions] } }
+  await goTo.show(request, new Promise((resolve) => { answer = resolve }))
+  await pick("Weekly report")
+  answer(more)
+  await Bun.sleep(5)
+  expect(names()[0]).toBe("Just now")
+  expect(goTo.selected()?.name).toBe("Weekly report")
+  await goTo.show(request, new Promise((resolve) => { answer = resolve }))
+  await goTo.key("\x1b")
+  answer(more)
+  await Bun.sleep(5)
+  expect(goTo.isOpen()).toBe(false)
+})
+
+test("the card keeps its size from tab to tab, names the keys of the picked row, and shows its detail only where there is room", async () => {
+  const { goTo, request, draw, pick } = setup()
+  await goTo.show(request)
+  const height = draw().length
+  for (let step = 0; step < 5; step++) { await goTo.key(TAB); expect(draw().length).toBe(height) }
+  await pick("Calm")
+  expect(draw().join("\n")).toContain("↵ open its last chat   ctrl+n new chat with Calm")
+  expect(draw(100).join("\n")).not.toContain("Writes the weekly report")
+  expect(draw(190).join("\n")).toContain("Writes the weekly report")
+  for (const width of [40, 60, 100, 190]) for (const row of draw(width, 24)) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(width)
+})
+
+test("with no bot the section says how to make one, and a remote terminal starts in the typed absolute path", async () => {
+  const none = setup({}, { sessions, bots: { bots: [], external: [], origins: [] } as unknown as BotListReport })
+  await none.goTo.show(none.request)
+  await none.goTo.key(TAB)
+  await none.goTo.key(TAB)
+  expect(none.draw().join("\n")).toContain("No bots yet · /bot new makes one")
+  const { hubStart: _, ...request } = none.request
+  await none.goTo.show({ ...request, remote: true })
+  none.goTo.paste("/srv/elsewhere")
+  await none.goTo.key("\r")
+  expect(none.did).toEqual(["start /srv/elsewhere"])
+})

@@ -1,6 +1,6 @@
 import type { Line } from "../ui/theme"
 import { keyName, ACTION_LABEL, type Bindings, type KeyAction } from "../ui/keymap"
-import { keyText, preferChord } from "../ui/key-labels"
+import { goToKey, keyText, preferChord } from "../ui/key-labels"
 import { panelGrid } from "./deck"
 import { truncateEnd } from "./session-list"
 
@@ -55,6 +55,7 @@ export function shortcutEntries(bindings: Bindings, options: { multiline: boolea
   add("model.next", "next model")
   add("permission.next", "next permission mode")
   add("palette", "command palette")
+  if (bindings.inline.get("\x0b") === "queue.drop") entries.push([goToKey(), "go to a chat, bot or project"])
   add("transcript.find", "find in the transcript")
   entries.push(["F4", "details of the last notice"])
   return entries

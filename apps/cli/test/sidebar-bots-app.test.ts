@@ -629,7 +629,7 @@ describe("the bot card", () => {
     await h.type("n")
     for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     expect(screenText(h)).toContain("Chat with calm")
-    expect(screenText(h)).toMatch(/› app +\/work\/ +open/)
+    expect(screenText(h)).toMatch(/› ▪ +app +\/work\/app +open/)
     expect(screenText(h)).toContain("api")
     expect(h.sentOf("session.create")).toHaveLength(0)
     await h.type("\r")
@@ -650,8 +650,7 @@ describe("the bot card", () => {
     await h.type(click(row.lastIndexOf("+"), rowOf(h, "calm")))
     for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("api")
-    expect(screenText(h)).toContain("MATCHES")
-    expect(screenText(h)).toMatch(/› api/)
+    expect(screenText(h)).toMatch(/› ▪ +api/)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/other/api", reuseEmpty: true })
     expect(h.app.sessionId).toBe(h.ids.created)
@@ -660,7 +659,7 @@ describe("the bot card", () => {
     // Esc in the picker starts nothing and gives the list back.
     await h.type("\x1b[D")
     await h.type("N")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("New chat"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("\x1b")
     expect(sidebarText(h)).toContain("Bots")
     expect(h.sentOf("session.create")).toHaveLength(1)

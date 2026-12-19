@@ -2,10 +2,11 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createNewChatPicker, type PickRequest } from "../src/ui/app/new-chat-picker"
+import { createGoTo, type GoToRequest } from "../src/ui/app/go-to"
 import type { Line } from "../src/ui/theme"
-import { completeTab, eraseBack, expandTyped, goUp, looksLikePath, MAX_DIRECTORIES, nameToCreate, parseBrowse, rankNames, readDirectories, usualRoot } from "../src/view/new-chat-browse"
-import { folderChoices, renderNewChatBody } from "../src/view/new-chat-picker"
+import { completeTab, eraseBack, expandTyped, goUp, looksLikePath, MAX_DIRECTORIES, nameToCreate, parseBrowse, rankNames, readDirectories, usualRoot } from "../src/view/folder-browse"
+import { folderChoices } from "../src/view/folder-choices"
+import { folderRows, renderGoTo, type GoDraw } from "../src/view/go-to"
 
 const plain = (row: Line) => row.map((span) => span.text).join("")
 const HOME = "/Users/me"
@@ -85,7 +86,7 @@ describe("the rows of a typed path and of the known folders", () => {
       completions: [{ directory: `${HOME}/Code/api`, typed: "~/Code/api/", git: true }, { directory: `${HOME}/Code/zap`, typed: "~/Code/zap/" }],
       prefixCount: 1, create: `${HOME}/Code/ap`,
     })
-    expect(rows.map((row) => [row.label, row.kind, row.git ?? false])).toEqual([["api/", "path", true], ["+ create folder ap", "create", false], ["zap/", "path", false]])
+    expect(rows.map((row) => [row.label, row.kind, row.git ?? false])).toEqual([["api/", "path", true], ["create folder ap", "create", false], ["zap/", "path", false]])
     const here = folderChoices({ folders: [], query: "~/Code", home: HOME, typedDirectory: `${HOME}/Code`, typedGit: true, completions: [{ directory: `${HOME}/Code`, typed: "~/Code/" }] })
     expect(here.map((row) => [row.label, row.here, row.git])).toEqual([["~/Code", true, true]])
   })
@@ -97,18 +98,19 @@ describe("the rows of a typed path and of the known folders", () => {
 
   test("the tags at the right end name the git repositories and the folder to create", () => {
     const browsed = folderChoices({ folders: [], query: "~/c/", home: HOME, completions: [{ directory: `${HOME}/c/repo`, typed: "~/c/repo/", git: true }], create: `${HOME}/c/` })
-    const text = renderNewChatBody({ devices: ["This computer"], device: 0, query: "~/c/", choices: browsed, selected: 0, inner: 50, room: 16 }).map(plain)
-    expect(text.find((row) => row.includes("repo/"))).toMatch(/repo\/ +git$/)
-    expect(text.find((row) => row.includes("create folder"))).toMatch(/\+ create folder c +new$/)
-    expect(text[2]).toBe("FOLDERS")
+    const text = draw({ list: folderRows(browsed, false), query: "~/c/" })
+    expect(text.find((row) => row.includes("repo/"))).toMatch(/▪ +repo\/ +git/)
+    expect(text.find((row) => row.includes("create folder"))).toMatch(/\+ +create folder c .* new +$/)
+    expect(text.some((row) => row.startsWith("FOLDERS"))).toBe(true)
   })
 
-  test("the keys line says how to move through folders and asks for the second Enter", () => {
-    const draw = (over: Partial<Parameters<typeof renderNewChatBody>[0]>) => renderNewChatBody({ devices: ["This computer"], device: 0, query: "", choices: [], selected: 0, inner: 60, room: 16, ...over }).map(plain).join("\n")
-    expect(draw({ query: "~/" })).toContain("↵ start  → in  ← up")
-    expect(draw({ query: "~/x", confirming: true })).toContain("↵ again makes the folder")
+  test("the keys line says how to move through folders, and a waiting creation takes its place", () => {
+    expect(draw({}).at(-1)).toContain("↵ new chat here   → go in   ← go up   tab complete")
+    expect(draw({ warning: "↵ again makes the folder · any other key cancels" }).at(-1)).toContain("↵ again makes the folder")
   })
 })
+
+const draw = (over: Partial<GoDraw>) => renderGoTo({ query: "~/", tab: 3, list: folderRows([], false), selected: 0, actions: { enter: "new chat here" }, browsing: true, empty: "No such directory", inner: 76, room: 16, now: 0, ...over }).body.map(plain)
 
 describe("reading a directory", () => {
   const root = mkdtempSync(join(tmpdir(), "mc-browse-"))
@@ -133,115 +135,115 @@ describe("reading a directory", () => {
   })
 })
 
-describe("the picker's keys", () => {
-  const root = mkdtempSync(join(tmpdir(), "mc-picker-"))
+describe("walking folders in the window", () => {
+  const root = mkdtempSync(join(tmpdir(), "mc-goto-"))
   afterAll(() => rmSync(root, { recursive: true, force: true }))
   const code = join(root, "Code")
   for (const name of ["MendCodeV2", "MendCodeSpaceNext", "Symbex-1", "projects", ".hidden"]) mkdirSync(join(code, name), { recursive: true })
   mkdirSync(join(code, "Symbex-1/.git"))
 
-  async function open(over: Partial<PickRequest> = {}) {
+  async function open(over: Partial<GoToRequest> = {}) {
     const started: string[] = []
     const said: string[] = []
     const frames = { count: 0 }
     const state = { page: "chat" }
     const ctx = { state, requestFrame: () => { frames.count++ }, say: (message: string) => { said.push(message) } }
-    const picker = createNewChatPicker(ctx as never)
-    await picker.show({ title: "New chat", folders: [join(code, "MendCodeSpaceNext"), "/home/dev/hub-only"], base: root, home: root, remote: false, start: async (directory) => { started.push(directory) }, ...over })
-    const type = async (text: string) => { for (const letter of text) await picker.key(letter) }
-    const labels = () => picker.choices().map((choice) => choice.label)
-    return { picker, started, said, type, labels, state }
+    const goTo = createGoTo(ctx as never)
+    await goTo.show({ title: "New chat", folders: [join(code, "MendCodeSpaceNext"), "/home/dev/hub-only"], base: root, home: root, remote: false, start: async (directory) => { started.push(directory) }, ...over })
+    const type = async (text: string) => { for (const letter of text) await goTo.key(letter) }
+    const labels = () => goTo.choices().map((choice) => choice.label)
+    return { goTo, started, said, type, labels, state }
   }
 
   test("a path switches to browsing the directory: subfolders fuzzy-filtered, hidden ones only for a dotted name, git repositories marked", async () => {
-    const { picker, type, labels } = await open()
+    const { goTo, type, labels } = await open()
     await type("~/Code/")
     expect(labels()).toEqual(["~/Code", "MendCodeSpaceNext/", "MendCodeV2/", "projects/", "Symbex-1/"])
-    expect(picker.choices().find((choice) => choice.label === "Symbex-1/")!.git).toBe(true)
+    expect(goTo.choices().find((choice) => choice.label === "Symbex-1/")!.git).toBe(true)
     await type("mcv")
-    expect(labels()).toEqual(["+ create folder mcv", "MendCodeV2/"])
+    expect(labels()).toEqual(["create folder mcv", "MendCodeV2/"])
     await type("\x15")
     await type("~/Code/.")
     expect(labels()).toContain(".hidden/")
   })
 
   test("Tab completes the common prefix, then the picked folder; → enters it; ← and Backspace go up", async () => {
-    const { picker, type } = await open()
+    const { goTo, type } = await open()
     await type("~/Co")
-    await picker.key("\t")
-    expect(picker.query()).toBe("~/Code/")
+    await goTo.key("\t")
+    expect(goTo.query()).toBe("~/Code/")
     await type("Me")
-    await picker.key("\t")
-    expect(picker.query()).toBe("~/Code/MendCode")
-    expect(picker.choices().map((choice) => choice.label)).toEqual(["MendCodeSpaceNext/", "MendCodeV2/", "+ create folder MendCode"])
-    await picker.key("\x1b[B")
-    await picker.key("\x1b[C")
-    expect(picker.query()).toBe("~/Code/MendCodeV2/")
-    await picker.key("\x1b[D")
-    expect(picker.query()).toBe("~/Code/")
-    expect(picker.choices()[picker.choices().findIndex((choice) => choice.label === "MendCodeV2/")]).toBeDefined()
+    await goTo.key("\t")
+    expect(goTo.query()).toBe("~/Code/MendCode")
+    expect(goTo.choices().map((choice) => choice.label)).toEqual(["MendCodeSpaceNext/", "MendCodeV2/", "create folder MendCode"])
+    await goTo.key("\x1b[B")
+    await goTo.key("\x1b[C")
+    expect(goTo.query()).toBe("~/Code/MendCodeV2/")
+    await goTo.key("\x1b[D")
+    expect(goTo.query()).toBe("~/Code/")
+    expect(goTo.choices()[goTo.choices().findIndex((choice) => choice.label === "MendCodeV2/")]).toBeDefined()
     await type("projects/")
-    await picker.key("\x7f")
-    expect(picker.query()).toBe("~/Code/")
-    await picker.key("\x7f")
-    expect(picker.query()).toBe("~/")
-    await picker.key("\x7f")
-    expect(picker.query()).toBe("~")
+    await goTo.key("\x7f")
+    expect(goTo.query()).toBe("~/Code/")
+    await goTo.key("\x7f")
+    expect(goTo.query()).toBe("~/")
+    await goTo.key("\x7f")
+    expect(goTo.query()).toBe("~")
   })
 
   test("Enter starts the chat in the highlighted folder, or in the typed one", async () => {
     const first = await open()
     await first.type("~/Code/Sy")
-    await first.picker.key("\r")
+    await first.goTo.key("\r")
     expect(first.started).toEqual([join(code, "Symbex-1")])
-    expect(first.picker.isOpen()).toBe(false)
+    expect(first.goTo.isOpen()).toBe(false)
     const second = await open()
     await second.type("~/Code/projects")
-    expect(second.picker.choices()[0]!.here).toBe(true)
-    await second.picker.key("\r")
+    expect(second.goTo.choices()[0]!.here).toBe(true)
+    await second.goTo.key("\r")
     expect(second.started).toEqual([join(code, "projects")])
   })
 
   test("a path that does not exist offers `create folder`: the first Enter only asks, any other key cancels, the second makes it and starts there", async () => {
-    const { picker, type, started } = await open()
+    const { goTo, type, started } = await open()
     await type("~/Code/fresh/deep")
-    expect(picker.choices().map((choice) => choice.kind)).toEqual(["create"])
-    await picker.key("\r")
+    expect(goTo.choices().map((choice) => choice.kind)).toEqual(["create"])
+    await goTo.key("\r")
     expect(existsSync(join(code, "fresh"))).toBe(false)
     expect(started).toEqual([])
-    await picker.key("\x1b[B")
-    await picker.key("\r")
+    await goTo.key("\x1b[B")
+    await goTo.key("\r")
     expect(existsSync(join(code, "fresh"))).toBe(false)
-    await picker.key("\r")
+    await goTo.key("\r")
     expect(existsSync(join(code, "fresh/deep"))).toBe(true)
     expect(started).toEqual([join(code, "fresh/deep")])
-    expect(picker.isOpen()).toBe(false)
+    expect(goTo.isOpen()).toBe(false)
   })
 
   test("Esc while a creation waits only cancels it; a typed name nothing starts like offers the creation before looser matches", async () => {
-    const { picker, type, started } = await open()
+    const { goTo, type, started } = await open()
     await type("~/Code/pj")
-    expect(picker.choices()[0]!.kind).toBe("create")
-    await picker.key("\r")
-    await picker.key("\x1b")
-    expect(picker.isOpen()).toBe(true)
+    expect(goTo.choices()[0]!.kind).toBe("create")
+    await goTo.key("\r")
+    await goTo.key("\x1b")
+    expect(goTo.isOpen()).toBe(true)
     expect(existsSync(join(code, "pj"))).toBe(false)
     expect(started).toEqual([])
-    await picker.key("\x1b")
-    expect(picker.isOpen()).toBe(false)
+    await goTo.key("\x1b")
+    expect(goTo.isOpen()).toBe(false)
   })
 
   test("`Browse folders…` drops into the usual root of the known folders; a folder that is gone is not offered; a remote terminal browses nothing", async () => {
-    const { picker, started, labels } = await open({ folders: [join(code, "MendCodeSpaceNext"), "/home/dev/gone-here", join(code, "projects")], hubFolders: new Set(["/home/dev/gone-here"]) })
+    const { goTo, started, labels } = await open({ folders: [join(code, "MendCodeSpaceNext"), "/home/dev/gone-here", join(code, "projects")], hubFolders: new Set(["/home/dev/gone-here"]) })
     expect(labels()).toEqual(["MendCodeSpaceNext", "Browse folders…", "projects"])
-    await picker.key("\x1b[B")
-    await picker.key("\r")
-    expect(picker.query()).toBe("~/Code/")
-    expect(picker.choices().map((choice) => choice.label)).toContain("projects/")
-    await picker.key("\x15")
-    await picker.key("\x1b[B")
-    await picker.key("\x1b[B")
-    await picker.key("\r")
+    await goTo.key("\x1b[B")
+    await goTo.key("\r")
+    expect(goTo.query()).toBe("~/Code/")
+    expect(goTo.choices().map((choice) => choice.label)).toContain("projects/")
+    await goTo.key("\x15")
+    await goTo.key("\x1b[B")
+    await goTo.key("\x1b[B")
+    await goTo.key("\r")
     expect(started).toEqual([join(code, "projects")])
     const remote = await open({ remote: true })
     expect(remote.labels().some((label) => label.startsWith("Browse"))).toBe(false)

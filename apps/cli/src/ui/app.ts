@@ -512,7 +512,7 @@ export function createApp(input: AppInput) {
     return open?.hub !== undefined && appState.sessionId ? { sessionId: appState.sessionId, directory: open.directory } : undefined
   }
   // What key hints call Alt: Option on a Mac. The platform is the caller's (main.ts passes process.platform; a test that passes none gets canonical `alt`).
-  configureKeyLabels({ setting: appState.tuiProfile.altLabel, platform: input.platform, altWorks: false })
+  configureKeyLabels({ setting: appState.tuiProfile.altLabel, platform: input.platform, altWorks: false, cmdKWorks: false })
   appState.customizeState = undefined!
   appState.settingsPageState = undefined!
   appState.extensionsState = undefined!

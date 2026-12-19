@@ -475,7 +475,8 @@ Actions:
 | `tools.expand` | `ctrl+o` |
 | `permission.next` | `shift+tab` |
 | `queue.send` | `ctrl+s` |
-| `queue.drop` | `ctrl+k` |
+| `queue.drop` | `ctrl+k` (with nothing queued and an empty prompt it opens Go to) |
+| `goto.open` | `cmd+k`, where the terminal hands it over ([Go to](sidebar.md#go-to): chats, bots, projects and devices) |
 | `queue.flip` | `ctrl+shift+enter` (send this one message the other way: steer a running turn, or queue it when the policy steers; `ctrl+enter` stays a newline) |
 | `image.paste` | `ctrl+v` |
 | `scroll.top` / `scroll.bottom` | `home` / `end` |

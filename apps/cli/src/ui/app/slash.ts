@@ -336,9 +336,9 @@ export function createSlash(ctx: AppContext, actions: {
         break
       }
       case "new": {
-        // In the chat `/new` asks where first: a card with the devices and the recent folders, whose first row is the open folder (↵ is the blank chat here).
-        // With no open folder to put first there is nothing to ask against, and it makes the blank chat as before.
-        if (state.page === "chat" && !input.screen.inline && input.directory && !parsed.args.trim()) {
+        // In the chat `/new` asks where first: the "Go to" window on its projects, whose first row is the open folder (↵ is the blank chat here).
+        // With no open folder to put first there is nothing to ask against, and it makes the blank chat as before; so does the minimalist tier.
+        if (state.page === "chat" && state.settingsNow.tier !== "minimalist" && !input.screen.inline && input.directory && !parsed.args.trim()) {
           state.sidebarBots ??= (await import("./sidebar-bots")).createSidebarBots(ctx)
           await state.sidebarBots.newChatAnywhere({ switchSession, place: actions.placeNewSession })
           break

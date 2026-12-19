@@ -707,8 +707,8 @@ export type AppState = {
   sidebarBots?: import("./sidebar-bots").SidebarBots
   /** The left list's search, there once the first `/` (or `sidebar.search`) loaded it. */
   sidebarSearch?: import("./sidebar-search").SidebarSearch
-  /** The "New chat in…" folder picker over the left list, there once the first one opened loaded it. */
-  sidebarPicker?: import("./new-chat-picker").NewChatPicker
+  /** The "Go to" window (chats, bots, projects, devices), there once the first use loaded it. */
+  goTo?: import("./go-to").GoTo
   /** Which row each line of the left list showed last and when that changed without the user's doing (view/sidebar-window.ts): a click on a row that just changed is dropped. Memory only. */
   sidebarGuard?: import("../../view/sidebar-window").SidebarClickGuard
   /** When the user last acted on the left list (a key in it, a click, the wheel): rows that change right after are their own doing. */

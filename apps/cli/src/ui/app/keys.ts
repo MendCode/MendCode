@@ -12,6 +12,8 @@ import type { createAgents } from "./agents"
 import { noteRecent } from "../../view/model-prefs"
 import type { PermissionMode, ModelsReport, SessionId } from "@mendcode/protocol"
 import { workflowOf } from "../../view/session-label"
+import { configureKeyLabels, keyLabelState } from "../key-labels"
+import { CMD_K } from "../keyboard-protocol"
 import { COMMENT_KEY, KEY_ACTIONS, LEADER_TIMEOUT_MS, resolveKey, type BindingAction } from "../keymap"
 import { sidebarButtonExtension } from "@mendcode/protocol/wire"
 import { mouseGesture } from "../mouse-gestures"
@@ -169,6 +171,14 @@ export function createKeys(ctx: AppContext, actions: {
     await actions.switchSession(id)
   }
   const rowActions = { ...actions, switchSession: openRow }
+  /** ctrl+k as shipped (a rebound key keeps only its own meaning), on an empty prompt with nothing queued and nothing to answer. */
+  const opensGoTo = (key: string) => key === "\x0b" && state.bindings.inline.get(key) === "queue.drop" && editor.isEmpty() && state.transcript.queue.length === 0 && !state.shellMode && !actions.pendingPanelRequest()
+  /** The "Go to" window over everything (ui/app/go-to.ts); the inline screen has no cards and opens the sessions instead. */
+  async function openGoTo() {
+    if (input.screen.inline) return void await actions.runSlash("/sessions")
+    state.sidebarBots ??= (await import("./sidebar-bots")).createSidebarBots(ctx)
+    await state.sidebarBots.goTo(rowActions)
+  }
   /** Vim mode applies to the prompt while the setting is on; switching it off drops back to plain insert. */
   function vimOn() {
     if (!state.tuiProfile.vimMode && vim.mode !== "insert") vim.reset()
@@ -331,8 +341,10 @@ export function createKeys(ctx: AppContext, actions: {
     if (state.page === "chat" && state.promptSearch && await actions.composer.searchKey(key)) return requestFrame()
     // The left list's search takes every key but the mouse while it is open (ui/app/sidebar-search.ts).
     if (state.page === "chat" && state.sidebarSearch?.isOpen() && await state.sidebarSearch.key(key, actions)) return requestFrame()
-    // The "New chat in…" folder picker does the same (ui/app/new-chat-picker.ts).
-    if (state.page === "chat" && state.sidebarPicker?.isOpen() && await state.sidebarPicker.key(key)) return requestFrame()
+    if (key === CMD_K && !keyLabelState().cmdKWorks) configureKeyLabels({ cmdKWorks: true })
+    // The "Go to" window does the same (ui/app/go-to.ts); its own key closes it.
+    if (state.page === "chat" && state.goTo?.isOpen() && globalKey && "action" in globalKey && globalKey.action === "goto.open") return state.goTo.close()
+    if (state.page === "chat" && state.goTo?.isOpen() && await state.goTo.key(key)) return requestFrame()
     if (state.page === "compaction" && state.compactionView?.editing) return pageKey(key)
     const { width, height } = input.screen.size
     // The keymap editor waiting for a key takes ctrl+c too (it is reserved, and says so) instead of quitting.
@@ -386,6 +398,8 @@ export function createKeys(ctx: AppContext, actions: {
     const slotKey = state.bindings.direct.get(key)
     const slotAction = slotKey && "action" in slotKey && (slotKey.action === "panel.focus" || slotKey.action === "file.switch") ? slotKey.action : undefined
     if (slotAction) return runKeyAction(slotAction)
+    // So is the "Go to" key, from the prompt, a list or a panel; an approval or a question keeps the keyboard until it is answered.
+    if (state.page === "chat" && !state.palette && !state.modelQuick && slotKey && "action" in slotKey && slotKey.action === "goto.open") return runKeyAction("goto.open")
     if (key !== "\x1b}" && key !== "\x1b{" && await actions.fileOpen.key(key)) return
     if (key !== "\x1b}" && await actions.rightKey(key)) return
     if (actions.asideKey(key)) return
@@ -590,6 +604,7 @@ export function createKeys(ctx: AppContext, actions: {
         state.sidebarInputAt = now()
         // Up from the first row wraps to the last and down from the last to the first.
         if (key === "/") await openSidebarSearch()
+        else if (opensGoTo(key)) await openGoTo()
         else if (multi && key === "w") toggleActiveOnly()
         else if (multi && key === "\r" && stops[index] && isActiveToggleId(stops[index]!)) toggleActiveOnly()
         else if (multi && key === "\r" && stops[index] && isButtonId(stops[index]!)) await runButton(stops[index]!)
@@ -826,6 +841,7 @@ export function createKeys(ctx: AppContext, actions: {
       return requestFrame()
     }
     if (inline === "queue.drop" && editor.isEmpty() && state.transcript.queue.length > 0) return dropLastQueued()
+    if (opensGoTo(key)) return openGoTo()
     if (inline === "queue.flip") return sendFlipped()
     if (inline === "tools.expand") state.transcript.toggleTools()
     else if ((inline === "scroll.up" || inline === "scroll.down") && scrollApproval(inline === "scroll.up" ? -1 : 1)) {
@@ -980,6 +996,7 @@ export function createKeys(ctx: AppContext, actions: {
     else if (action === "view.next") await runSlash("/view")
     else if (action === "queue.send") await promoteQueued()
     else if (action === "queue.drop") await dropLastQueued()
+    else if (action === "goto.open") { if (state.page === "chat" && !pendingPanelRequest()) await openGoTo() }
     else if (action === "queue.flip") await sendFlipped()
     else if (action === "image.paste") await pasteClipboardImage()
     else if (action === "edit.undo") undoEdit("undo")

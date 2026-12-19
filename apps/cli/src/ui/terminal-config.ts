@@ -55,9 +55,13 @@ const xdg = ({ home, env }: ConfigEnvironment) => env.XDG_CONFIG_HOME && path.is
 /** Spaces around the equals sign and the line's end are not part of what a setting says. */
 const squash = (text: string) => text.replace(/\s+/g, "")
 
+/** What each topic binds and to what, per terminal: Shift+Enter for a newline, ⌘K for "Go to". */
 const GHOSTTY_ENTER = "text:\\x1b[13;2u"
+const GHOSTTY_GOTO = "text:\\x1b[107;9u"
 const KITTY_ENTER = "send_text all \\x1b[13;2u"
+const KITTY_GOTO = "send_text all \\x1b[107;9u"
 const ALACRITTY_ENTER = `chars="\\u001b[13;2u"`
+const ALACRITTY_GOTO = `chars="\\u001b[107;9u"`
 
 const SPECS: Readonly<Partial<Record<TerminalKind, Spec>>> = {
   // Ghostty reads `config.ghostty` (new) and `config` (older), in the XDG folder and, on macOS, in Application Support, and merges them; the
@@ -77,11 +81,11 @@ const SPECS: Readonly<Partial<Record<TerminalKind, Spec>>> = {
         return value === undefined ? { kind: "unset" } : value === "true" ? { kind: "same" } : { kind: "different", found: `macos-option-as-alt = ${value || "(empty)"}` }
       }
       const binds = lines.flatMap((line) => {
-        const match = /^\s*keybind\s*=\s*((?:[a-z]+:)*)\s*shift\+enter\s*=\s*(.*?)\s*$/i.exec(line)
+        const match = (topic === "goto" ? /^\s*keybind\s*=\s*((?:[a-z]+:)*)\s*(?:cmd|super|command)\+k\s*=\s*(.*?)\s*$/i : /^\s*keybind\s*=\s*((?:[a-z]+:)*)\s*shift\+enter\s*=\s*(.*?)\s*$/i).exec(line)
         return match ? [match[2]!] : []
       })
       const action = last(binds)
-      return action === undefined ? { kind: "unset" } : action === GHOSTTY_ENTER ? { kind: "same" } : { kind: "different", found: `keybind = shift+enter=${action}` }
+      return action === undefined ? { kind: "unset" } : action === (topic === "goto" ? GHOSTTY_GOTO : GHOSTTY_ENTER) ? { kind: "same" } : { kind: "different", found: `keybind = ${topic === "goto" ? "cmd+k" : "shift+enter"}=${action}` }
     },
     reload: (topic) => topic === "option" ? "Reload Ghostty (cmd+shift+,); if Option still types a character, quit and reopen it." : "Reload Ghostty (cmd+shift+, on a Mac, ctrl+shift+, on Linux).",
   },
@@ -100,10 +104,10 @@ const SPECS: Readonly<Partial<Record<TerminalKind, Spec>>> = {
         const value = last(lines.flatMap((line) => { const match = /^\s*macos_option_as_alt\s+(\S+)\s*$/.exec(line); return match ? [match[1]!] : [] }))
         return value === undefined ? { kind: "unset" } : value === "both" ? { kind: "same" } : { kind: "different", found: `macos_option_as_alt ${value}` }
       }
-      const action = last(lines.flatMap((line) => { const match = /^\s*map\s+shift\+enter\s+(.*?)\s*$/i.exec(line); return match ? [match[1]!] : [] }))
-      return action === undefined ? { kind: "unset" } : action === KITTY_ENTER ? { kind: "same" } : { kind: "different", found: `map shift+enter ${action}` }
+      const action = last(lines.flatMap((line) => { const match = (topic === "goto" ? /^\s*map\s+(?:cmd|super|command)\+k\s+(.*?)\s*$/i : /^\s*map\s+shift\+enter\s+(.*?)\s*$/i).exec(line); return match ? [match[1]!] : [] }))
+      return action === undefined ? { kind: "unset" } : action === (topic === "goto" ? KITTY_GOTO : KITTY_ENTER) ? { kind: "same" } : { kind: "different", found: `map ${topic === "goto" ? "cmd+k" : "shift+enter"} ${action}` }
     },
-    reload: (topic) => topic === "option" ? "Restart kitty: it does not apply this setting on a reload." : "Reload with ctrl+shift+f5.",
+    reload: (topic) => topic === "option" ? "Restart kitty: it does not apply this setting on a reload." : topic === "goto" ? "Reload with ctrl+cmd+comma." : "Reload with ctrl+shift+f5.",
   },
   // Alacritty: the first of these that exists is the config. Its settings are TOML, where a table can only be added once: a file that has the table
   // already cannot take the lines at its end.
@@ -126,9 +130,9 @@ const SPECS: Readonly<Partial<Record<TerminalKind, Spec>>> = {
         if (/^\s*\[\[keyboard\.bindings\]\]/.test(line)) { found.push([]); inBinding = true } else if (/^\s*\[/.test(line)) inBinding = false
         else if (inBinding && line.trim()) found[found.length - 1]!.push(squash(line))
       }
-      const mine = found.filter((block) => block.includes(`key="Return"`) && block.includes(`mods="Shift"`))
+      const mine = found.filter((block) => topic === "goto" ? block.some((line) => /^key="k"$/i.test(line)) && block.some((line) => /^mods="(?:Command|Super)"$/i.test(line)) : block.includes(`key="Return"`) && block.includes(`mods="Shift"`))
       const block = last(mine)
-      return block === undefined ? { kind: "unset" } : block.includes(ALACRITTY_ENTER) ? { kind: "same" } : { kind: "different", found: `a Shift+Return binding (${block.join(", ")})` }
+      return block === undefined ? { kind: "unset" } : block.includes(topic === "goto" ? ALACRITTY_GOTO : ALACRITTY_ENTER) ? { kind: "same" } : { kind: "different", found: `a ${topic === "goto" ? "Command+K" : "Shift+Return"} binding (${block.join(", ")})` }
     },
     reload: () => "Alacritty reloads the file when it is saved; if Option still types a character, restart it.",
   },

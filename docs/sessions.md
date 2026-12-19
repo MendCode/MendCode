@@ -425,7 +425,7 @@ Headless: `session send --mode auto|queue|steer|restart --request-id ID`. `auto`
 
 The queue uses the shared bordered panel grid, previews with QUEUED/STEERING/SEND chips, and header key hints.
 
-Ctrl+S or the first SEND chip sends now; Ctrl+K on an empty prompt drops the newest queued entry.
+Ctrl+S or the first SEND chip sends now; Ctrl+K on an empty prompt drops the newest queued entry; with nothing queued it opens [Go to](sidebar.md#go-to).
 
 User cancellation stops and holds remaining entries.
 

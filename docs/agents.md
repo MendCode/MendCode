@@ -155,8 +155,8 @@ original spelling as its display name.
 When the Bots section is not shown (for example in Active), bot chats appear
 in Projects with the bot's icon and a colored name after
 the title. The name gives way before the title when space is short; working and
-waiting marks remain visible. A bot row's `+`, or `n` while selected, opens the
-folder picker for a new chat with that bot, including chat-capable external bots.
+waiting marks remain visible. A bot row's `+`, or `n` while selected, opens
+[Go to](sidebar.md#go-to) on the folders for a new chat with that bot, including chat-capable external bots.
 
 ## Sub-agents
 
