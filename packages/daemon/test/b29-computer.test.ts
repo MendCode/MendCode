@@ -72,6 +72,8 @@ test("navigation is session-bound, single-use under concurrency and mapped to th
   const keys = await Promise.all([f.port.key({ captureID: first.captureID, key: "tab" }, signal()), f.port.key({ captureID: first.captureID, key: "enter" }, signal())])
   expect(keys.map((result) => result.isError)).toEqual([false, true])
   expect(f.os.keys).toEqual([48])
+  // Without a helper that can post the key, the real keyboard is the last rung, and the result says so.
+  expect(JSON.parse(keys[0]!.output)).toMatchObject({ pressed: true, sent: true, method: "system_keyboard", disruption: "real_keyboard_to_the_app_in_front" })
   for (const [key, code] of [["escape", 53], ["enter", 36], ["space", 49], ["left", 123], ["right", 124], ["down", 125], ["up", 126]] as const) {
     const next = captureData(await f.port.capture({}, signal()))
     expect((await f.port.key({ captureID: next.captureID, key }, signal())).isError).toBe(false)
@@ -123,7 +125,7 @@ test("opt-in, platform, cancellation, unknown sessions and shutdown are checked 
   const controller = new AbortController()
   controller.abort()
   expect((await f.port.capture({}, controller.signal)).output).toBe("cancelled")
-  expect((await f.control.port(createIdFactory()("session")).capture({}, signal())).output).toBe("Unknown session")
+  expect((await f.control.port(createIdFactory()("session")).capture({}, signal())).output).toStartWith("Unknown session. Next: ")
   f.control.stop()
   expect((await f.port.capture({}, signal())).output).toBe("cancelled")
   expect(f.os.calls).toEqual([])

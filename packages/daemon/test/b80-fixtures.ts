@@ -13,14 +13,16 @@ export function fakeAccessibility() {
     { id: "0.3", role: "AXSecureTextField", name: "secret name", value: "SECRET", states: ["secure"], actions: ["setValue"] },
   ]
   const actions: SemanticAction[] = [], calls: string[] = []
-  const state = { target, nodes, truncated: false, indicator: true, front: undefined as ComputerTarget | undefined, onObserve: undefined as (() => Promise<void>) | undefined, onAction: undefined as (() => Promise<void>) | undefined }
+  const state = { target, nodes, truncated: false, indicator: true, front: undefined as ComputerTarget | undefined, onObserve: undefined as (() => Promise<void>) | undefined, onAction: undefined as (() => Promise<void>) | undefined, scale: undefined as number | undefined, windowBounds: undefined as { x: number; y: number; width: number; height: number } | undefined }
   let visible = false
   const os: ComputerAccessibility = {
     release(released) { calls.push(`release:${released.pid}`) },
     // `front` is another app the user works in; the target itself keeps running.
     async foreground(abort) { abort.throwIfAborted(); calls.push("foreground"); return { ...(state.front ?? state.target) } },
     async identify(approved, abort) { abort.throwIfAborted(); calls.push("identify"); return approved.pid === state.target.pid && approved.bundleID === state.target.bundleID ? { ...state.target } : undefined },
-    async observe(_, abort) { calls.push("observe"); await state.onObserve?.(); abort.throwIfAborted(); return { nodes: structuredClone(state.nodes), truncated: state.truncated } },
+    async observe(_, abort) { calls.push("observe"); await state.onObserve?.(); abort.throwIfAborted(); return { nodes: structuredClone(state.nodes), truncated: state.truncated, ...(state.scale ? { scale: state.scale } : {}) } },
+    /** Only a test that sets `windowBounds` has a window to list: the live size and scale a pointer action is compared with. */
+    async windows(_, abort) { abort.throwIfAborted(); calls.push("windows"); return state.windowBounds ? [{ id: "w1", name: "Project", bounds: { ...state.windowBounds }, ...(state.scale ? { scale: state.scale } : {}), focused: true as const }] : [] },
     async action(_, input, abort) { if (!visible) throw new Error("No visible indicator"); await state.onAction?.(); abort.throwIfAborted(); calls.push(input.action); actions.push(input); const node = state.nodes.find((node) => node.id === input.nodeID); if (input.action === "setValue" && node) node.value = input.value! },
     async indicator(abort, action) { abort.throwIfAborted(); calls.push("indicator"); if (!state.indicator) throw new Error("Computer indicator did not become ready"); visible = true; try { await action() } finally { visible = false } },
   }

@@ -180,6 +180,18 @@ Only the legacy `computer_key` needs the app in front. `selectWindow` raises the
 
 Actions go to the element first (AXPress, AXSetValue), then as events to the app's process, never as global events, so the user's own pointer and focus never move.
 
+### Least disruptive way first
+
+The order is fixed and the result names the rung that was used (`method`, with `disruption`):
+
+| Rung | `method` | `disruption` | Used for |
+|---|---|---|---|
+| 1. The element's own action | `accessibility` | `none` | `press`, `setValue`, and a plain click on a pressable element (it becomes AXPress) |
+| 2. An event posted to the app's process | `posted_event` | `event_to_app` | `typeText`, `key`, `scroll`, `drag`, and a click that cannot be an AXPress (a right or double click, a text field) |
+| 3. The real keyboard, last resort | `system_keyboard` | `real_keyboard_to_the_app_in_front` | only `computer_key` when the helper cannot post the key; it needs the app in front and is refused when focus moved |
+
+There is no rung that moves the user's pointer or types into whatever is in front, and none skips an approval: the permission modes and the session's approval apply to every rung as before. A batch reports the rung per step.
+
 ### Hit-testing and focus
 
 | App position | Hit-testing |
@@ -347,6 +359,12 @@ A node scrolled out of its scroll area or window is brought into view with AXScr
 
 Otherwise, a plain click presses it when it is pressable, and other pointer input is refused with a request to scroll. A node without bounds is not on screen (a page element scrolled away): press it, or scroll.
 
+Positions are tied to the observation. Each observation keeps the window's size and the backing scale of its display (2 on a Retina screen). Before a `click`, `drag` or `scroll` (alone or in a batch) the window is read again; if its size or scale changed, nothing is sent and the action fails with `WINDOW_CHANGED`, saying the old and new size and asking to observe again. A window that only moved passes, because the helper reads each node's live position anyway. `press`, `setValue`, `typeText` and `key` do not depend on a position and skip the check. There is no action that takes raw coordinates: pointer input always goes to a node's centre, so a point outside the window cannot be asked for; the capture's preview pixels are never an input.
+
+### Held keys and buttons
+
+Every key and mouse button the helper presses (a key, a chunk of typed text, a click, the button of a drag) goes into a registry of what is held, with the way to release it. A press whose release cannot be built is never sent. When the action ends, fails or is cancelled, whatever is still held is released in the reverse order of the presses; the same happens when a session is released and when the helper's input ends. A drag lets go of its button where the pointer ended. No key or button stays down in an app because a step broke between its press and its release.
+
 ### Webview accessibility
 
 Chromium offers a page's own actions (AXPress on links, tabs and buttons) only after an assistive app
@@ -380,6 +398,8 @@ Every mutation consumes the observation **before** native awaits, even on failur
 
 Action results say `outcome: "dispatched", delivery: "delivered_unverified", retry: "unsafe"`: input delivery does not prove the application performed the intended effect.
 
+They also say `sent: true` and `foregroundChanged`: whether the app in front differs after the action from before it (`foreground` then names it). `ok: true` means the input was sent, never that it worked; only `verified: true` does. A batch says `sent` when at least one step went out. `computer_key` reports `sent` and `foregroundChanged` the same way.
+
 In `computer_code`, every action and batch that went through is followed by a fresh read of the app (see the settled result below). The result says `verified: true` only when that read shows a change (`after.effect: "changed"`, with the nodes that changed). With no visible change it says `verified: false`, `after.effect: "none_seen"` and asks the model to check before repeating, because the action may have done nothing or changed something outside the window.
 
 Every failed action says whether its input can have reached the app, in agent-desktop's terms:
@@ -390,6 +410,8 @@ Every failed action says whether its input can have reached the app, in agent-de
 | After the helper began an effect (an AX action or value, a posted event, a window raise, a launch), or cancellation, timeout or helper exit during one | `(delivery unknown: …)` | `unknown` |
 
 **Warning:** Never automatically retry an unknown action.
+
+Every error of the computer tools ends with one recommended next action after `Next:`: observe again and act on the new revision (stale observation, changed node), use an action the node lists (an action it does not offer), press the node or scroll instead of repeating a click that something covers, wait (another operation running), start a new session (target changed, session expired), do not repeat (delivery unknown), or tell the user what is missing (a permission or a switch). A message that already names its next step is not given a second one.
 
 ### Fast path: one call per task
 

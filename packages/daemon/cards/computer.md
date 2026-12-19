@@ -19,4 +19,4 @@ Not possible: Windows or Linux desktop control; reading the user's browser tabs 
 
 Approvals for each action: {{program}} docs permissions.
 
-Check: observe or snapshot after each action and compare with what was meant; if a permission is missing the tool says which.
+Check: a result says what was sent, not that it worked; observe after each action. Errors end with "Next:" and what to do.

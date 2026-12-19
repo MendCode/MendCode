@@ -2,13 +2,13 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
+import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
 import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { applyMemory, memoryToWire } from "./memories"
-import { createProjectIndex } from "./projects"
+import { createProjectIndex, homeCodeRoots } from "./projects"
 import { syncTarget, type SyncConfig } from "./config"
 import type { SyncPorts } from "./index"
 
@@ -20,6 +20,9 @@ const MAX_CARRY_BYTES = 16 * 1024 * 1024
 /** Sessions untouched on the hub for longer are not copied here (they are still listed by `mendcode sync status`). */
 const MIRROR_DAYS = 30
 const MAX_BACKOFF_MS = 60_000
+/** How long a handover waits for the hub to get a project's code ready, and how often it asks. */
+const CODE_READY_MS = 10 * 60_000
+const CODE_POLL_MS = 2_000
 /** The longest wait between tries to reach the hub while a command is held or a chat runs there. */
 const RECONNECT_MAX_MS = 2_000
 /** Longest a following device waits before comparing its configuration with the hub again. */
@@ -63,7 +66,7 @@ const roundError = (error: unknown) => error instanceof RoundDone || error insta
 export function createDevice(ports: SyncPorts, state: SyncState, config: SyncConfig) {
   const hub = config.remote
   const rows = new Map<string, SyncSessionRow>(state.sessions.list().map((row) => [row.sessionId, row]))
-  const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: config.pathMap, now: ports.now })
+  const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: config.pathMap, now: ports.now, codeRoots: () => ports.codeRoots?.() ?? homeCodeRoots() })
   let client: { send(command: { type: "sync.peer"; input: SyncPeerInput }): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }>; close(): void } | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let round: Promise<void> | undefined
@@ -311,28 +314,52 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
    * Pushes this machine's settled events of a session it holds the lease of. `create`: the session is new on the hub (a handoff);
    * its first page carries what the hub needs to make it. Returns false when nothing settled is waiting.
    */
-  async function pushTail(row: SyncSessionRow, create: boolean): Promise<void> {
+  async function pushTail(row: SyncSessionRow, create: boolean, hubDirectory?: string): Promise<void> {
     const head = state.sessionHead(row.sessionId)!
+    const project = create ? await projects.ref(head.directory) : undefined
+    const creating = create ? { create: { title: head.title, createdAt: head.created_at, directory: hubDirectory ?? projects.toRemote(head.directory), ...(project ? { project } : {}) } } : {}
+    // The opening pages of a turn longer than one page, already held by the hub; the push that settles the turn stores them all.
+    let held: SessionEvent[] = []
+    let heldBytes = 0
     for (let first = create; ;) {
       if (head.last_seq <= row.remoteSeq && !first) return
-      const page = localPage(row.sessionId, row.remoteSeq)!
-      const count = settledPrefix(page.events)
-      if (!count) {
-        // Nothing runs here (syncOwned and move check), so a page that ends inside a turn means the turn is longer than one page, which the hub takes only whole.
-        if (!page.hasMore) return
-        const note = `one of its turns is too large to copy to ${hub}; this copy stays only here`
-        save({ ...row, state: "unsyncable", note })
-        throw new SyncRefusal("invalid", note)
+      const page = localPage(row.sessionId, held.at(-1)?.seq ?? row.remoteSeq)!
+      const count = settledPrefix([...held, ...page.events]) - held.length
+      if (count <= 0) {
+        // Nothing runs here (syncOwned and move check), so a page that ends inside a turn means the turn is longer than one page:
+        // it goes to the hub in parts, within what one carry holds.
+        if (!page.hasMore || !page.events.length) return
+        heldBytes += page.events.reduce((sum, event) => sum + JSON.stringify(event).length, 0)
+        if (held.length + page.events.length > MAX_CARRY_EVENTS || heldBytes > MAX_CARRY_BYTES) {
+          const note = `one of its turns is too large to copy to ${hub}; this copy stays only here`
+          save({ ...row, state: "unsyncable", note })
+          throw new SyncRefusal("invalid", note)
+        }
+        await uploadBlobs(page.events)
+        try {
+          await call({ op: "push", sessionId: row.sessionId, base: row.remoteSeq, epoch: row.epoch, lastSeq: page.events.at(-1)!.seq, ...creating, part: true, events: page.events as unknown as Array<Record<string, unknown>> })
+        } catch (error) {
+          // A hub built before parts (or one that cannot hold this turn) never will: the copy stays here, as before.
+          if (error instanceof SyncRefusal && error.code === "invalid") {
+            const note = `one of its turns is too large to copy to ${hub}; this copy stays only here`
+            save({ ...row, state: "unsyncable", note })
+            throw new SyncRefusal("invalid", note)
+          }
+          throw error
+        }
+        held = [...held, ...page.events]
+        continue
       }
       const events = page.events.slice(0, count)
       await uploadBlobs(events)
       const complete = count === page.events.length && !page.hasMore
-      const project = create ? await projects.ref(head.directory) : undefined
       const result = await call({
         op: "push", sessionId: row.sessionId, base: row.remoteSeq, epoch: row.epoch, lastSeq: complete ? head.last_seq : events.at(-1)!.seq,
-        ...(create ? { create: { title: head.title, createdAt: head.created_at, directory: projects.toRemote(head.directory), ...(project ? { project } : {}) } } : {}),
+        ...creating,
         events: events as unknown as Array<Record<string, unknown>>,
       }) as { lastSeq: number; epoch: number }
+      held = []
+      heldBytes = 0
       save({ ...row, remoteSeq: result.lastSeq, epoch: result.epoch, leaseUntil: ports.now() + ports.leaseMs })
       row = rows.get(row.sessionId)!
       first = false
@@ -1147,10 +1174,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
 
   /** Moves a session's writer, holding off the background rounds meanwhile (one exchange with the hub at a time). */
-  async function control(action: "take" | "release" | "handoff" | "repair", sessionId: SessionId) {
+  async function control(action: "take" | "release" | "handoff" | "repair", sessionId: SessionId, code?: SyncCodeSnapshot) {
     while (round) await round.catch(() => {})
     clearTimeout(timer)
-    const work = action === "repair" ? repair(sessionId) : move(action, sessionId)
+    const work = action === "repair" ? repair(sessionId) : move(action, sessionId, code)
     round = work.then(() => {}, () => {}).finally(() => { round = undefined; schedule() })
     return work
   }
@@ -1181,10 +1208,23 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   }
 
   /** `take` makes this machine the writer, `release` gives it back, `handoff` gives a session made here to the hub. */
-  async function move(action: "take" | "release" | "handoff", sessionId: SessionId) {
+  /** Asks the hub to get a project's snapshot ready until it answers with its folder there (git may take minutes on a first clone). */
+  async function codeReady(snapshot: SyncCodeSnapshot): Promise<string> {
+    const until = ports.now() + CODE_READY_MS
+    for (;;) {
+      const job = await call({ op: "code", snapshot }, false) as { state: string; directory?: string }
+      if (job.state === "ready" && job.directory) return job.directory
+      if (ports.now() > until) throw new SyncRefusal("busy", `${hub} is still getting the project ready; run the same command again in a moment`)
+      await new Promise((resolve) => setTimeout(resolve, CODE_POLL_MS))
+    }
+  }
+
+  async function move(action: "take" | "release" | "handoff", sessionId: SessionId, code?: SyncCodeSnapshot) {
     budget = Number.MAX_SAFE_INTEGER
     if (ports.busy(sessionId)) throw new SyncRefusal("busy", "a turn is running here; wait for it to end")
     const row = rows.get(sessionId)
+    if (code && (action !== "handoff" || row)) throw new SyncRefusal("invalid", "a project's code goes along only when a chat of this machine is handed over the first time")
+    let hubDirectory: string | undefined
     if (action === "take") {
       if (!row || row.role !== "mirror") throw new SyncRefusal("invalid", row ? "this machine already writes this session" : "this session is not a copy of the hub's")
       const taken = await call({ op: "lease", action: "acquire", sessionId }, false) as { lease: { epoch: number; until: number }; lastSeq: number }
@@ -1201,18 +1241,19 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (!row && action === "handoff") {
       const head = state.sessionHead(sessionId)
       if (!head || head.parent_id) throw new SyncRefusal("invalid", "only a root session of this machine can be handed over")
+      hubDirectory = code ? await codeReady(code) : undefined
       const fresh: SyncSessionRow = { sessionId, role: "owned", remoteSeq: 0, epoch: 0, leaseUntil: ports.now() + ports.leaseMs, state: "ok", note: "", meta: "", activeAt: ports.now() }
       save(fresh)
-      try { await pushTail(fresh, true) } catch (error) { drop(sessionId); throw error }
+      try { await pushTail(fresh, true, hubDirectory) } catch (error) { drop(sessionId); throw error }
     } else if (!row || row.role !== "owned") throw new SyncRefusal("invalid", `this machine does not write this session; ${hub} does`)
     else await pushTail(row, false)
     const current = rows.get(sessionId)!
     if (state.sessionHead(sessionId)!.last_seq > current.remoteSeq) throw new SyncRefusal("busy", "not every turn could be copied yet; try again")
     await call({ op: "lease", action: "release", sessionId, epoch: current.epoch }, false)
     const head = state.sessionHead(sessionId)!
-    save({ ...current, role: "mirror", epoch: 0, leaseUntil: 0, hubDir: projects.toRemote(head.directory), meta: JSON.stringify(metaOf(head)) })
+    save({ ...current, role: "mirror", epoch: 0, leaseUntil: 0, hubDir: hubDirectory ?? projects.toRemote(head.directory), meta: JSON.stringify(metaOf(head)) })
     ports.changed(sessionId)
-    return { sessionId, owner: hub }
+    return { sessionId, owner: hub, ...(hubDirectory ? { directory: hubDirectory } : {}) }
   }
 
   /**

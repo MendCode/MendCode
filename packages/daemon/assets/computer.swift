@@ -13,6 +13,12 @@ func fail(_ message: String) throws -> Never { throw Failure(message: message) }
 // can have reached the app. Until the request starts an effect (an AX action or value, a posted event, a window raise, a launch) a
 // failure sent nothing and is safe to retry from a new observation; after it, the effect may have landed.
 var effectStarted = false
+/**
+ * How the last action reached the app, least disruptive first: "accessibility" (AXPress, AXSetValue: nothing moves, no focus), or
+ * "posted_event" (a key, text, click or scroll event addressed to the app's own process: the real pointer and the app in front stay
+ * where they are). The helper has no rung that moves the user's pointer.
+ */
+var lastRung = "accessibility"
 func effect() { effectStarted = true }
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var result: CFTypeRef?
@@ -374,6 +380,13 @@ func cocoaPoint(_ point: CGPoint) -> CGPoint {
 func cocoaRect(_ rect: CGRect) -> NSRect {
     NSRect(x: rect.minX, y: (NSScreen.screens.first?.frame.maxY ?? 0) - rect.maxY, width: rect.width, height: rect.height)
 }
+/** The backing scale factor of the display that holds most of a rect (AX coordinates, y down); the main display's when none does. */
+func displayScale(of rect: CGRect) -> Double {
+    let cocoa = cocoaRect(rect)
+    func overlap(_ screen: NSScreen) -> CGFloat { let part = screen.frame.intersection(cocoa); return part.isNull ? 0 : part.width * part.height }
+    let screen = NSScreen.screens.max { overlap($0) < overlap($1) } ?? NSScreen.main
+    return Double(screen?.backingScaleFactor ?? 1)
+}
 /** A point of the screen (AX coordinates, y down) in the canvas's layer space. */
 func canvasPoint(_ point: CGPoint) -> CGPoint {
     let cocoa = cocoaPoint(point), origin = canvas?.frame.origin ?? .zero
@@ -617,7 +630,9 @@ func observe(_ target: Object) throws -> Object {
         }
     }
     _ = try selected(target, foreground: false)
-    return ["nodes": snapshot.nodes, "truncated": snapshot.truncated]
+    var result: Object = ["nodes": snapshot.nodes, "truncated": snapshot.truncated]
+    if let rect = bounds(window) { result["scale"] = displayScale(of: rect) }
+    return result
 }
 /** A walk ends here even when the app answers slowly: the tree so far comes back marked truncated (the next look is usually fast). */
 let walkBudget: TimeInterval = 2
@@ -850,6 +865,30 @@ func post(_ event: CGEvent?, pid: pid_t) throws {
     guard let event = event else { try fail("Cannot create native input event") }
     effect(); event.postToPid(pid)
 }
+/**
+ * The keys and mouse buttons the helper holds down, as a stack: every press registers how to release it, and whatever is still down
+ * is released in the reverse order of the presses when the action ends, fails or is cancelled, and when the helper's input ends.
+ * No key or button stays down in an app because a step broke between its press and its release.
+ */
+final class HeldInput {
+    private var held: [(label: String, release: () -> Void)] = []
+    var count: Int { held.count }
+    func hold(_ label: String, release: @escaping () -> Void) { held.append((label, release)) }
+    /** Releases the most recent press; the label says which. */
+    @discardableResult func release() -> String? {
+        guard let last = held.popLast() else { return nil }
+        last.release()
+        return last.label
+    }
+    func releaseAll() { while release() != nil {} }
+}
+let heldInput = HeldInput()
+/** Posts a press and registers its release; a press whose release cannot be made is never sent. Returns nothing: `heldInput.release()` lets go. */
+func hold(_ label: String, down: CGEvent?, up: @escaping () -> CGEvent?, pid: pid_t) throws {
+    guard up() != nil else { try fail("Cannot create native input event") }
+    try post(down, pid: pid)
+    heldInput.hold(label) { up()?.postToPid(pid) }
+}
 let keyCodes: [String: CGKeyCode] = ["tab":48,"escape":53,"enter":36,"space":49,"left":123,"right":124,"down":125,"up":126,"backspace":51,"delete":117,"home":115,"end":119,"pageUp":116,"pageDown":121,"a":0,"c":8,"v":9,"x":7,"z":6,"s":1,"f":3,"l":37,"n":45,"w":13]
 func flags(_ names: [String]) -> CGEventFlags {
     names.reduce(CGEventFlags()) { result, name in result.union(["command": .maskCommand, "shift": .maskShift, "option": .maskAlternate, "control": .maskControl][name] ?? []) }
@@ -874,7 +913,7 @@ func action(_ target: Object, input: Object) throws -> Object {
     // Consume all handles before effects, including partial failures.
     references.removeAll()
     try perform(step, target: target)
-    return ["dispatched": true]
+    return ["dispatched": true, "method": lastRung]
 }
 let batchLimit = 16
 /**
@@ -903,7 +942,7 @@ func batch(_ target: Object, steps: [Object]) throws -> [Object] {
             results.append(["index": index, "outcome": effectStarted ? "unknown" : "failed", "error": (error as? Failure)?.message ?? "Native computer operation failed"])
             break
         }
-        results.append(["index": index, "outcome": "dispatched"])
+        results.append(["index": index, "outcome": "dispatched", "method": lastRung])
         acted.insert(step.nodeID); if let destination = destination { acted.insert(destination) }
         posted = !["press", "setValue"].contains(step.name)
     }
@@ -914,6 +953,8 @@ func perform(_ step: Step, target: Object) throws {
     let ref = step.ref, input = step.input, name = step.name, destination = step.destination, foreground = false
     let labels = ["press": "Press", "setValue": "Text", "typeText": "Typing", "key": "Key", "scroll": "Scroll", "drag": "Drag", "click": input["button"] as? String == "right" ? "Right click" : input["count"] as? Int == 2 ? "Double click" : "Click"]
     let label = labels[name] ?? "Control"
+    defer { heldInput.releaseAll() }
+    lastRung = ["press", "setValue"].contains(name) ? "accessibility" : "posted_event"
     // A resting cursor comes back before anything is sent, also for a node it does not travel to.
     if cursorResting, let point = cursorLocation { presentCursor(point) }
     if let rect = bounds(ref.element) { try animateCursor(to: CGPoint(x: rect.midX, y: rect.midY), label: label) }
@@ -949,7 +990,7 @@ func perform(_ step: Step, target: Object) throws {
             let modifiers = flags(input["modifiers"] as? [String] ?? [])
             let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true), up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
             down?.flags = modifiers; up?.flags = modifiers
-            try post(down, pid: ref.pid); try post(up, pid: ref.pid)
+            try hold("key \(key)", down: down, up: { up }, pid: ref.pid); heldInput.release()
         } else {
             guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(text(ref.element, kAXRoleAttribute)), let value = input["value"] as? String else { try fail("Not a text input") }
             // No pasteboard: Unicode is targeted to the approved process.
@@ -963,7 +1004,7 @@ func perform(_ step: Step, target: Object) throws {
                 let chunk = Array(units[start..<end])
                 let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true), up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
                 chunk.withUnsafeBufferPointer { buffer in down?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress!); up?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress!) }
-                try post(down, pid: ref.pid); try post(up, pid: ref.pid)
+                try hold("text", down: down, up: { up }, pid: ref.pid); heldInput.release()
                 start = end
             }
         }
@@ -983,6 +1024,7 @@ func perform(_ step: Step, target: Object) throws {
     } else { try fail("The node's center is outside the visible part of its scroll area or window; no input was sent. Scroll the area that holds it, observe again, then act") }
     _ = try selected(target, foreground: false)
     if let element = pressed {
+        lastRung = "accessibility"
         effect()
         guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else { try fail("AXPress on the clicked element failed; observe before retrying") }
         cursorEffect(click: true, around: rect)
@@ -1005,7 +1047,7 @@ func perform(_ step: Step, target: Object) throws {
             let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: point, mouseButton: button), up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: point, mouseButton: button)
             aim(down, at: point, pid: ref.pid); aim(up, at: point, pid: ref.pid)
             down?.setIntegerValueField(.mouseEventClickState, value: Int64(count)); up?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
-            try post(down, pid: ref.pid); try post(up, pid: ref.pid)
+            try hold(right ? "right button" : "left button", down: down, up: { up }, pid: ref.pid); heldInput.release()
         }
         cursorEffect(click: true, around: rect)
         return
@@ -1015,10 +1057,11 @@ func perform(_ step: Step, target: Object) throws {
         try validateReference(destination, target: target, foreground: false, stable: step.destinationStable)
         _ = try hit(end, ref: destination)
         trailBegin(point, to: end)
-        try post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left), pid: ref.pid)
         var current = point
+        // The button is let go where the pointer ended, whichever way the drag ends.
+        try hold("left button", down: CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left), up: { CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: current, mouseButton: .left) }, pid: ref.pid)
         defer {
-            CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: current, mouseButton: .left)?.postToPid(ref.pid)
+            heldInput.release()
             presentCursor(current, label: "Dropped")
             trailEnd(fade: true)
             cursorEffect(click: true, around: nil)
@@ -1105,7 +1148,7 @@ func dispatch(_ request: Object) throws -> Any {
         let focused = elementAttribute(ax, kAXFocusedWindowAttribute)
         return windows.prefix(64).map { window -> Object in
             var result: Object = ["id": handle(window, pid: running.processIdentifier), "name": clipped(text(window, kAXTitleAttribute))]
-            if let rect = bounds(window) { result["bounds"] = rectObject(rect) }
+            if let rect = bounds(window) { result["bounds"] = rectObject(rect); result["scale"] = displayScale(of: rect) }
             if (attribute(window, kAXMinimizedAttribute) as? Bool) == true { result["minimized"] = true }
             if let focused = focused, CFEqual(focused, window) { result["focused"] = true }
             return result
@@ -1188,6 +1231,7 @@ func dispatch(_ request: Object) throws -> Any {
         return ["active": cursorProgram]
     case "indicator": try showBadge(request["visible"] as? Bool == true); return ["visible": badge?.isVisible == true]
     case "release":
+        heldInput.releaseAll()
         references.removeAll()
         let pid = pid_t(target["pid"] as? Int ?? 0)
         for id in Array(windowHandles.keys) where windowPIDs[id] == pid { windowHandles.removeValue(forKey: id); windowPIDs.removeValue(forKey: id) }
@@ -1310,6 +1354,23 @@ if CommandLine.arguments.contains("--scope-plan") {
     }
     exit(0)
 }
+// Decision-only: one list of steps per stdin line ({"hold": label}, {"release": true}, {"end": "done"|"failed"|"cancelled"}), the
+// labels released per stdout line, in order. The same registry as the real presses, with no event and no window.
+if CommandLine.arguments.contains("--held-plan") {
+    while let line = readLine() {
+        guard let data = line.data(using: .utf8), let input = try? JSONSerialization.jsonObject(with: data) as? Object, let steps = input["steps"] as? [Object] else { print("{\"error\":\"invalid\"}"); continue }
+        let registry = HeldInput()
+        var released: [String] = []
+        for step in steps {
+            if let label = step["hold"] as? String { registry.hold(label) { released.append(label) } }
+            else if step["release"] as? Bool == true { registry.release() }
+            else if step["end"] != nil { registry.releaseAll() }
+        }
+        registry.releaseAll()
+        print(String(data: try! JSONSerialization.data(withJSONObject: ["released": released, "held": registry.count]), encoding: .utf8)!)
+    }
+    exit(0)
+}
 // Decision-only: one recorded accessibility tree per stdin line, the pointer plan per stdout line. No AX object, event or window.
 if CommandLine.arguments.contains("--pointer-plan") {
     while let line = readLine() {
@@ -1398,6 +1459,7 @@ while !cancelled, let line = nextLine() {
         FileHandle.standardOutput.write(data); FileHandle.standardOutput.write(Data([10]))
     }
 }
+heldInput.releaseAll()
 cursorProgram = false
 try? showBadge(false)
 for pid in Array(webAccessibility.keys) { restoreWebAccessibility(pid) }

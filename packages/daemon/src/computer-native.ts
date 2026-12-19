@@ -8,9 +8,11 @@ class NativeRejected extends Error {}
 /** Nothing was sent to any app: Accessibility is off for the app. */
 class PermissionMissing extends NotDelivered {}
 const Reply = z.discriminatedUnion("ok", [z.strictObject({ ok: z.literal(true), value: z.unknown() }), z.strictObject({ ok: z.literal(false), error: z.string().max(4096), delivery: z.enum(["not_delivered", "unknown"]).optional(), code: z.string().max(32).optional() })])
-const Outcome = z.strictObject({ index: z.number().int().min(0).max(15), outcome: z.enum(["dispatched", "failed", "unknown"]), error: z.string().max(4096).optional() })
+const Method = z.enum(["accessibility", "posted_event"])
+const Dispatched = z.object({ method: Method.optional() })
+const Outcome = z.strictObject({ index: z.number().int().min(0).max(15), outcome: z.enum(["dispatched", "failed", "unknown"]), error: z.string().max(4096).optional(), method: Method.optional() })
 const App = z.strictObject({ bundleID: z.string().min(1).max(256), appName: z.string().max(256), pid: z.number().int().positive(), windows: z.number().int().nonnegative().optional(), menuBar: z.literal(true).optional(), active: z.literal(true).optional() })
-const Window = z.strictObject({ id: z.string().min(1).max(128), name: z.string().max(256), bounds: ComputerNode.shape.bounds, minimized: z.literal(true).optional(), focused: z.literal(true).optional() })
+const Window = z.strictObject({ id: z.string().min(1).max(128), name: z.string().max(256), bounds: ComputerNode.shape.bounds, scale: z.number().positive().max(16).optional(), minimized: z.literal(true).optional(), focused: z.literal(true).optional() })
 const Selected = z.strictObject({ target: ComputerTarget, focused: z.boolean(), restored: z.boolean(), minimized: z.boolean() })
 
 export type NativeOptions = {
@@ -139,9 +141,9 @@ export function createNativeComputer(dir: string, options: NativeOptions = {}): 
     },
     async reopen(target, signal) { return z.strictObject({ target: ComputerTarget, opened: z.boolean() }).parse(await request("reopen", { target }, signal)) },
     async observe(target, signal) {
-      return z.strictObject({ nodes: z.array(ComputerNode).max(500), truncated: z.boolean(), scope: z.enum(["app", "window"]).optional() }).parse(await request("observe", { target }, signal))
+      return z.strictObject({ nodes: z.array(ComputerNode).max(500), truncated: z.boolean(), scope: z.enum(["app", "window"]).optional(), scale: z.number().positive().max(16).optional() }).parse(await request("observe", { target }, signal))
     },
-    async action(target, input, signal) { await request("action", { target, input }, signal) },
+    async action(target, input, signal) { const reported = Dispatched.safeParse(await request("action", { target, input }, signal)); return { method: reported.success ? reported.data.method : undefined } },
     async batch(target, steps, signal) { return z.array(Outcome).max(16).parse(await request("batch", { target, steps }, signal)) },
     async navigation(pid, key, signal) { await request("navigation", { pid, key }, signal) },
     async program(target, signal, execute) {
