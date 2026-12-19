@@ -39,9 +39,10 @@ test("frames after a rest wait one short beat; frames in a stream are never clos
   expect(starts).toEqual([0])
   now = 5
   schedule(frame)
-  await Bun.sleep(25)
+  // The second frame waits the gap less the 5 ms that passed (28 ms of real time): looked at well before that, and well after.
+  await Bun.sleep(8)
   expect(starts).toEqual([0])
-  await Bun.sleep(30)
+  await Bun.sleep(60)
   expect(starts.length).toBe(2)
   expect(FRAME_GAP_MS).toBeGreaterThanOrEqual(30)
 })

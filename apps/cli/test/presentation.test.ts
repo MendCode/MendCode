@@ -201,6 +201,24 @@ describe("app input", () => {
     expect(frames.at(-1)!.at(-1)!.map((s) => s.text).join("")).toContain("full access")
   })
 
+  test("a mode change is said once the chat's host reports it; a refused one shows the error; a held one says it waits, and the footer keeps the host's mode", async () => {
+    let reply: Record<string, unknown> = { ok: true }
+    const frames: Line[][] = []
+    const screen = { size: { width: 100, height: 10 }, draw: (rows: Line[]) => void frames.push(rows) } as unknown as Parameters<typeof createApp>[0]["screen"]
+    const app = createApp({ sessionId, screen, send: (async () => reply) as never, exit() {}, schedule: (fn) => fn(), glyphs: glyphs({}) })
+    const screenText = () => frames.at(-1)!.map((row) => row.map((s) => s.text).join("")).join("\n")
+    reply = { ok: false, error: { code: "forbidden", message: "[SYNC]: hub is not connected, so this permission change cannot run there now" } }
+    await app.onInput("/permissions full\r")
+    expect(screenText()).toContain("hub is not connected")
+    reply = { ok: true, result: { held: true } }
+    await app.onInput("/permissions full\r")
+    expect(screenText()).toContain("waits until the machine that runs this chat is reachable")
+    expect(screenText()).not.toContain("full access")
+    app.onEvent({ sessionId, seq: 1, at: 0, type: "session.permission", mode: "full" } as SessionEvent)
+    expect(screenText()).toContain("permission: full")
+    expect(screenText()).toContain("full access")
+  })
+
   test("↑ recalls this project's prompts newest first, ↓ returns to the unsent draft", async () => {
     const sent: Array<Record<string, unknown>> = []
     const screen = { size: { width: 80, height: 10 }, draw() {} } as unknown as Parameters<typeof createApp>[0]["screen"]

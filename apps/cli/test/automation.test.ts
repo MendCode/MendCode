@@ -246,10 +246,13 @@ describe("output formatting", () => {
     expect(memoryRows([])).toBe("no memories\n")
     expect(loopRows([])).toBe("no loops\n")
     const report = { from: "a", to: "b", days: [{ day: "d", input: 1_000_000, output: 200_000, reasoning: 0, cacheRead: 300_000, cacheWrite: 0, costMicros: 3_210_000, costUnknownCalls: 2, calls: 40, sessions: 3 }], models: [{ provider: "codex", model: "gpt-5.6", input: 1_000_000, output: 200_000, calls: 40, costMicros: 0 }], quotas: [], sessions: 3 }
-    // The headline is the sum of the model rows; cached tokens are named apart instead of inflating it.
-    expect(usageText(report as never, 30).split("\n")[0]).toBe("last 30 days: 1.2M tokens (+300K cached) · 40 calls · 3 sessions · cost $3.21 (+2 unpriced)")
+    // Tokens are input + output + cache read + cache write, as on the usage page; the cache part is named inside it, not added on top.
+    expect(usageText(report as never, 30).split("\n")[0]).toBe("last 30 days: 1.5M tokens (300K cache read) · 40 calls · 3 sessions · cost $3.21 (+2 unpriced)")
+    // A model row without cache figures (an older daemon) counts its input and output.
     expect(usageText(report as never, 30).split("\n")[1]).toContain("1.2M tokens")
-    expect(usageText({ ...report, days: [{ ...report.days[0]!, cacheRead: 0, reasoning: 50_000 }] } as never, 30).split("\n")[0]).toContain("1.2M tokens (+50K reasoning) · 40 calls")
+    expect(usageText({ ...report, models: [{ ...report.models[0]!, cacheRead: 300_000, cacheWrite: 0 }] } as never, 30).split("\n")[1]).toContain("1.5M tokens")
+    // Reasoning is part of output: named, never added.
+    expect(usageText({ ...report, days: [{ ...report.days[0]!, cacheRead: 0, reasoning: 50_000 }] } as never, 30).split("\n")[0]).toContain("1.2M tokens (50K of output was reasoning) · 40 calls")
     expect(usageText(report as never, 30)).toContain("codex/gpt-5.6")
     expect(usageText(report as never, 30)).not.toContain("auxiliary")
   })
@@ -282,8 +285,8 @@ describe("output formatting", () => {
     const text = usageText(report as never, 2)
     expect(text).toMatch(/by day: +input +output +cache read +cache write +calls/)
     expect(text).toMatch(/2026-11-14 +2,000 +1,000 +180K +8,000 +20/)
-    expect(text).toMatch(/native +3,000 tokens \(\+100K cached\) · 20 calls · 2 sub-agents \(12 calls, 40K tokens\)/)
-    expect(text).toMatch(/claude-code +1,500 tokens \(\+182K cached\) · 10 calls\n/)
+    expect(text).toMatch(/native +103K tokens \(100K cache\) · 20 calls · 2 sub-agents \(12 calls, 40K tokens\)/)
+    expect(text).toMatch(/claude-code +184K tokens \(182K cache\) · 10 calls\n/)
     // One day alone has nothing to split: its figures are the headline.
     expect(usageText({ ...report, days: [day("2026-11-14", 1)], harnesses: [] } as never, 1)).not.toContain("by day")
   })
@@ -570,6 +573,23 @@ describe("session wait, events and cancel", () => {
     expect(await runAutomation(parsed("session", "cancel", sessionId, "--json"), idle.deps)).toBe(0)
     expect(idle.sent.filter((command) => command.type === "turn.cancel")).toEqual([])
     expect(lines(idle.out)[0]).toMatchObject({ data: { cancelled: false } })
+  })
+
+  test("cancel of a chat whose hub is not connected says it was only kept, and never claims it was cancelled", async () => {
+    seq = 0
+    const turnId = ids("turn")
+    const running = [ev({ type: "turn.started", turnId, queueId: ids("queue") })]
+    const held = harness({ send: (command) => command.type === "turn.cancel" ? { ok: true, result: { held: true } } : windows(running)(command) })
+    expect(await runAutomation(parsed("session", "cancel", sessionId), held.deps)).toBe(0)
+    expect(held.out.join("")).toContain("NOT cancelled yet")
+    expect(held.out.join("")).not.toContain(`cancelled ${turnId};`)
+    seq = 0
+    const json = harness({ send: (command) => command.type === "turn.cancel" ? { ok: true, result: { held: true } } : windows(running)(command) })
+    expect(await runAutomation(parsed("session", "cancel", sessionId, "--json"), json.deps)).toBe(0)
+    expect(lines(json.out)[0]).toMatchObject({ data: { cancelled: false, held: true } })
+    seq = 0
+    const refused = harness({ send: (command) => command.type === "turn.cancel" ? { ok: false, error: { code: "forbidden", message: "[SYNC]: vps is not connected, so a cancel cannot run there now" } } : windows(running)(command) })
+    expect(await runAutomation(parsed("session", "cancel", sessionId), refused.deps)).not.toBe(0)
   })
 
   test("cancel of a turn with a long log reads windows back from the end and never replays the session whole", async () => {

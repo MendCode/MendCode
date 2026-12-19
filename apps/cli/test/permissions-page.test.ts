@@ -51,10 +51,10 @@ describe("permissions page keys", () => {
     expect(cancelled.state.confirmAll).toBeUndefined()
   })
 
-  test("1-4 pick ask, edits, full and smart; m opens the model page; other digits do nothing", () => {
+  test("1-4 pick ask, smart, edits and full, the palette's order; m opens the model page; other digits do nothing", () => {
     const state = createPermissionsPageState()
-    expect(PICKABLE_MODES).toEqual(["ask", "edits", "full", "smart"])
-    for (const [key, mode] of [["1", "ask"], ["2", "edits"], ["3", "full"], ["4", "smart"]] as const) expect(permissionsPageKey(state, key, grants).action).toEqual({ type: "mode", mode })
+    expect(PICKABLE_MODES).toEqual(["ask", "smart", "edits", "full"])
+    for (const [key, mode] of [["1", "ask"], ["2", "smart"], ["3", "edits"], ["4", "full"]] as const) expect(permissionsPageKey(state, key, grants).action).toEqual({ type: "mode", mode })
     expect(permissionsPageKey(state, "5", grants).action).toEqual({ type: "none" })
     expect(permissionsPageKey(state, "m", grants).action).toEqual({ type: "model" })
   })
@@ -67,6 +67,16 @@ describe("permissions page render", () => {
     for (const words of ["edits and commands ask", "edits run, commands ask", "runs unless denied by rule", "low risk runs; rest asks", "read-only (/plan)"]) expect(all).toContain(words)
     expect(rows.find((row) => row.includes("edits run, commands ask"))).toContain("❯")
     expect(rows.filter((row) => /❯ (ask|edits|full|smart|plan) /.test(row))).toHaveLength(1)
+  })
+
+  test("the digit printed beside each mode is the key that picks it", () => {
+    const rows = plain(render({ mode: "ask" }))
+    const state = createPermissionsPageState()
+    for (const mode of PICKABLE_MODES) {
+      const row = rows.find((line) => new RegExp(`\\b${mode} +\\d `).test(line))!
+      const digit = /\b\w+ +(\d) /.exec(row)![1]!
+      expect(permissionsPageKey(state, digit, grants).action).toEqual({ type: "mode", mode })
+    }
   })
 
   test("summarizes smart mode's rules: what runs, what asks and how grants behave", () => {
@@ -212,7 +222,7 @@ describe("/permissions in the app", () => {
   test("a digit sets the mode through the daemon; m goes to /model; esc goes back to /permissions, then the chat", async () => {
     const h = await open()
     await h.key("4")
-    expect(h.sent.filter((command) => command.type === "session.permission.set")).toEqual([{ type: "session.permission.set", sessionId: h.sessionId, mode: "smart" }])
+    expect(h.sent.filter((command) => command.type === "session.permission.set")).toEqual([{ type: "session.permission.set", sessionId: h.sessionId, mode: "full" }])
     await h.key("m")
     await Bun.sleep(15)
     expect(h.app.page).toBe("model")

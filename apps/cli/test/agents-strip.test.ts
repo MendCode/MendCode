@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { TaskRecord } from "@mendcode/protocol"
 import { glyphs } from "../src/ui/theme"
-import { AGENT_DONE_MS, AGENTS_SHOWN, COMMANDS_SHOWN, renderAgentsStrip, STRIP_ROWS, stripActive, stripTasks, type AgentActivity } from "../src/view/agents-strip"
+import { AGENT_DONE_MS, AGENTS_SHOWN, COMMANDS_SHOWN, renderAgentsStrip, STRIP_ROWS, stripActive, stripSettlesAt, stripTasks, type AgentActivity } from "../src/view/agents-strip"
 import { textWidth } from "../src/view/wrap"
 
 const NOW = 1_800_000_000_000
@@ -40,12 +40,23 @@ test("while the session rests, a head line counts them and names the key that op
 })
 
 test("one that just ended shows its outcome under the ones at work, with the time it took, and then goes", () => {
-  const tasks = [task({ taskId: "ses_done", description: "Old one", state: "completed", createdAt: NOW - 65_000, updatedAt: NOW - 5_000 }), task({ taskId: "ses_bad", description: "Broke", state: "failed", updatedAt: NOW - 2_000 }), task({ taskId: "ses_a" })]
+  const tasks = [task({ taskId: "ses_done", description: "Old one", state: "completed", createdAt: NOW - 62_500, updatedAt: NOW - 2_500 }), task({ taskId: "ses_bad", description: "Broke", state: "failed", updatedAt: NOW - 1_000 }), task({ taskId: "ses_a" })]
   expect(stripTasks(tasks, NOW).map((each) => each.taskId)).toEqual(["ses_a", "ses_done", "ses_bad"])
   const rows = draw(tasks)
   expect(rows[1]).toMatch(/├ Old one.*done\s+1m 0s$/)
   expect(rows[2]).toMatch(/└ Broke.*failed/)
   expect(stripTasks(tasks, NOW + AGENT_DONE_MS).map((each) => each.taskId)).toEqual(["ses_a"])
+  // The strip draws one frame when the first of them leaves, and none once nothing lingers.
+  expect(stripSettlesAt(tasks, NOW)).toBe(NOW - 2_500 + AGENT_DONE_MS)
+  expect(stripSettlesAt(tasks, NOW + AGENT_DONE_MS)).toBeUndefined()
+})
+
+test("an end stamped later than the terminal's clock (another machine's) lingers only a few seconds, not until that clock is reached", () => {
+  const ahead = [task({ taskId: "ses_ahead", description: "Ahead", state: "completed", updatedAt: NOW + 60_000 })]
+  expect(stripTasks(ahead, NOW)).toEqual([])
+  const near = [task({ taskId: "ses_near", description: "Near", state: "completed", updatedAt: NOW + 1_000 })]
+  expect(stripTasks(near, NOW).map((each) => each.taskId)).toEqual(["ses_near"])
+  expect(stripSettlesAt(near, NOW)! - NOW).toBeLessThanOrEqual(AGENT_DONE_MS)
 })
 
 test("more sub-agents than rows are counted, and a narrow terminal keeps every row inside its width", () => {
@@ -266,4 +277,16 @@ test("a row's line says its model by name with the engine and effort, not the pr
   const rows = renderAgentsStrip({ tasks: [running], run: (each) => (each.run ? runSpans(each.run, (id) => modelLabel(id, report), "·") : undefined), activity: () => undefined, now: NOW, width: 120, inset: 3, glyphs: glyphs({}), root: false, openHint: "" }).rows.map((line) => line.map((span) => span.text).join(""))
   expect(rows.some((row) => row.includes("Sonnet 5.5 · claude · medium"))).toBe(true)
   expect(rows.join("\n")).not.toContain("Code ·")
+})
+
+test("a sub-agent whose call shares its checkout with another running call is marked before what it does", () => {
+  const rows = draw([task({ taskId: "ses_a" }), task({ taskId: "ses_b", description: "Write the docs" })], { ses_a: { state: "tool", tool: "bun test", sharing: true }, ses_b: { state: "tool", tool: "read a.ts" } })
+  expect(rows[0]).toMatch(/await\s+⇄ bun test\s/)
+  expect(rows[1]).not.toContain("⇄")
+})
+
+test("a sub-agent whose engine went away says why it was interrupted on its row", () => {
+  const rows = draw([{ ...task({ taskId: "item_a", state: "interrupted", background: true }), endReason: "engine exited" } as TaskRecord])
+  expect(rows[0]).toMatch(/^   └ Review the Swift sources\s+async\s+interrupted · engine exited\s+1m 11s$/)
+  expect(draw([task({ taskId: "item_b", state: "interrupted" })])[0]).toMatch(/\sinterrupted\s+1m 11s$/)
 })

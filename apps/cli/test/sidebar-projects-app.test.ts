@@ -34,7 +34,8 @@ function chatApp({ profile = {}, bots = true, empty = false, extraSessions = [],
   const report = { bots: [{ name: "calm", description: "", identity: { shape: "circle", color: "success", origin: "mendcode" }, model: "gpt-6-luna", permission: "smart", file: "/d/agents/calm.md", state: "idle", projects: [] }], external: [], problems: [] }
   const inspected: string[] = []
   const dataDir = tempDir()
-  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...profile })
+  // These cases read the classic look's rows (every group open, a `+` on each); the quiet look has its own (sidebar-quiet-app.test.ts).
+  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, sidebarStyle: "classic", ...profile })
   const h = appHarness({
     width: 120, height, mode: "balanced", sessionId: current, dataDir, directory: "/work/app", now: () => clock.at,
     inspectProject: async (directory: string) => { inspected.push(directory); return { git: REPOS.includes(directory) } },

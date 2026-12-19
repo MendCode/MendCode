@@ -72,6 +72,11 @@ describe("B17 CLI factories", () => {
     expect(await h.run(["models", "openrouter", "--refresh"])).toBe(0)
     expect(h.sent.filter((command) => command.type === "providers.refresh")).toEqual([{ type: "providers.refresh", provider: "openrouter" }])
     expect(h.sent.filter((command) => command.type === "models.list")).toHaveLength(2)
+    // A named API provider is asked through its own refresh; the subscriptions are not asked again for it.
+    expect(h.sent.filter((command) => command.type === "models.list").at(-1)).not.toHaveProperty("refresh")
+    const all = catalogHarness()
+    expect(await all.run(["models", "--refresh"])).toBe(0)
+    expect(all.sent.filter((command) => command.type === "models.list").at(-1)).toMatchObject({ refresh: true })
     const error = catalogHarness({ send: () => ({ ok: false, error: { code: "internal", message: "refresh failed" } }) })
     expect(await error.run(["models", "--refresh"])).toBe(1)
     expect(error.err.join("")).toContain("refresh failed")
@@ -125,9 +130,12 @@ describe("B17 CLI factories", () => {
     h.deps.client.send = async (command) => command.type === "providers.test" ? { ok: true, result: { ok: false, error: "provider rejected model" } } : send(command)
     expect(await h.run(["control-plane", "providers", "smoke", "--provider", "openrouter", "--execute", "--json"])).toBe(1)
     expect(payload(h).data.okCount).toBe(0)
-    expect(await h.run(["models", "chatgpt", "--refresh"])).toBe(1)
-    expect(h.err.join("")).toContain("subscription catalogs")
-    expect(h.sent.some((command) => command.type === "providers.refresh")).toBe(false)
+    // A subscription's list is asked by the daemon (`models.list` with `refresh`), never through an API provider's refresh.
+    const sentBefore = h.sent.length
+    expect(await h.run(["models", "chatgpt", "--refresh"])).toBe(0)
+    const asked = h.sent.slice(sentBefore)
+    expect(asked.some((command) => command.type === "providers.refresh")).toBe(false)
+    expect(asked.filter((command) => command.type === "models.list").at(-1)).toMatchObject({ refresh: true })
   })
   test("MCP auth list filters local and disabled OAuth; expired credentials remain selectable for logout", async () => {
     const h = catalogHarness({ prompts: ["expired"] })
