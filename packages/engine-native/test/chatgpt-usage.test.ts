@@ -83,6 +83,9 @@ describe("the reset credits' dates (a GET only: a reset is never applied)", () =
     const quota = await readChatgptUsage({ headers: async () => ({ authorization: "Bearer t" }), fetch: fetcher, now: () => NOW })
     expect(quota.resetCredits).toEqual({ available: 2, usableNow: 0, expiresAt: [Date.parse("2026-12-12T22:28:32.570Z"), Date.parse("2026-12-26T06:01:47.624Z")] })
     expect(calls.every((call) => call.method === "GET" && !call.url.includes("consume"))).toBe(true)
+    // A credit without a date counts: the page's count stays, whatever dates can be listed.
+    listAnswer = new Response(JSON.stringify({ credits: [credit({ expires_at: null }), credit({})] }))
+    expect((await readChatgptUsage({ headers: async () => ({}), fetch: fetcher, now: () => NOW })).resetCredits).toMatchObject({ available: 2, expiresAt: [Date.parse("2026-12-12T22:28:32.570Z")] })
     listAnswer = new Error("offline")
     expect((await readChatgptUsage({ headers: async () => ({}), fetch: fetcher, now: () => NOW })).resetCredits).toEqual({ available: 2, usableNow: 0 })
     expect(readFileSync(path.join(import.meta.dir, "../src/chatgpt-usage.ts"), "utf8")).not.toMatch(/method:\s*"POST"/)

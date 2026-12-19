@@ -166,16 +166,17 @@ export function selectMemories(input: {
 export function createMemorySelector(port: MemoryRetrievalPort, options: { now?: () => number; maxChars?: number; settings?: (directory?: string) => { memoryEnabled?: boolean | undefined; memoryUse?: boolean | undefined; memoryMaxPromptTokens?: number | undefined; memoryMaxEntries?: number | undefined; memoryProjectMaxEntries?: number | undefined } } = {}) {
   const now = options.now ?? Date.now
   /** Per session: the turn count and, for every memory shown, the last turn the prompt matched it (or it came in). */
-  const shown = new Map<string, { turn: number; seen: Map<string, number> }>()
+  const shown = new Map<string, { turn: number; id: string | undefined; seen: Map<string, number> }>()
   const selector = {
     /** The `<mendcode_memory>` block for the prompt (empty when nothing is visible). Pinned entries may use up to 3× the budget, so the block's own cut is 3× too. */
-    block(input: { directory: string; sessionId?: SessionId; prompt: string }): string {
+    block(input: { directory: string; sessionId?: SessionId; prompt: string; turn?: string }): string {
       const { memories, total, profile } = selector.select(input)
       const cap = options.settings?.(input.directory).memoryMaxPromptTokens ?? 10_000
       const block = memoryBlock(memories, Math.min((options.maxChars ?? MEMORY_BLOCK_CHARS) * 3, blockChars(cap)), { ordered: true, total, profile })
       return block.length > cap * 4 ? "" : block
     },
-    select(input: { directory: string; sessionId?: SessionId; prompt: string }): { memories: MemoryEntry[]; total: number; profile?: MemoryProfile } {
+    /** `turn`: asked again within it, nothing ages; empty when the choice is only looked at, which changes nothing. Without it every call is a turn. */
+    select(input: { directory: string; sessionId?: SessionId; prompt: string; turn?: string }): { memories: MemoryEntry[]; total: number; profile?: MemoryProfile } {
       const settings = options.settings?.(input.directory) ?? {}
       if (settings.memoryEnabled === false || (options.settings ? settings.memoryUse !== true : settings.memoryUse === false)) return { memories: [], total: 0 }
       // The profile's rules stand for the memories they fold: those are not offered again on their own (pinned ones always are). The
@@ -190,7 +191,7 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
       const hits = input.prompt.trim() ? port.related({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}), prompt: input.prompt, limit: MAX_HITS }) : []
       const ids = new Set(entries.map((entry) => entry.memoryId as string))
       const state = input.sessionId ? shown.get(input.sessionId) : undefined
-      const turn = (state?.turn ?? 0) + 1
+      const turn = state && (input.turn === "" || input.turn !== undefined && input.turn === state.id) ? state.turn : (state?.turn ?? 0) + 1
       const previous = state ? new Set([...state.seen].filter(([, last]) => turn - last <= STICKY_TURNS).map(([id]) => id)) : undefined
       const ranked = selectMemories({
         entries,
@@ -206,7 +207,7 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
       // only reshuffles scores leaves the text, and the provider's cached prefix, as it was. New memories join at the end.
       const order = state ? [...state.seen.keys()] : []
       const memories = state ? [...order.flatMap((id) => ranked.filter((memory) => memory.memoryId === id)), ...ranked.filter((memory) => !state.seen.has(memory.memoryId as string))] : ranked
-      if (input.sessionId) {
+      if (input.sessionId && input.turn !== "") {
         // Least recently used sessions are forgotten; a forgotten session simply ranks from scratch.
         const matched = new Set(hits.map((hit) => hit.memory.memoryId as string))
         const seen = new Map<string, number>()
@@ -215,7 +216,7 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
           seen.set(id, matched.has(id) || !state?.seen.has(id) ? turn : state.seen.get(id)!)
         }
         shown.delete(input.sessionId)
-        shown.set(input.sessionId, { turn, seen })
+        shown.set(input.sessionId, { turn, id: input.turn, seen })
         if (shown.size > SESSIONS_REMEMBERED) shown.delete(shown.keys().next().value!)
       }
       return withProfile({ memories, total: entries.length })
