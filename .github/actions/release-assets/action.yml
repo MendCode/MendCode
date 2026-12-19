@@ -1,0 +1,44 @@
+name: release-assets
+description: Download files of a published release and verify them before a package is made from them. Used by the package-manager jobs of release.yml.
+
+# The cosign signature of SHA256SUMS is checked against this repository's release workflow at the exact tag, then every downloaded
+# file against SHA256SUMS. A package generator (scripts/packaging/generate.ts) then also checks the binaries against release-index.json.
+inputs:
+  tag:
+    description: The release tag (vX.Y.Z or vX.Y.Z-beta.N)
+    required: true
+  files:
+    description: Space-separated names of the release files to download besides SHA256SUMS and release-index.json
+    required: false
+    default: ""
+  directory:
+    description: Where the files go
+    required: true
+  token:
+    description: A token that can read the release (github.token)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      with:
+        cosign-release: v2.6.1
+    - name: Download and verify the release files
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        TAG: ${{ inputs.tag }}
+        FILES: ${{ inputs.files }}
+        DIR: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$DIR"
+        args=(--pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json --pattern release-index.json)
+        for name in $FILES; do args+=(--pattern "$name"); done
+        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DIR" "${args[@]}"
+        cosign verify-blob --bundle "$DIR/SHA256SUMS.sigstore.json" \
+          --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+          --certificate-oidc-issuer https://token.actions.githubusercontent.com "$DIR/SHA256SUMS"
+        for name in release-index.json $FILES; do test -s "$DIR/$name"; done
+        (cd "$DIR" && sha256sum --check --ignore-missing --strict SHA256SUMS)
