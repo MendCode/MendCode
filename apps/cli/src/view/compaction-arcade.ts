@@ -30,6 +30,8 @@ export type ArcadeSession = {
 
 /** Play time of one game step: the same pace on any frame rate, a late frame plays the steps it owes. */
 export const ARCADE_STEP_MS = 125
+/** Play time of one step of `definition`: its own `stepMs`, or the arcade's step. */
+export const arcadeStepMs = (definition: { stepMs?: number }) => definition.stepMs ?? ARCADE_STEP_MS
 /** At most this many steps are replayed after a stall, so a stalled terminal never fast-forwards the game. */
 const MAX_CATCH_UP = 3
 
@@ -84,10 +86,11 @@ export function advanceArcade(session: ArcadeSession, now: number, playing = tru
     session.clock = now
     return
   }
-  const owed = Math.floor((now - session.clock + ARCADE_STEP_MS / 2) / ARCADE_STEP_MS)
+  const stepMs = arcadeStepMs(session.definition)
+  const owed = Math.floor((now - session.clock + stepMs / 2) / stepMs)
   if (owed <= 0) return
   const steps = Math.min(MAX_CATCH_UP, owed)
-  session.clock = steps < owed ? now : session.clock + steps * ARCADE_STEP_MS
+  session.clock = steps < owed ? now : session.clock + steps * stepMs
   for (let i = 0; i < steps; i++) session.instance.tick()
   session.drawn = undefined
 }

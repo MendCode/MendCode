@@ -7,6 +7,7 @@ import { footerIcon } from "../ui/footer-icons"
 import { goalSpans } from "./goal"
 import { truncateEnd } from "./session-list"
 import { compact } from "./format"
+import { aheadSpans, type AheadMark } from "./ahead-mark"
 import type { SessionStats } from "@mendcode/extension-api"
 import { partSpans } from "./stat-parts"
 import { computeSessionStats, EMPTY_USAGE } from "./session-stats"
@@ -30,7 +31,7 @@ export type FooterInput = {
   /** The profile's `showPermission`; false keeps the rows from adding the label on their own. */
   showPermission?: boolean
   /** Context tokens of the session's last model call and the compaction threshold. */
-  context?: { tokens: number; threshold: number }
+  context?: { tokens: number; threshold: number; /** The summary written ahead: being written or ready. */ ahead?: AheadMark }
   model?: string
   quotas: readonly Quota[]
   /** How the `quota` segment draws: what is spent (`used`, the default) or what is left, in pressure colours or the theme's primary. */
@@ -38,7 +39,7 @@ export type FooterInput = {
   /** The project directory, home-shortened (`directory`). */
   directory?: string
   /** The code graph tools: on or off for this session, and the tokens its lookups saved when the app counts them (`codegraph`). */
-  codegraph?: { on: boolean; savedTokens?: number; /** The counts the daemon last pushed for this project; absent until a graph tool indexed it. */ index?: { state: "indexing" | "indexed"; files: number; symbols: number; edges: number; /** While indexing: the share of the first build done, when the daemon said. */ percent?: number }; /** Why this folder is not indexed (`large folder`, `no git repo`, `off`), as the daemon's gate said. */ skipped?: string }
+  codegraph?: { on: boolean; savedTokens?: number; /** The counts the daemon last pushed for this project; absent until a graph tool indexed it. */ index?: { state: "indexing" | "indexed"; files: number; symbols: number; edges: number; /** While indexing: the share of the first build done, when the daemon said. */ percent?: number; /** When the cap cut the index: the source files found, and the top folder `/graph scope` could take whole. */ found?: number; foundMore?: boolean; suggest?: string }; /** Why this folder is not indexed (`no git repo`, `several repos`, `off`), as the daemon's gate said. */ skipped?: string }
   /** The profile's `footerText`: what `text:<name>` shows. */
   texts?: Readonly<Record<string, string | readonly string[]>>
   /** A screen reader gets the quota windows as figures, without bars or reset times (their compact form), at any width. */
@@ -136,7 +137,7 @@ export function segmentSpans(id: FooterSegment, input: FooterInput): Span[] {
     case "context": {
       if (!input.context || input.context.threshold <= 0) return []
       const percent = Math.round((input.context.tokens / input.context.threshold) * 100)
-      return [{ text: "compact ", fg: "muted" }, { text: `${percent}%`, fg: pressureColor(percent, 60, 85) }]
+      return [{ text: "compact ", fg: "muted" }, { text: `${percent}%`, fg: pressureColor(percent, 60, 85) }, ...aheadSpans(input.context.ahead)]
     }
     case "model":
       return input.model ? [{ text: input.model, fg: "muted" }, ...(input.fast ? [{ text: ` ${fastMark(input)}`, fg: "warning" as const }] : input.fastIgnored ? [{ text: ` ${fastMark(input)} n/a`, fg: "muted" as const }] : [])] : []

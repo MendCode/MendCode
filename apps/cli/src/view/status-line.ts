@@ -2,6 +2,7 @@ import type { ForegroundState } from "@mendcode/protocol"
 import type { ColorName, Glyphs, Line, Span } from "../ui/theme"
 import { truncateEnd } from "./session-list"
 import { textWidth } from "./wrap"
+import { aheadSpans, type AheadMark } from "./ahead-mark"
 
 /** The prompt status line (`promptStatus: border`): `READY › model › effort › repo › branch › ctx 42%`, drawn in the prompt's top rule. */
 export type StatusLineInput = {
@@ -18,6 +19,8 @@ export type StatusLineInput = {
   contextLabel?: "ctx"
   /** The engine's figures disagreed and the context was clamped: the percent is drawn `~N%`. */
   contextApprox?: boolean
+  /** The summary written ahead: being written or ready, said after the context figure. */
+  contextAhead?: AheadMark
   glyphs: Glyphs
   /** The activity status while a turn works (`⠋ Running cd … (11s · ↓ 644 tokens)`): it takes the state's place, so no row of its own repeats it. */
   activity?: Line
@@ -34,7 +37,7 @@ function contextColor(percent: number): ColorName {
 }
 
 /** The pieces in order; each a span group. Fewer drop from the end (context and state last) when `width` is short. */
-export function statusLineSpans({ stateLabel, state, model, effort, repo, branch, contextPercent, contextLabel, contextApprox, glyphs, activity }: StatusLineInput, width: number): Line {
+export function statusLineSpans({ stateLabel, state, model, effort, repo, branch, contextPercent, contextLabel, contextApprox, contextAhead, glyphs, activity }: StatusLineInput, width: number): Line {
   const arrow = glyphs.rule === "-" ? ">" : "›"
   const parts: Array<{ keep: number; spans: Span[] }> = [
     // While a turn works the activity (spinner, what runs, time and tokens) is the state: one line says it, not two.
@@ -43,7 +46,7 @@ export function statusLineSpans({ stateLabel, state, model, effort, repo, branch
     ...(effort ? [{ keep: 3, spans: [{ text: effort, fg: "muted" as const }] }] : []),
     ...(repo ? [{ keep: 4, spans: [{ text: repo, fg: "body" as const }] }] : []),
     ...(branch ? [{ keep: 5, spans: [{ text: branch, fg: "secondary" as const }] }] : []),
-    ...(contextPercent !== undefined ? [{ keep: 8, spans: [{ text: `${contextLabel ?? "compact"} ${contextApprox ? "~" : ""}${contextPercent}%`, fg: contextColor(contextPercent) }] }] : []),
+    ...(contextPercent !== undefined ? [{ keep: 8, spans: [{ text: `${contextLabel ?? "compact"} ${contextApprox ? "~" : ""}${contextPercent}%`, fg: contextColor(contextPercent) }, ...aheadSpans(contextAhead)] }] : []),
   ]
   const join = (items: typeof parts): Line => items.flatMap((part, index) => (index ? [{ text: ` ${arrow} `, fg: "muted" as const }, ...part.spans] : part.spans))
   const total = (items: typeof parts) => join(items).reduce((sum, span) => sum + textWidth(span.text), 0)

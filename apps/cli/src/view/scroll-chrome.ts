@@ -58,7 +58,7 @@ export function withScrollbar({ rows, width, thumb, glyphs, shown }: { rows: Lin
 
 export type JumpPosition = "right" | "center" | "left"
 
-/** The button's text: the profile's template (`{n}` rows that arrived below, `{key}` the key while it works) or the default. */
+/** The button's text: the profile's template (`{n}` messages and tool calls that arrived below, `{key}` the key while it works) or the default. */
 export function jumpText({ template, unseen, keyHint, g }: { template: string; unseen: number; keyHint: boolean; g: Glyphs }): string {
   const key = keyHint ? "End" : ""
   if (template) return template.replace(/\{n\}/g, String(unseen)).replace(/\{key\}/g, key).replace(/\s+/g, " ").trim()

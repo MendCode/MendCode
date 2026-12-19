@@ -41,6 +41,8 @@ export const pong: ArcadeDefinition = {
   id: "pong",
   label: "Pong",
   ticks: true,
+  /** Half the arcade's step: a pixel at a time instead of two, so the ball is drawn at every pixel it crosses. */
+  stepMs: 62.5,
   min: { cols: 12, rows: 6 },
   start({ cols, rows, random, best }) {
     const width = cols * 2
@@ -51,6 +53,7 @@ export const pong: ArcadeDefinition = {
     let cpu = middle
     let ball = { x: 0, y: 0, vx: 1, vy: 1 }
     let serving = true
+    let cpuTurn = false
     let aim = 0
     let points = { you: 0, cpu: 0 }
     let record = best
@@ -117,9 +120,10 @@ export const pong: ArcadeDefinition = {
       },
       tick() {
         if (serving || over()) return
-        // The ball covers two pixels a frame, the computer's paddle one.
+        // The ball covers a pixel each half step, two per 125 ms, drawn at every pixel; the computer's paddle moves one every other step.
         step()
-        if (!serving) step()
+        cpuTurn = !cpuTurn
+        if (serving || !cpuTurn) return
         const target = ball.vx > 0 ? landing(ball, width - 1, height) + aim : Math.floor(height / 2)
         const centre = cpu + Math.floor(PADDLE / 2)
         if (target < centre) cpu = clamp(cpu - 1)
@@ -139,7 +143,8 @@ export const pong: ArcadeDefinition = {
       },
       view({ focused }) {
         const at = (x: number, y: number): Pixel => {
-          if (!over() && x === ball.x && y === Math.round(ball.y)) return "text"
+          // The ball fills its whole terminal cell (both of its pixels) so it is easy to follow; it still bounces on its own pixel.
+          if (!over() && x === ball.x && Math.floor(y / 2) === Math.floor(Math.round(ball.y) / 2)) return "text"
           if (x === 0 && returns(you, y)) return "primary"
           if (x === width - 1 && returns(cpu, y)) return "error"
           if (x === Math.floor(width / 2) && y % 4 < 2) return "border"

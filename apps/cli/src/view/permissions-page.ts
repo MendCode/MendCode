@@ -8,7 +8,8 @@ import { textWidth, wrap } from "./wrap"
 /**
  * `/permissions`: the session's permission mode with what each mode does, the smart mode's rules in a few lines, the
  * permission reviewer's status and the tools approved "for this session" (`permissions.list`), which can be taken
- * back one at a time or all at once (`permissions.revoke`). The mode is set with 1-4; `/plan` owns plan mode.
+ * back one at a time or all at once (`permissions.revoke`). The mode is set with 1-4, in the order of the palette and
+ * `/permissions <mode>` (ask, smart, edits, full); `/plan` owns plan mode.
  */
 
 export type PermissionsPageState = { selected: number; confirmAll?: true; scroll?: number; historyView?: boolean; historySelected?: number; historyCount?: number }
@@ -29,13 +30,13 @@ const UP = new Set(["\x1b[A", "\x1bOA", "\x10", "k"])
 const DOWN = new Set(["\x1b[B", "\x1bOB", "\x0e", "j"])
 
 /** The modes the keys 1-4 pick, in order; plan mode is entered with `/plan`. */
-export const PICKABLE_MODES: readonly PermissionMode[] = ["ask", "edits", "full", "smart"]
+export const PICKABLE_MODES: readonly PermissionMode[] = ["ask", "smart", "edits", "full"]
 
 const MODES: ReadonlyArray<{ mode: PermissionMode; label: string; write: string; execute: string; note: string }> = [
   { mode: "ask", label: "ask", write: "asks", execute: "asks", note: "every edit and command asks" },
+  { mode: "smart", label: "smart", write: "low risk", execute: "low risk", note: "rules run low-risk calls, the rest asks" },
   { mode: "edits", label: "edits", write: "runs", execute: "asks", note: "file edits run, commands ask" },
   { mode: "full", label: "full", write: "runs", execute: "runs", note: "nothing asks" },
-  { mode: "smart", label: "smart", write: "low risk", execute: "low risk", note: "rules run low-risk calls, the rest asks" },
   { mode: "plan", label: "plan", write: "refused", execute: "refused", note: "read-only until a plan is approved (/plan)" },
 ]
 

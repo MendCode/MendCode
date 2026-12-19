@@ -1,7 +1,7 @@
 import type { BlobRef, SessionId } from "@mendcode/protocol"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import type { CommandInput, CommandReply } from "@mendcode/client"
-import { buildCommentDraft, parseCommentDraft, type ReplyComment } from "../view/reply-comments"
+import { buildCommentDraft, parseCommentDraft, type ReplyComment, type TypingComment } from "../view/reply-comments"
 import { draftSizeLabel } from "../view/session-label"
 
 /** Quiet time after the last keystroke before the draft is saved. */
@@ -15,8 +15,8 @@ export type DraftContent = { text: string; images: BlobRef[] }
  * one gets an envelope it can send as it is. `view` says what the comments of a session are right now; the draft's own text is `draft`
  * while a comment is typed in its place, else the prompt's.
  */
-export type CommentsView = { comments: readonly ReplyComment[]; parked: boolean; lastItemId?: string | undefined; draft?: string | undefined }
-export type RestoredDraft = DraftContent & { comments?: { list: ReplyComment[]; parked: boolean } }
+export type CommentsView = { comments: readonly ReplyComment[]; parked: boolean; lastItemId?: string | undefined; draft?: string | undefined; typing?: TypingComment | undefined }
+export type RestoredDraft = DraftContent & { comments?: { list: ReplyComment[]; parked: boolean; typing?: TypingComment } }
 
 /**
  * An unsent draft of another session, as `draft.list` reports it (the preview is one line; the text comes from `draft.get`).
@@ -100,8 +100,8 @@ export function createDraftSync(input: {
     /** Called after each input: saves a changed prompt after a pause, or at once when it was emptied. True when the text is over the limit and is kept truncated. */
     changed(sessionId: SessionId, typed: DraftContent): boolean {
       const view = input.comments?.(sessionId)
-      // With no comments yet, a comment being typed still must not be saved as the draft: `view.draft` is the prompt it replaced.
-      const composed = view ? { ...typed, text: view.comments.length ? buildCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, limit: MAX_DRAFT_CHARS }) : view.draft ?? typed.text } : typed
+      // A comment being typed is saved inside the envelope, never as the draft itself: `view.draft` is the prompt it replaced.
+      const composed = view ? { ...typed, text: buildCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS }) } : typed
       // Spaces and line breaks alone are an empty prompt: they save no draft and take a saved one away.
       const content = blank(composed) ? { text: "", images: [] } : composed
       const key = keyOf(content)
@@ -146,7 +146,7 @@ export function createDraftSync(input: {
       }
       saved.set(sessionId, keyOf(content))
       const comments = parseCommentDraft(draft.text)
-      return comments ? { text: comments.draft, images: content.images, comments: { list: comments.comments, parked: comments.parked } } : content
+      return comments ? { text: comments.draft, images: content.images, comments: { list: comments.comments, parked: comments.parked, ...(comments.typing ? { typing: comments.typing } : {}) } } : content
     },
   }
 }

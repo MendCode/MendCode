@@ -66,13 +66,13 @@ export function decodeGif(data: Uint8Array): PetImage {
 }
 
 /** Source row of each stored row in an interlaced frame. */
-function interlaced(height: number): number[] {
+export function interlaced(height: number): number[] {
   const order: number[] = []
   for (const [start, step] of [[0, 8], [4, 8], [2, 4], [1, 2]] as const) for (let y = start; y < height; y += step) order.push(y)
   return order
 }
 
-function lzw(bytes: number[], minimum: number, expected: number): Uint8Array {
+export function lzw(bytes: number[], minimum: number, expected: number): Uint8Array {
   const clear = 1 << minimum
   const end = clear + 1
   const out = new Uint8Array(expected)

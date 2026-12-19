@@ -149,10 +149,13 @@ export function buildCommentMessage({ comments, general = "", lastItemId, wordin
  * (`item`) and, when they were set aside with ctrl+c, `parked="1"`. Fixed wording, whatever the settings say. The note is cut first when
  * the whole would not fit the draft's limit, so the closing tags always survive.
  */
-export function buildCommentDraft({ comments, draft, parked, lastItemId, limit }: { comments: readonly ReplyComment[]; draft: string; parked: boolean; lastItemId?: string | undefined; limit: number }): string {
-  if (comments.length === 0) return draft
+export function buildCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: { comments: readonly ReplyComment[]; draft: string; parked: boolean; lastItemId?: string | undefined; typing?: TypingComment | undefined; limit: number }): string {
+  const words = typing ? commentText(typing.text) : ""
+  if (comments.length === 0 && !words) return draft
   const blocks = comments.map((comment, index) => entryText(DRAFT_ENTRY, FORMAT_TAGS, index + 1, prepared(comment, lastItemId)))
-  const open = `<${TAG} count="${comments.length}" draft="1"${parked ? ' parked="1"' : ""}>`
+  // A comment still being typed is one more entry; its `of` says so, and an older terminal restores it as an ordinary comment.
+  if (typing && words) blocks.push(entryText(DRAFT_ENTRY, FORMAT_TAGS, comments.length + 1, { ...prepared({ id: 0, quote: typing.quote, text: words, ...(typing.itemId !== undefined ? { itemId: typing.itemId } : {}) }, lastItemId), of: typing.edit !== undefined ? `${TYPING_OF}:${typing.edit}` : TYPING_OF }))
+  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}>`
   const close = `</${TAG}>`
   const fixed = [open, ...blocks, close].join("\n").length + "\n<note>\n\n</note>".length
   const assemble = (room: number) => [open, ...blocks, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), close].join("\n")
@@ -165,6 +168,10 @@ export function buildCommentDraft({ comments, draft, parked, lastItemId, limit }
   }
   return out
 }
+
+/** A comment typed and not added yet: its passage, its words so far and, when it edits comment number `edit`, which. */
+export type TypingComment = { quote: string; text: string; itemId?: string | undefined; edit?: number | undefined }
+const TYPING_OF = "typing"
 
 export type ParsedComment = { n: number; of: string; quote: string; cut: number; text: string; item?: string }
 export type ParsedComments = { comments: ParsedComment[]; note: string; /** Text before and after the envelope in the same message (an editor selection, a pasted file): shown as it is. */ head?: string; tail?: string; /** Only a draft: the comments were set aside with ctrl+c. */ parked?: boolean; draft?: boolean }
@@ -224,10 +231,15 @@ export function parseCommentMessage(message: string): ParsedComments | undefined
 const replyComment = (comment: ParsedComment, index: number, itemId: string | undefined): ReplyComment => ({ id: index + 1, quote: comment.quote, text: comment.text, ...(itemId ? { itemId } : {}), ...(comment.of === CONTEXT_OF ? { other: true as const } : {}) })
 
 /** A saved draft's comments, when its text is the draft envelope; undefined for ordinary text (the text is then the whole draft). */
-export function parseCommentDraft(text: string): { comments: ReplyComment[]; draft: string; parked: boolean } | undefined {
+export function parseCommentDraft(text: string): { comments: ReplyComment[]; draft: string; parked: boolean; typing?: TypingComment } | undefined {
   const parsed = parseCommentMessage(text)
   if (!parsed?.draft || !parsed.comments.length) return undefined
-  return { comments: parsed.comments.map((comment, index) => replyComment(comment, index, comment.item)), draft: parsed.note, parked: parsed.parked === true }
+  const isTyping = (comment: ParsedComment) => comment.of === TYPING_OF || comment.of.startsWith(`${TYPING_OF}:`)
+  const typed = parsed.comments.find(isTyping)
+  const edit = typed && typed.of.length > TYPING_OF.length ? Number(typed.of.slice(TYPING_OF.length + 1)) : undefined
+  const typing = typed ? { quote: typed.quote, text: typed.text, ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
+  const comments = parsed.comments.filter((comment) => !isTyping(comment)).map((comment, index) => replyComment(comment, index, comment.item))
+  return { comments, draft: parsed.note, parked: parsed.parked === true, ...(typing ? { typing } : {}) }
 }
 
 /**

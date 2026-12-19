@@ -74,6 +74,21 @@ export function createCommentStore() {
       store.focused = undefined
       store.revision++
     },
+    /** Drops exactly these (they went with a message); one written or reworded since stays. */
+    spend(comments: readonly ReplyComment[]): number {
+      const before = store.list.length
+      store.list = store.list.filter((comment) => !comments.some((spent) => spent.id === comment.id && spent.text === comment.text))
+      if (store.list.length === 0) store.parked = false
+      store.revision++
+      return before - store.list.length
+    },
+    /** Comments whose message did not go, back before the ones written since; false, and nothing changes, when they do not all fit. */
+    putBack(comments: readonly ReplyComment[]): boolean {
+      if (comments.length + store.list.length > MAX_COMMENTS) return false
+      store.list = [...comments.map((comment) => ({ ...comment, id: store.nextId++ })), ...store.list]
+      store.revision++
+      return true
+    },
     /** Adds a comment; undefined when `max` are held already or the words are empty. A parked set comes back with it. */
     add({ quote, text, itemId, other }: { quote: string; text: string; itemId?: string | undefined; other?: boolean }, max = MAX_COMMENTS): ReplyComment | undefined {
       const words = commentText(text)
