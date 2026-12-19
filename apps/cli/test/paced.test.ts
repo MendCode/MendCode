@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createTranscript } from "../src/view/transcript"
-import { FRAME_GAP_MS, paced, pacedFrames } from "../src/ui/app/paced"
+import { FRAME_GAP_MS, INPUT_FRAME_GAP_MS, paced, pacedFrames } from "../src/ui/app/paced"
 import { keepable } from "../src/ui/app/session-cache"
 import { conversation, ids } from "./session-ui-harness"
 
@@ -44,4 +44,33 @@ test("frames after a rest wait one short beat; frames in a stream are never clos
   await Bun.sleep(30)
   expect(starts.length).toBe(2)
   expect(FRAME_GAP_MS).toBeGreaterThanOrEqual(30)
+})
+
+test("a key's frame goes out at once, and a stream's frame waiting its gap is moved up to carry the echo", async () => {
+  let now = 0
+  const starts: number[] = []
+  const schedule = pacedFrames(() => now)
+  const frame = () => { starts.push(now) }
+  // At rest a frame waits the short beat; one asked for by a key does not.
+  schedule.input!()
+  schedule(frame)
+  await Bun.sleep(5)
+  expect(starts).toEqual([0])
+  // Output streams (the key's window is over): the next frame waits its beat...
+  now = 60
+  schedule(frame)
+  await Bun.sleep(5)
+  expect(starts).toEqual([0])
+  // ...until a key arrives: it goes out once INPUT_FRAME_GAP_MS have passed since the last frame, not after the wait.
+  schedule.input!()
+  await Bun.sleep(5)
+  expect(starts).toEqual([0, 60])
+  // Keys typed fast are drawn at most every INPUT_FRAME_GAP_MS.
+  now = 62
+  schedule.input!()
+  schedule(frame)
+  await Bun.sleep(2)
+  expect(starts).toEqual([0, 60])
+  await Bun.sleep(INPUT_FRAME_GAP_MS + 4)
+  expect(starts).toEqual([0, 60, 62])
 })

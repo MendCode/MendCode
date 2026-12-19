@@ -45,6 +45,10 @@ export type SyncPorts = {
   tickMs: number
   leaseMs: number
   idleReleaseMs: number
+  /** Awaited before each page of a copied chat is stored: lets keys and frames run first, and waits while the user types (solo mode). */
+  pause?(): Promise<void>
+  /** Names a sync round to the loop watch while it runs; the returned function ends it. */
+  watch?(label: string): () => void
 }
 
 /**

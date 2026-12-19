@@ -15,7 +15,28 @@ export const FRAMES_PER_COLLECTION = 8
 export const STARTUP_FRAMES = 24
 export const STARTUP_FRAMES_PER_COLLECTION = 2
 
-export type MemoryGovernor = { frame(): void }
+/**
+ * A collection is never run within this long of a key: with the daemon in the same process the heap is the daemon's too, and a
+ * full collection of it takes tens of milliseconds that the next key's echo would wait for. The one that is due runs once the
+ * keys rest this long (a timer), or at the first frame after that.
+ */
+export const INPUT_QUIET_MS = 400
+
+/**
+ * Keys that never rest (a held key, scrolling a long history) still get a full collection after this many skipped ones, so
+ * the process does not grow for as long as they last: one pause every few intervals instead of one every interval.
+ */
+export const MAX_SKIPPED_COLLECTIONS = 3
+
+export type MemoryGovernor = { frame(): void; /** A key arrived: a due collection waits until the keys rest. */ noteInput(): void; dispose(): void }
+
+/**
+ * While keys arrive the due full collection waits, but frames keep leaving garbage: an asynchronous collection request
+ * (microseconds on the thread) keeps the process reusing its pages instead of growing until the keys rest.
+ */
+function runtimeNudge() {
+  if (typeof Bun !== "undefined") Bun.gc(false)
+}
 
 function runtimeCollect() {
   if (typeof Bun !== "undefined") Bun.gc(true)
@@ -42,27 +63,62 @@ export const COLLECTION_BUDGET_MS = 4
  * large transcript, a test process holding hundreds of files) pays a bounded share of the frames instead of a stall every
  * `every` of them: a 250 ms collection once stretched a 100-frame test to 8 s, and past the 15 s limit on a CI runner.
  */
-export function createMemoryGovernor(options: { every?: number; startupFrames?: number; collect?: () => void; release?: () => void; now?: () => number } = {}): MemoryGovernor {
+export function createMemoryGovernor(options: { every?: number; startupFrames?: number; collect?: () => void; release?: () => void; now?: () => number; later?: (run: () => void, ms: number) => () => void; nudge?: () => void } = {}): MemoryGovernor {
   const every = options.every ?? FRAMES_PER_COLLECTION
   const startupFrames = options.startupFrames ?? STARTUP_FRAMES
   const collect = options.collect ?? runtimeCollect
   const release = options.release ?? runtimeRelease
   const now = options.now ?? (() => performance.now())
+  const later = options.later ?? unrefTimer
+  const nudge = options.nudge ?? runtimeNudge
   const intervalAt = (drawn: number) => drawn < startupFrames ? Math.min(every, STARTUP_FRAMES_PER_COLLECTION) : every
   let frames = 0
   let drawn = 0
   let wait = intervalAt(0)
+  let lastInput = -Infinity
+  let skipped = 0
+  let deferred: (() => void) | undefined
+  const typing = () => now() - lastInput < INPUT_QUIET_MS
+  function run() {
+    deferred?.()
+    deferred = undefined
+    frames = 0
+    skipped = 0
+    const started = now()
+    collect()
+    if (drawn <= startupFrames) release()
+    wait = intervalAt(drawn) * Math.max(1, Math.ceil((now() - started) / COLLECTION_BUDGET_MS))
+  }
+  /** The due collection waits for the keys to rest; a key meanwhile moves it on again. */
+  function defer() {
+    if (deferred) return
+    deferred = later(() => {
+      deferred = undefined
+      if (typing()) return defer()
+      run()
+    }, Math.max(1, lastInput + INPUT_QUIET_MS - now()))
+  }
   return {
     frame() {
       drawn++
       if (every <= 0 || ++frames < wait) return
-      frames = 0
-      const started = now()
-      collect()
-      if (drawn <= startupFrames) release()
-      wait = intervalAt(drawn) * Math.max(1, Math.ceil((now() - started) / COLLECTION_BUDGET_MS))
+      if (typing() && skipped < MAX_SKIPPED_COLLECTIONS) {
+        skipped++
+        frames = 0
+        nudge()
+        return defer()
+      }
+      run()
     },
+    noteInput() { lastInput = now() },
+    dispose() { deferred?.(); deferred = undefined },
   }
+}
+
+function unrefTimer(run: () => void, ms: number) {
+  const timer = setTimeout(run, ms)
+  timer.unref?.()
+  return () => clearTimeout(timer)
 }
 
 /** `MENDCODE_GC_FRAMES`: a whole number of frames between collections, 0 for never; anything else keeps the default. */

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createMemoryGovernor, FRAMES_PER_COLLECTION, framesPerCollection, STARTUP_FRAMES, STARTUP_FRAMES_PER_COLLECTION } from "../src/ui/memory-governor"
+import { createMemoryGovernor, FRAMES_PER_COLLECTION, framesPerCollection, INPUT_QUIET_MS, MAX_SKIPPED_COLLECTIONS, STARTUP_FRAMES, STARTUP_FRAMES_PER_COLLECTION } from "../src/ui/memory-governor"
 import { createScreen } from "../src/ui/screen"
 import { cells, takeCells } from "../src/view/wrap"
 
@@ -85,6 +85,64 @@ describe("memory governor", () => {
       for (let i = 0; i < 10; i++) screen.draw([[{ text: `frame ${i}` }]])
       expect(collections).toBe(2)
     }
+  })
+
+  test("a collection due while keys arrive waits until they rest, then runs once from its timer", () => {
+    let clock = 0
+    let collections = 0
+    const timers: Array<{ at: number; run: () => void; cancelled?: boolean }> = []
+    const later = (run: () => void, ms: number) => { const timer: { at: number; run: () => void; cancelled?: boolean } = { at: clock + ms, run }; timers.push(timer); return () => { timer.cancelled = true } }
+    const advance = (to: number) => {
+      clock = to
+      for (const timer of timers.splice(0).filter((each) => !each.cancelled)) if (timer.at <= clock) timer.run(); else timers.push(timer)
+    }
+    let nudges = 0
+    const governor = createMemoryGovernor({ every: 2, startupFrames: 0, now: () => clock, later, collect: () => void collections++, nudge: () => void nudges++ })
+    // Typing: a key and its echo frame every 60 ms. No full collection runs between keys; each one due asks for a background one.
+    const keys = 2 * MAX_SKIPPED_COLLECTIONS
+    for (let key = 0; key < keys; key++) {
+      advance(key * 60)
+      governor.noteInput()
+      governor.frame()
+    }
+    expect(collections).toBe(0)
+    expect(nudges).toBe(MAX_SKIPPED_COLLECTIONS)
+    // The keys rest: the collection owed runs once, from the timer, without waiting for another frame.
+    const lastKey = (keys - 1) * 60
+    advance(lastKey + INPUT_QUIET_MS - 1)
+    expect(collections).toBe(0)
+    advance(lastKey + INPUT_QUIET_MS)
+    expect(collections).toBe(1)
+    advance(5_000)
+    expect(collections).toBe(1)
+    // Frames with no key keep the usual interval.
+    governor.frame()
+    governor.frame()
+    expect(collections).toBe(2)
+  })
+
+  test("keys that never rest still get a full collection after a few skipped ones, so the process does not keep growing", () => {
+    let clock = 0
+    let collections = 0
+    const governor = createMemoryGovernor({ every: 1, startupFrames: 0, now: () => clock, later: () => () => {}, collect: () => void collections++, nudge: () => {} })
+    for (let key = 0; key < 4 * (MAX_SKIPPED_COLLECTIONS + 1); key++) {
+      clock = key * 30
+      governor.noteInput()
+      governor.frame()
+    }
+    expect(collections).toBe(4)
+  })
+
+  test("leaving the screen drops a collection still waiting for the keys to rest", () => {
+    let clock = 0
+    let collections = 0
+    let cancelled = 0
+    const governor = createMemoryGovernor({ every: 1, startupFrames: 0, now: () => clock, later: () => () => void cancelled++, collect: () => void collections++ })
+    governor.noteInput()
+    governor.frame()
+    governor.dispose()
+    expect(cancelled).toBe(1)
+    expect(collections).toBe(0)
   })
 })
 

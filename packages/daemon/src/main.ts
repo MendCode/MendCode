@@ -130,7 +130,7 @@ import { effectiveSettings, featureOn, findModel, modelContextOf, setBuildChanne
 import { buildChannelOf } from "../../upgrade/src/releases"
 import { claudeFastModel } from "@mendcode/protocol/wire"
 import { globalTrigger } from "./context-limits"
-import { hosting } from "./hosting"
+import { breathe, hosting } from "./hosting"
 import { createLocalDictation } from "./voice-local"
 import { DETACHED_IDLE_EXIT_MS, runsAsUserService } from "./user-service"
 import { retryingCompletion } from "./completion-retry"
@@ -801,8 +801,9 @@ export const daemon = await startDaemon({
           // The model sees ‹secret:N› markers only; tools get the value just before they run (docs/secrets.md).
           secrets,
           history: {
+            // Decoded in slices: a history of several MB is tens of milliseconds of parsing, and the terminal may share this thread.
             load: async (sessionId) => {
-              const messages = store.engineMessages.load(sessionId, "native") as ModelMessage[]
+              const messages = await store.engineMessages.loadSliced(sessionId, "native", breathe) as ModelMessage[]
               return messages.length ? messages : undefined
             },
             save: async (sessionId, messages) => store.engineMessages.save(sessionId, "native", messages),
@@ -948,6 +949,7 @@ export const daemon = await startDaemon({
           },
           compaction: () => store.settings.get().compaction,
           transcript: (input) => transcripts.save(input),
+          pause: breathe,
           readStoredFile: store.readStoredFile,
           contextWindowFor: (sessionId) => modelCatalog.list().find((model) => model.id === mainModel(sessionId).model)?.contextWindow,
           defaultContextWindow: () => store.settings.get().defaultContextWindow,

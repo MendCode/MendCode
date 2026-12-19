@@ -37,6 +37,7 @@ import type { MultiInput } from "../../view/sidebar-multi"
 import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
+import { keepLast } from "./frame-memo"
 import { fileInSlot, panelWanted } from "./file-slot"
 import { sessionDisplayTitle } from "./display-title"
 import { boxPanel } from "../../view/deck"
@@ -85,6 +86,7 @@ export function createChrome(ctx: AppContext, actions: {
   /** The folder as the footer reads it: home-shortened, or `<hub>:~/folder` for a chat the hub runs (its folder here is only the mapped copy). */
   const shownFolder = () => chatFolder(openSummary(), input.home && input.directory?.startsWith(input.home) ? `~${input.directory.slice(input.home.length)}` : input.directory)
 
+  const builtTopbar = keepLast<Line>()
   /** The top bar; a branch is asked for the first time it shows. */
   function topbarRow(width: number): Line {
     if (state.gitBranch === undefined && !state.branchRequested) {
@@ -116,8 +118,9 @@ export function createChrome(ctx: AppContext, actions: {
     }
     const area = topbarContextArea({ ...bar, width: room })
     state.contextArea = area ? { from: area.from + PROMPT_MARGIN, to: area.to + PROMPT_MARGIN } : undefined
-    const rendered = ctx.views.draw("topbar", bar, { width: room, height: 1 }).lines[0] ?? []
-    return [{ text: " ".repeat(PROMPT_MARGIN) }, ...rendered]
+    // A custom view is the extension's to draw each frame; the built-in bar is built again only when what it shows changed.
+    if (ctx.views.hasCustom("topbar")) return [{ text: " ".repeat(PROMPT_MARGIN) }, ...ctx.views.draw("topbar", bar, { width: room, height: 1 }).lines[0] ?? []]
+    return builtTopbar(JSON.stringify([bar, room, state.glyphMode]), () => [{ text: " ".repeat(PROMPT_MARGIN) }, ...ctx.views.draw("topbar", bar, { width: room, height: 1 }).lines[0] ?? []])
   }
 
   /** The session's current list (`latestTodos`): the dock and the sidebar show it. */
@@ -657,6 +660,9 @@ export function createChrome(ctx: AppContext, actions: {
     }
   }
 
+  const packed = keepLast<Line[]>()
+  let packedFile: FooterPackFile | undefined
+  let packedFiles = 0
   /**
    * The pack's rows, when a pack draws: the footer is not the user's own (or `footerPackStack` stacks the pack above it), the prompt is
    * not in shell mode, and `footerPack` is not `off`. `stack` says the user's footer follows.
@@ -668,7 +674,23 @@ export function createChrome(ctx: AppContext, actions: {
     const own = ownFooter(slots)
     if (own && !state.tuiProfile.footerPackStack) return undefined
     // The footer slot's built-in look: a custom `footer` view counts as the user's own footer (`ownFooter`), so it replaces the pack.
-    return { rows: renderFooterPack({ pack, facts: packFacts(pack), width, glyphs: packGlyphs(), limit: footerRowBudget(input.screen.size.height) }), stack: own }
+    return { rows: packRows({ pack, facts: packFacts(pack), width, glyphs: packGlyphs(), limit: footerRowBudget(input.screen.size.height) }), stack: own }
+  }
+
+  /**
+   * The pack's rows, laid out again only when what they say changed: a streamed delta redraws the screen but leaves the footer as it
+   * was. The clock in the facts counts in whole seconds, the finest unit the pack shows (a quota's reset).
+   */
+  function packRows(input: Parameters<typeof renderFooterPack>[0]): Line[] {
+    const { pack, facts, ...rest } = input
+    // Another pack file (a reload) is another key even when it has the same name.
+    if (packedFile !== pack) {
+      packedFile = pack
+      packedFiles++
+    }
+    // Only the quotas read the clock (the time to their reset).
+    const now = facts.quotas?.length ? Math.floor(facts.now / 1000) : 0
+    return packed(JSON.stringify([packedFiles, { ...facts, now }, rest]), () => renderFooterPack(input))
   }
 
   function statusRows(width: number): Line[] {

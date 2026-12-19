@@ -98,7 +98,8 @@ export type AppInput = {
   dev?: boolean
   home?: string
   now?: () => number
-  schedule?: (fn: () => void) => void
+  /** The frame scheduler (paced.ts); one with `input()` draws a key's echo before anything else waiting. */
+  schedule?: import("./paced").FrameSchedule
   glyphs?: Glyphs
   /** 0–1; picks the home placeholder example (injectable so a frame is reproducible). */
   random?: () => number
@@ -175,6 +176,8 @@ export type AppState = {
   updateReady?: boolean
   /** This run is the newer build an open terminal restarted into: said on the prompt's top rule until the first key. */
   updated?: boolean
+  /** When the last key arrived (the app's clock): refreshes nobody asked for wait for the keys to rest. */
+  keyAt?: number
   /** `/reload` or `/restart` asked while this session's response runs: done when it ends, a standing line until then. */
   waitingFor?: import("./daemon").SessionAction | undefined
   /** Why the daemon is going away: after the reconnect the matching toast is shown. */

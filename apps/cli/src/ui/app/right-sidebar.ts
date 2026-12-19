@@ -38,6 +38,7 @@ import type { Line } from "../theme"
 import { preload } from "../lazy-pages"
 import { labelString, sessionLabel } from "../../view/session-label"
 import { fileInSlot } from "./file-slot"
+import { keepLast } from "./frame-memo"
 import type { createFileOpen } from "./file-open"
 
 /** A pulse at least this frequent carries the panel's animation frames (the spinner's 125 ms against the galaxy's 100 ms). */
@@ -85,6 +86,11 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   /** What the folder-wide cards (git, MCP, jobs, loops, workflows, backlog, tools) were last asked for: another session of the same folder shows them as they are. */
   let askedShared = ""
   let telemetryKey = ""
+  let telemetryOf: unknown
+  /** Counts the galaxy's graph builds: the drawn disc is kept while this, the camera, the size and the step are the same. */
+  let telemetryBuilt = 0
+  const galaxyRows = keepLast<Line[]>()
+  const clockText = keepLast<string>()
   let telemetry: ReturnType<typeof panelSession> | undefined
   let orbit: typeof import("../../view/panel-orbit") | undefined
   let orbitLoading = false
@@ -160,9 +166,12 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   const ascii = () => asciiChrome(state)
   const orbitAllowed = () => featureOn(state.settingsNow, "panel_orbit") && (state.settingsNow.tier !== undefined || state.mode === "full")
   const snapshot = () => {
-    const key = `${state.sessionId}:${state.transcript.lastSeq}`
-    if (key !== telemetryKey || !telemetry) {
+    // The galaxy reads only tool calls: an answer streaming in does not build it again at every delta.
+    const key = `${state.sessionId}:${state.transcript.toolsRevision}`
+    if (key !== telemetryKey || !telemetry || telemetryOf !== state.transcript) {
       telemetryKey = key
+      telemetryOf = state.transcript
+      telemetryBuilt++
       const focused = telemetry?.graph.nodes[camera.selected]?.id
       telemetry = panelSession(state.transcript.blocks(), input.directory ?? "", files)
       camera.selected = Math.max(0, focused ? telemetry.graph.nodes.findIndex((node) => node.id === focused) : 0)
@@ -506,6 +515,14 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
           const drawn = ctx.views.custom("panel.galaxy", { mode: inCode() ? "code" : "session", nodes: graph.nodes, edges: graph.edges, touches: graph.touches ?? [], selected: activeCamera().selected, ...(activeCamera().filter ? { filter: activeCamera().filter! } : {}), running: isRunning(), focused: state.rightFocus }, { width, height: Math.max(1, orbitHeight) })
           if (drawn) return drawn.lines
         }
+        if (orbit && orbitAllowed() && !inCode()) {
+          // The galaxy moves one step per ORBIT_FRAME_MS: a frame drawn for a streamed delta between two steps shows the same disc.
+          const graph = snapshot().graph
+          const shownCamera = { ...activeCamera(), focused: state.rightFocus, aspect: cellAspect }
+          const live = { now: now(), busy: isRunning(), reduced: state.reducedMotion }
+          const key = JSON.stringify([telemetryBuilt, width, orbitHeight, shownCamera, ascii(), Math.floor(live.now / orbit.ORBIT_FRAME_MS), live.busy, live.reduced])
+          return galaxyRows(key, () => orbit!.renderOrbit(graph, width, Math.max(1, orbitHeight), shownCamera, ascii(), live))
+        }
         return !orbitAllowed() ? [text("Galaxy needs full tier", "muted")] : orbit ? orbit.renderOrbit(inCode() ? codeGraph ?? emptyGraph : snapshot().graph, width, Math.max(1, orbitHeight), { ...activeCamera(), focused: state.rightFocus, aspect: cellAspect }, ascii(), { now: now(), busy: isRunning(), reduced: state.reducedMotion }, inCode() ? orbitCode!.codeOrbitView(code, width) : { mode: "session" }) : [text("Loading galaxy", "muted")]
       case "context": {
         const rows = contextCard({ ...(usage?.contextTokens !== undefined ? { tokens: usage.contextTokens } : {}), compactAt: contextLimit(usage, compactFallback(state)), ...(usage?.contextWindow ?? modelInfo()?.contextWindow ? { window: (usage?.contextWindow ?? modelInfo()!.contextWindow)! } : {}), ...(cacheMiss() ? { cacheMiss: "last call missed" } : {}) }, width, ctx.glyphs)
@@ -569,7 +586,8 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
         const session = state.sessions.find((session) => session.sessionId === state.sessionId)
         return [...(session?.lifecycle?.pr ? [text("PR #" + session.lifecycle.pr.number + " · " + session.lifecycle.pr.state.toLowerCase(), "primary")] : []), text(labelString(sessionLabel({ title: session?.title || state.agentTitles.get(state.sessionId) || "", draft: session?.draft }, { untitled: "Untitled session", marker: "Draft" }))), text(state.effectiveModel?.model ?? usage?.model ?? "Model unavailable", "muted"), text(session ? `Started ${new Date(session.createdAt).toLocaleString()}` : "Start time unavailable", "muted"), text(`${state.transcript.blocks().filter((block) => block.kind === "user_message").length} turns loaded`)]
       }
-      case "clock": return [text(new Date(now()).toLocaleTimeString())]
+      // Formatting a time is slow: once a second, not once a frame.
+      case "clock": return [text(clockText(String(Math.floor(now() / 1000)), () => new Date(now()).toLocaleTimeString()))]
       case "text": return widget.options.text ? renderMarkdown(widget.options.text, width) : [text("No text", "muted")]
       default:
         if (widget.type.startsWith("extension:")) {

@@ -131,6 +131,56 @@ export function redactSecrets(text: string): Redaction {
   return { text: out, count }
 }
 
+/** About what one piece of `secretChunks` holds: redacting it takes a few milliseconds. */
+export const SECRET_CHUNK_CHARS = 32_000
+/** How far back a piece's end looks for an open private key block (the block pattern spans at most 12,000 characters). */
+const PEM_REACH = 12_100
+
+/**
+ * `text` cut into pieces of about `size` characters, each ending right after a line break, that redact to the same text as the
+ * whole: every pattern but the private key block stays inside one line, and no cut falls inside a key block. A long text can then
+ * be redacted a piece at a time, letting other work run in between (`redactSecretsSliced`).
+ */
+export function secretChunks(text: string, size = SECRET_CHUNK_CHARS): string[] {
+  const pieces: string[] = []
+  let start = 0
+  while (text.length - start > size) {
+    let cut = text.indexOf("\n", start + size)
+    if (cut < 0) break
+    cut++
+    // A key block open before the cut moves the cut past its end (only the block pattern's reach is searched, so cutting stays linear).
+    const from = Math.max(start, cut - PEM_REACH)
+    const found = text.slice(from, cut).lastIndexOf("-----BEGIN ")
+    const begin = found < 0 ? -1 : from + found
+    if (begin >= 0) {
+      const end = text.indexOf("-----END ", begin)
+      if (end < 0 || end >= cut) {
+        const close = end < 0 ? -1 : text.indexOf("\n", end)
+        if (close < 0) break
+        cut = close + 1
+      }
+    }
+    pieces.push(text.slice(start, cut))
+    start = cut
+  }
+  pieces.push(text.slice(start))
+  return pieces
+}
+
+/** `redactSecrets` of a long text a piece at a time, awaiting `pause` between pieces so the process keeps answering meanwhile. */
+export async function redactSecretsSliced(text: string, pause: () => Promise<void>): Promise<Redaction> {
+  if (text.length <= SECRET_CHUNK_CHARS) return redactSecrets(text)
+  let count = 0
+  const out: string[] = []
+  for (const piece of secretChunks(text)) {
+    const redacted = redactSecrets(piece)
+    count += redacted.count
+    out.push(redacted.text)
+    await pause()
+  }
+  return { text: out.join(""), count }
+}
+
 /** The distinct secret values in `text` in order of appearance, each with the kind of its first detection. */
 export function findSecrets(text: string): SecretFinding[] {
   const found = new Map<string, SecretFinding>()

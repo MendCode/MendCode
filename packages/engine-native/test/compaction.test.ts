@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { createNativeEngine, memoryHistory } from "../src/engine"
-import { checkpointOf, compactionDeadline, NativeCompactionError } from "../src/compaction-checkpoint"
+import { checkpointOf, compactionDeadline, fingerprint, NativeCompactionError } from "../src/compaction-checkpoint"
+import { historyFingerprint } from "../src/slices"
 import { compactionThreshold, historyTokens, pruneToolOutputs, recentBudget, splitCompaction, SUMMARY_PREFIX } from "../src/compaction-policy"
 import { createResponsesProvider } from "../src/openai-responses"
 import { modelParameters } from "../src/model-parameters"
@@ -373,3 +374,33 @@ test("a summary the model does not finish in time is written locally from the ev
   expect(started.some((event) => event.meta?.summaryFallback === "rescue")).toBe(true)
   expect(completed.at(-1)).toMatchObject({ status: "ok" })
 }, 10_000)
+
+test("a long history is packed in slices: the host's pause runs between them, the loop turns, and the result is the same", async () => {
+  // About 3 MB of history with a secret in it: reading, hashing, rendering and redacting all of it would hold the thread for a long time.
+  const long: ModelMessage[] = []
+  for (let turn = 0; turn < 300; turn++) long.push(user(`task ${turn}: ${"words ".repeat(800)}`), assistant(`done ${turn}: ${"result ".repeat(800)}${turn === 7 ? " OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789" : ""}`))
+  const saved: string[] = []
+  let pauses = 0
+  let turns = 0
+  const ticking = setInterval(() => void turns++, 1)
+  const h = fixture({}, { pause: async () => { pauses++; await new Promise((resolve) => setImmediate(resolve)) }, transcript: async ({ markdown }) => { saved.push(markdown); return "/tmp/transcript.md" } })
+  await h.history.save(h.sessionId, long)
+  try { expect(await h.engine.compact(h.input)).toEqual({ status: "ok", compacted: true }) } finally { clearInterval(ticking) }
+  expect(pauses).toBeGreaterThan(20)
+  expect(turns).toBeGreaterThan(0)
+  // The transcript is whole and redacted as one piece would be.
+  expect(saved).toHaveLength(1)
+  expect(saved[0]).toContain("task 299")
+  expect(saved[0]).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz0123456789")
+  expect(saved[0]).toContain("[redacted:")
+  // Installed as without slices: the summary first, then the kept tail.
+  const after = (await h.history.load(h.sessionId))!
+  expect(checkpointOf(after)).toMatchObject({ version: 1, generation: 1, method: "legacy" })
+  expect(after.slice(1)).toEqual(long.slice(long.length - after.length + 1))
+})
+
+test("the sliced fingerprint of a history is the fingerprint of the whole array", async () => {
+  const messages: ModelMessage[] = [user("a"), assistant("b"), { role: "tool", callId: "c", name: "read", output: "x".repeat(10_000), isError: false }, user("ü ✓ \"quoted\"")]
+  expect(await historyFingerprint(messages)).toBe(fingerprint(messages))
+  expect(await historyFingerprint([])).toBe(fingerprint([]))
+})

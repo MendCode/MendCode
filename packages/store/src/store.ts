@@ -1819,6 +1819,22 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       load(sessionId: SessionId, engine: string): unknown[] {
         return engineHistory.rows(sessionId, engine).map((row) => JSON.parse(codec.unpackText(row.payload)) as unknown)
       },
+      /**
+       * `load`, decoding the rows a slice of about `sliceMs` at a time and awaiting `pause` between slices: a history of several MB
+       * takes tens of milliseconds to decode, which a terminal hosting the daemon would otherwise spend frozen.
+       */
+      async loadSliced(sessionId: SessionId, engine: string, pause: () => Promise<void>, sliceMs = 8): Promise<unknown[]> {
+        const rows = engineHistory.rows(sessionId, engine)
+        const out: unknown[] = []
+        let started = performance.now()
+        for (const row of rows) {
+          out.push(JSON.parse(codec.unpackText(row.payload)) as unknown)
+          if (performance.now() - started < sliceMs) continue
+          await pause()
+          started = performance.now()
+        }
+        return out
+      },
       save(sessionId: SessionId, engine: string, messages: unknown[]) {
         db.transaction(() => {
           for (let i = engineHistory.count(sessionId, engine); i < messages.length; i++) engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(messages[i])))

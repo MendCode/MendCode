@@ -1072,6 +1072,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return `:f${shown.status}${shown.meta?.toolCalls ?? ""}${shown.text.length}`
   }
 
+  /**
+   * A running block's rows for the rest of this synchronous pass. A frame asks for them three times (the line counts, the total and
+   * the viewport) and nothing it shows can change in between; the next pass (a delta, a tick) lays them out again.
+   */
+  let liveLines: { itemId: ItemId; revision: number; width: number; key: string; text: string; at: number; tick: number; lines: ViewLine[] } | undefined
+  function keepLive(entry: NonNullable<typeof liveLines>) {
+    if (!liveLines) queueMicrotask(() => { liveLines = undefined })
+    liveLines = entry
+  }
+
   function linesOf(block: Block, width: number): ViewLine[] {
     block = followed(block)
     const finished = block.status !== "running"
@@ -1081,6 +1091,23 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       retain(block.itemId)
       return cached.lines
     }
+    const live = finished ? undefined : liveLines
+    // A running block can be drawn from the clock and the animation frame alone (an image canvas, a spinner, elapsed time).
+    const at = now()
+    const tick = frame()
+    if (live && live.itemId === block.itemId && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
+    const lines = layOut(block, width, hidden)
+    if (finished) {
+      const before = block.kind === "reasoning" ? cached : undefined
+      const other = before && before.key !== key ? { key: before.key, count: before.count, lines: before.lines } : before?.other
+      cache.set(block.itemId, { key, count: lines.length, lines, ...(other ? { other } : {}) })
+      retain(block.itemId)
+    } else keepLive({ itemId: block.itemId, revision, width, key, text: block.text, at, tick, lines })
+    return lines
+  }
+
+  function layOut(block: Block, width: number, hidden: boolean): ViewLine[] {
+    const finished = block.status !== "running"
     const rows = hidden ? [] : styled(withSecretTails(block), width)
     while (rows.length && !rows.at(-1)!.some((span) => span.text.trim())) rows.pop()
     const kind = block.kind === "status" ? "status" : block.kind
@@ -1119,12 +1146,6 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const stacked = (a: Block | undefined) => a?.kind === "tool_call" && (mode === "minimal" || isCompactTool(a.title) || densityPlan().get(a.itemId) === "line")
     const compactPair = (stacked(block) && stacked(next) && (mode === "minimal" || lines.length === 1)) || (mode === "minimal" && block.kind === "reasoning")
     if (!compactPair && lines.length > 0 && !(next?.kind === "status" && next.end && appearance.messageMeta !== "off")) lines.push({ text: "", spans: [], kind: "gap" })
-    if (finished) {
-      const before = block.kind === "reasoning" ? cached : undefined
-      const other = before && before.key !== key ? { key: before.key, count: before.count, lines: before.lines } : before?.other
-      cache.set(block.itemId, { key, count: lines.length, lines, ...(other ? { other } : {}) })
-      retain(block.itemId)
-    }
     return lines
   }
 
@@ -1268,12 +1289,14 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   }
 
   /**
-   * The shown calls that started a sub-agent, found again only when the transcript changed (`revision`): the Agents strip asks every
-   * frame, and a scan of every loaded block per frame made each key slower the further the reader had paged back.
+   * The shown calls that started a sub-agent, found again only when the transcript changed (`revision`, without streamed answer
+   * text): the Agents strip asks every frame, and a scan of every loaded block per frame made each key slower the further the
+   * reader had paged back, and each frame of a streamed answer cost the length of the chat.
    */
   let subagents: { revision: number; calls: Block[] } | undefined
   function subagentCalls(): Block[] {
-    if (subagents?.revision !== revision) subagents = { revision, calls: blocks.filter((block) => block.kind === "tool_call" && block.meta?.subagent === true) }
+    const now = revision - textDeltas
+    if (subagents?.revision !== now) subagents = { revision: now, calls: blocks.filter((block) => block.kind === "tool_call" && block.meta?.subagent === true) }
     return subagents.calls
   }
 
@@ -1310,6 +1333,10 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return [{ text: `${INDENT}  ${thread.running ? "↳" : "└"} `, fg: "muted" }, { text, fg: "muted" }]
   }
 
+  /** Streamed text of answers and thoughts among the changes `revision` counts: `toolsRevision` leaves them out. */
+  let textDeltas = 0
+  const TEXT_KINDS: ReadonlySet<string> = new Set(["agent_message", "reasoning"])
+
   function apply(event: SessionEvent) {
     if (event.seq <= lastSeq) return
     firstSeq ??= event.seq
@@ -1317,6 +1344,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     revision++
     project(event)
     remember(event)
+    if (event.type === "item.delta" && !event.input && TEXT_KINDS.has(byItem.get(event.itemId)?.kind ?? "")) textDeltas++
   }
 
   /** What one event changes in the projection: `apply` without its order check and without keeping the event in `history`. */
@@ -2115,6 +2143,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     get revision() {
       return revision
     },
+    /**
+     * `revision` without the text streamed into answers and thoughts: what reads only the tool calls, their files and the list's
+     * shape (the panel's galaxy) is stale only when this moves, so a streamed answer does not build it again at every delta.
+     */
+    get toolsRevision() {
+      return revision - textDeltas
+    },
     /** The sub-agents an engine reported inside this session, in the order they were called. */
     agentThreads: (): AgentThread[] => subagentCalls().map(agentThread),
     /** The transcript of the sub-agent called by `itemId` (a transcript like this one), when it has reported anything. */
@@ -2221,6 +2256,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       return [...requests.entries()].map(([requestId, request]) => ({ requestId, ...request })).concat([...asyncRequests.values()].filter((event) => !requests.has(event.requestId) && !resolvedRequests.has(event.requestId)).map((event) => ({ requestId: event.requestId, kind: event.kind, title: event.title, detail: event.detail })))
     },
     blocks: () => blocks as readonly Block[],
+    /** Where a shown block is in `blocks()`, -1 when it is not shown: a lookup, not a scan. */
+    blockIndex: (itemId: ItemId): number => index.get(itemId) ?? -1,
     /** The laid-out lines of one block at `width`, its trailing blank row included; empty for an unknown block. */
     blockLines(itemId: ItemId, width: number): ViewLine[] {
       const at = index.get(itemId)
