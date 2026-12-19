@@ -25,8 +25,10 @@ mendcode upgrade [target] [--channel stable|beta|dev|nightly] [--method direct|c
 | `--check` | only report; nothing is downloaded or written (the channel is not remembered either) |
 | `--force` | install even when already up to date, or when the release is older than the running version |
 | `--rollback` | go back to the previous binary; running it again returns to the newer one |
-| `--json` | one line `{"schema":"mendcode.cli","kind":"result"\|"error","command":"upgrade",...}` |
+| `--json`, `--format json` | one line `{"schema":"mendcode.cli","kind":"result"\|"error","command":"upgrade",...}` |
 | `--dir D` | data directory, like the rest of the CLI (`--dir`, else `MENDCODE_DIR`, else `~/.mendcode`) |
+
+Choose only one of `--check`, `--inspect`, `--set` and `--rollback`. For example, `mendcode upgrade --check --channel beta` previews beta without saving it. `mendcode upgrade channel set beta` saves it without installing.
 
 | Exit code | Meaning |
 |---|---|
@@ -112,6 +114,8 @@ download with the command to run instead (`brew upgrade mendcode`, `npm install 
 `winget upgrade MendCode.MendCode`). `--check` still reports a newer release and names the same command. `--method direct` replaces
 the copy in place anyway.
 
+For npm, `mendcode upgrade --check` suggests `npm install -g mendcode@beta` on the beta channel, not `@latest`. npm has no nightly builds. To switch to nightly, remove the npm copy and use the [installer](release.md#channels) with `--channel nightly`.
+
 ### Windows
 
 The asset is `mendcode-<version>-windows-x64.exe`, checked against the same `SHA256SUMS`, release index and signatures as the others. It does not go to `<data dir>/bin`: the running `mendcode.exe` is replaced where it lives, or, when `upgrade` runs from source, at the `install.ps1` location (`MENDCODE_INSTALL_DIR`, else `%LOCALAPPDATA%\Programs\mendcode\mendcode.exe`).
@@ -183,7 +187,9 @@ A terminal-only edit therefore does not make a daemon look old. `scripts/build.t
 
 - Older and idle (no turns, background jobs, running loops or other attached client): it is restarted without a notice (there is nothing to do about it; `/daemon` shows the build that runs). This happens once per run; a second mismatch means the terminal is the older side.
 - Older and in use: nothing is stopped and nothing is said; it keeps working and is replaced the next time a terminal finds it idle. `/daemon` says `(older than this terminal)`.
-- `/daemon restart` (or `mendcode daemon restart [--force]`) restarts it on request, refusing while work runs unless `--force`; `/daemon` shows its build and work.
+- `/daemon` shows the build and work. `/daemon restart` schedules a restart when running work ends. In the shell, `mendcode daemon restart` refuses a busy daemon unless you pass `--force`.
+
+`mendcode daemon restart --force` waits up to 120 seconds for commands, background tasks and agents before stopping them. Set `--grace SECONDS` from 0 to 3,600 to change this wait. It does not wait for approval answers. Interrupted turns resume after the restart.
 
 ### Restart this terminal
 
@@ -191,7 +197,7 @@ A terminal-only edit therefore does not make a daemon look old. `scripts/build.t
 
 The daemon and the other terminals keep running. A daemon older than the new build is then replaced by the check above once it is idle.
 
-While this session's response runs, `/restart` waits for it. `/restart waits for the current response · esc cancels` stands over the prompt; the restart happens when the turn ends.
+If the daemon runs separately, `/restart` switches immediately and the answer keeps streaming. Only a terminal hosting the daemon waits for the current turn. It shows `/restart waits for the current response · esc cancels` above the prompt.
 
 Esc drops the wait and leaves the response running. A terminal that hosts the daemon itself restarts only when no other work runs, and says so otherwise.
 
@@ -210,7 +216,7 @@ In a Claude session `/reload` also ends the idle Claude Code process, which read
 
 Skills, custom commands and context files are read again at each turn already.
 
-Reload waits for a running response the same way and interrupts nothing. Since one daemon serves every terminal, the others pick up the reloaded extensions too, without restarting.
+`/reload` waits for a running response even with a separate daemon. Neither `/reload` nor `/restart` waits for an unreachable hub chat. Other terminals pick up the reloaded extensions without restarting.
 
 ### Restart or diagnose the daemon
 - `/daemon restart` on a busy daemon restarts it once its running work ends (`daemon.shutdown` with `whenIdle`, `restartPending` in its status); every terminal's reconnect starts the installed build, and until then the terminal shows `daemon restarts on the new build when its running work ends`.
