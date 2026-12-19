@@ -13,13 +13,26 @@ const failure = (...args: string[]) => {
 
 describe("B19 automation", () => {
   test("default status and every memory operation have the control-plane alias", () => {
-    expect(parse("memory")).toMatchObject({ kind: "memory.control", input: { operation: "status" } })
+    expect(parse("memory")).toMatchObject({ kind: "memory.inspect", input: { operation: "status" } })
+    expect(parse("memory", "preview", "deploy")).toMatchObject({ kind: "memory.inspect", input: { operation: "preview", query: "deploy" } })
+    expect(parse("memory", "config", "--use")).toMatchObject({ kind: "memory.control" })
     for (const args of [["status"], ["preview", "release", "--mode", "after-compaction", "--provider", "p", "--model", "m"], ["edit", "mem_1", "new text", "--scope", "global"], ["delete", "mem_1"], ["propose", "fact", "--tags", "a,b"], ["apply", "mem_1"], ["reject", "mem_1"], ["index"], ["config", "--project", "--use"], ["import-codex", "--from", "/tmp/notes", "--apply", "--max-proposals", "4"]]) {
       expect(parse("control-plane", "memory", ...args)).toEqual(parse("memory", ...args))
     }
     expect(parse("memory", "propose", "--from-file", "notes.txt", "--max-proposals", "2")).toMatchObject({ input: { scope: "project", fromFile: "notes.txt", maxProposals: 2 } })
     expect(parse("memory", "edit", "mem_1", "new", "--scope", "global")).toMatchObject({ input: { scope: "user", text: "new" } })
     expect(parse("control-plane", "memory", "search", "old fact")).toMatchObject({ kind: "memory.search", query: "old fact" })
+  })
+  test("recall and contribute are the package memory commands, with the same check on their flags", () => {
+    expect(parse("memory", "recall", "fix", "the", "deploy", "--budget", "400")).toMatchObject({ kind: "memory.recall", input: { task: "fix the deploy", budgetTokens: 400 } })
+    expect(parse("memory", "recall")).toMatchObject({ kind: "memory.recall", input: {} })
+    expect(parse("control-plane", "memory", "recall", "x")).toEqual(parse("memory", "recall", "x"))
+    expect(parse("memory", "contribute", "Run the linter first", "--package", "example-package", "--session", "ses_1", "--evidence", "seen twice", "--confidence", "0.6", "--scope", "global", "--category", "conventions"))
+      .toMatchObject({ kind: "memory.contribute", sessionId: "ses_1", input: { package: "example-package", text: "Run the linter first", evidence: "seen twice", confidence: 0.6, scope: "user", category: "conventions" } })
+    for (const bad of [["recall", "--budget", "0"], ["recall", "--budget", "9000"], ["contribute", "text"], ["contribute", "text", "--package", "p", "--session", "s", "--evidence", "e", "--confidence", "2"], ["contribute", "text", "--package", "p", "--session", "s", "--evidence", "e", "--confidence", ""]]) {
+      expect(parseAutomation(["memory", ...bad]).ok).toBe(false)
+    }
+    expect(helpText("memory")).toContain("contribute")
   })
   test("Dream aliases and consolidation flags keep their literal meaning", () => {
     expect(parse("memory", "dream")).toMatchObject({ kind: "dream.control", input: { operation: "status" } })
@@ -43,7 +56,7 @@ describe("B19 automation", () => {
     const output: string[] = []
     const deps = { client: { send: async (command: unknown) => { sent.push(command); return { ok: true, result: { counts: { pending: 2 } } } } }, listen() {}, out: { write: (text: string) => output.push(text) }, err: { write() {} }, cwd: "/repo", now: () => 0, onInterrupt() {} } as unknown as AutomationDeps
     expect(await runAutomation(parse("memory", "status", "--json"), deps)).toBe(0)
-    expect(sent).toEqual([{ type: "memory.control", directory: "/repo", input: { operation: "status" } }])
+    expect(sent).toEqual([{ type: "memory.inspect", directory: "/repo", input: { operation: "status" } }])
     expect(JSON.parse(output[0]!)).toMatchObject({ schema: "mendcode.cli", kind: "result", command: "memory.status", data: { counts: { pending: 2 } } })
     output.length = 0
     expect(await runAutomation(parse("memory", "status"), deps)).toBe(0)

@@ -8,7 +8,7 @@ import { DEFAULT_FOOTER } from "@mendcode/protocol/wire"
 import { glyphs } from "../src/ui/theme"
 import { parseSlash } from "../src/view/commands"
 import { renderFooter, type FooterInput } from "../src/view/footer"
-import { goalCardRows, goalElapsedMs, goalResumeQuestion, goalSpans, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
+import { goalCardRows, goalElapsedMs, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
 import { createTranscript } from "../src/view/transcript"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, conversation, ids, NOW, plain, type HarnessOptions } from "./session-ui-harness"
@@ -27,6 +27,9 @@ describe("/goal arguments", () => {
   test("no arguments ask for the summary; single words are subcommands", () => {
     expect(parseGoalCommand("")).toEqual({ ok: true, command: { kind: "summary" } })
     for (const word of ["edit", "pause", "resume", "clear"] as const) expect(parseGoalCommand(` ${word.toUpperCase()} `)).toEqual({ ok: true, command: { kind: word } })
+    // `off` is the obvious way to turn a goal off: the same as clear.
+    expect(parseGoalCommand("off")).toEqual({ ok: true, command: { kind: "clear" } })
+    expect(parseGoalCommand("off the record notes")).toMatchObject({ ok: true, command: { kind: "set" } })
   })
 
   test("anything else is the objective, even when it starts with a subcommand word", () => {
@@ -107,6 +110,17 @@ describe("goal indicator", () => {
     expect(goalResumeQuestion(goalOf({ status: "complete" }))).toMatchObject({ ok: false })
     expect(goalResumeQuestion(undefined)).toEqual({ ok: false, reason: "no goal in this session" })
   })
+
+  test("a goal stalled by failing turns opens the one-key resume card; a cancel or any other change opens nothing", () => {
+    const failed = goalOf({ stalled: "the last turn failed: boom (also after 2 automatic retries); /goal resume goes on" })
+    expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: failed })).toEqual({ kind: "resume", question: "Continue the goal now?" })
+    expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: goalOf({ stalled: "the last turn was cancelled" }) })).toBeUndefined()
+    expect(goalPromptAfter({ type: "goal.changed", change: "progress", goal: failed })).toBeUndefined()
+    expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: goalOf() })).toBeUndefined()
+    expect(goalPromptAfter({ type: "turn.failed" })).toBeUndefined()
+    expect(goalSummaryHint(failed)).toStartWith("/goal resume")
+    expect(goalSummaryHint(goalOf())).toStartWith("/goal pause")
+  })
 })
 
 describe("goal cards", () => {
@@ -114,6 +128,9 @@ describe("goal cards", () => {
 
   test("created, complete, blocked and limited goals get a card; pause, resume and usage do not", () => {
     expect(card("created", {})[0]).toContain("Goal set")
+    // The chat says how to turn the goal off where it starts.
+    expect(card("created", {}).join("\n")).toContain("/goal pause holds it · /goal off removes it")
+    expect(card("status", { status: "complete" }).join("\n")).not.toContain("/goal off")
     expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("Goal complete")
     expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("all green")
     expect(card("status", { status: "blocked", note: "needs the API key" }).join("\n")).toContain("needs the API key")
@@ -130,7 +147,9 @@ describe("goal cards", () => {
     const rows = card("created", { objective: "line of the objective ".repeat(40), tokenBudget: 50_000 }, 40)
     expect(rows.every((row) => row.length <= 40)).toBe(true)
     expect(rows.join("\n")).toContain("more lines")
-    expect(rows.at(-1)).toBe("  active · 12k of 50k tokens · 3m")
+    expect(rows).toContain("  active · 12k of 50k tokens · 3m")
+    // The new goal's card ends with how to stop it, wrapped inside the width.
+    expect(rows.slice(-2).map((row) => row.trim()).join(" ")).toBe("/goal pause holds it · /goal off removes it")
   })
 })
 

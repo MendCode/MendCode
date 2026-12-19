@@ -37,7 +37,8 @@ function chatApp({ bots = true, profile = {}, width = 120, height = 24, extra, c
     problems: [],
   }
   const dataDir = tempDir()
-  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...profile })
+  // These cases read the classic look's rows (every group open, a `+` on each); the quiet look has its own (sidebar-quiet-app.test.ts).
+  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, sidebarStyle: "classic", ...profile })
   const h = appHarness({ width, height, mode: "balanced", inspectProject: inspect ?? (async () => ({ git: true })), now: () => clock.at, sessionId: current, dataDir, directory: "/work/app", reply: (command) => {
     const extraReply = extra?.(command)
     if (extraReply) return extraReply
@@ -122,6 +123,31 @@ describe("the first frames ask for the bots once, with the session lists", () =>
     for (let turn = 0; turn < 20; turn++) { h.app.render(); await Bun.sleep(5) }
     expect(h.sentOf("bot.list")).toHaveLength(1)
     expect(h.sentOf("session.list").some((command) => (command as { directory?: string }).directory === undefined)).toBe(true)
+  })
+})
+
+describe("the first load", () => {
+  const asked = (h: App) => h.sentOf("session.list").some((command) => (command as { directory?: string }).directory === undefined)
+
+  test("beside a page that opens before the chat, every project and bot lists", async () => {
+    const h = chatApp({ height: 40, home: true })
+    await h.type("/settings\r")
+    expect(h.app.page).not.toBe("chat")
+    expect(asked(h)).toBe(false)
+    h.clock.at += 1000
+    await until(h, "Other project")
+    expect(sidebarText(h)).toContain("calm")
+  })
+
+  test("a mouse that never stops moving does not put it off", async () => {
+    const h = chatApp({ height: 40, home: true })
+    for (let turn = 0; turn < 60 && !asked(h); turn++) {
+      h.clock.at += 50
+      await h.app.onInput(`\x1b[<35;${10 + (turn % 9)};8M`)
+      h.app.render()
+      await Bun.sleep(5)
+    }
+    expect(asked(h)).toBe(true)
   })
 })
 
