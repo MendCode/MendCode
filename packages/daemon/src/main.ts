@@ -88,7 +88,7 @@ import { sessionMetaTool } from "./session-meta-tool"
 import { todayTool } from "./today-tool"
 import { createLazyCodegraph } from "./lazy-codegraph"
 import { graphIndexMode, graphScope, hiddenGraphTools } from "./graph-gate"
-import { filteredCatalog, modelAllowed, oncePerTurn } from "./models"
+import { CatalogRefreshError, filteredCatalog, modelAllowed, oncePerTurn } from "./models"
 import { createToolOutputs, toolOutputSettings } from "./tool-output"
 import { createOneTree } from "./one-tree"
 import { createSessionTranscripts } from "./session-transcripts"
@@ -355,11 +355,14 @@ let virtualModelFallback: (model: string) => string = (model) => model
 /** Codex as its own harness on MendCode's engine: the per-user `codex_engine` feature (any tier), or its thread bridge (full tier). */
 const codexHarnessOn = () => engineName === "native" && (featureOn(extractionSettings(), "codex_engine", { safeMode }) || threadMcpEnabled(extractionSettings(), "codex", safeMode))
 const realModels = (readOnly?: boolean): ModelInfo[] => [...codexModels(), ...(engineName === "native" ? providerService.models(readOnly) : []), ...(claudeProbed && claudeDetection.installed() ? claudeModels() : []), ...(engineName === "native" ? acpAgents.models() : []), ...(piEnabled() ? piConfig.models() : []), ...(codexHarnessOn() ? codexModels().map((model) => ({ ...model, id: `codex:${model.id}`, name: `${model.name} · Codex`, engine: "codex" as const })) : [])]
+/** The subscription among the sources of new models, by the name the log and an error give it. */
+const CHATGPT_SOURCE = "ChatGPT"
 const modelCatalog: ModelCatalog = filteredCatalog({
   selectable: engineName === "native",
   list: oncePerTurn((readOnly) => { const real = realModels(readOnly); return engineName === "native" ? [...real, ...extensionVirtualModels(real)] : real }),
   refresh: async (fresh) => {
-    if (fresh) await (await loadModelDiscovery()).refresh()
+    // Asked for by name (`mendcode models --refresh`): a list that could not be refreshed is an error, not the kept one called fresh.
+    if (fresh && (await (await loadModelDiscovery()).refresh()).includes(CHATGPT_SOURCE)) throw new CatalogRefreshError(`${CHATGPT_SOURCE} model list not refreshed: ${chatgptModels.status().error ?? "no answer"}`)
     await Promise.all([claudeProbed ? claudeDetection.refresh() : undefined, chatgptModels.settle()])
     // A terminal asks for the list at start and on /model: the new models no terminal was told of yet are said now.
     modelDiscovery?.flush()
@@ -385,7 +388,7 @@ let discoveryLoading: Promise<import("./model-discovery").ModelDiscovery> | unde
 const loadModelDiscovery = () => (discoveryLoading ??= import("./model-discovery").then(({ createModelDiscovery, PROVIDER_TTL_MS }) => modelDiscovery = createModelDiscovery({
   dir,
   sources: () => engineName !== "native" ? [] : [
-    ...(subscriptionLogin() ? [{ name: "ChatGPT", refresh: async () => { await chatgptModels.discover(); return chatgptModels.status().error === undefined } }] : []),
+    ...(subscriptionLogin() ? [{ name: CHATGPT_SOURCE, refresh: async () => { await chatgptModels.discover(); return chatgptModels.status().error === undefined } }] : []),
     ...(providerService.autoRefreshable?.() ?? []).filter((provider) => (provider.refreshedAt ?? 0) + PROVIDER_TTL_MS <= Date.now()).map((provider) => ({
       name: provider.id,
       refresh: async () => {

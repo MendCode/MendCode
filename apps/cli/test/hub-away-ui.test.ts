@@ -26,6 +26,22 @@ test("a hub chat whose hub is away says so over the prompt and in the queue box,
   expect(screen(h)).not.toContain("last seen working")
 })
 
+test("an idle hub chat whose hub is away is not shown as last seen working, and a hidden activity row stays hidden", async () => {
+  const away = new Date(2026, 11, 10, 1, 33).getTime()
+  const hidden = b51Harness(120, 30, "after-tools")
+  await hidden.type("/activity off\r")
+  activity(hidden, away)
+  expect(screen(hidden)).toContain("vps offline since")
+  expect(screen(hidden)).not.toContain("last seen working")
+
+  const idle = b51Harness(120, 30, "after-tools")
+  idle.chat.emit({ type: "turn.completed", turnId: idle.turnId })
+  idle.chat.emit({ type: "foreground.state", state: "idle" })
+  activity(idle, away)
+  expect(screen(idle)).toContain("vps offline since")
+  expect(screen(idle)).not.toContain("last seen working")
+})
+
 test("send now on a hub chat that is away is kept: the screen says it will go when the hub is back, once", async () => {
   const h = b51Harness(120, 30, "after-tools", false, { ok: true, result: { held: true } })
   activity(h, NOW)

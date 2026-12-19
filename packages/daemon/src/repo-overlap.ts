@@ -25,6 +25,8 @@ export type OverlapCall = {
   command?: string
   /** The files an edit writes, absolute or relative to `cwd`. */
   files?: readonly string[]
+  /** Its engine reports every file the actor reads (`read`), so an edit from an old read stays refused until the file is read again. */
+  reads?: boolean
 }
 
 export type OverlapNote = {
@@ -260,7 +262,8 @@ export function createRepoOverlap(deps: Deps) {
           const writer = writers.get(file)
           const read = seen.get(key)?.get(file)
           if (!writer || keyOf(writer) === key || read === undefined || read >= writer.at) continue
-          remember(actor, [file], now)
+          // An engine that does not report reads could never show it read the file again: it is told once.
+          if (!call.reads) remember(actor, [file], now)
           const ago = now - writer.at < 60_000 ? "just now" : `${Math.round((now - writer.at) / 60_000)} min ago`
           return { refuse: `[overlap] Not applied: ${shown([file], cwd)} changed after you last read it (${who(writer, actor)} edited it ${ago}). Read it again and redo your change on the current text.`, end: async () => undefined }
         }
@@ -333,10 +336,10 @@ export function createRepoOverlap(deps: Deps) {
       }
     },
     /** Files an actor read: an edit of one another actor changes afterwards is refused until it reads it again. */
-    read(call: { sessionId: string; agent?: string; cwd: string; files: readonly string[] }) {
+    read(call: OverlapRead) {
       if (!call.files.length || !deps.enabled()) return
       const cwd = path.resolve(call.cwd)
-      remember(call, call.files.map((file) => path.resolve(cwd, file)), deps.now())
+      remember(call, call.files.map((file) => path.resolve(cwd, file)), call.at ?? deps.now())
     },
     /** Whether a session has a call running right now that overlaps another one in its checkout. */
     sharing: (sessionId: string) => sharing.has(sessionId),
@@ -354,12 +357,15 @@ export function createRepoOverlap(deps: Deps) {
 
 export type RepoOverlap = ReturnType<typeof createRepoOverlap>
 
+/** Files an actor read; `at` when that was before the tracker loaded. */
+export type OverlapRead = { sessionId: string; agent?: string; cwd: string; files: readonly string[]; at?: number }
+
 /**
  * What engines and the daemon hold: the tracker loads with the first shell or edit call while the feature is on, so a daemon whose
  * calls never overlap, or that runs none, never evaluates this module.
  */
 export type OverlapPort = {
   begin(call: OverlapCall): Promise<OverlapHandle | undefined>
-  read(call: { sessionId: string; agent?: string; cwd: string; files: readonly string[] }): void
+  read(call: OverlapRead): void
   sharing(sessionId: string): boolean
 }

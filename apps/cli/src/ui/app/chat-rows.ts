@@ -896,8 +896,6 @@ export function createChatRows(ctx: AppContext, actions: {
     // While the leader key is armed its chords take the working row's place.
     if (leader.armedAt !== undefined && now() - leader.armedAt <= LEADER_TIMEOUT_MS)
       return [{ text: " ".repeat(margin) }, { text: truncateEnd(leaderHint(state.bindings), width - margin - (overlay ? 0 : PROMPT_MARGIN)), fg: "warning" }]
-    // The hub that runs this chat is out of reach: the turn it showed is the last the hub said, so no spinner moves for it (the standing line says why).
-    if (hubAway() && !state.agentView) return [{ text: " ".repeat(margin) }, { text: truncateEnd(`${g.dot} last seen working · ${hubAway()!.hub} offline`, Math.max(1, width - margin - (overlay ? 0 : PROMPT_MARGIN))), fg: "muted" }]
     // A sub-agent's thread open in the chat's place shows that agent at work, not the parent turn (often over while a background agent runs).
     const thread = state.agentView ? (state.agentRoot ?? state.transcript).agentThreads().find((each) => each.itemId === state.agentView) : undefined
     if (thread) {
@@ -942,6 +940,9 @@ export function createChatRows(ctx: AppContext, actions: {
     if (!state.tuiProfile.showActivity && !retry && !hint) return undefined
     // `off` keeps what the user must see (a retry, the Esc hint) and nothing else, as the minimal view does.
     if (state.tuiProfile.activityPlacement === "off" && !retry && !hint) return undefined
+    // The hub that runs this chat is out of reach: the turn it showed is the last the hub said, so no spinner moves for it (the standing line says why).
+    const lost = state.agentView ? undefined : hubAway()
+    if (lost) return [{ text: " ".repeat(margin) }, { text: truncateEnd(`${g.dot} last seen working · ${lost.hub} offline`, Math.max(1, width - margin - (overlay ? 0 : PROMPT_MARGIN))), fg: "muted" }]
     // A terminal extension's `working.replace` draws in place of the spinner row whenever that row would show.
     const custom = state.ext && extOn() ? state.ext.slot("working.replace", slotContext(width - margin, 1)) : undefined
     if (custom) return renderWorkingReplacement({ width, margin, line: custom[0] ?? [], interruptHint: hint })

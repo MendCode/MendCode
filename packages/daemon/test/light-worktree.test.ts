@@ -82,6 +82,18 @@ describe("light worktrees", () => {
     expect(readFileSync(path.join(target, "package.json"), "utf8")).toBe("{\"name\":\"app\"}\n")
   })
 
+  test("dependencies are not shared when only the checkout has a lockfile or a package, committed or not", async () => {
+    for (const { file, committed } of [{ file: "bun.lock", committed: false }, { file: "packages/new/package.json", committed: true }]) {
+      const { project, target } = await fixture()
+      mkdirSync(path.dirname(path.join(project, file)), { recursive: true })
+      writeFileSync(path.join(project, file), "{}\n")
+      if (committed) { await git(project, "add", file); await git(project, "commit", "-q", "-m", "more") }
+      expect(await addWorktree({ repo: project, target, base: committed ? "HEAD~1" : "HEAD", freeBytes: ROOMY })).toMatchObject({ ok: true })
+      expect(existsSync(path.join(target, "node_modules"))).toBe(false)
+      expect(existsSync(path.join(target, file))).toBe(false)
+    }
+  })
+
   test("with light worktrees turned off the plain checkout runs", async () => {
     const { project, target } = await fixture()
     process.env.MENDCODE_LIGHT_WORKTREES = "0"

@@ -72,11 +72,11 @@ describe("a session with many sub-agents at work", () => {
 describe("the terminal while other sessions run sub-agents", () => {
   const PANEL = { rightSidebar: true, sidebarWidgets: [{ type: "agents" }, { type: "jobs" }] } as never
 
-  function terminal() {
+  function terminal(nodes: (sessionId: SessionId) => unknown[] = () => []) {
     const h = appHarness({ width: 160, height: 48, profile: PANEL, reply: (command) => {
       if (command.type === "task.list") return { ok: true, result: { tasks: [] } } as never
       if (command.type === "background.list") return { ok: true, result: { tasks: [] } } as never
-      if (command.type === "session.tree") return { ok: true, result: { nodes: [] } } as never
+      if (command.type === "session.tree") return { ok: true, result: { nodes: nodes(command.sessionId) } } as never
       return undefined
     } })
     h.app.applySettings({ onboarded: true } as never)
@@ -112,6 +112,20 @@ describe("the terminal while other sessions run sub-agents", () => {
     global({ type: "task.changed", sessionId: ids("session"), parentId: child })
     await Bun.sleep(5)
     expect(h.frames.length).toBeGreaterThan(frames)
+    expect(h.sentOf("session.tree").length).toBeGreaterThan(trees)
+  })
+
+  test("a sub-agent that started before this terminal opened is known from the loaded tree: one below it draws and asks again", async () => {
+    const child = ids("session")
+    const { h, global } = terminal((open) => [
+      { sessionId: open, title: "root", directory: "/work", createdAt: 1, updatedAt: 2, archived: false, current: true, labels: [] },
+      { sessionId: child, parentId: open, kind: "task", title: "child", directory: "/work", createdAt: 1, updatedAt: 2, archived: false, current: false, labels: [] },
+    ])
+    await Bun.sleep(5)
+    const trees = h.sentOf("session.tree").length
+    expect(trees).toBeGreaterThan(0)
+    global({ type: "task.changed", sessionId: ids("session"), parentId: child })
+    await Bun.sleep(5)
     expect(h.sentOf("session.tree").length).toBeGreaterThan(trees)
   })
 

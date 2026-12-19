@@ -127,6 +127,47 @@ describe("a message for a chat another machine runs never vanishes", () => {
     await sending
   })
 
+  test("a message from another terminal does not take the place of one still waiting here", async () => {
+    const h = hubChat()
+    await h.type("mine waits\r")
+    const other = (id: string, text: string) => {
+      h.chat.emit({ type: "item.started", turnId: "t-other", itemId: id, kind: "user_message" })
+      h.chat.emit({ type: "item.completed", itemId: id, status: "ok", text })
+    }
+    h.chat.emit({ type: "turn.started", turnId: "t-other", queueId: "q-other" })
+    other("i-other", "theirs came first")
+    expect([shown(h, "mine waits"), shown(h, "theirs came first")]).toEqual([1, 1])
+    // It is still followed: given up, it says so.
+    h.control.next = GIVEN_UP
+    await reconnect(h)
+    expect(screen(h)).toContain("not sent · vps could not be reached")
+    // What joins the chat after it is drawn once, before it, and it is still drawn once.
+    other("i-later", "another one")
+    const rows = screen(h)
+    expect([shown(h, "another one"), rows.split("not sent · vps could not be reached").length - 1]).toEqual([1, 1])
+    expect(rows.indexOf("another one")).toBeLessThan(rows.indexOf("not sent · vps could not be reached"))
+  })
+
+  test("the chat's own copy in other words (a secret masked) still takes the message's place, whether it or the answer comes first", async () => {
+    for (const copyFirst of [true, false]) {
+      const h = hubChat()
+      let answer!: (reply: CommandReply) => void
+      h.control.pending = new Promise<CommandReply>((resolve) => { answer = resolve })
+      const sending = h.type("use key abc123\r")
+      await Bun.sleep(5)
+      const copy = () => {
+        h.chat.emit({ type: "turn.started", turnId: "t-hub", queueId: "q-hub" })
+        h.chat.emit({ type: "item.started", turnId: "t-hub", itemId: "i-hub", kind: "user_message" })
+        h.chat.emit({ type: "item.completed", itemId: "i-hub", status: "ok", text: "use key [secret]" })
+      }
+      if (copyFirst) copy()
+      answer({ ok: true, result: { queueId: "q-hub" } } as CommandReply)
+      await sending
+      if (!copyFirst) copy()
+      expect([shown(h, "use key [secret]"), shown(h, "use key abc123")]).toEqual([1, 0])
+    }
+  })
+
   test("refused by the machine that runs the chat, the message says it was not sent and why, and its text is back in the prompt", async () => {
     const h = hubChat()
     h.control.next = { ok: false, error: { code: "forbidden", message: "[SYNC]: vps refused this prompt" } } as CommandReply

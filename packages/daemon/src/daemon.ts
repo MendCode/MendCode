@@ -295,7 +295,7 @@ import { searchFiles } from "./files-index"
 import { createInteractiveProcesses } from "./interactive-processes"
 import { createBackgroundTasks, type BackgroundPort, type InteractivePort, type LoopPort, type PeerPort, type ReviewPort, type WorkflowPort } from "@mendcode/tools"
 import { backgroundNotice, isBackgroundNotice, watchNotice } from "./background-notice"
-import { catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
+import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
 import type { ProviderService } from "./providers"
 import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
@@ -1644,6 +1644,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   // Overlap notes (docs/overlap.md): the tracker module loads with the first shell or edit call while `overlap_notes` is on.
   let overlapTracker: import("./repo-overlap").RepoOverlap | undefined
   let overlapLoading: Promise<import("./repo-overlap").RepoOverlap> | undefined
+  /** Reads before the tracker loaded: it starts with them, so an edit from one of them is known to be old. */
+  const MAX_EARLY_READS = 400
+  const earlyReads: import("./repo-overlap").OverlapRead[] = []
   const overlapOn = () => featureOn(store.settings.get(), "overlap_notes", { safeMode: options.safeMode === true })
   const overlap: import("./repo-overlap").OverlapPort = {
     async begin(call) {
@@ -1651,11 +1654,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       overlapTracker ??= await (overlapLoading ??= import("./repo-overlap").then(({ createRepoOverlap }) => {
         const tracker = createRepoOverlap({ enabled: overlapOn, now: () => clock.now(), session: (id) => (store.hasSession(id as SessionId) ? store.sessionInfo(id as SessionId) : undefined) })
         tracker.onSharing((id) => publishActivity(id as SessionId, actors.get(id as SessionId)?.snapshot().foreground ?? "idle", true))
+        for (const call of earlyReads.splice(0)) tracker.read(call)
         return tracker
       }))
       return overlapTracker.begin(call)
     },
-    read: (call) => overlapTracker?.read(call),
+    read(call) {
+      if (overlapTracker) return overlapTracker.read(call)
+      if (!overlapOn()) return
+      earlyReads.push({ ...call, at: clock.now() })
+      if (earlyReads.length > MAX_EARLY_READS) earlyReads.shift()
+    },
     sharing: (sessionId) => overlapTracker?.sharing(sessionId) ?? false,
   }
   /** Whether a session's engine runs its tools itself (Codex, pi, an ACP agent): its calls are heard from its events, once per turn. */
@@ -7619,7 +7628,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (sessionId && !store.hasSession(sessionId)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         const baseCatalog = options.models ?? { selectable: false, list: () => [], defaults: { model: options.info?.model ?? "engine default" } }
         // The list is whole or says so: a first request that arrives while the daemon still asks whether Claude Code is installed waits for the answer.
-        await baseCatalog.refresh?.(command.type === "models.list" && command.refresh === true && !connection.remoteAddress && !connection.peer)
+        try { await baseCatalog.refresh?.(command.type === "models.list" && command.refresh === true && !connection.remoteAddress && !connection.peer) } catch (error) {
+          if (!(error instanceof CatalogRefreshError)) throw error
+          return reply(connection, command.id, { ok: false, code: "internal", message: `[MODELS]: ${error.message.slice(0, 500)}` })
+        }
         const extra = baseCatalog.selectable && !connection.peer?.readOnly ? await extensions.providerModels(sessionId ? store.sessionDirectory(sessionId)! : process.cwd()) : []
         const catalog = extra.length ? { ...baseCatalog, list: () => [...baseCatalog.list().filter((model) => !extra.some((item) => item.id === model.id)), ...extra] } : baseCatalog
         if (command.type === "session.model.set") {

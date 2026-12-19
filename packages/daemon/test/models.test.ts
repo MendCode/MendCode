@@ -7,7 +7,7 @@ import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, MODEL_ROLES, type ModelInfo, type ModelsReport } from "@mendcode/protocol"
 import { startDaemon, type DaemonOptions } from "../src"
 import { CLAUDE_COMPACT_WINDOW, claudeCompactEnv, claudeSubagentEnv } from "../src/claude-models"
-import { invalidChoice, oncePerTurn, resolveModel, type ModelCatalog } from "../src/models"
+import { CatalogRefreshError, invalidChoice, oncePerTurn, resolveModel, type ModelCatalog } from "../src/models"
 
 const MODELS: ModelInfo[] = [
   { id: "gpt-6-luna", name: "GPT-6-Luna", efforts: ["low", "medium", "high"], defaultEffort: "medium", contextWindow: 272_000 },
@@ -163,6 +163,11 @@ describe("models.list and session.model.set", () => {
     const cleared = report(await client.send({ type: "session.model.set", sessionId, choice: null }))
     expect(cleared.session).toBeUndefined()
     expect(cleared.effective).toEqual({ model: "gpt-6-luna", effort: "low" })
+  })
+  test("an asked-for refresh that fails answers with the reason; a plain listing still answers with the kept list", async () => {
+    const { client } = await boot({ models: { ...catalog, refresh: async (fresh) => { if (fresh) throw new CatalogRefreshError("ChatGPT model list not refreshed: 503") } } })
+    expect(await client.send({ type: "models.list", refresh: true })).toMatchObject({ ok: false, error: { message: expect.stringContaining("not refreshed: 503") } })
+    expect(report(await client.send({ type: "models.list" })).models).toHaveLength(3)
   })
   test("role settings show up in the report and in the effective model", async () => {
     const { client, sessionId } = await boot({ models: catalog })

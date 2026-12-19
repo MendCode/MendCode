@@ -171,11 +171,11 @@ MendCode keeps every list current by itself, so a model a provider releases show
 |---|---|
 | A minute after the daemon starts, then every hour | The ChatGPT list, and each API provider whose list is older than 6 hours. |
 | After a failed sweep | The next one in 2 minutes, then 4, 8, …, never later than the hourly one. |
-| `mendcode models --refresh` | Every list now: ChatGPT, then each enabled API provider. `mendcode models <provider> --refresh` asks that one. |
+| `mendcode models --refresh` | Every list now: ChatGPT, then each enabled API provider. `mendcode models <provider> --refresh` asks that one. A list that cannot be refreshed ends with the reason and exit 1. |
 
 A new model is listed as the provider describes it: its name, context window and efforts come from the provider's answer. The terminal says it once: `New model available: GPT-6.3 Astra · /model to use it`, with `/model` as its action. A model found while no terminal is open is said when a terminal next lists the models.
 
-What was already seen is kept in `<dataDir>/known-models.json` (model ids only). The first sweep only remembers, and a provider connected for the first time is not announced model by model. More than three new models at once are said as a count.
+What was already seen is kept in `<dataDir>/known-models.json` (model ids only). The first sweep only remembers, and a provider connected for the first time is not announced model by model. More than three new models at once are said as a count with the first names.
 
 ### ACP and pi
 

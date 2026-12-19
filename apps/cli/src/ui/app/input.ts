@@ -453,7 +453,7 @@ export function createInput(ctx: AppContext, actions: {
     // Refused (the hub said no, or could not be reached): the message shown as sent says it was not, and why.
     if (inChat && !reply.ok) inChat.transcript.sending.failed(inChat.key, notSent(reply.error.message))
     // Answered without a turn (an `@agent` handed on, a hook that stopped it): no item of its own follows, so the message leaves.
-    if (inChat && reply.ok && (reply.result?.handled === true || reply.result?.task)) inChat.transcript.sending.drop(inChat.key)
+    if (inChat && reply.ok) { if (reply.result?.handled === true || reply.result?.task) inChat.transcript.sending.drop(inChat.key); else inChat.transcript.sending.sent(inChat.key) }
     // A message that could not go comes back to the prompt it left, unless something newer is there now (another session,
     // text typed while it was sent): that stays, and the message is one ↑ away in the prompt history.
     const restorable = state.sessionId === submissionSession && editor.isEmpty() && state.attachments.length === 0

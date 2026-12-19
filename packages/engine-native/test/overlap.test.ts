@@ -11,7 +11,8 @@ function setup(port: NonNullable<Parameters<typeof createNativeEngine>[0]["overl
   const { provider, requests } = scriptedProvider([callTool(tool.name, tool.args), stop("done")])
   const shell = defineTool({ name: "shell", description: "shell", permission: "execute", args: z.object({ command: z.string() }), execute: async ({ command }) => (ran.push(command), { output: "a.ts changed", truncated: false, title: "shell", isError: false }) })
   const edit = defineTool({ name: "edit", description: "edit", permission: "write", args: z.object({ path: z.string(), text: z.string() }), execute: async ({ path }) => (ran.push(path), { output: "edited", truncated: false, title: "edit", isError: false }) })
-  const engine = createNativeEngine({ provider, tools: [shell, edit], history: memoryHistory(), cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize", overlap: port })
+  const patch = defineTool({ name: "apply_patch", description: "patch", permission: "write", args: z.object({ patch: z.string() }), execute: async () => ({ output: "patched", truncated: false, title: "patch", isError: false }) })
+  const engine = createNativeEngine({ provider, tools: [shell, edit, patch], history: memoryHistory(), cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize", overlap: port })
   return { engine, ran, requests }
 }
 
@@ -21,7 +22,7 @@ describe("overlap notes in the native engine", () => {
     const { engine, requests } = setup({ begin: async (call) => (begun.push(call), { end: async () => ({ line: LINE, detail: ["session «Docs»: `bun test`", "changed meanwhile: a.ts"] }) }), read: () => {} }, { name: "shell", args: { command: "git diff" } })
     const { input, events } = turn({ text: "go", mode: () => "full" })
     await engine.runTurn(input)
-    expect(begun).toEqual([{ sessionId: input.sessionId, cwd: "/repo", tool: "shell", command: "git diff", files: [] }])
+    expect(begun).toEqual([{ sessionId: input.sessionId, cwd: "/repo", tool: "shell", command: "git diff", files: [], reads: true }])
     expect(requests[1]!.messages.flatMap((message) => (message.role === "tool" ? [message.output] : []))).toEqual([`a.ts changed\n${LINE}`])
     const completed = events.find((event) => event.type === "item.completed" && event.meta?.overlap !== undefined)
     expect(completed?.type === "item.completed" && completed.text).toBe("a.ts changed")
@@ -34,6 +35,13 @@ describe("overlap notes in the native engine", () => {
     await engine.runTurn(input)
     expect(requests[1]!.messages.flatMap((message) => (message.role === "tool" ? [message.output] : []))).toEqual(["a.ts changed"])
     expect(events.some((event) => event.type === "item.completed" && event.meta?.overlap !== undefined)).toBe(false)
+  })
+
+  test("a patch names every file it changes: the ones it deletes and the ones it moves away too", async () => {
+    const begun: Array<{ files?: readonly string[] }> = []
+    const { engine } = setup({ begin: async (call) => (begun.push(call), { refuse: "no", end: async () => undefined }), read: () => {} }, { name: "apply_patch", args: { patch: "*** Begin Patch\n*** Delete File: gone.ts\n*** Update File: old.ts\n*** Move to: new.ts\n@@\n-a\n+b\n*** End Patch" } })
+    await engine.runTurn(turn({ text: "go", mode: () => "full" }).input)
+    expect(begun[0]?.files).toEqual(["gone.ts", "old.ts", "new.ts"])
   })
 
   test("a refused edit does not run: the model reads why, as an error", async () => {

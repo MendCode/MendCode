@@ -16,8 +16,8 @@ export type ClaudeUsageRead = {
 /**
  * Claude Code's own `/usage` page as text, from a throwaway `claude` process. `/usage` is answered by Claude Code itself (its answer
  * comes from the `<synthetic>` model, no turn, no cost): it reads the subscription's windows with Claude Code's own login, so no
- * credential of Claude Code's is ever read here and no quota is spent. A Claude Code that sends it to a real model instead (one too old
- * to know the command) is stopped at its first answer and the read fails, so it is never paid for twice.
+ * credential of Claude Code's is ever read here and no quota is spent. A Claude Code that does not list the command when it starts is sent
+ * nothing; one that still answers from a real model is stopped at its first answer, and the read fails.
  */
 export async function readClaudeUsage(options: ClaudeUsageRead): Promise<string> {
   const clock = options.clock ?? realClock
@@ -39,6 +39,12 @@ export async function readClaudeUsage(options: ClaudeUsageRead): Promise<string>
       let message: ClaudeMessage
       try { message = JSON.parse(line) } catch { continue }
       if (message.type === "control_response" && !sent) {
+        // Nothing is sent to a Claude Code that does not list the command: it would go to a model and spend quota.
+        const commands = (message as { response?: { response?: { commands?: unknown } } }).response?.response?.commands
+        if (!Array.isArray(commands) || !commands.some((command) => command?.name === "usage")) {
+          failure = new Error("[CLAUDE]: this Claude Code has no /usage command")
+          break
+        }
         sent = true
         // As a command: plain user text is split so that a leading `/` never runs one.
         transport.write(userMessage([{ type: "text", text: "/usage" }], undefined, true))

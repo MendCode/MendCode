@@ -1,5 +1,6 @@
 import { estimateTokens } from "@mendcode/protocol/wire"
 import { inProject } from "../../view/project-scope"
+import { noteAgentParent } from "./agent-parents"
 import { compactFallback } from "./compact-fallback"
 import type { SidebarWidget, McpStatusReport, Loop, SessionTreeNode, WorkflowSummary, ChangesReport, ContextReport } from "@mendcode/protocol"
 import type { SlotContext } from "@mendcode/extension-api"
@@ -359,7 +360,12 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       git = result ?? {}
       gitKnown = true
     }, true)
-    query("agents", { type: "session.tree", sessionId: state.sessionId }, (result) => { if (Array.isArray(result?.nodes)) state.sidebarTree = result.nodes as SessionTreeNode[] })
+    query("agents", { type: "session.tree", sessionId: state.sessionId }, (result) => {
+      if (!Array.isArray(result?.nodes)) return
+      state.sidebarTree = result.nodes as SessionTreeNode[]
+      // Whose sub-agent each one is, for the ones that started before this terminal was here to hear it.
+      for (const node of state.sidebarTree) if (node.kind === "task" && node.parentId) noteAgentParent(state, node.sessionId, node.parentId)
+    })
     query("files", { type: "session.changes", sessionId: state.sessionId }, (result) => {
       files = Array.isArray(result?.files) ? (result.files as ChangesReport["files"]).map((file) => ({ ...file, diff: "" })) : undefined
       fileCoverage = result?.complete === true

@@ -194,7 +194,12 @@ test("without a window number the screenshot region is the window's bounds read 
   w.server.number = undefined
   await w.f.port.observe!({ computerSessionID: w.id }, signal())
   // The window moves after the observation: the capture follows it, not the observed position.
-  w.server.window = { x: 333, y: 222, width: 500, height: 400 }
+  const observe = w.f.ax.os.observe!
+  w.f.ax.os.observe = async (target, abort, ...rest) => {
+    const seen = await observe(target, abort, ...rest)
+    w.server.window = { x: 333, y: 222, width: 500, height: 400 }
+    return seen
+  }
   w.f.os.calls.length = 0
   await w.f.port.observe!({ computerSessionID: w.id, screenshot: true }, signal())
   const shot = w.f.os.calls.find((call) => call[0] === "/usr/sbin/screencapture")!

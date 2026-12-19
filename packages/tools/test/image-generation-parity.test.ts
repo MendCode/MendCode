@@ -27,7 +27,7 @@ test("new subscription generation is off by default, explicit disable also hides
 })
 
 test("subscription adapter uses image endpoint and auth, honors options without altering the active model", async () => {
-  const h = setup(cfg({ options: { quality: "high", size: "1536x1024" } }))
+  const h = setup(cfg({ options: { quality: "high", size: "1536x1024", moderation: "low" } }))
   const result = await h.run({ prompt: "Green icon" })
   expect(result.isError).toBe(false)
   expect(h.calls[0]?.url).toBe("https://chatgpt.com/backend-api/codex/responses")
@@ -36,7 +36,7 @@ test("subscription adapter uses image endpoint and auth, honors options without 
   expect(new Headers(h.calls[0]?.init.headers).get("originator")).toBe("codex_cli_rs")
   expect(new Headers(h.calls[0]?.init.headers).get("origin")).toBe("https://chatgpt.com")
   const body = JSON.parse(String(h.calls[0]?.init.body))
-  expect(body).toMatchObject({ stream: true, store: false, input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Green icon" }] }], tools: [{ type: "image_generation", model: "gpt-image-2", size: "1024x1024", quality: "high", output_format: "png", partial_images: 0 }] })
+  expect(body).toMatchObject({ stream: true, store: false, input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Green icon" }] }], tools: [{ type: "image_generation", model: "gpt-image-2", size: "1536x1024", quality: "high", moderation: "low", output_format: "png", partial_images: 0 }] })
   expect("tool_choice" in body).toBe(false)
   expect(readFileSync(String(result.meta?.path))).toEqual(PNG)
   expect(result.meta?.path).toContain("generated_images")
