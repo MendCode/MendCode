@@ -123,6 +123,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `promptLead` | Prompt lead |
 | `promptStatus` | Status line |
 | `attachmentChips` | Attachments |
+| `imagePreview` | Image preview |
 
 #### Footer
 

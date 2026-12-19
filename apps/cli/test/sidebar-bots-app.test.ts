@@ -126,6 +126,31 @@ describe("the first frames ask for the bots once, with the session lists", () =>
   })
 })
 
+describe("the first load", () => {
+  const asked = (h: App) => h.sentOf("session.list").some((command) => (command as { directory?: string }).directory === undefined)
+
+  test("beside a page that opens before the chat, every project and bot lists", async () => {
+    const h = chatApp({ height: 40, home: true })
+    await h.type("/settings\r")
+    expect(h.app.page).not.toBe("chat")
+    expect(asked(h)).toBe(false)
+    h.clock.at += 1000
+    await until(h, "Other project")
+    expect(sidebarText(h)).toContain("calm")
+  })
+
+  test("a mouse that never stops moving does not put it off", async () => {
+    const h = chatApp({ height: 40, home: true })
+    for (let turn = 0; turn < 60 && !asked(h); turn++) {
+      h.clock.at += 50
+      await h.app.onInput(`\x1b[<35;${10 + (turn % 9)};8M`)
+      h.app.render()
+      await Bun.sleep(5)
+    }
+    expect(asked(h)).toBe(true)
+  })
+})
+
 describe("the lists follow pushes without asking", () => {
   const MINUTE_MS = 60_000
   /** The app on a fake clock after its first answers; the requests it made so far are the baseline. */

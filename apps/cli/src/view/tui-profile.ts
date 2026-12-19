@@ -492,6 +492,8 @@ export type TuiProfile = {
   images: ImageMode
   /** Images the session produced or received (read image, screenshot, generated, pasted) are drawn in the transcript when `images` finds a protocol. */
   transcriptImages: boolean
+  /** An image waiting in the prompt shows in a card over it: after a paste, and while the cursor or the mouse is on its token. */
+  imagePreview: boolean
   /** URLs and file paths in the transcript are OSC 8 hyperlinks (terminals that ignore them show plain text). */
   hyperlinks: boolean
   /** The editor a file path link opens: a `file://` link for the system's default, an editor's URI scheme, or none (no file links). */
@@ -751,6 +753,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarSections: "",
   images: "auto",
   transcriptImages: true,
+  imagePreview: true,
   hyperlinks: true,
   fileOpener: "file",
   pathClick: "auto",
@@ -1148,6 +1151,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     sidebarSections: normalizeSidebarSections(source.sidebarSections),
     images: oneOf(IMAGE_MODES, source.images) ?? DEFAULT_TUI_PROFILE.images,
     transcriptImages: bool("transcriptImages"),
+    imagePreview: bool("imagePreview"),
     hyperlinks: bool("hyperlinks"),
     fileOpener: oneOf(FILE_OPENERS, source.fileOpener) ?? DEFAULT_TUI_PROFILE.fileOpener,
     pathClick: oneOf(["auto", "panel", "editor"] as const, source.pathClick) ?? DEFAULT_TUI_PROFILE.pathClick,

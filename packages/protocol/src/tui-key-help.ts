@@ -204,6 +204,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   sidebar: "the sessions sidebar (left list of sessions): auto, always or hidden",
   images: "how images are drawn in the terminal: auto, off, kitty, sixel, iterm2",
   transcriptImages: "images drawn in the chat",
+  imagePreview: "a pasted image shown in a card over the prompt before it is sent",
   hyperlinks: "links and file paths in the chat are clickable",
   fileOpener: "the editor a file link opens",
   pathClick: "what a click on a file path does: file viewer panel or editor",

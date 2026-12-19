@@ -403,6 +403,19 @@ type AdmittedConnection = Connection & { clientId: string }
 const UNHANDLED: unique symbol = Symbol("unhandled")
 type CommandSlice = (connection: AdmittedConnection, command: Command) => Promise<void | typeof UNHANDLED>
 
+/** Images one client may read back before sending them; the oldest goes first. */
+const ATTACHED_KEPT = 32
+
+/** Notes that `connection` attached `ref`, so it can draw the image before a message carries it. */
+function attachedBy(connection: Connection, ref: BlobRef): BlobRef {
+  if (!ref.mime.startsWith("image/")) return ref
+  const attached = (connection.attached ??= new Map())
+  attached.delete(ref.sha256)
+  attached.set(ref.sha256, { bytes: ref.bytes, mime: ref.mime })
+  if (attached.size > ATTACHED_KEPT) attached.delete(attached.keys().next().value!)
+  return ref
+}
+
 type Connection = {
   id: number
   response?(frame: Frame): void
@@ -411,6 +424,8 @@ type Connection = {
   ended?: AbortController
   directory?: string
   trace?: boolean
+  /** The images this client just attached, by hash: it may read them back for the prompt's preview before any message carries them. */
+  attached?: Map<string, { bytes: number; mime: string }>
   remoteAddress?: string
   peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean }
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
@@ -6838,7 +6853,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             if (text) return reply(connection, command.id, { ok: true, result: { kind: "text", text } })
           }
           const { bytes, mime } = await clipboard.read()
-          return reply(connection, command.id, { ok: true, result: { attachment: store.putBlob(bytes, mime), name: "clipboard.png", ...imageDimensions(bytes) } })
+          return reply(connection, command.id, { ok: true, result: { attachment: attachedBy(connection, store.putBlob(bytes, mime)), name: "clipboard.png", ...imageDimensions(bytes) } })
         } catch (error) {
           if (error instanceof AttachmentError) return reply(connection, command.id, { ok: false, code: "invalid_command", message: error.message })
           throw error
@@ -6846,7 +6861,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "attachment.read": {
         // Session blobs are served by hash only (no path ever reaches the filesystem from the wire), to local clients and to a remote client with a full or run token, for a blob that belongs to the session it names.
         if ((connection.remoteAddress || connection.peer) && !runCapablePeer(connection.peer)) return reply(connection, command.id, { ok: false, code: "forbidden", message: remoteRefusal("run_token_scope") })
-        const info = store.sessionBlob(command.sessionId, command.sha256)
+        // An image still in the prompt belongs to no message yet: a local client reads the ones it attached itself and the ones in the session's saved draft.
+        const local = !connection.remoteAddress && !connection.peer && !connection.agent
+        const info = store.sessionBlob(command.sessionId, command.sha256) ?? (local ? connection.attached?.get(command.sha256) ?? store.drafts.get(command.sessionId)?.attachments.find((ref) => ref.sha256 === command.sha256) : undefined)
         if (!info) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "[DAEMON]: no such attachment in this session" })
         const offset = command.offset ?? 0
         if (offset > info.bytes) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: offset is past the end of the attachment" })
@@ -6858,7 +6875,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "attachment.paste":
         try {
           const resolved = await resolvePastedPath(command.path, { home: homedir(), ...(command.directory ? { directory: command.directory } : {}), ...(command.allowDirectory ? { allowDirectory: true } : {}) })
-          if (resolved.kind === "image" || resolved.kind === "document") return reply(connection, command.id, { ok: true, result: { kind: resolved.kind, attachment: store.putBlob(resolved.bytes, resolved.mime), name: resolved.name, ...(resolved.kind === "image" ? imageDimensions(resolved.bytes) : {}) } })
+          if (resolved.kind === "image" || resolved.kind === "document") return reply(connection, command.id, { ok: true, result: { kind: resolved.kind, attachment: attachedBy(connection, store.putBlob(resolved.bytes, resolved.mime)), name: resolved.name, ...(resolved.kind === "image" ? imageDimensions(resolved.bytes) : {}) } })
           if (resolved.kind === "mention") return reply(connection, command.id, { ok: true, result: { kind: "mention", path: resolved.path } })
           if (resolved.kind === "file") return reply(connection, command.id, { ok: true, result: { kind: "file", path: resolved.path, name: resolved.name, size: resolved.size, type: resolved.type } })
           return reply(connection, command.id, { ok: true, result: { kind: "text", name: resolved.name, content: resolved.content, ...(resolved.directory ? { directory: true } : {}) } })

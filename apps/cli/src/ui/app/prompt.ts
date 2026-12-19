@@ -93,12 +93,21 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     if ((item.kind === "image" || item.kind === "document") && !input.remote) void input.send({ type: "attachment.stage", sessionId: state.sessionId, attachment: item.ref }).catch(() => {})
     if (state.tuiProfile.attachmentChips === "above") {
       state.attachments = [...state.attachments, item]
+      previewAdded(item)
       return
     }
     const tokened = { ...item, label: attachmentToken(state.attachments, item, sentImageNumber(state.transcript.blocks().filter((block) => block.kind === "user_message"))) }
     state.attachments = [...state.attachments, tokened]
     editor.insertToken(tokened.label)
     syncDraft()
+    previewAdded(tokened)
+  }
+
+  /** The preview of an image just added (image-preview.ts), loaded with the first one. */
+  function previewAdded(item: PendingAttachment) {
+    if (item.kind !== "image" || !state.tuiProfile.imagePreview) return
+    const at = { text: editor.text, cursor: editor.cursorOffset }
+    void import("./image-preview").then(({ createImagePreview }) => (state.imagePreview ??= createImagePreview(ctx)).added(item, at)).catch(() => {})
   }
 
   /**

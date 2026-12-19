@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createApiProvider, createNativeEngine, memoryHistory, type AgentProfile, type ModelRequest, type ResolvedProvider } from "../src"
-import { limitToolOutput, pruneToolOutputs } from "../src/tool-output"
+import { limitToolOutput } from "../src/tool-output"
 import { collect, hangingSse, sse } from "./fake-server"
 import { callTool, echoTool, scriptedProvider, stop, turn } from "./harness"
 
@@ -54,19 +54,6 @@ test("UTF-8 byte limits keep characters intact and unchanged outputs preserve id
   const raw = { output: "ééé\nlast", truncated: false, title: "test", isError: false }
   expect(limitToolOutput(raw, { max_bytes: 5, max_lines: 20 }).output).toBe("éé")
   expect(limitToolOutput(raw, undefined)).toBe(raw)
-})
-
-test("pruning protects recent turns and skills and needs at least 20k reclaimable tokens", () => {
-  const tool = (output: string, name = "read"): import("../src").ModelMessage => ({ role: "tool", name, callId: "call", output, isError: false })
-  const user = (content: string): import("../src").ModelMessage => ({ role: "user", content })
-  const messages = [user("old"), tool("x".repeat(100000)), tool("k".repeat(170000)), tool("skill text", "skill"), user("previous"), tool("recent"), user("current"), tool("new")]
-  pruneToolOutputs(messages)
-  expect(messages[1]).toMatchObject({ output: expect.stringContaining("Old tool output pruned") })
-  expect(messages[3]).toMatchObject({ output: "skill text" })
-  expect(messages[5]).toMatchObject({ output: "recent" })
-  const small = [user("old"), tool("x".repeat(100)), tool("k".repeat(160000)), user("previous"), user("current")]
-  pruneToolOutputs(small)
-  expect(small[1]).toMatchObject({ output: "x".repeat(100) })
 })
 
 const request: ModelRequest = { system: "sys", messages: [{ role: "user", content: "hi" }], tools: [{ name: "echo", description: "echo", parameters: {} }], signal: new AbortController().signal }

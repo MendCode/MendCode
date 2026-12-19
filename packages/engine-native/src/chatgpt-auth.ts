@@ -28,6 +28,7 @@ export const CHATGPT_PLAN_ROUTE = {
   baseUrl: CHATGPT_PLAN_BASE_URL,
   hostedTools: ["web_search"] as const,
   nativeCompaction: false,
+  // Refused with 400 subscription_sharing_unsupported_capability: only web_search, function and custom tools (measured 2026-12-12).
   clientToolSearch: false,
   routingHeader: true,
   unsupportedFields: CHATGPT_PLAN_UNSUPPORTED,

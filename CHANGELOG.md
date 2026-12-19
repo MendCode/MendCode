@@ -9,7 +9,14 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- Pasting an image shows it in a card over the prompt, with its format, dimensions and size. It closes when you go on typing and comes back with the cursor or the mouse on its `[Image #1]`. `/customize` > Image preview turns it off.
+- The left list loads all your projects and bots as soon as MendCode opens, also beside a page such as the folder trust question and while the mouse moves, instead of showing only the open folder until then.
+- With a Sign in with ChatGPT login, image generation and web search now work through the Codex CLI's login when one is on the machine, instead of saying a ChatGPT login is missing.
+- A chat copied from a hub whose chat no longer exists there is no longer left showing "Writing" for hours: the copy is removed, and copies already stuck this way are cleared when the daemon next syncs.
+- Old tool output trimmed in a long chat no longer comes back in the next turn, which sent the whole conversation again uncached and could push it straight into compaction.
+- Long chats near the compaction point keep their prompt cache after old tool output is trimmed: what was trimmed stays trimmed, and more is trimmed only in rare batches, instead of the trimmed part shifting whenever an image, a notice or a message joined the work.
 - A chat that runs background commands no longer loses its prompt cache every time one ends and the next starts: the tools the first one brought stay offered to the model for the rest of the chat instead of coming and going with each command.
+- Starting the first background command or sub-agent of a chat no longer costs the prompt cache either: the tools that read and stop them are offered from the first message.
 - ChatGPT chats signed in with Sign in with ChatGPT now read earlier parts of the conversation from the prompt cache, as chats on the ChatGPT subscription backend always did, so long chats cost far fewer uncached tokens.
 - ChatGPT chats now send the stable part of MendCode's instructions as the first message of the conversation, where newer models cache it, instead of re-reading it uncached on every call; the memories picked for your latest prompt stay apart so a new one does not reset the cache.
 - With many skills installed, the model is now told the name of every skill, not only the ones whose descriptions fit, so a skill you ask for by name is no longer missed.

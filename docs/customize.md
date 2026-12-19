@@ -886,6 +886,8 @@ The tokens, their editing and what each provider receives are in [attachments.md
 
 The setting is also reachable through `tui.change` (`{ "attachmentChips": "above" }`).
 
+Prompt & footer > Image preview (`imagePreview`, default on) shows a pasted image in a card over the prompt before it is sent ([attachments.md](attachments.md#preview-a-pasted-image)).
+
 ### Put status in the prompt border
 
 Prompt & footer > Status line (`promptStatus`, default `off`) set to `border` draws `READY › model › effort › repo › branch › ctx 42%` in the prompt's top rule and leaves the row under the prompt with telemetry only (agent, permission, counters; a footer pack leaves out the folder, branch, model, effort and context).

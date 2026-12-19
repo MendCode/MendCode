@@ -313,9 +313,15 @@ function ownLoginsOnly() {
   return !settings.onboarded && !settings.models?.main?.model && !sessionsUsed()
 }
 /** A login `subscriptionHeaders` can use: MendCode's own (/connect chatgpt) or, without `ownLogins`, the Codex CLI's. Only whether it exists; nothing is read. */
-const subscriptionLogin = () => providerAuth.chatgpt.status().source === "v2" || (!ownLoginsOnly() && existsSync(path.join(process.env.CODEX_HOME ?? path.join(homedir(), ".codex"), "auth.json")))
-/** A login the subscription backend's own endpoints (search, images) take; a Sign in with ChatGPT login only reaches api.openai.com's Responses. */
-const subscriptionBackend = () => subscriptionLogin() && providerAuth.chatgpt.route() !== "plan"
+const codexCliLogin = () => !ownLoginsOnly() && existsSync(path.join(process.env.CODEX_HOME ?? path.join(homedir(), ".codex"), "auth.json"))
+const subscriptionLogin = () => providerAuth.chatgpt.status().source === "v2" || codexCliLogin()
+/**
+ * A login the subscription backend's own endpoints (search, images) take. A Sign in with ChatGPT login only reaches api.openai.com's
+ * Responses, so under it those endpoints use the Codex CLI's login when `ownLogins` allows it.
+ */
+const planRoute = () => providerAuth.chatgpt.route() === "plan"
+const subscriptionBackend = () => (planRoute() ? codexCliLogin() : subscriptionLogin())
+const backendHeaders = async () => (planRoute() ? codexSubscriptionHeaders()() : subscriptionHeaders())
 /** The models the ChatGPT account can use, asked of the subscription backend with that same login and kept in `<dir>/chatgpt-models.json` (docs/connect.md#where-each-list-comes-from). */
 const chatgptModels = createChatgptModelCatalog({ dir, headers: subscriptionHeaders, signedIn: subscriptionLogin, planAccount: () => providerAuth.chatgpt.planAccount(), latestClientVersion: () => latestCodexRelease(), log: (message) => logLine(`[MODELS]: ${message}`) })
 const codexModels = () => chatgptModels.list()
@@ -567,7 +573,7 @@ export const daemon = await startDaemon({
           codex: freeProbe({
             read: async (signal) => (await import("@mendcode/engine-native/chatgpt-usage")).readChatgptUsage({ headers: subscriptionHeaders, signal }),
             // The usage page belongs to the subscription backend: a Sign in with ChatGPT login has none.
-            everyMinutes: () => quotaReadsOn() && subscriptionBackend() ? FREE_CODEX_READ_MINUTES : undefined,
+            everyMinutes: () => quotaReadsOn() && subscriptionLogin() && !planRoute() ? FREE_CODEX_READ_MINUTES : undefined,
             paid: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders }), models: () => codexModels(), now: Date.now }),
           }),
           claude: freeProbe({
@@ -664,7 +670,7 @@ export const daemon = await startDaemon({
     // No search key: the subscription's own search endpoint answers with the login the engine already uses (MENDCODE_WEB_SEARCH=0 turns it off).
     const subscriptionSearch = process.env.MENDCODE_WEB_SEARCH === "0" ? undefined : {
       baseUrl: CHATGPT_CODEX_BASE_URL,
-      headers: subscriptionHeaders,
+      headers: backendHeaders,
       model: () => NATIVE_DEFAULTS.model,
       available: subscriptionBackend,
     }
@@ -674,7 +680,7 @@ export const daemon = await startDaemon({
     const imageCredential = () => subscriptionBackend() || providerService.imageTransport?.("openai") !== undefined
     const imageTierAllows = () => featureOn(store.settings.get(), "image_default", { safeMode })
     // Native sessions get it where the tier includes `image_default`; a Claude Code session (`host`) always does. Either way only with a credential.
-    const imageGenTool = (host = false) => createDaemonImageGenTool({ dir, settings: () => store.settings.get(), provider: routedProvider(), models: () => modelCatalog.list(), credentials: (id) => providerService.imageTransport?.(id), subscriptionHeaders, subscription: subscriptionBackend, implicit: () => imageGenImplicit({ settings: store.settings.get(), host, safeMode, credential: imageCredential() }) })
+    const imageGenTool = (host = false) => createDaemonImageGenTool({ dir, settings: () => store.settings.get(), provider: routedProvider(), models: () => modelCatalog.list(), credentials: (id) => providerService.imageTransport?.(id), subscriptionHeaders: backendHeaders, subscription: subscriptionBackend, implicit: () => imageGenImplicit({ settings: store.settings.get(), host, safeMode, credential: imageCredential() }) })
     const imageProblem = (cfg: Parameters<typeof imageSetupProblem>[0]["settings"]) => imageSetupProblem({ settings: cfg, credentials: (id) => providerService.imageTransport?.(id), subscription: subscriptionBackend() })
     const imageSearchHint = (query: string) => {
       const settings = store.settings.get()

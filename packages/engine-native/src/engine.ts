@@ -1,6 +1,6 @@
 import { estimateTokens, IMAGE_TOKENS, redactSecretsSliced, usageContext } from "@mendcode/protocol/wire"
 import { explicitMemoryConsent, memoryWrite, restatesRequest } from "./memory-consent"
-import { condenseCommandOutput, limitToolOutput, pruneToolOutputs as pruneHistoryToolOutputs, redactedToolStream } from "./tool-output"
+import { condenseCommandOutput, limitToolOutput, redactedToolStream } from "./tool-output"
 import { recentImageReferences } from "./image-references"
 import { CONTINUITY_TOOLS, continuityResult } from "./continuity"
 import { declaredRoots, expandedShellPatterns, externalPatterns, matchingRule, nestedShellPatterns, permissionMatch, permissionName, permissionPatterns, policyRules, projectRulesOf, splitDeclared, toolDisabled, withoutBlindAllow } from "./permission-rules"
@@ -8,7 +8,7 @@ import { workflowToolAsks, workflowToolDenied } from "./workflow-policy"
 import { createHash } from "node:crypto"
 import { resolve as resolveDirectory } from "node:path"
 import { createPromptTrace } from "./prompt-trace"
-import { compactionThreshold, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
+import { compactionThreshold, growPrune, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
 import { AUTO_RECALL_CHARS, AUTO_RECALL_PREFIX, AUTO_RECALL_TURNS, notInHistory, packedAway, recalledText } from "./auto-recall"
 import { contextFiles, readPaths } from "./context-files"
 import { toolOwner } from "./context-rent"
@@ -49,7 +49,7 @@ import { runSnip, SNIP_TOOL } from "./snip"
 import type { CompoundCall } from "./compound-budget"
 import { hostable, hostAlwaysLoaded } from "./host-tools"
 import { batchEnd, orderedAsk, runsConcurrently } from "./parallel-calls"
-import { activeToolNames, createToolSearch, impliedTools, isPrimaryIn, MAX_DISCOVERED_TOOLS, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
+import { activeToolNames, COMPANION_TOOLS, createToolSearch, impliedTools, isPrimaryIn, MAX_DISCOVERED_TOOLS, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
 import { compactToolSchema } from "./tool-schema"
 import { CODE_TOOL } from "./code-mode"
 import { createIdFactory, tierIncludes, featureOn } from "@mendcode/protocol/wire"
@@ -139,10 +139,10 @@ type SharedPrefix = {
 type ForkPrefix = Pick<SharedPrefix, "system" | "tools" | "hostedTools" | "choice" | "effort" | "parameters" | "cache">
 type ForkStart = { prefix: ForkPrefix; messages: ModelMessage[] }
 /**
- * A turn's start: the history length once its user message was appended, whether old tool outputs were pruned in place then, and that message's text
+ * A turn's start: the history length once its user message was appended, and that message's text
  * (`prompt`: what the system prompt is built for during the whole turn, however many prompts and notices join it).
  */
-type TurnStart = { start: number; pruned: boolean; prompt: string }
+type TurnStart = { start: number; prompt: string }
 const historyDigest = (messages: readonly ModelMessage[]) => {
   const hash = createHash("sha256")
   for (const message of messages) hash.update(JSON.stringify(message)).update("\n")
@@ -150,20 +150,18 @@ const historyDigest = (messages: readonly ModelMessage[]) => {
 }
 /**
  * A stored history as the last main call had it in memory, or undefined when it no longer starts with what that call sent (a message
- * was edited, snipped or removed since). Two edits made at a turn's start never reach an append-only store, so they are repeated here
- * on copies: the signed reasoning dropped from earlier assistant messages (`appendUser`) and the old tool outputs pruned in place (`runTurn`).
+ * was edited, snipped or removed since). An edit made at a turn's start never reaches an append-only store, so it is repeated here on
+ * a copy: the signed reasoning dropped from earlier assistant messages (`appendUser`).
  */
 function asLastSent(messages: ModelMessage[], last: SharedPrefix): ModelMessage[] | undefined {
   if (messages.length < last.sent) return undefined
   const turn = last.turn
   const replayed = !turn ? messages : messages.map((message, index): ModelMessage => {
     if (index >= turn.start) return message
-    if (message.role === "tool") return turn.pruned ? { ...message } : message
     if (message.role !== "assistant" || message.reasoning === undefined) return message
     const { reasoning: _reasoning, ...rest } = message
     return rest
   })
-  if (turn?.pruned) pruneHistoryToolOutputs(replayed.slice(0, turn.start))
   return historyDigest(replayed.slice(0, last.sent)) === last.digest ? replayed : undefined
 }
 type CallInput = Pick<TurnInput, "sessionId" | "signal" | "newItemId" | "emit" | "selection" | "workflow" | "turnOptions" | "readOnlyRun"> & Partial<Pick<TurnInput, "ask" | "turnId" | "text">> & { /** The call's tools, listed and deferred, for the system prompt. */ catalog?: ToolCatalog }
@@ -475,7 +473,6 @@ export function createNativeEngine(options: {
   sandbox?(input: { sessionId: SessionId; cwd: string }): import("@mendcode/tools").SandboxPolicy | undefined
   toolOutput?(): Settings["tool_output"]
   saveToolOutput?(text: string, complete: boolean): Promise<{ path: string; complete: boolean }>
-  pruneToolOutputs?(): boolean
   maxSteps?: number
   /** Scripted-run limits of a session (`--tools`, `--offline`, `--max-turns`); they only narrow what the loop may do. */
   runLimits?(sessionId: SessionId): RunLimits | undefined
@@ -887,7 +884,10 @@ export function createNativeEngine(options: {
     const eligible = withPolicy(codeAllowed ? { ...base, specs: [...base.specs.filter((spec) => spec.name !== CODE_TOOL.name), toSpec(CODE_TOOL)], codeCatalog: base, codeActive: active } : base)
     const discovery = discoveryOn()
     const planDeferred = planToolsDeferred()
-    const deferred = (name: string) => name === "profiles" || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
+    const behindSearch = (name: string) => name === "profiles" || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
+    // A listed tool's companions are listed with it from the first call, so the list never grows when their situation arises.
+    const companions = new Set(eligible.specs.flatMap((spec) => behindSearch(spec.name) ? [] : COMPANION_TOOLS[spec.name] ?? []))
+    const deferred = (name: string) => !companions.has(name) && behindSearch(name)
     const allListed = (specs: ToolSpec[]): Toolset => ({ ...eligible, specs, catalog: { listed: specs.map((spec) => spec.name), deferred: [], ...(eligible.taskLimited ? { noTask: true as const } : {}) } })
     if (!eligible.specs.some((spec) => deferred(spec.name))) return allListed(eligible.specs)
     // Without permission to search, keep the allowed catalog usable directly.
@@ -1048,20 +1048,35 @@ export function createNativeEngine(options: {
     return limits.contextWindow || !fallback ? limits : { ...limits, contextWindow: fallback }
   }
   const compactAt = (sessionId: SessionId) => compactionThreshold(compactionConfig(), limitsFor(sessionId), typeof options.compactAtTokens === "function" ? options.compactAtTokens(sessionId, choiceFor(modelFor(sessionId, "main"), lastAgent.get(sessionId))?.model) : options.compactAtTokens)
-  /** Tokens of old tool output each session's last request left out, so the size `pruneNow` compares does not fall because of the prune itself. */
-  const prunedTokens = new Map<SessionId, number>()
   const promptTrace = options.promptPrefixTrace ? createPromptTrace(options.promptPrefixTrace) : undefined
   /**
-   * The tool results each session's current turn prunes, fixed by its first request: a request that changes a result an earlier one sent
-   * makes the provider re-read everything after it uncached. A later turn (or an urgent prune, see `callModel`) decides again.
+   * The tool results each session prunes until its next compaction (`generation`), and the turn that last decided: a request that changes
+   * a result an earlier one sent makes the provider re-read everything after it uncached, so the set only grows (`growPrune`), at a turn's
+   * first request when the context it sends is past the prune point, or later in the turn only when it is about to reach the compaction point.
    */
-  const turnPrunes = new Map<SessionId, { turn: TurnStart; ids: ReadonlySet<string> }>()
+  const sessionPrunes = new Map<SessionId, { generation: number; turn: TurnStart | undefined; ids: ReadonlySet<string> }>()
+  /**
+   * What a session's request prunes (`sessionPrunes`). The size judged is the context the last request sent, already pruned: counting what
+   * a prune took out kept a pruned session "about to compact" for good, and each request re-chose the results, so a notice or an image
+   * joining the turn moved them and the provider re-read the conversation uncached.
+   */
+  function sessionPrune(sessionId: SessionId, turn: TurnStart, messages: ModelMessage[]): ReadonlySet<string> {
+    const generation = checkpointOf(messages)?.generation ?? 0
+    const held = sessionPrunes.get(sessionId)
+    const kept = held && held.generation === generation ? held.ids : new Set<string>()
+    const first = held?.turn !== turn
+    const sent = contextTokens.get(sessionId) ?? historyTokens(pruneToolOutputs(messages, kept).messages)
+    const due = compactionConfig().prune !== false && prunable(messages) && (first ? pruneDue : pruneUrgent)(sent, compactAt(sessionId))
+    const ids = due ? growPrune(messages, kept) : kept
+    sessionPrunes.set(sessionId, { generation, turn, ids })
+    return ids
+  }
   /**
    * Whether old tool outputs are pruned now (`pruneDue`, compaction-policy.ts): the `prune` setting allows it and the context is close to
    * the compaction threshold. Far from it a prune only costs: the provider re-reads, uncached, everything after the first pruned result.
    */
   const pruneNow = (sessionId: SessionId, messages: readonly ModelMessage[]) =>
-    compactionConfig().prune !== false && prunable(messages) && pruneDue((contextTokens.get(sessionId) ?? historyTokens(messages)) + (prunedTokens.get(sessionId) ?? 0), compactAt(sessionId))
+    compactionConfig().prune !== false && prunable(messages) && pruneDue(contextTokens.get(sessionId) ?? historyTokens(messages), compactAt(sessionId))
 
   /** Resolves attachment refs to bytes for the request only; a missing blob degrades to a text note. */
   async function withImages(messages: ModelMessage[]): Promise<ModelMessage[]> {
@@ -1219,14 +1234,8 @@ export function createNativeEngine(options: {
         const projection = await checkpointContext(options.provider, { system, messages: resumed, tools: callTools, model: choice?.model, parameters: choice?.parameters, effort: choice?.effort })
         // A fork's inherited messages were pruned as the parent sent them (`forkStart`); a prune counted from the child's end would change them.
         const ownTurn = turnStarts.get(input.sessionId)
-        const held = !share && !fork && ownTurn ? turnPrunes.get(input.sessionId) : undefined
-        // Inside a turn the first request fixes what is pruned. The one exception is a context about to hit the compaction point, where
-        // another prune is worth one cache miss (a compaction costs more).
-        const keep = held !== undefined && held.turn === ownTurn && !(prunable(projection.messages) && pruneUrgent((contextTokens.get(input.sessionId) ?? 0) + (prunedTokens.get(input.sessionId) ?? 0), compactAt(input.sessionId)))
-        const pruneEnabled: boolean | ReadonlySet<string> = share ? share.last.pruned : fork ? false : keep ? held!.ids : pruneNow(input.sessionId, projection.messages)
+        const pruneEnabled: boolean | ReadonlySet<string> = share ? share.last.pruned : fork ? false : ownTurn ? sessionPrune(input.sessionId, ownTurn, projection.messages) : pruneNow(input.sessionId, projection.messages)
         const pruned = pruneToolOutputs(projection.messages, pruneEnabled)
-        if (!share && !fork && ownTurn && !keep) turnPrunes.set(input.sessionId, { turn: ownTurn, ids: pruned.ids })
-        if (trackContext) prunedTokens.set(input.sessionId, pruned.tokens)
         let outgoing = pruned.messages
         // Hooks see a copy of the messages (history stays the engine's) and only cost an await when a handler exists.
         if (!compound && !bareHooks && hooks?.has("context", cwd)) outgoing = (await hooks.context?.({ sessionId: input.sessionId, cwd, role: hookRole, messages: structuredClone(outgoing) })) ?? outgoing
@@ -2518,7 +2527,7 @@ export function createNativeEngine(options: {
   return {
     forget(sessionId) {
       // A deleted session's prompts, schemas and profiles go with it; a fork of it keeps its own copy (`forkPrefixes` of the fork).
-      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, prunedTokens, turnPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
+      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
       for (const key of [...earlyCards.keys()]) if (key.startsWith(`${sessionId}\n`)) earlyCards.delete(key)
     },
     async hostTools({ directory, sessionId }) {
@@ -2586,9 +2595,9 @@ export function createNativeEngine(options: {
       await appendUser(input, messages)
       if (inherited.length) messages.unshift(...inherited)
       if (!compound && !input.turnOptions?.noReply && options.tasks?.isChild(input.sessionId) !== true) recallPackedTurns(input, messages)
-      const prunedInPlace = !inherited.length && options.pruneToolOutputs?.() !== false && pruneNow(input.sessionId, messages)
-      if (prunedInPlace) pruneHistoryToolOutputs(messages)
-      turnStarts.set(input.sessionId, { start: messages.length, pruned: prunedInPlace, prompt: lastPrompt(messages) })
+      // Old tool output is pruned on each request's copy only (`sessionPrune`): the store keeps what is appended, so a prune made on this
+      // loaded copy came undone at the next turn, which then sent every old result again.
+      turnStarts.set(input.sessionId, { start: messages.length, prompt: lastPrompt(messages) })
       await options.history.save(input.sessionId, messages)
       // `noReply`: the message is in the transcript and the history; the model is not called.
       if (input.turnOptions?.noReply) return { status: "ok" }
@@ -3005,7 +3014,7 @@ export function createNativeEngine(options: {
         return { status: "error", code: "compaction_failed", message: `[ENGINE]: ${error instanceof Error ? error.message : String(error)}` }
       }
       contextTokens.delete(input.sessionId)
-      prunedTokens.delete(input.sessionId)
+      sessionPrunes.delete(input.sessionId)
       // The history is another one now: the request on record cannot be repeated on it, and a fork's inherited prefix is gone.
       lastMain.delete(input.sessionId)
       forkPrefixes.delete(input.sessionId)

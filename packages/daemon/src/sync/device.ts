@@ -1086,19 +1086,42 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     save({ ...row, state: "ok", note: "" })
   }
 
+  /**
+   * A copy of a chat the hub no longer has goes, with the sub-agents opened here. A copy that looks busy goes too: the hub runs no turn
+   * for a chat it does not have and a copy has no actor here, so only a shared chat (a link out) is kept.
+   */
+  function dropGone(sessionId: string): boolean {
+    if (rows.get(sessionId)?.role !== "mirror") return false
+    for (const kid of ports.store.sessionChildren(sessionId as SessionId)) if (rows.get(kid)?.role === "mirror") drop(kid)
+    if (ports.store.hasSession(sessionId as SessionId) && !ports.deleteSession(sessionId as SessionId)) return false
+    drop(sessionId)
+    return true
+  }
+
+  let ghostsLooked = false
+  /**
+   * Once per start: copies that still show a turn although the hub has no such chat (its deletion was read while the copy looked busy)
+   * are found in the hub's own tombstones and go. Nothing is asked when no copy looks busy.
+   */
+  async function dropGhosts() {
+    if (ghostsLooked) return
+    const ghosts = new Set([...rows.values()].filter((row) => row.role === "mirror" && !busyOnHub.has(row.sessionId) && ports.busy(row.sessionId)).map((row) => row.sessionId as string))
+    for (let after = 0; ghosts.size;) {
+      const page = await call({ op: "changes", after }) as { changes: Summary[]; cursor: number; hasMore: boolean }
+      for (const change of page.changes) if (change.deleted && ghosts.has(change.sessionId)) dropGone(change.sessionId)
+      if (!page.hasMore) break
+      after = page.cursor
+    }
+    ghostsLooked = true
+  }
+
   async function pullChanges() {
     for (;;) {
       const after = Number(state.meta.get("session-cursor") ?? 0)
       const page = await call({ op: "changes", after }) as { changes: Summary[]; cursor: number; hasMore: boolean }
       for (const change of page.changes) {
         if (change.deleted) {
-          const row = rows.get(change.sessionId)
-          if (row?.role === "mirror" && !ports.busy(change.sessionId)) {
-            // The sub-agents opened here go with their chat.
-            for (const kid of ports.store.sessionChildren(change.sessionId)) if (rows.get(kid)?.role === "mirror") drop(kid)
-            if (ports.store.hasSession(change.sessionId)) ports.deleteSession(change.sessionId as SessionId)
-            drop(change.sessionId)
-          }
+          dropGone(change.sessionId)
         } else {
           retryCopy(change.sessionId)
           try { await pull(change) } catch (error) {
@@ -1206,6 +1229,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await step("syncOwned", () => syncOwned(full))
       if (hubNews) await step("pullChanges", pullChanges)
       await step("backfillHubDirs", backfillHubDirs)
+      await step("dropGhosts", dropGhosts)
       await step("pushLocalMeta", () => pushLocalMeta(full))
       await step("resendReplies", resendReplies)
       await step("pushRoster", () => pushRoster(full))
