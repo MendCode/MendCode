@@ -529,6 +529,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Plans kept as Markdown files](docs/plan-review.md) (`plan_files`) | — | Included | Included | /tier plan_files off · plan_files_location |
 | [Claude message threads](docs/message-threads.md) (`message_threads`) | Included | Included | Included | /tier message_threads off · zeroDataRetention |
 | [What's new for you](docs/whats-new.md) (`whats_new`) | — | Included | Included | /whatsnew · /whatsnew all · /tier whats_new off |
+| [image_gen without configuration](docs/attachments.md) (`image_default`) | — | Included | Included | /tier image_default off · image_generation.enabled |
 <!-- tiers:end -->
 
 ## Measurements

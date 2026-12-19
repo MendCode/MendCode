@@ -107,7 +107,7 @@ The first configured provider wins:
 | order | provider | key | model |
 |---|---|---|---|
 | 1 | OpenRouter | `OPENROUTER_API_KEY` | chat completion with `modalities: ["image","text"]` and an aspect ratio from `size`; model `google/gemini-2.5-flash-image`, override with `OPENROUTER_IMAGE_MODEL`. One call per image. |
-| 2 | OpenAI Images | `OPENAI_API_KEY` | `POST {OPENAI_BASE_URL or https://api.openai.com/v1}/images/generations`, model `gpt-image-2.6-sunburst` (the configured and subscription default too; if the API refuses it, one retry with `gpt-image-2.5-sunburst`, named in the result), override with `OPENAI_IMAGE_MODEL`. `dall-e-*` models get `response_format: b64_json`, and `dall-e-3` one request per image. |
+| 2 | OpenAI Images | `OPENAI_API_KEY` | `POST {OPENAI_BASE_URL or https://api.openai.com/v1}/images/generations`, model `gpt-image-2.6-sunburst` (the API-key default; if the API refuses it, one retry with `gpt-image-2.5-sunburst`, named in the result), override with `OPENAI_IMAGE_MODEL`. `dall-e-*` models get `response_format: b64_json`, and `dall-e-3` one request per image. |
 
 Timeout 180 s. If you have both keys and want OpenAI, unset `OPENROUTER_API_KEY` for the daemon (or pick another image-output model with `OPENROUTER_IMAGE_MODEL`).
 
@@ -125,7 +125,7 @@ Set `image_generation` through `settings.set` or the typed client helper. Settin
 
 | Session or setting | Behavior |
 |---|---|
-| Native session | Subscription generation requires explicit `enabled: true`; ChatGPT models have hosted `image_generation`. |
+| Native session | An absent `enabled` counts as on in the balanced and full tiers (feature `image_default`) while a ChatGPT login or a saved OpenAI provider key exists: `image_gen` is found with `tool_search` and uses the default image model. Minimalist keeps it off until `enabled: true` or `/tier image_default on`. With no login or key, `tool_search` for an image says what is missing. A settings change takes effect on the next turn. With `adapter` unset or `auto`, a `chatgpt/*` model uses the ChatGPT login (`codex-oauth`), `openai/*` the saved OpenAI key (`openai-compatible`) or else the login, and `openrouter/*` OpenRouter. `image_gen` is not offered while it could not make an image (no adapter, no login or key), and the settings tool refuses to enable it then, naming what is missing. ChatGPT models also have hosted `image_generation`. |
 | [Claude Code](claude-code.md) session | An absent `enabled` counts as on while a ChatGPT login or a saved OpenAI provider key exists, since Claude Code has no image tool of its own. |
 | Setting absent | Existing API-key selection remains. |
 | `enabled: false` | Hide the tool entirely. |
@@ -138,7 +138,7 @@ Subscription calls use MendCode's own ChatGPT login first, then the Codex CLI's.
   "image_generation": {
     "enabled": true,
     "adapter": "codex-oauth",
-    "model": "openai:gpt-image-2.6-sunburst",
+    "model": "openai:gpt-image-2.5-flare",
     "timeout_ms": 180000,
     "options": { "quality": "high", "size": "1536x1024" },
     "caption": { "enabled": true, "model": "chatgpt:vision-model", "required": false, "max_chars": 2000 }
@@ -169,7 +169,7 @@ Subscription calls use MendCode's own ChatGPT login first, then the Codex CLI's.
 | Other providers | Require explicit `openai-compatible`. |
 | Explicit `codex-oauth` | Keep using the subscription even when API keys exist. |
 
-With no image model/key, enabled subscription generation defaults to `openai:gpt-image-2.6-sunburst`. Configured API providers retain their image model defaults.
+With no image model/key, enabled subscription generation defaults to `openai:gpt-image-2.5-flare`, the model every ChatGPT plan accepts; a plan refused another model (401 `no_matching_rule`) is retried once with it, and the working model is remembered for the session. Configured API providers retain their image model defaults.
 
 ### Credentials and request boundaries
 
@@ -181,7 +181,7 @@ API adapters use saved provider credentials or the existing environment keys.
 |---|---|
 | `base_url` | Overrides the image base. |
 | OpenRouter | Uses `/images`. |
-| Codex | Uses `/images/generations` or `/images/edits`. |
+| Codex (ChatGPT login) | One streamed `/codex/responses` call per image: the host model runs the `image_generation` tool, references go in as `input_image`, only the final result is saved (a preview alone is an error). The backend has no images route. |
 | Compatible edits | Use multipart `image[]`. |
 | `options` | Bounded provider generation parameters, never credentials, routing or references. |
 | `timeout_ms` | 1–600000. |

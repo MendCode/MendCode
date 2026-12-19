@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import type { EventsWindow, SessionEvent, SessionId, SessionSummary } from "@mendcode/protocol"
-import type { WindowReply } from "@mendcode/client"
+import type { CommandReply, WindowReply } from "@mendcode/client"
 import { DEFAULT_TUI_PROFILE, type TuiProfile } from "../src/view/tui-profile"
 import { createTranscript } from "../src/view/transcript"
 import { createSessionCache, keepable, KEPT_BLOCKS_MAX, KEPT_EVENTS_MAX, KEPT_SESSIONS, KEPT_TEXT_MAX, type KeptSession } from "../src/ui/app/session-cache"
@@ -37,7 +37,7 @@ function window(events: SessionEvent[], more: boolean, sessionLastSeq: number, b
 }
 
 /** A terminal on the first of `chats`, every chat of one folder, switched with the TUI control's session select. */
-function terminal(chats: ChatLog[], options: { start?: SessionId; height?: number; gap?: () => boolean; profile?: Partial<TuiProfile> } = {}) {
+function terminal(chats: ChatLog[], options: { start?: SessionId; height?: number; gap?: () => boolean; profile?: Partial<TuiProfile>; taskList?: (sessionId: string) => Promise<CommandReply> } = {}) {
   const byId = new Map(chats.map((chat) => [chat.sessionId as string, chat]))
   const opened: string[] = []
   const after: Array<{ sessionId: string; seq: number; limit: number }> = []
@@ -51,6 +51,7 @@ function terminal(chats: ChatLog[], options: { start?: SessionId; height?: numbe
       if (command.type === "session.list") return { ok: true, result: { sessions: sessions() } }
       if (command.type === "session.get") return { ok: true, result: { session: sessions().find((entry) => entry.sessionId === command.sessionId), entries: [] } }
       if (command.type === "session.delete") { deleted.add(command.sessionId); return { ok: true } }
+      if (command.type === "task.list" && options.taskList) return options.taskList(command.sessionId ?? "")
       return undefined
     },
     events: {
@@ -344,5 +345,39 @@ describe("going back to a recently left chat", () => {
     await h.switchTo(a.sessionId)
     expect(h.windowsOf(a.sessionId)).toBe(2)
     expect(h.text().join("\n")).toContain("alpha answer away")
+  })
+})
+
+describe("a kept chat with a sub-agent at work", () => {
+  test("comes back with its Agents strip in the first frame, while its list is asked again", async () => {
+    const a = chatLog("alpha", 30)
+    const b = chatLog("beta", 30)
+    const child = ids("session")
+    const now = Date.now()
+    const running = { taskId: child, parentId: a.sessionId, rootId: a.sessionId, depth: 1, generation: 1, description: "Watch the build", agent: "general", background: true, state: "running", result: "", createdAt: now - 60_000, updatedAt: now }
+    // A's list is answered at once until the return, then held: the frame drawn on return cannot wait for it.
+    let hold = false
+    const held: Array<() => void> = []
+    const h = terminal([a, b], { taskList: async (sessionId) => {
+      const reply = { ok: true, result: { tasks: sessionId === a.sessionId ? [running] : [] } } as CommandReply
+      if (!hold) return reply
+      return new Promise<CommandReply>((resolve) => held.push(() => resolve(reply)))
+    } })
+    h.app.applySettings({ onboarded: true, reducedMotion: true })
+    await h.app.start()
+    await settle()
+    h.app.render()
+    expect(h.text().join("\n")).toMatch(/Agents\s+1 running/)
+    await h.switchTo(b.sessionId)
+    expect(h.text().join("\n")).not.toContain("Watch the build")
+    hold = true
+    const before = h.frames.length
+    await h.switchTo(a.sessionId)
+    const back = h.frames.slice(before).map((frame) => frame.map((line) => line.map((span) => span.text).join("")).join("\n")).filter((frame) => frame.includes("alpha answer 30"))
+    expect(back.length).toBeGreaterThan(0)
+    for (const frame of back) expect(frame).toMatch(/Agents\s+1 running/)
+    // It is asked again all the same: what changed while away shows once the answer lands.
+    expect(held).toHaveLength(1)
+    for (const release of held.splice(0)) release()
   })
 })

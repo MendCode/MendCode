@@ -46,8 +46,12 @@ export async function driveProbe(input: { dir: string; platform: "linux" | "win3
       const key = await port.key({ captureID: JSON.parse(shot.output).captureID, key: "tab" }, signal())
       report.key = key.output.slice(0, 600)
     }
-    const window = JSON.parse((await port.observe!({ computerSessionID, screenshot: true }, signal())).output)
-    report.windowShot = window.screenshot ?? window.screenshotFallback
+    const looked = await port.observe!({ computerSessionID, screenshot: true }, signal())
+    if (looked.isError) report.windowShot = looked.output
+    else {
+      const window = JSON.parse(looked.output)
+      report.windowShot = window.screenshot ?? window.screenshotFallback
+    }
     await port.session!({ action: "stop", computerSessionID }, signal())
     return report
   } finally { control.stop() }

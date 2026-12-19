@@ -74,7 +74,7 @@ export async function runTool(tool: Tool, rawArgs: unknown, context: ToolContext
 
 export type { ReviewPort } from "./tool"
 export { aiConfigTool } from "./tools/ai_config"
-export { imageModelRef } from "./tools/image_api"
+export { imageModelRef, imageSetupProblem, resolveImageAdapter } from "./tools/image_api"
 export type { ImageApiCredentials } from "./tools/image_api"
 export { createComputerTools } from "./tools/computer"
 export { computerOutput } from "./tools/computer-output"

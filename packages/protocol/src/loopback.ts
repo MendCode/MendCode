@@ -5,9 +5,9 @@
  */
 
 const HOST = "localhost|127\\.0\\.0\\.1|\\[::1\\]|0\\.0\\.0\\.0"
-const URL_START = new RegExp(`^https?://(?:${HOST}):(\\d{1,5})(?![\\d])`, "i")
+const URL_START = new RegExp(`^https?://(?:${HOST}):(\\d{1,5})(?=[/?#]|$)`, "i")
 const MENTION = new RegExp(`(?<![\\w.-])(?:https?://)?(?:${HOST}):(\\d{1,5})(?![\\d])`, "gi")
-const HOST_PART = new RegExp(`^(https?://)(?:${HOST})(:\\d{1,5})`, "i")
+const HOST_PART = new RegExp(`^(https?://)(?:${HOST})(:\\d{1,5})(?=[/?#]|$)`, "i")
 
 const valid = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65_535
 

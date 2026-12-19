@@ -4,7 +4,7 @@ import { z } from "zod"
 import { defineTool, type Tool, type ToolResult } from "../tool"
 import { displayPath, errorMessage, fail } from "../util"
 import { clip, envValue, isRecord, requestJson, type FetchLike } from "./api_http"
-import { createImageApi, DEFAULT_CODEX_IMAGE_MODEL, FALLBACK_IMAGE_MODEL, type ImageApiCredentials } from "./image_api"
+import { createImageApi, DEFAULT_API_IMAGE_MODEL, DEFAULT_CODEX_IMAGE_MODEL, FALLBACK_IMAGE_MODEL, type ImageApiCredentials } from "./image_api"
 import type { ImageGenerationSettings } from "@mendcode/protocol"
 import { detectMediaMime } from "../media"
 
@@ -17,7 +17,7 @@ const MAX_ATTACH_BYTES = 5 * 1024 * 1024
 const DEFAULT_DIR = "generated"
 const SLUG_CHARS = 40
 /** The same model the configured and subscription paths default to (`DEFAULT_CODEX_IMAGE_MODEL`); `OPENAI_IMAGE_MODEL` overrides it. */
-const DEFAULT_OPENAI_MODEL = DEFAULT_CODEX_IMAGE_MODEL
+const DEFAULT_OPENAI_MODEL = DEFAULT_API_IMAGE_MODEL
 const DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash-image"
 
 export const IMAGE_GEN_ENV = { openrouter: "OPENROUTER_API_KEY", openai: "OPENAI_API_KEY" } as const
@@ -223,6 +223,7 @@ export function createImageGenTool({
   caption,
   managedDir,
   validate,
+  usable,
 }: {
   env?: Record<string, string | undefined>
   fetch?: FetchLike
@@ -232,8 +233,12 @@ export function createImageGenTool({
   caption?(input: { model: string; image: Generated; prompt: string; maxChars: number; signal: AbortSignal }): Promise<string>
   managedDir?: string
   validate?(settings: ImageGenerationSettings): string | undefined
+  /** What would make every call fail (no adapter, no login or key); an enabled tool in that state is not offered. */
+  usable?(settings: ImageGenerationSettings): string | undefined
 } = {}): Tool | undefined {
-  if (settings?.()?.enabled === false || !selectImageProvider(env) && settings?.()?.enabled !== true) return undefined
+  const offered = settings?.()
+  if (offered?.enabled === false || !selectImageProvider(env) && offered?.enabled !== true) return undefined
+  if (offered?.enabled === true && usable?.(offered) !== undefined) return undefined
   return defineTool({
     name: "image_gen",
     description:
@@ -281,7 +286,7 @@ export function createImageGenTool({
         return key ? { baseUrl: envValue({ env, name: id === "openai" ? "OPENAI_BASE_URL" : "OPENROUTER_BASE_URL" }) ?? (id === "openai" ? "https://api.openai.com/v1" : "https://openrouter.ai/api/v1"), headers: { authorization: `Bearer ${key}` } } : undefined
       })() : undefined)
       const outcome = configured
-        ? await createImageApi({ settings: effective, fetch, ...(subscriptionHeaders ? { subscriptionHeaders } : {}), credentials: apiCredentials })({ prompt, size: size ?? "1024x1024", count, references, ...(transparent_background ? { transparent: true } : {}), signal: context.signal })
+        ? await createImageApi({ settings: cfg?.model || provider ? effective : { ...cfg }, fetch, ...(subscriptionHeaders ? { subscriptionHeaders } : {}), credentials: apiCredentials })({ prompt, size: size ?? "1024x1024", count, references, ...(transparent_background ? { transparent: true } : {}), signal: context.signal })
         : await provider!.generate({ prompt, size: size ?? "1024x1024", count, key: envValue({ env, name: IMAGE_GEN_ENV[provider!.id] })!, fetch, signal: context.signal, env })
       if (!outcome.ok) return fail({ title, message: `image_gen failed: ${outcome.message}` })
       if (context.signal.aborted) return fail({ title, message: "cancelled" })

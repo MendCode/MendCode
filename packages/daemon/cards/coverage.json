@@ -1,7 +1,7 @@
 {
   "cards": {
     "agents": "tool:bot_note tool:bot_skill tool:bot_schedule command:bot command:agent command:agents setting:default_agent setting:agent setting:defaultAgent",
-    "attachments": "feature:voice command:voice command:attach setting:image_generation setting:voice tool:image_gen",
+    "attachments": "feature:voice feature:image_default command:voice command:attach setting:image_generation setting:voice tool:image_gen",
     "automation": "setting:resumeAfterRestart",
     "backlog": "feature:backlog command:backlog",
     "whats-new": "command:today doc:today tool:today file:today.json file:today-past.json feature:whats_new command:whatsnew file:whats-new-cache.json",

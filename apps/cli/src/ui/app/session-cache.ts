@@ -29,6 +29,8 @@ export type KeptSession = {
   profile: string
   /** It shows secret markers: their tails, dropped by the switch, are asked for again on return. */
   secrets: boolean
+  /** Its sub-agents as last listed: the Agents strip comes back with the chat while the list is asked again. */
+  liveTasks?: import("@mendcode/protocol").TaskRecord[] | undefined
 }
 
 /** Whether a transcript is small enough to keep: the default window and a few pages back are; a long read-back is not. */
