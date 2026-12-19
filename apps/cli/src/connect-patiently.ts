@@ -46,7 +46,7 @@ export async function startPatiently<T>(input: { start: () => Promise<T>; onWait
   }
 }
 
-type StartOutput = { isTTY?: boolean; rows?: number; write(text: string): unknown }
+type StartOutput = { isTTY?: boolean; rows?: number; columns?: number; write(text: string): unknown }
 
 /**
  * Where the start says it is still waiting. Normally a line on stderr, before the terminal is touched. A process `/restart` started
@@ -59,7 +59,9 @@ export function startNoteWriter({ handingOver, out, err }: { handingOver: boolea
   return {
     say(text: string) {
       if (!inFrame) return void err.write(`mendcode: ${text}\n`)
-      out.write(`\x1b7\x1b[${Math.max(1, out.rows ?? 24)};1H\x1b[2K\x1b[2m ${text}\x1b[22m\x1b8`)
+      // One row and no more: a longer note would wrap on the last row and scroll the frame under it.
+      const shown = [...text.replace(/\s+/g, " ")].slice(0, Math.max(0, (out.columns ?? 80) - 2)).join("")
+      out.write(`\x1b7\x1b[${Math.max(1, out.rows ?? 24)};1H\x1b[2K\x1b[2m ${shown}\x1b[22m\x1b8`)
     },
     leave() {
       if (!inFrame) return

@@ -32,9 +32,8 @@ describe("snapshot text", () => {
   test("a capture without PATH, or with oversized functions, is not trusted as a whole", () => {
     expect(renderSnapshot({ raw: "FOO=1\0", base: {} })).toBeUndefined()
     const big = `f () {\n${"echo x\n".repeat(30_000)}}\n`
-    const rendered = renderSnapshot({ raw: `PATH=/a\0\0@@mendcode-functions@@\0${big}`, base: {} })!
-    expect(rendered.functions).toBe(0)
-    expect(rendered.text).not.toContain("echo x")
+    // Left out, commands that worked in the login shell would miss their functions: such a shell keeps `-l`.
+    expect(renderSnapshot({ raw: `PATH=/a\0\0@@mendcode-functions@@\0${big}`, base: {} })).toBeUndefined()
   })
 
   test("only bash and zsh dump functions", () => {
@@ -86,13 +85,22 @@ describe.skipIf(!posix)("capture", () => {
     expect(run.stdout.toString()).toContain(`${home}/bin`)
   })
 
-  test("a changed starting environment takes a new snapshot and removes the old file", async () => {
+  test("another starting environment takes its own snapshot; a file goes only once nothing was handed it for a minute", async () => {
     const home = homeWith({ ".profile": "export MC_SNAPSHOT_TEST=one\n" })
-    const first = await ensureSnapshot({ shell: "/bin/sh", environment: baseEnvironment(home) })
-    const second = await ensureSnapshot({ shell: "/bin/sh", environment: { ...baseEnvironment(home), EXTRA: "1" } })
+    let clock = 1_000
+    const at = (extra: string) => ensureSnapshot({ shell: "/bin/sh", environment: { ...baseEnvironment(home), EXTRA: extra }, now: () => clock })
+    const first = await at("1")
+    const second = await at("2")
     expect(second!.path).not.toBe(first!.path)
-    expect(existsSync(first!.path)).toBe(false)
-    expect(existsSync(second!.path)).toBe(true)
+    // Two sessions with different environments: the first one's command may not have read its file yet.
+    expect(existsSync(first!.path)).toBe(true)
+    clock += 50_000
+    expect(await at("1")).toBe(first!)
+    clock += 50_000
+    const third = await at("3")
+    expect(existsSync(first!.path)).toBe(true)
+    expect(existsSync(second!.path)).toBe(false)
+    expect(existsSync(third!.path)).toBe(true)
   })
 
   test("after the time limit the profile is read again", async () => {
@@ -150,5 +158,37 @@ describe("Windows shell choice", () => {
     expect(defaultShell({ platform: "win32", env, which: found(["pwsh"]), exists: () => false })).toBe("C:\\bin\\pwsh.exe")
     expect(defaultShell({ platform: "linux", env, which: found(["pwsh"]), exists })).toBe("/bin/sh")
     expect(shellArgv({ shell: "C:\\Program Files\\Git\\bin\\bash.exe", command: "ls" })).toEqual(["C:\\Program Files\\Git\\bin\\bash.exe", "-c", "ls"])
+  })
+})
+
+describe.skipIf(!posix)("what the snapshot must not change", () => {
+  test("a variable the profile removes is removed from the commands too", async () => {
+    const home = homeWith({ ".profile": "unset MC_REMOVED\nexport MC_ADDED=1\n" })
+    const environment = { ...baseEnvironment(home), MC_REMOVED: "from the daemon" }
+    const policy = await snapshotPolicy({ shell: "/bin/sh", policy: { login: true }, environment })
+    expect(policy).toMatchObject({ login: false })
+    const run = Bun.spawnSync(shellArgv({ shell: "/bin/sh", command: "echo \"[$MC_REMOVED][$MC_ADDED]\"", policy }), { env: environment as Record<string, string> })
+    expect(run.stdout.toString().trim()).toBe("[][1]")
+  })
+
+  test("in a sandbox the profile is never run outside it: the login shell goes inside the wrapper", async () => {
+    const home = homeWith({ ".profile": `echo ran >> "$HOME/ran"\n` })
+    const { sandboxPolicy } = await import("../src")
+    const cwd = tmp()
+    const context = { ...makeContext({ cwd }), environment: { ...baseEnvironment(home) }, shellPolicy: { login: true }, sandbox: sandboxPolicy({ config: { mode: "read-only" }, cwd })! }
+    await shell.execute({ command: "true" }, context)
+    // The sandbox is read-only, so a profile that ran inside it left nothing; one run outside it would have left its line.
+    expect(existsSync(path.join(home, "ran"))).toBe(false)  })
+
+  test("a background command cancelled while the profile was read never starts", async () => {
+    const home = homeWith({ ".profile": "sleep 0.3\n" })
+    const abort = new AbortController()
+    const started: unknown[] = []
+    const context = { ...makeContext({ cwd: tmp(), signal: abort.signal }), environment: { ...baseEnvironment(home) }, shellPolicy: { login: true }, background: { start: (input: unknown) => { started.push(input); return { ok: false, message: "unused" } } } as never }
+    const running = shell.execute({ command: "echo hi", background: true }, context)
+    await Bun.sleep(50)
+    abort.abort()
+    expect((await running).isError).toBe(true)
+    expect(started).toEqual([])
   })
 })

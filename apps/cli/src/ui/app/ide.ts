@@ -143,13 +143,13 @@ export function createIde(ctx: AppContext) {
     requestFrame()
   }
 
-  async function prepareIdeContext(): Promise<{ text: string; markSent(): void }> {
+  async function prepareIdeContext(): Promise<{ text: string; markSent(): void; unmark?(): void }> {
     await load()
     const local = current()
     const selection = local.report?.status === "connected" ? local.report.selection : undefined
     const key = ideSelectionKey(selection)
     if (!selection || key === local.sent || key === local.dismissed) return { text: "", markSent() {} }
-    return { text: ideContext(selection), markSent() { local.sent = key } }
+    return { text: ideContext(selection), markSent() { local.sent = key }, unmark() { if (local.sent === key) delete local.sent } }
   }
 
   return { ideCommand, ideKey, syncIde, prepareIdeContext }

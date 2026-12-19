@@ -38,9 +38,18 @@ export function createDevicePorts(options: {
   let stopped = false
   const keyOf = (sessionId: SessionId, hubPort: number) => `${sessionId}:${hubPort}`
 
+  /** A connection that ended is let go, so the next request opens another: these clients never reconnect by themselves. */
+  function lost(client: PortClient) {
+    if (up === client) up = undefined
+    if (down === client) down = undefined
+    try { client.close() } catch {}
+  }
   async function call(client: PortClient, input: SyncPeerInput): Promise<Record<string, unknown>> {
-    const reply = await client.send({ type: "sync.peer", input })
+    let reply: Reply
+    try { reply = await client.send({ type: "sync.peer", input }) } catch (error) { lost(client); throw error }
     if (reply.ok) return reply.result ?? {}
+    // A connection that closed under the request answers with this error instead of throwing.
+    if (reply.error.code === "internal" && /connection closed|not connected/.test(reply.error.message)) lost(client)
     throw new SyncRefusal(reply.error.code === "forbidden" ? "forbidden" : reply.error.code === "busy" ? "busy" : "invalid", reply.error.message.replace(/^\[SYNC\]: /, ""))
   }
   /** The connection being made; a second caller waits for it instead of opening another. */
@@ -49,6 +58,14 @@ export function createDevicePorts(options: {
     if (up) return up
     upOpening ??= options.connect("sync-ports", 30_000).then((client) => { up = client; return client }).finally(() => { upOpening = undefined })
     return upOpening
+  }
+  /** Opens a stream on the hub; a connection found dead by this request (an outage the long wait already recovered from) is replaced once. */
+  async function openStream(input: { sessionId: SessionId; port: number }): Promise<string> {
+    const client = await upClient()
+    try { return String((await call(client, { op: "port-open", ...input })).stream) } catch (error) {
+      if (up === client || stopped) throw error
+      return String((await call(await upClient(), { op: "port-open", ...input })).stream)
+    }
   }
   function endStream(id: string, live: Live) {
     streams.delete(id)
@@ -81,7 +98,7 @@ export function createDevicePorts(options: {
     let writes: Promise<void> = Promise.resolve()
     let pending = 0
     const opened = (async () => {
-      try { id = String((await call(await upClient(), { op: "port-open", sessionId: forward.sessionId, port: forward.hubPort })).stream) } catch (error) {
+      try { id = await openStream({ sessionId: forward.sessionId, port: forward.hubPort }) } catch (error) {
         options.log(`[SYNC]: a forwarded connection to ${options.hub} port ${forward.hubPort} was refused: ${error instanceof Error ? error.message : String(error)}`)
         forward.sockets.delete(socket); forward.connections = forward.sockets.size
         socket.destroy()
@@ -154,8 +171,11 @@ export function createDevicePorts(options: {
     down = undefined
   }
 
+  /** Ends this forward; one already closed (its port may be open again as another forward) is left alone. */
   function closeForward(forward: Forward) {
-    forwards.delete(keyOf(forward.sessionId, forward.hubPort))
+    const key = keyOf(forward.sessionId, forward.hubPort)
+    if (forwards.get(key) !== forward) return
+    forwards.delete(key)
     forward.server.close()
     for (const socket of forward.sockets) socket.destroy()
     for (const [id, live] of [...streams]) if (live.forward === forward) { streams.delete(id); if (up) void call(up, { op: "port-close", stream: id }).catch(() => {}) }
@@ -174,6 +194,22 @@ export function createDevicePorts(options: {
     }
     return closed
   }
+  /** Forwards being opened, and how many callers wait for each: two terminals asking for one port share one listener. */
+  const opening = new Map<string, { forward: Promise<Forward>; waiting: number }>()
+  async function create(input: { sessionId: SessionId; port: number }): Promise<Forward> {
+    const probe = await openStream({ sessionId: input.sessionId, port: input.port })
+    await call(await upClient(), { op: "port-close", stream: probe }).catch(() => {})
+    const server = net.createServer()
+    const forward: Forward = { sessionId: input.sessionId, hubPort: input.port, localPort: 0, connections: 0, server, sockets: new Set(), owners: new Set() }
+    forward.localPort = await bind(server, input.port)
+    if (stopped) { server.close(); throw new SyncRefusal("invalid", "sync is stopping") }
+    server.on("connection", (socket) => accept(forward, socket))
+    server.on("error", () => closeForward(forward))
+    forwards.set(keyOf(input.sessionId, input.port), forward)
+    startLoop()
+    options.changed?.()
+    return forward
+  }
   const view = (forward: Forward): PortForward => ({ sessionId: forward.sessionId, hubPort: forward.hubPort, localPort: forward.localPort, connections: forward.connections })
 
   return {
@@ -184,27 +220,33 @@ export function createDevicePorts(options: {
     async open(input: { sessionId: SessionId; port: number; owner?: AbortSignal }): Promise<PortForward & { reused: boolean }> {
       if (stopped) throw new SyncRefusal("invalid", "sync is stopping")
       if (!options.forwardable(input.sessionId)) throw new SyncRefusal("invalid", `this chat does not run on ${options.hub}, so there is nothing to forward`)
-      const existing = forwards.get(keyOf(input.sessionId, input.port))
+      const key = keyOf(input.sessionId, input.port)
       const attach = (forward: Forward) => {
-        if (input.owner && !input.owner.aborted) {
-          const owner = Symbol("owner")
-          forward.owners.add(owner)
-          input.owner.addEventListener("abort", () => { forward.owners.delete(owner); if (!forward.owners.size) closeForward(forward) }, { once: true })
-        }
+        if (!input.owner) return
+        const owner = Symbol("owner")
+        forward.owners.add(owner)
+        input.owner.addEventListener("abort", () => { forward.owners.delete(owner); if (!forward.owners.size) closeForward(forward) }, { once: true })
       }
+      const gone = () => new SyncRefusal("invalid", "the terminal that asked for this port has disconnected")
+      if (input.owner?.aborted) throw gone()
+      const existing = forwards.get(key)
       if (existing) { attach(existing); return { ...view(existing), reused: true } }
-      const probe = await call(await upClient(), { op: "port-open", sessionId: input.sessionId, port: input.port })
-      await call(up!, { op: "port-close", stream: String(probe.stream) }).catch(() => {})
-      const server = net.createServer()
-      const forward: Forward = { sessionId: input.sessionId, hubPort: input.port, localPort: 0, connections: 0, server, sockets: new Set(), owners: new Set() }
-      forward.localPort = await bind(server, input.port)
-      server.on("connection", (socket) => accept(forward, socket))
-      server.on("error", () => closeForward(forward))
-      forwards.set(keyOf(input.sessionId, input.port), forward)
+      const shared = opening.get(key)
+      const entry = shared ?? { forward: create(input), waiting: 0 }
+      if (!shared) opening.set(key, entry)
+      entry.waiting++
+      let forward: Forward
+      try { forward = await entry.forward } finally {
+        entry.waiting--
+        if (opening.get(key) === entry) opening.delete(key)
+      }
+      // The terminal left while the port was opening: nobody owns the listener unless another caller has it or still waits for it.
+      if (input.owner?.aborted) {
+        if (!forward.owners.size && !entry.waiting) closeForward(forward)
+        throw gone()
+      }
       attach(forward)
-      startLoop()
-      options.changed?.()
-      return { ...view(forward), reused: false }
+      return { ...view(forward), reused: shared !== undefined }
     },
     close: closeMatching,
     /** A chat is gone (deleted, or no longer the hub's): its forwards end. */

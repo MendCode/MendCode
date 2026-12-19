@@ -4587,7 +4587,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
     if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
       const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
-      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes, workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), rootOf: (id) => { let at = id as SessionId; for (let depth = 0; depth < 8; depth++) { const info = store.sessionInfo(at); if (!info) return undefined; if (!info.parentId) return at; at = info.parentId as SessionId } return undefined }, held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId })
+      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes, workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), rootOf: (id) => { let at = id as SessionId; for (let depth = 0; depth < 8; depth++) { const info = store.sessionInfo(at); if (!info) return undefined; if (!info.parentId) return at; at = info.parentId as SessionId } return undefined }, held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId, forkedFrom: (id) => store.sessionTree.forkOf(id as SessionId)?.parentId })
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
     // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
@@ -5217,8 +5217,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         return reply(connection, command.id, { ok: true, result: { current: command.sessionId, nodes } })
       }
       case "session.merge": {
-        // Merge-back reads one session's transcript and writes context into another: this machine's user only.
-        if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: merge reads local sessions and is local only" })
+        // Merge-back reads one session's transcript and writes context into another: this machine's user, or a device whose run token may follow both chats (`syncRunRefusal` checked them).
+        if ((connection.remoteAddress || connection.peer) && connection.peer?.scope !== "sync-run") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: merge reads local sessions and is local only" })
         const merged = portable.merge({ fork: command.sessionId, ...(command.intoSessionId ? { into: command.intoSessionId } : {}) })
         return reply(connection, command.id, merged.ok ? { ok: true, result: merged.result } : merged)
       }
@@ -6451,6 +6451,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         await settingsSaved(before, settings, command.patch)
         if ("instructions" in command.patch) void remoteInstructions(options.dir).prefetch(settings.instructions ?? [])
         if ("prReview" in command.patch) prReview?.kick()
+        // A device changes the model roles and is answered with those only: the rest of this machine's settings are not its to read.
+        if (connection.peer?.scope === "sync-run") return reply(connection, command.id, { ok: true, result: { settings: settings.models ? { models: settings.models } : {} } })
         return reply(connection, command.id, { ok: true, result: { settings } })
       }
       case "tools.list":
@@ -6774,7 +6776,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             trusted: (store.settings.get().trustedToolDirs ?? []).some((entry) => canonicalDir(entry) === canonicalDir(directory)),
           })
           if (prepared.subtask) {
-            const task = await tasks.start(command.sessionId, { description: `/${command.name}`, prompt: prepared.text + (command.contextText ?? ""), agent: prepared.agent }, { displayText, attachments: command.attachments ?? [], ...(prepared.model ? { model: prepared.model } : {}) })
+            const task = await tasks.start(command.sessionId, { description: `/${command.name}`, prompt: prepared.text + (command.contextText ?? ""), agent: prepared.agent }, { displayText, attachments: command.attachments ?? [], ...(prepared.model ? { model: prepared.model } : {}) }, peerLimits(connection))
             announceSession(task.taskId, directory, command.sessionId)
             const queued = store.readAfter(task.taskId, 0, 10).find((event) => event.type === "queue.added")
             return reply(connection, command.id, { ok: true, result: { task, ...(queued?.type === "queue.added" ? { queueId: queued.queueId } : {}) } })

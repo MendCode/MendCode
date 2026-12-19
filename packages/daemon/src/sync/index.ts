@@ -169,6 +169,7 @@ export function createSync(ports: SyncPorts) {
           return { mode: "device", ...device.status() }
         case "hub-off": {
           if (hub && hub.leases().length) throw new SyncRefusal("busy", "a device still holds a session's lease; release it there first")
+          hub?.close()
           hub = undefined
           unmarkHub(ports.dir)
           if (!device) {
@@ -183,7 +184,7 @@ export function createSync(ports: SyncPorts) {
           return device.control(input.action, input.sessionId, input.code)
       }
     },
-    async stop() { await device?.stop(); hub?.stopPorts() },
+    async stop() { await device?.stop(); hub?.close() },
   }
 }
 export type Sync = ReturnType<typeof createSync>

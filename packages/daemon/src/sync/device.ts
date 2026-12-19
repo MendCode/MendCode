@@ -6,7 +6,7 @@ import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
 import { PORTABLE_SETTINGS } from "../config-bundle/classify"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
-import { HUB_ASK_COMMANDS, HUB_COMMANDS, HUB_NOW_COMMANDS, hubOnlyRefusal } from "./hub-commands"
+import { HUB_ASK_COMMANDS, HUB_COMMANDS, HUB_NOW_COMMANDS, HUB_ONCE, hubOnlyRefusal } from "./hub-commands"
 import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { applyMemory, memoryToWire } from "./memories"
 import { createProjectIndex, homeCodeRoots } from "./projects"
@@ -193,7 +193,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   /** Copies whose chat runs a turn on the hub (its change feed says `busy`), and the copies it changed last (newest first). */
   const busyOnHub = new Set<string>()
   let recent: string[] | undefined
-  const held: Array<{ command: Command; at: number }> = []
+  /** `sending`: it is on its way to the hub now, so it neither expires nor leaves the list until that send has an answer. */
+  const held: Array<{ command: Command; at: number; sending?: true }> = []
   type Answer = { ok: true; result?: Record<string, unknown> } | { ok: false; code: string; message: string }
   const promptOutcomes = new Map<string, Answer>()
   const hubModels = new Map<string, Record<string, unknown>>()
@@ -360,7 +361,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   function dropExpired() {
     for (let index = held.length - 1; index >= 0; index--) {
       const entry = held[index]!
-      if (ports.now() - entry.at <= HELD_MAX_AGE_MS) continue
+      if (entry.sending || ports.now() - entry.at <= HELD_MAX_AGE_MS) continue
       held.splice(index, 1)
       notePrompt(entry.command, expiredAnswer())
       ports.log(`[SYNC]: ${entry.command.type} waited more than ${HELD_MAX_AGE_MS / 60_000} minutes for ${hub} and was dropped`)
@@ -1278,6 +1279,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   /** One round now (or the one already running); a failure backs off. */
   function now(): Promise<void> {
     if (round) return round
+    // A stopped device starts nothing: its sync state may be closed already, or another device may have taken its place.
+    if (stopped) return Promise.resolve()
     clearTimeout(timer)
     clearTimeout(kickTimer)
     kickTimer = undefined
@@ -1343,6 +1346,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           void now().catch(() => {})
           return { ok: true as const, result: { held: true } }
         }
+        let sent = false
         try {
           await connectSoon()
           // The hub's own spelling of the folder (`~`, a relative path) becomes its real path first, and a folder it does not have is refused before a chat exists.
@@ -1352,6 +1356,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
             if (typeof listed.result?.directory === "string") outgoing = { ...outgoing, directory: listed.result.directory } as typeof outgoing
           }
           const toSend = await putAttachments(outgoing)
+          sent = true
           reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
           // A connection the hub's restart or a dropped network ended answers with this error instead of throwing.
           if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
@@ -1363,6 +1368,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           const opening = error instanceof ConnectSlow
           status.connected = false
           if (!opening) { try { client?.close() } catch {} ; client = undefined }
+          // An undo, a fork or a compaction the hub may already have run is not sent again: it would run twice.
+          if (sent && HUB_ONCE.has(bare.type)) { void now().catch(() => {}); return { ok: false as const, code: "forbidden", message: `[SYNC]: the link to ${hub} ended before it answered, so ${what} may have run there; look at the chat before doing it again` } }
           if (!opening && attempt === 0 && bare.type !== "session.create") continue
           // What belongs to an existing chat waits and goes out, in order, when the link is back.
           if (HUB_COMMANDS.has(bare.type) && held.length < MAX_HELD) {
@@ -1519,18 +1526,26 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     dropExpired()
     while (held.length) {
       const next = held[0]!
+      /** Takes this entry out, whatever joined or left the list while it was sent. */
+      const done = () => { const at = held.indexOf(next); if (at >= 0) held.splice(at, 1) }
       let reply: Awaited<ReturnType<NonNullable<typeof client>["send"]>>
+      let sent = false
+      next.sending = true
       try {
         await connect()
         // The prompt goes with the references the hub was sent (a smaller copy of a large picture has another hash).
         const toSend = await putAttachments(next.command)
+        sent = true
         reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
         // A link that ended while the command was on its way answers with this error instead of throwing: the command stays held.
         if (!reply.ok && reply.error.code === "internal" && /connection closed/.test(reply.error.message)) throw new TransportError(reply.error.message)
       } catch (error) {
-        if (error instanceof SyncRefusal) { held.shift(); notePrompt(next.command, { ok: false, code: error.code, message: error.message }); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
+        delete next.sending
+        // It may have run on the hub, and a second run would do it twice: it is not sent again.
+        if (sent && HUB_ONCE.has(next.command.type)) { done(); ports.log(`[SYNC]: the link to ${hub} ended before it answered ${next.command.type}; it may have run there and is not sent again`) }
+        if (error instanceof SyncRefusal) { done(); notePrompt(next.command, { ok: false, code: error.code, message: error.message }); ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${error.message.slice(0, 300)}`); continue }
         throw new TransportError(error instanceof Error ? error.message : String(error)) }
-      held.shift()
+      done()
       notePrompt(next.command, reply.ok ? { ok: true, ...(reply.result ? { result: reply.result } : {}) } : { ok: false, code: reply.error.code, message: reply.error.message })
       if (!reply.ok) ports.log(`[SYNC]: ${next.command.type} held while ${hub} was away was refused: ${reply.error.message.slice(0, 300)}`)
       const sessionId = (next.command as { sessionId?: SessionId }).sessionId
@@ -1574,7 +1589,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     while (round) await round.catch(() => {})
     clearTimeout(timer)
     const work = action === "repair" ? repair(sessionId) : move(action, sessionId, code)
-    round = work.then(() => {}, () => {}).finally(() => { round = undefined; schedule() })
+    // A chat taken now has a lease to renew: the wait before the next round is worked out again, not the quiet one of the round before.
+    round = work.then(() => { delay = Math.min(delay, live.size ? liveTick() : quietTick()) }, () => {}).finally(() => { round = undefined; schedule() })
     return work
   }
   /**
@@ -1622,7 +1638,9 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     budget = Number.MAX_SAFE_INTEGER
     if (ports.busy(sessionId)) throw new SyncRefusal("busy", "a turn is running here; wait for it to end")
     const row = rows.get(sessionId)
-    if (code && (action !== "handoff" || row)) throw new SyncRefusal("invalid", "a project's code goes along only when a chat of this machine is handed over the first time")
+    // A handover whose last step failed left the chat on the hub, still written from here: the same command again finishes it (its code is there
+    // already). A chat taken from the hub has its folder there (`hubDir`) and is not that.
+    if (code && (action !== "handoff" || row && (row.role !== "owned" || row.hubDir))) throw new SyncRefusal("invalid", "a project's code goes along only when a chat of this machine is handed over the first time")
     let hubDirectory: string | undefined
     if (action === "take") {
       if (!row || row.role !== "mirror") throw new SyncRefusal("invalid", row ? "this machine already writes this session" : "this session is not a copy of the hub's")
@@ -1645,7 +1663,10 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       save(fresh)
       try { await pushTail(fresh, true, hubDirectory) } catch (error) { drop(sessionId); throw error }
     } else if (!row || row.role !== "owned") throw new SyncRefusal("invalid", `this machine does not write this session; ${hub} does`)
-    else await pushTail(row, false)
+    else {
+      if (code) hubDirectory = await codeReady(code)
+      await pushTail(row, false)
+    }
     const current = rows.get(sessionId)!
     if (state.sessionHead(sessionId)!.last_seq > current.remoteSeq) throw new SyncRefusal("busy", "not every turn could be copied yet; try again")
     await call({ op: "lease", action: "release", sessionId, epoch: current.epoch }, false)
@@ -1745,6 +1766,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       stopped = true
       markStopped()
       clearTimeout(timer)
+      clearTimeout(kickTimer)
+      kickTimer = undefined
       clearTimeout(awayTimer)
       awayTimer = undefined
       abortTail?.()

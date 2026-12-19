@@ -45,7 +45,8 @@ function describeTabs(tabs, groups) {
   return {
     tabs: list,
     groups: groups.map((group) => ({ groupId: group.id, windowId: group.windowId, title: group.title || "", color: group.color, collapsed: group.collapsed === true })),
-    duplicates: findDuplicates(list),
+    // By the whole address: two long ones that differ only past the shown part are two pages.
+    duplicates: findDuplicates(tabs.slice(0, MAX_TABS).map((tab) => ({ tabId: tab.id, url: String(tab.url || "") }))),
     truncated: tabs.length > MAX_TABS,
   }
 }
@@ -113,19 +114,23 @@ function missingTabs(snapshot, currentIds) {
   return snapshot.tabs.filter((tab) => !currentIds.has(tab.id))
 }
 
-/** What puts the browser back to the snapshot. idMap sends a snapshot tab id to the id it has now (a reopened tab has a new one). */
-function restoreLayout(snapshot, idMap) {
+/**
+ * What puts the browser back to the snapshot. idMap sends a snapshot tab id to the id it has now (a reopened tab has a new one), and
+ * windowMap a window closed since to the one opened in its place.
+ */
+function restoreLayout(snapshot, idMap, windowMap = new Map()) {
   const now = (id) => idMap.get(id)
+  const windowNow = (id) => (windowMap.has(id) ? windowMap.get(id) : id)
   const present = snapshot.tabs.filter((tab) => now(tab.id) !== undefined)
   const pins = present.map((tab) => ({ tabId: now(tab.id), pinned: tab.pinned }))
   const ungroup = present.map((tab) => now(tab.id))
-  const moves = [...present].sort((a, b) => a.windowId - b.windowId || a.index - b.index).map((tab) => ({ tabId: now(tab.id), windowId: tab.windowId, index: tab.index }))
+  const moves = [...present].sort((a, b) => a.windowId - b.windowId || a.index - b.index).map((tab) => ({ tabId: now(tab.id), windowId: windowNow(tab.windowId), index: tab.index }))
   const groups = snapshot.groups
     .map((group) => ({
       title: group.title,
       color: group.color,
       collapsed: group.collapsed,
-      windowId: group.windowId,
+      windowId: windowNow(group.windowId),
       tabIds: present.filter((tab) => tab.groupId === group.id).sort((a, b) => a.index - b.index).map((tab) => now(tab.id)),
     }))
     .filter((group) => group.tabIds.length)
@@ -233,17 +238,35 @@ async function undo() {
       reopened++
     }
   }
-  const layout = restoreLayout(snapshot, idMap)
+  const windowMap = await reopenWindows(snapshot, idMap)
+  const layout = restoreLayout(snapshot, idMap, windowMap)
   for (const { tabId, pinned } of layout.pins) await chrome.tabs.update(tabId, { pinned }).catch(() => {})
   for (const tabId of layout.ungroup) await chrome.tabs.ungroup(tabId).catch(() => {})
+  let misplaced = 0
   for (const { tabId, windowId, index } of layout.moves) {
-    await chrome.tabs.move(tabId, { windowId, index }).catch(() => chrome.tabs.move(tabId, { index }).catch(() => {}))
+    await chrome.tabs.move(tabId, { windowId, index }).catch(() => {
+      misplaced++
+    })
   }
   for (const group of layout.groups) {
-    const groupId = await chrome.tabs.group({ tabIds: group.tabIds }).catch(() => undefined)
+    const groupId = await chrome.tabs.group({ tabIds: group.tabIds, createProperties: { windowId: group.windowId } }).catch(() => undefined)
     if (groupId !== undefined) await chrome.tabGroups.update(groupId, { title: group.title, color: group.color, collapsed: group.collapsed }).catch(() => {})
   }
-  return { restored: layout.moves.length, reopened, notRecoverable: lost, note: "bookmarks created by bookmark_tabs stay" }
+  // The snapshot is spent: its tabs have new ids now, and a second undo would open them all again.
+  await chrome.storage.local.remove("tabSnapshot")
+  return { restored: layout.moves.length - misplaced, reopened, notRecoverable: lost, ...(misplaced ? { misplaced } : {}), note: "bookmarks created by bookmark_tabs stay" }
+}
+
+/** A window whose last tab was closed is gone: another is opened around the first of its tabs, and the rest move there. */
+async function reopenWindows(snapshot, idMap) {
+  const windowMap = new Map()
+  const open = new Set((await chrome.tabs.query({})).map((tab) => tab.windowId))
+  for (const tab of [...snapshot.tabs].sort((a, b) => a.index - b.index)) {
+    if (open.has(tab.windowId) || windowMap.has(tab.windowId) || !idMap.has(tab.id)) continue
+    const created = await chrome.windows.create({ tabId: idMap.get(tab.id), focused: false }).catch(() => null)
+    if (created) windowMap.set(tab.windowId, created.id)
+  }
+  return windowMap
 }
 
 async function folderUnder(root, segments) {

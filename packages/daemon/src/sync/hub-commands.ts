@@ -40,6 +40,12 @@ export const HUB_ONLY_REFUSALS: Readonly<Record<string, string>> = {
   "session.unshare": "sharing a chat on {hub} is managed on {hub}",
 }
 
+/**
+ * Commands that do something more each time they run (a second undo, a second fork, a second compaction or command turn). One whose answer was lost may
+ * have run on the hub, so it is never sent a second time; the rest set a value or name what they act on, and a prompt carries its own request id.
+ */
+export const HUB_ONCE: ReadonlySet<string> = new Set([...HUB_NOW, "session.compact", "commands.execute"])
+
 export const HUB_COMMANDS: ReadonlySet<string> = new Set(HUB_HELD)
 export const HUB_NOW_COMMANDS: ReadonlySet<string> = new Set(HUB_NOW)
 export const HUB_ASK_COMMANDS: ReadonlySet<string> = new Set(HUB_ASKS)
