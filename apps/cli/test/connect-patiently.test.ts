@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { connectPatiently, isTransientConnectError } from "../src/connect-patiently"
 
 function fakeClients(failures: Error[]) {
@@ -57,4 +57,61 @@ test("the start failure is one readable line with where to look, without the err
   const message = startFailureMessage(new Error("[CLI]: daemon did not start within 5000 ms (dir /d)"), "/d")
   expect(message).toBe("error: daemon did not start within 5000 ms (dir /d)\nThe daemon's own output is in /d/logs (mendcode daemon logs); run mendcode again to retry.\n")
   expect(startFailureMessage(new Error("[CLIENT]: nope"), "/d")).toBe("error: nope\n")
+})
+
+describe("what the start says while it waits", () => {
+  const sink = (isTTY: boolean) => {
+    const written: string[] = []
+    return { written, stream: { isTTY, rows: 40, write: (text: string) => void written.push(text) } }
+  }
+
+  test("after /restart the previous frame is still on screen: the note goes on its last row with the cursor put back, never as a raw stderr line", async () => {
+    const { startNoteWriter } = await import("../src/connect-patiently")
+    const out = sink(true)
+    const err = sink(true)
+    const note = startNoteWriter({ handingOver: true, out: out.stream, err: err.stream })
+    note.say("the daemon is slow to start; still waiting…")
+    expect(err.written).toEqual([])
+    expect(out.written).toHaveLength(1)
+    const written = out.written[0]!
+    // Saved cursor, row 40 column 1, line cleared, text, cursor restored: nothing scrolls and no newline lands in the frame.
+    expect(written.startsWith("\x1b7\x1b[40;1H\x1b[2K")).toBe(true)
+    expect(written.endsWith("\x1b8")).toBe(true)
+    expect(written).toContain("the daemon is slow to start; still waiting…")
+    expect(written).not.toContain("\n")
+    expect(written).not.toContain("mendcode:")
+    // An error after that is read on the shell's screen: the frame is left first, once, and later lines go to stderr.
+    note.leave()
+    note.leave()
+    expect(out.written.slice(1)).toEqual(["\x1b[?25h\x1b[?1049l"])
+    note.say("late")
+    expect(err.written).toEqual(["mendcode: late\n"])
+  })
+
+  test("a normal start, or output that is not a terminal, keeps the plain stderr line and leaves the screen alone", async () => {
+    const { startNoteWriter } = await import("../src/connect-patiently")
+    for (const [handingOver, isTTY] of [[false, true], [true, false]] as const) {
+      const out = sink(isTTY)
+      const err = sink(isTTY)
+      const note = startNoteWriter({ handingOver, out: out.stream, err: err.stream })
+      note.say("the daemon is slow to start; still waiting…")
+      note.leave()
+      expect(out.written).toEqual([])
+      expect(err.written).toEqual(["mendcode: the daemon is slow to start; still waiting…\n"])
+    }
+  })
+
+  test("the terminal's start writes no raw line while a restarted terminal's frame is on screen: every wait goes through the note", async () => {
+    const source = await Bun.file(new URL("../src/main.ts", import.meta.url)).text()
+    const start = source.indexOf("async function connect(")
+    const end = source.indexOf("let { client, socketPath } = await connectOrExit()")
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const connecting = source.slice(start, end)
+    expect(connecting).toContain("startNote.say(")
+    // The only stderr writes are the fatal ones, after the frame was left.
+    const leaveAt = connecting.indexOf("startNote.leave()")
+    expect(leaveAt).toBeGreaterThan(0)
+    expect(connecting.slice(0, leaveAt)).not.toContain("process.stderr.write(")
+  })
 })

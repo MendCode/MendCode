@@ -68,7 +68,7 @@ export function createDaemon(ctx: AppContext, deps: { reloadTerminal: () => Prom
   /** `/restart`: this terminal starts again on the same session; the daemon and the other terminals keep running. Only a refusal comes back here. */
   async function restartTerminal() {
     if (!input.daemon?.restartTerminal) return say("restart is for a local daemon", "warning")
-    say("restarting…")
+    say(state.updateReady ? "switching to the new build…" : "restarting…")
     const result = await input.daemon.restartTerminal()
     say(result.message, "warning")
   }
