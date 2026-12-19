@@ -249,6 +249,25 @@ test("overlap notes: a Bash or edit call starts on PreToolUse and ends on PostTo
   h.engine.stop()
 })
 
+test("overlap notes: a failed edit, a sub-agent's too, ends with its error result, so the next try does not race it", async () => {
+  const hook = (id: string, toolUseId: string) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: "mendcode-overlap", input: { cwd: "/repo", hook_event_name: "PreToolUse", tool_use_id: toolUseId, tool_name: "Edit", tool_input: { file_path: "/repo/a.ts" } } } })
+  const failed = (toolUseId: string, parent?: string) => ({ type: "user", ...(parent ? { parent_tool_use_id: parent } : {}), message: { content: [{ type: "tool_result", tool_use_id: toolUseId, is_error: true, content: "old text not found" }] } })
+  const ended: string[] = []
+  let before: string[] = []
+  const fake = fakeClaude({ onUser(api) {
+    api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+    api.push(hook("pre-1", "tu-1"))
+    api.push(hook("pre-2", "tu-2"))
+    setTimeout(() => { api.push(failed("tu-1")); api.push(failed("tu-2", "toolu-agent")) }, 4)
+    setTimeout(() => { before = [...ended]; api.push(result()) }, 12)
+  } })
+  let calls = 0
+  const h = engineWith([fake], { overlap: { begin: async () => { const name = `call ${++calls}`; return { end: async (_output?: string, ok?: boolean) => { ended.push(`${name} ${ok}`); return undefined } } } } })
+  expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+  expect(before).toEqual(["call 1 false", "call 2 false"])
+  h.engine.stop()
+})
+
 test("a Grep or a Bash grep gets the code graph's answer through a PostToolUse hook, a sub-agent's too, and the search's own result is not touched", async () => {
   const search = (id: string, tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: "mendcode-graph-search", input: { hook_event_name: "PostToolUse", cwd: "/repo", tool_name: tool, tool_input: input, tool_response: { stdout: "src/b.ts:1:export function helper() {", stderr: "" }, ...extra } } })
   const fake = fakeClaude({ onUser(api) {

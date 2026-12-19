@@ -4,8 +4,9 @@ import { isAbsolute } from "node:path"
 export function cleanScope(scope: readonly string[] | undefined): string[] {
   const clean = new Set<string>()
   for (const raw of scope ?? []) {
-    const entry = raw.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "")
-    if (!entry || entry === "." || isAbsolute(entry) || entry.split("/").some((part) => part === ".." || part === "")) continue
+    const slashed = raw.replace(/\\/g, "/")
+    const entry = slashed.replace(/\/+$/, "").split("/").filter((part) => part !== ".").join("/")
+    if (!entry || isAbsolute(slashed) || entry.split("/").some((part) => part === ".." || part === "")) continue
     clean.add(entry)
   }
   return [...clean].sort()

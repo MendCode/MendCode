@@ -246,6 +246,19 @@ describe("headless run at a usage limit", () => {
     expect(h.out.join("")).toBe("picked it back up\n")
   })
 
+  test("the failure, its pause and the resumed turn replayed at once, before the daemon answers: the run still ends with the resumed turn", async () => {
+    const h = harness()
+    const started = h.run.start()
+    await Promise.resolve()
+    h.emit({ type: "turn.started", turnId: h.turnId, queueId: h.queueId })
+    h.emit({ type: "turn.failed", turnId: h.turnId, error: limitError })
+    h.emit({ type: "usage.limit", turnId: h.turnId, state: "scheduled", message: limitError.message, by: "system" })
+    resume(h, "picked it back up")
+    expect(await started).toBe(EXIT.completed)
+    expect(h.out.join("")).toBe("picked it back up\n")
+    expect(h.err.join("")).not.toContain("error:")
+  })
+
   test("a pause that waits for the user ends the run as failed and says where to answer it", async () => {
     const h = harness()
     expect(await failed(h, "paused")).toBe(EXIT.failed)

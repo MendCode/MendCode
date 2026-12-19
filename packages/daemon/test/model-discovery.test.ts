@@ -114,7 +114,17 @@ describe("new models show by themselves", () => {
     expect(notices).toEqual(["New model available: GPT-6.3 Astra · /model to use it", "New model available: GPT-6.3 Astra · /model to use it"])
   })
 
-  test("many new models at once are counted, not named", () => {
-    expect(newModelsNotice(Array.from({ length: 5 }, (_, index) => ({ id: `m${index}`, name: `M${index}` })))).toBe("5 new models available · /model to use them")
+  test("many new models at once are counted with the first names, so two releases of one size are two notices", () => {
+    const batch = (prefix: string) => newModelsNotice(Array.from({ length: 5 }, (_, index) => ({ id: `${prefix}${index}`, name: `${prefix}${index}` })))
+    expect(batch("M")).toBe("5 new models available: M0, M1 and 3 more · /model to use them")
+    expect(batch("N")).not.toBe(batch("M"))
+  })
+
+  test("a refresh names the sources that could not be asked", async () => {
+    const chatgpt = liveProvider("ChatGPT", [model("gpt-6-astra")])
+    const discovery = createModelDiscovery({ dir: temp(), sources: () => [chatgpt.source], models: () => chatgpt.state.shown, notify: () => {} })
+    chatgpt.state.fail = 1
+    expect(await discovery.refresh()).toEqual(["ChatGPT"])
+    expect(await discovery.refresh()).toEqual([])
   })
 })

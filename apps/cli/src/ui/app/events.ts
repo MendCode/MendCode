@@ -20,6 +20,7 @@ import type { Settings, GlobalEvent, PermissionMode } from "@mendcode/protocol"
 import { planModeNotice, planModelId } from "../../view/plan-mode-notice"
 import { goalPromptAfter } from "../../view/goal"
 import type { AppContext } from "./context"
+import { noteAgentParent } from "./agent-parents"
 import { followPet } from "./pet-follow"
 import { newItems } from "../../view/transcript"
 import { refreshLiveTasks } from "./live-tasks"
@@ -28,8 +29,6 @@ import { configureKeyLabels } from "../key-labels"
 import { keyboardWanted } from "../keyboard-protocol"
 import { childNoticeToast } from "../../view/child-done"
 
-/** Sub-agent parents remembered from `task.changed`, newest kept. */
-const AGENT_PARENTS_KEPT = 256
 /** Sessions the list keeps from activity pushes; a long-running terminal does not hold every session other terminals made. */
 const PUSHED_SESSIONS_MAX = 500
 
@@ -326,9 +325,7 @@ export function createEvents(ctx: AppContext, actions: {
     }
     if (event.type === "agent-commands.changed") return actions.peerCommandsChanged(event.sourceSessionId, event.targetSessionId)
     if (event.type === "task.changed") {
-      state.agentParents.delete(event.sessionId)
-      state.agentParents.set(event.sessionId, event.parentId)
-      if (state.agentParents.size > AGENT_PARENTS_KEPT) state.agentParents.delete(state.agentParents.keys().next().value!)
+      noteAgentParent(state, event.sessionId, event.parentId)
       followPet(state)
       if (state.page === "tasks" && event.parentId === state.sessionId) void actions.loadTasks()
       if (event.parentId === state.sessionId || event.parentId === state.sessionParentId) askLiveTasks()

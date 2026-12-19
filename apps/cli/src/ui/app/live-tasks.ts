@@ -36,7 +36,8 @@ export async function refreshLiveTasks(ctx: AppContext): Promise<void> {
     const sessionId = state.sessionId
     const reply = await input.send({ type: "task.list", sessionId: target }).catch(() => undefined)
     // A refused or failed list reads as none, so the first frame of a session asks once, not on every frame.
-    if (sessionId === state.sessionId && target === listTarget(state)) {
+    // Asked again since (the chat was left and opened again): the newer answer is the one shown, whichever lands first.
+    if (state.liveTasksAsk === ask && sessionId === state.sessionId && target === listTarget(state)) {
       state.liveTasks = reply?.ok ? (reply.result?.tasks as TaskRecord[] | undefined) ?? [] : state.liveTasks ?? []
       ctx.requestFrame()
     }

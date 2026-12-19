@@ -16,7 +16,7 @@ edits of the same file at once are refused instead of one silently overwriting t
 | A test, build, typecheck or lint run overlapped while tracked files changed | One line: the results may mix both changes |
 | HEAD or the branch moved during a call because of another actor (`commit`, `checkout`, `switch`, `rebase`, `stash`, `reset`, `merge`, `pull`) | One line with the old and new HEAD |
 | An edit of a file another call is editing at that moment | The second edit is refused; the agent is told to wait, read the file again and redo its change |
-| An edit of a file another actor changed after this agent last read it | The edit is refused once, naming who changed it and when; after reading the file again it goes through |
+| An edit of a file another actor changed after this agent last read it | The edit is refused, naming who changed it and when, until the agent reads the file again (once in Claude Code, which does not report its reads) |
 
 No note is added when nothing tracked changed, when the changed files do not show in the result, or when the calls ran one
 after the other. An edit's own result is its diff, so an edit only gets a note when HEAD moved. Reading tools (`read`, `grep`,

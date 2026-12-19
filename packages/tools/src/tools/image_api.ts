@@ -64,12 +64,15 @@ const MAX_CODEX_STREAM_BYTES = 140 * 1024 * 1024
 /** The Responses request of one image. No `tool_choice`: the backend answers 400 to every form of it, so the instructions nudge the host model. */
 export function codexResponsesBody(input: { prompt: string; size: string; model: string; options: Record<string, unknown>; transparent?: boolean; references: Array<{ mime: string; bytes: Uint8Array }> }) {
   const content: Array<Record<string, string>> = [{ type: "input_text", text: input.prompt }, ...input.references.map((image) => ({ type: "input_image", image_url: `data:${image.mime};base64,${Buffer.from(image.bytes).toString("base64")}` }))]
+  const option = (name: string) => typeof input.options[name] === "string" ? input.options[name] as string : undefined
+  // As with the other adapters, the size the user set in the settings wins over the asked one.
+  const more = Object.fromEntries(["moderation", "input_fidelity"].flatMap((name) => option(name) ? [[name, option(name)]] : []))
   return {
     model: CODEX_HOST_MODEL,
     store: false,
     instructions: CODEX_IMAGE_INSTRUCTIONS,
     input: [{ type: "message", role: "user", content }],
-    tools: [{ type: "image_generation", model: input.model, size: input.size, quality: typeof input.options.quality === "string" ? input.options.quality : "medium", output_format: "png", background: input.transparent ? "transparent" : typeof input.options.background === "string" ? input.options.background : "opaque", partial_images: 0 }],
+    tools: [{ type: "image_generation", model: input.model, size: option("size") ?? input.size, quality: option("quality") ?? "medium", output_format: "png", background: input.transparent ? "transparent" : option("background") ?? "opaque", partial_images: 0, ...more }],
     stream: true,
   }
 }

@@ -14,7 +14,7 @@ import { quotaRefreshIntervalMs, type QuotaRefreshEntry, type QuotaRefreshProvid
  * quota (it reads the provider's usage page, it sends no model request): it runs by itself at `free.everyMinutes()` when the user listed
  * nothing for its provider, also while the provider is at its limit (that is when an early reset matters), and it never stops for good.
  */
-export type RefreshProbe = ((input: { model?: string; /** Running by itself (not listed by the user): it may only do what is free. */ builtIn?: true; signal: AbortSignal; report(snapshot: Extract<GlobalEventDraft, { type: "quota.snapshot" }>): void }) => Promise<void>) & { free?: FreeRefresh }
+export type RefreshProbe = ((input: { model?: string; /** Running by itself (not listed by the user), or at the provider's limit: it may only do what is free. */ freeOnly?: true; signal: AbortSignal; report(snapshot: Extract<GlobalEventDraft, { type: "quota.snapshot" }>): void }) => Promise<void>) & { free?: FreeRefresh }
 export type FreeRefresh = {
   /** How often it runs by itself; undefined while it cannot run (no login, the feature off, safe mode). */
   everyMinutes(): number | undefined
@@ -115,9 +115,11 @@ export function createQuotaRefresh(options: QuotaRefreshOptions) {
     state.running = abort
     const deadline = clock.setTimer(PROBE_TIMEOUT_MS, () => abort.abort())
     const sentAt = clock.now()
+    // At a limit a paid probe would only be refused: the free read goes alone, and its failures stop nothing.
+    const freeOnly = entry.builtIn === true || options.limited(entry.provider)
     try {
       await Promise.race([
-        probe({ ...(entry.model ? { model: entry.model } : {}), ...(entry.builtIn ? { builtIn: true as const } : {}), signal: abort.signal, report: options.report }),
+        probe({ ...(entry.model ? { model: entry.model } : {}), ...(freeOnly ? { freeOnly: true as const } : {}), signal: abort.signal, report: options.report }),
         new Promise<never>((_, reject) => abort.signal.addEventListener("abort", () => reject(new Error("the probe timed out")), { once: true })),
       ])
       const now = clock.now()
@@ -136,8 +138,8 @@ export function createQuotaRefresh(options: QuotaRefreshOptions) {
       if (state.day !== dayOf(now)) { state.day = dayOf(now); state.today = 0 }
       state.today += 1
       state.lastProbeAt = sentAt
-      // A free read that runs by itself never stops for good and never toasts: it waits longer and tries again.
-      if (state.failures >= maxFailures && !entry.builtIn) {
+      // A free read alone never stops for good and never toasts: it waits longer and tries again.
+      if (state.failures >= maxFailures && !freeOnly) {
         state.stopped = state.lastError
         options.notify(`quota refresh for ${entry.provider} stopped after ${state.failures} failed probes (${state.lastError}); edit quotaRefresh to start it again`)
       } else state.nextAt = now + jittered(Math.min(BACKOFF_CAP_MS, interval * 2 ** state.failures))

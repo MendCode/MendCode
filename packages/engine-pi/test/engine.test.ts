@@ -238,6 +238,9 @@ describe("MendCode's own tools in pi", () => {
     const loaded = await registered.get(HOST_LOADER).execute("c1", { query: "image" })
     expect(loaded.content[0].text).toBe(`Loaded: ${HOST_TOOL_PREFIX}image_gen`)
     expect(active).toEqual(["read", "bash", `${HOST_TOOL_PREFIX}graph_find`, HOST_LOADER, `${HOST_TOOL_PREFIX}image_gen`])
+    // MendCode's own instructions name the tools in full.
+    const full = await registered.get(HOST_LOADER).execute("c1b", { query: `select:${HOST_TOOL_PREFIX}threads` })
+    expect(full.content[0].text).toBe(`Loaded: ${HOST_TOOL_PREFIX}threads`)
     const found = await registered.get(`${HOST_TOOL_PREFIX}graph_find`).execute("c2", { query: "a" })
     expect(found.content).toEqual([{ type: "text", text: "src/a.ts:3" }])
     expect(requests.at(-1)).toEqual({ method: "tools/call", params: { name: "graph_find", arguments: { query: "a" } }, authorization: `Bearer ${host.token}` })

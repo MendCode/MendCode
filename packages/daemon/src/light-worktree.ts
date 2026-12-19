@@ -111,6 +111,17 @@ async function discard(top: string, target: string) {
   await git(top, ["worktree", "prune"])
 }
 
+/** Whether the source checkout has a manifest or lockfile `base` does not (a new lockfile, a new package): its dependencies are not `base`'s. True when git cannot say. */
+async function extraManifests(top: string, base: string, signal?: AbortSignal): Promise<boolean> {
+  const manifests = [...NODE_MANIFESTS].map((name) => `:(glob)**/${name}`)
+  const [tracked, untracked] = await Promise.all([
+    git(top, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", base, "--", ...manifests], signal),
+    git(top, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...manifests], signal),
+  ])
+  if (!tracked.ok || !untracked.ok) return true
+  return `${tracked.out}\0${untracked.out}`.split("\0").some((file) => file !== "" && !file.split("/").some((part) => SHARED_DEPENDENCIES.includes(part)))
+}
+
 /**
  * A light checkout: the source checkout's files are cloned copy-on-write (APFS clonefile, a reflink on Linux), so the
  * worktree shares their blocks, then git puts back every file that differs from `base` and removes everything untracked
@@ -141,7 +152,7 @@ async function lightAdd(top: string, clone: Clone, input: AddWorktreeInput): Pro
     if (!changed.ok) return false
     const differing = changed.out.split("\0").filter(Boolean)
     if (differing.length && !(await git(target, ["checkout", "-q", "--", "."], signal)).ok) return false
-    const keepDependencies = !differing.some((file) => NODE_MANIFESTS.has(path.basename(file)))
+    const keepDependencies = !differing.some((file) => NODE_MANIFESTS.has(path.basename(file))) && !(await extraManifests(top, base, signal))
     if (!(await git(target, ["clean", "-ffdxq", ...(keepDependencies ? SHARED_DEPENDENCIES.flatMap((name) => ["-e", name]) : [])], signal)).ok) return false
     const status = await git(target, ["status", "--porcelain", "--untracked-files=normal"], signal)
     if (!status.ok || status.out !== "") return false

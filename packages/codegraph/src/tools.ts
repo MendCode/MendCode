@@ -50,7 +50,7 @@ const RENDER_ROWS = 50
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 const partialNote = (graph: Graph): string => {
-  if (graph.found !== undefined && graph.found > graph.files.size) return `\n[partial: ${graph.files.size} of ${graph.found}${graph.foundMore ? "+" : ""} source files indexed, the most recently changed; a symbol elsewhere may be missing, so grep for it]`
+  if (graph.found !== undefined && graph.found > graph.files.size) return `\n[partial: ${graph.files.size} of ${graph.found}${graph.foundMore ? "+" : ""} source files indexed, the most recently changed${graph.foundMore ? " of the ones looked at" : ""}; a symbol elsewhere may be missing, so grep for it]`
   return graph.partial ? `\n[partial: ${graph.files.size} files indexed; oversized or unreadable sources may omit results]` : ""
 }
 

@@ -280,7 +280,7 @@ export function createImageGenTool({
       const configured = cfg?.enabled === true || references.length > 0 || transparent_background === true
       const effective = { ...cfg, model: cfg?.model ?? (cfg?.adapter === "codex-oauth" ? `openai:${DEFAULT_CODEX_IMAGE_MODEL}` : provider ? `${provider.id}:${envValue({ env, name: IMAGE_GEN_MODEL_ENV[provider.id] }) ?? (provider.id === "openai" ? DEFAULT_OPENAI_MODEL : DEFAULT_OPENROUTER_MODEL)}` : `openai:${DEFAULT_CODEX_IMAGE_MODEL}`) }
       // What the terminal's wait canvas shows while the image is made; the result's text replaces it.
-      context.onOutput?.(`model ${effective.model.replace(":", "/")}\nsize ${size ?? "1024x1024"}\n`)
+      context.onOutput?.(`model ${effective.model.replace(":", "/")}\nsize ${typeof cfg?.options?.size === "string" ? cfg.options.size : size ?? "1024x1024"}\n`)
       const apiCredentials = (id: string) => credentials ? credentials(id) : (id === "openai" || id === "openrouter" ? (() => {
         const key = envValue({ env, name: IMAGE_GEN_ENV[id] })
         return key ? { baseUrl: envValue({ env, name: id === "openai" ? "OPENAI_BASE_URL" : "OPENROUTER_BASE_URL" }) ?? (id === "openai" ? "https://api.openai.com/v1" : "https://openrouter.ai/api/v1"), headers: { authorization: `Bearer ${key}` } } : undefined

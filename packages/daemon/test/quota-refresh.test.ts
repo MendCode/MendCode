@@ -333,6 +333,18 @@ describe("free usage reads: on by themselves, never paid, never stopped", () => 
     expect([state.reads, state.paid]).toEqual([2, 1])
   })
 
+  test("listed by the user and at its limit, a failing free read sends no paid probe and does not stop: the read that works again is taken", async () => {
+    let failing = true
+    const { state, refresh, look } = freeScene({ entries: [{ provider: "codex", everyMinutes: 15 }], readFails: () => failing })
+    state.limited = true
+    for (let i = 0; i < 24; i++) await look(60 * MIN)
+    expect(state.reads).toBeGreaterThan(3)
+    expect([state.paid, state.notices.length, refresh.status()[0]!.state]).toEqual([0, 0, "on"])
+    failing = false
+    for (let i = 0; i < 12; i++) await look(60 * MIN)
+    expect(state.reported.length).toBeGreaterThan(0)
+  })
+
   test("off while it cannot run (no login, the feature off): nothing runs and nothing is listed", async () => {
     const { state, refresh, look } = freeScene({ every: () => undefined })
     for (let i = 0; i < 20; i++) await look(MIN)

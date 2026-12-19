@@ -3,7 +3,7 @@ import { createVirtualClock } from "@mendcode/kernel"
 import { readClaudeUsage, type ClaudeTransport } from "../src"
 
 /** A stand-in for one `claude` process answering the stream-json protocol, as in quota-probe.test.ts. */
-function fakeProcess(onUser: (push: (message: unknown) => void) => void) {
+function fakeProcess(onUser: (push: (message: unknown) => void) => void, commands: string[] | undefined = ["compact", "usage"]) {
   const queue: string[] = []
   let wake: (() => void) | undefined
   let done = false
@@ -13,7 +13,7 @@ function fakeProcess(onUser: (push: (message: unknown) => void) => void) {
     write(line) {
       const message = JSON.parse(line)
       written.push(message)
-      if (message.type === "control_request" && message.request?.subtype === "initialize") push({ type: "control_response", response: { subtype: "success", request_id: message.request_id } })
+      if (message.type === "control_request" && message.request?.subtype === "initialize") push({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: commands.map((name) => ({ name })) } } })
       if (message.type === "user") onUser(push)
     },
     lines: (async function* () {
@@ -53,6 +53,12 @@ describe("Claude Code's /usage, read without a model turn", () => {
       push({ type: "result", subtype: "success", num_turns: 1, total_cost_usd: 0.001, result: "I can't check usage." })
     })
     await expect(readClaudeUsage({ cwd: "/probe", clock: createVirtualClock(5), transportFactory: () => fake.transport })).rejects.toThrow("no /usage command")
+  })
+
+  test("a Claude Code that does not list /usage is sent no prompt at all, so nothing can be spent", async () => {
+    const fake = fakeProcess((push) => push({ type: "assistant", message: { model: "claude-haiku-4-5", content: [] } }), ["compact"])
+    await expect(readClaudeUsage({ cwd: "/probe", clock: createVirtualClock(5), transportFactory: () => fake.transport })).rejects.toThrow("no /usage command")
+    expect(fake.written.filter((message) => message.type === "user")).toEqual([])
   })
 
   test("an empty answer fails plainly", async () => {
