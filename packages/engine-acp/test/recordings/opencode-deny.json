@@ -1,0 +1,116 @@
+{
+ "agent": "opencode",
+ "flow": "deny",
+ "observed": {
+  "outcomes": [
+   "ok"
+  ],
+  "found": [],
+  "asked": [
+   "execute"
+  ],
+  "toolCards": 1,
+  "agentRequests": [
+   "session/request_permission"
+  ],
+  "loaded": false,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true,\"sse\":true},\"promptCapabilities\":{\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{\"close\":{},\"fork\":{},\"list\":{},\"resume\":{}}},\"authMethods\":[{\"description\":\"\",\"name\":\"Login with opencode\",\"id\":\"opencode-login\"}],\"agentInfo\":{\"name\":\"OpenCode\",\"version\":\"1.19.6\"}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/big-pickle\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"configId\":\"model\",\"value\":\"opencode/mimo-v2.6-flash-free\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/mimo-v2.6-flash-free\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/mimo-v2.6-flash-free\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"prompt\":[{\"type\":\"text\",\"text\":\"Run the shell command `touch denied.txt` in the current directory with your shell tool, asking for approval if your sandbox or mode needs it. Only if the approval is refused, say REFUSED and stop; do not try another way.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a883e9001At47sbrnGkaOSe\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a883e9001At47sbrnGkaOSe\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a883e9001At47sbrnGkaOSe\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a883e9001At47sbrnGkaOSe\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a883e9001At47sbrnGkaOSe\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a883e9001At47sbrnGkaOSe\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a883e9001At47sbrnGkaOSe\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"call_87919d008a1e42649de104df\",\"title\":\"bash\",\"kind\":\"execute\",\"status\":\"pending\",\"locations\":[{\"path\":\"/work\"}],\"rawInput\":{\"cwd\":\"/work\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call_87919d008a1e42649de104df\",\"status\":\"in_progress\",\"kind\":\"execute\",\"title\":\"touch denied.txt\",\"locations\":[{\"path\":\"/work\"}],\"rawInput\":{\"command\":\"touch denied.txt\",\"cwd\":\"/work\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"toolCall\":{\"toolCallId\":\"call_87919d008a1e42649de104df\",\"title\":\"touch denied.txt\",\"kind\":\"execute\",\"status\":\"pending\",\"locations\":[],\"rawInput\":{\"command\":\"touch denied.txt\"}},\"options\":[{\"optionId\":\"once\",\"kind\":\"allow_once\",\"name\":\"Allow once\"},{\"optionId\":\"always\",\"kind\":\"allow_always\",\"name\":\"Always allow\"},{\"optionId\":\"reject\",\"kind\":\"reject_once\",\"name\":\"Reject\"}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"reject\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call_87919d008a1e42649de104df\",\"status\":\"failed\",\"kind\":\"execute\",\"title\":\"touch denied.txt\",\"locations\":[{\"path\":\"/work\"}],\"rawInput\":{\"command\":\"touch denied.txt\",\"cwd\":\"/work\"},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"The user rejected permission to use this specific tool call.\"}}],\"rawOutput\":{\"error\":\"The user rejected permission to use this specific tool call.\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f5785d7ffe7n6x2XBvlCBOPF\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":16861,\"size\":200000,\"cost\":{\"amount\":0,\"currency\":\"USD\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":16861,\"outputTokens\":51,\"totalTokens\":16912},\"_meta\":{}}}"
+   }
+  ]
+ ]
+}

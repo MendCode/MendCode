@@ -1,0 +1,155 @@
+{
+ "agent": "opencode",
+ "flow": "tool",
+ "observed": {
+  "outcomes": [
+   "ok"
+  ],
+  "found": [
+   true
+  ],
+  "asked": [
+   "write"
+  ],
+  "toolCards": 2,
+  "agentRequests": [
+   "session/request_permission",
+   "fs/write_text_file"
+  ],
+  "loaded": false,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true,\"sse\":true},\"promptCapabilities\":{\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{\"close\":{},\"fork\":{},\"list\":{},\"resume\":{}}},\"authMethods\":[{\"description\":\"\",\"name\":\"Login with opencode\",\"id\":\"opencode-login\"}],\"agentInfo\":{\"name\":\"OpenCode\",\"version\":\"1.19.6\"}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/big-pickle\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"configId\":\"model\",\"value\":\"opencode/mimo-v2.6-flash-free\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/mimo-v2.6-flash-free\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"opencode/mimo-v2.6-flash-free\",\"options\":[{\"value\":\"opencode/big-pickle\",\"name\":\"Default / OpenCode/Big Pickle\"},{\"value\":\"opencode/deepseek-v4.1-flash-free\",\"name\":\"Default / OpenCode/DeepSeek V4.1 Flash Free\"},{\"value\":\"opencode/flint-v1.1-free\",\"name\":\"Default / OpenCode/Flint 1.1 Free\"},{\"value\":\"opencode/hy4-flash-free\",\"name\":\"Default / OpenCode/Hy4 flash Free\"},{\"value\":\"opencode/iceman-free\",\"name\":\"Default / OpenCode/Iceman Free\"},{\"value\":\"opencode/mimo-v2.6-flash-free\",\"name\":\"Default / OpenCode/MiMo-V2.6-Flash Free\"}]},{\"id\":\"mode\",\"name\":\"Session Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"build\",\"description\":\"\"},{\"value\":\"plan\",\"name\":\"plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"prompt\":[{\"type\":\"text\",\"text\":\"Create a file named note.txt in the current directory whose whole content is the word hello. Use your file or shell tool, do not ask me anything, then say DONE.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a859b7001NhV9WD6VJ4PAim\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a859b7001NhV9WD6VJ4PAim\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a859b7001NhV9WD6VJ4PAim\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a859b7001NhV9WD6VJ4PAim\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a859b7001NhV9WD6VJ4PAim\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"call_c86ce5615ed14cf4bfe2d87b\",\"title\":\"write\",\"kind\":\"edit\",\"status\":\"pending\",\"locations\":[],\"rawInput\":{}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call_c86ce5615ed14cf4bfe2d87b\",\"status\":\"in_progress\",\"kind\":\"edit\",\"title\":\"write\",\"locations\":[{\"path\":\"/work/note.txt\"}],\"rawInput\":{\"filePath\":\"/work/note.txt\",\"content\":\"hello\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"toolCall\":{\"toolCallId\":\"call_c86ce5615ed14cf4bfe2d87b\",\"title\":\"/work/note.txt\",\"kind\":\"edit\",\"status\":\"pending\",\"locations\":[{\"path\":\"/work/note.txt\"}],\"rawInput\":{\"filepath\":\"/work/note.txt\",\"diff\":\"Index: /work/note.txt\\n===================================================================\\n--- /work/note.txt\\n+++ /work/note.txt\\n@@ -0,0 +1,1 @@\\n+hello\\n\\\\ No newline at end of file\\n\"},\"content\":[{\"type\":\"diff\",\"path\":\"/work/note.txt\",\"oldText\":\"\",\"newText\":\"hello\"}]},\"options\":[{\"optionId\":\"once\",\"kind\":\"allow_once\",\"name\":\"Allow once\"},{\"optionId\":\"always\",\"kind\":\"allow_always\",\"name\":\"Always allow\"},{\"optionId\":\"reject\",\"kind\":\"reject_once\",\"name\":\"Reject\"}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"once\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"fs/write_text_file\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"path\":\"/work/note.txt\",\"content\":\"hello\"}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"method not supported: fs/write_text_file\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call_c86ce5615ed14cf4bfe2d87b\",\"status\":\"completed\",\"title\":\"private/tmp/x\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"Wrote file successfully.\"}}],\"rawOutput\":{\"output\":\"Wrote file successfully.\",\"metadata\":{\"diagnostics\":{},\"filepath\":\"/work/note.txt\",\"exists\":false,\"truncated\":false}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a8661d001zAQ1bMtTQBBrwQ\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a8661d001zAQ1bMtTQBBrwQ\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"call_608688343ea44e008e9318b8\",\"title\":\"read\",\"kind\":\"read\",\"status\":\"pending\",\"locations\":[],\"rawInput\":{}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call_608688343ea44e008e9318b8\",\"status\":\"in_progress\",\"kind\":\"read\",\"title\":\"read\",\"locations\":[{\"path\":\"/work/note.txt\"}],\"rawInput\":{\"filePath\":\"/work/note.txt\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call_608688343ea44e008e9318b8\",\"status\":\"completed\",\"title\":\"private/tmp/x\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"hello\"}}],\"rawOutput\":{\"output\":\"<path>/work/note.txt</path>\\n<type>file</type>\\n<content>\\n1: hello\\n\\n(End of file - total 1 lines)\\n</content>\",\"metadata\":{\"preview\":\"hello\",\"truncated\":false,\"loaded\":[],\"display\":{\"type\":\"file\",\"path\":\"/work/note.txt\",\"text\":\"hello\",\"lineStart\":1,\"lineEnd\":1,\"totalLines\":1,\"truncated\":false}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a8738c0018OsUL4UX3JmqJ3\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a8738c0018OsUL4UX3JmqJ3\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"prt_260a8738c0018OsUL4UX3JmqJ3\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_260a8691c001Jppui17lRTUF8q\",\"content\":{\"type\":\"text\",\"text\":\"DONE\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_d9f57b8f6fferto6iDwAyi3ih6\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":17062,\"size\":200000,\"cost\":{\"amount\":0,\"currency\":\"USD\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":166,\"outputTokens\":9,\"totalTokens\":17071,\"cachedReadTokens\":16896},\"_meta\":{}}}"
+   }
+  ]
+ ]
+}

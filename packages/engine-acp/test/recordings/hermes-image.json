@@ -1,0 +1,70 @@
+{
+ "agent": "hermes",
+ "flow": "image",
+ "observed": {
+  "outcomes": [
+   "ok"
+  ],
+  "found": [
+   true
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": false,
+  "imageSent": true,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"image\":true},\"sessionCapabilities\":{\"fork\":{},\"list\":{},\"resume\":{}}},\"agentInfo\":{\"name\":\"hermes-agent\",\"version\":\"0.20.5\"},\"authMethods\":[{\"description\":\"\",\"id\":\"openai-codex\",\"name\":\"openai-codex runtime credentials\"},{\"args\":[\"--setup\"],\"description\":\"\",\"id\":\"hermes-setup\",\"name\":\"Configure Hermes provider\",\"type\":\"terminal\"}],\"protocolVersion\":1}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"currentHermesSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"rootHermesSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"models\":{\"availableModels\":[{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5-5\",\"name\":\"Claude Code · claude-opus-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5-5\",\"name\":\"Claude Code · claude-sonnet-5-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-5\",\"name\":\"Claude Code · claude-opus-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-sonnet-5\",\"name\":\"Claude Code · claude-sonnet-5\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-opus-4-8\",\"name\":\"Claude Code · claude-opus-4-8\"},{\"description\":\"\",\"modelId\":\"claude-code:claude-haiku-4-5-20251001\",\"name\":\"Claude Code · claude-haiku-4-5-20251001\"}],\"currentModelId\":\"openai-codex:gpt-6-luna\"},\"modes\":{\"availableModes\":[{\"description\":\"\",\"id\":\"default\",\"name\":\"Default\"},{\"description\":\"\",\"id\":\"accept_edits\",\"name\":\"Accept Edits\"},{\"description\":\"\",\"id\":\"dont_ask\",\"name\":\"Don't Ask\"}],\"currentModeId\":\"default\"},\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\"}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4IyKCFTEMLQkAmD9BAZzFjLYAAAAASUVORK5CYII=\"},{\"type\":\"text\",\"text\":\"What colour is this image? Answer with one word.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"update\":{\"availableCommands\":[],\"sessionUpdate\":\"available_commands_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"update\":{\"size\":272000,\"used\":9056,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"update\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"currentHermesSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"rootHermesSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"title\":\"What colour is this image? Answer with one word.\",\"updatedAt\":\"2026-12-10T15:51:57.077809+00:00\",\"sessionUpdate\":\"session_info_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"update\":{\"content\":{\"text\":\"Red\",\"type\":\"text\"},\"sessionUpdate\":\"agent_message_chunk\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"update\":{\"_meta\":{\"hermes\":{\"sessionProvenance\":{\"acpSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"currentHermesSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"rootHermesSessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"parentHermesSessionId\":null,\"sessionKind\":\"root\",\"compressionDepth\":0}}},\"title\":\"Color identification\",\"updatedAt\":\"2026-12-10T15:51:58.747473+00:00\",\"sessionUpdate\":\"session_info_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a8432bce-82b0-4d87-8b8b-d379df2a1251\",\"update\":{\"size\":272000,\"used\":15198,\"sessionUpdate\":\"usage_update\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"cachedReadTokens\":0,\"inputTokens\":11470,\"outputTokens\":5,\"thoughtTokens\":0,\"totalTokens\":11475}}}"
+   }
+  ]
+ ]
+}
