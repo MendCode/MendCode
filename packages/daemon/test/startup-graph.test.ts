@@ -36,37 +36,53 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("apps/cli/src/ui/app.ts")).toBe(true)
   for (const file of [
     "computer", "computer-sessions", "computer-native", "computer-accessibility", "computer-program", "computer-tree",
-    "browser", "browser-cdp", "browser-scripts", "setup-import", "debug-db", "diagnostics",
+    "computer-helpers", "computer-link", "computer-app", "computer-linux", "computer-windows",
+    "browser", "browser-cdp", "browser-scripts", "browser-bridge", "browser-extension-files", "browser-extension-tabs", "setup-import", "debug-db", "diagnostics",
     "git-commit", "git-init", "git-push", "git-publish", "git-pr",
     "pr-review/already-reviewed", "pr-review/commit-status", "pr-review/pr-states",
     "pr-review/context", "pr-review/readers", "pr-review/readers-graft",
     "extensions/plugin-adapter", "extensions/plugin-tool", "extensions/session-api", "extensions/dialogs", "usage-breakdown",
     "restart-drain", "reply-language", "workflow-trigger", "workflow-estimate",
+    // Overlap notes: the tracker loads with the first shell or edit call while the feature is on.
+    "repo-overlap",
     // Memory review loads at the first turn with generation on, a waiting job or the Extraction tab.
     "memory-extraction",
     // Experimental bots (off by default): the service loads with the first bot command, the memory reader with the first turn that runs with the flag on.
     // bot-learn (its notes, skills and schedules) loads with the same first turn; bot-tools stays plain schemas.
     "bot-service", "bot-memory", "bot-recall", "bot-learn",
     // Session sync (off by default) loads only with sync.json or sync-hub.json in the data dir, or the first sync command.
-    "sync/index", "sync/device", "sync/hub", "sync/hub-workflows", "sync/ingest", "sync/config", "sync/projects", "sync/memories", "sync-blobs", "project-identity",
+    "sync/index", "sync/device", "sync/hub", "sync/hub-workflows", "sync/hub-ports", "sync/device-ports", "sync/ingest", "sync/config", "sync/projects", "sync/memories", "sync-blobs", "project-identity",
     // Configuration parity with a hub loads with the first `config.parity` command or the first round of a device that follows.
     "parity", "config-bundle/export", "config-bundle/plan", "config-bundle/apply",
     // The Hermes bot connector loads with the first `bot.list` that runs with the flag on; main.ts holds only its lazy stub (bot-connector-agents).
     "bot-hermes", "bot-hermes-disk",
     // Chunked attachment reads keep their blob between chunks; the holder loads with the first `attachment.read`.
     "blob-reads",
+    // The goal plan loads with the first goal (set, or a message or turn while one is unfinished).
+    "goal-plan",
   ]) expect(inputs.has(`packages/daemon/src/${file}.ts`), file).toBe(false)
   // The graph's answer for a text search: its parser loads with the first grep or rg a model runs, the rest with the first one that names identifiers.
   for (const file of ["search-terms", "search-hint", "cache-name", "indexer", "query"]) expect(inputs.has(`packages/codegraph/src/${file}.ts`), file).toBe(false)
   // Transcript pictures: the cards, the header sizes and the image host's client load with the first picture on screen.
   for (const file of ["apps/cli/src/ui/app/image-cards.ts", "apps/cli/src/ui/image-decode.ts", "apps/cli/src/ui/image-host.ts", "packages/tools/src/framed-host.ts"]) expect(inputs.has(file), file).toBe(false)
+  // The Claude Code engine's stream mapper and its edit diffs load with the engine; the Claude advisor at start needs only its effort map.
+  for (const file of ["packages/engine-claude/src/protocol.ts", "packages/engine-claude/src/edit-diff.ts"]) expect(inputs.has(file), file).toBe(false)
+  // The syntax check after an edit loads with the first write while `syntax_check` is on; its parsers with the first file of their language.
+  expect(inputs.has("packages/tools/src/syntax-check.ts"), "syntax-check").toBe(false)
+  // shell_admin's binding and root-side runner load with its first card; its definition alone is plain data.
+  for (const file of ["packages/tools/src/elevated/binding.ts", "packages/tools/src/elevated/runner.ts"]) expect(inputs.has(file), file).toBe(false)
   // Bot faces (text, generated picture, avatar check and frame clock) load when a bot is drawn, never at start.
   for (const file of ["apps/cli/src/ui/app/bots.ts", "apps/cli/src/view/bot.ts", "apps/cli/src/view/bot-face.ts", "apps/cli/src/view/bot-face-image.ts", "apps/cli/src/view/bot-face-anim.ts", "apps/cli/src/view/bot-avatar.ts"]) expect(inputs.has(file), file).toBe(false)
   // The bots sidebar (all projects, bots section, icons column, a bot's page) loads with the first frame that needs it.
-  for (const file of ["apps/cli/src/ui/app/sidebar-bots.ts", "apps/cli/src/ui/app/bots-probe.ts", "apps/cli/src/view/sidebar-multi.ts", "apps/cli/src/view/bot-icon.ts", "apps/cli/src/view/bot-look.ts", "apps/cli/src/view/bot-card-page.ts"]) expect(inputs.has(file), file).toBe(false)
+  for (const file of ["apps/cli/src/ui/app/sidebar-bots.ts", "apps/cli/src/ui/app/bots-probe.ts", "apps/cli/src/view/sidebar-multi.ts", "apps/cli/src/view/sidebar-quiet.ts", "apps/cli/src/view/bot-icon.ts", "apps/cli/src/view/bot-look.ts", "apps/cli/src/view/bot-card-page.ts"]) expect(inputs.has(file), file).toBe(false)
   // A plain terminal launch never evaluates the headless run, the herdr/tuios reporters (only inside such a pane), the completion script or the session export.
-  for (const file of ["run", "herdr", "support-output", "export", "automation", "remote-setup", "remote-setup-projects", "sync-automation", "remote-code"]) expect(inputs.has(`apps/cli/src/${file}.ts`), file).toBe(false)
+  for (const file of ["run", "herdr", "support-output", "export", "automation", "remote-setup", "remote-setup-projects", "sync-automation", "remote-code", "headless-guard"]) expect(inputs.has(`apps/cli/src/${file}.ts`), file).toBe(false)
+  // Ports of a hub chat: the terminal's `/ports` and click code load at the first use; the link check's `node:net` at the first loopback link on screen.
+  expect(inputs.has("apps/cli/src/ui/app/ports.ts")).toBe(false)
+  expect(inputs.has("apps/cli/src/view/ports.ts")).toBe(false)
   expect(inputs.has("packages/store/src/sync-state.ts")).toBe(false)
+  // A daemon replacing another (`--after-pid`, a terminal switching to a new build) loads its wait only then.
+  expect(inputs.has("packages/program/src/handover.ts")).toBe(false)
   // Domain mode (off by default): the gateway package loads only for `gateway …`, device pairing for `remote login|logout`
   // or an HTTPS attach with a saved pairing, and the daemon's HTTP Unix socket only with `--unix-socket`.
   for (const file of ["cli", "server", "webauthn", "cbor", "setup", "units", "page", "device-key", "state", "audit"]) expect(inputs.has(`packages/gateway/src/${file}.ts`), file).toBe(false)
@@ -83,6 +99,9 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["apps/cli/src/ui/app/home-bots.ts", "apps/cli/src/view/home-bots.ts"]) expect(inputs.has(file), file).toBe(false)
   // The compaction panel, its arcade and every game load with the first compaction that shows them.
   for (const file of ["compaction-live", "compaction-arcade", "arcade/pixels", "arcade/snake", "arcade/breakout", "arcade/game2048", "arcade/blocks", "arcade/mines", "arcade/pong", "arcade/cycles", "arcade/glide", "arcade/stars", "arcade/crossing"]) expect(inputs.has(`apps/cli/src/view/${file}.ts`), file).toBe(false)
+  // Compaction ahead loads in the engine with the first call past its start point, in the daemon with the first summary it announces,
+  // and its command with `mendcode compaction`.
+  for (const file of ["packages/engine-native/src/compaction-ahead.ts", "packages/daemon/src/compaction-ahead-host.ts", "apps/cli/src/compaction-automation.ts"]) expect(inputs.has(file), file).toBe(false)
   // /usage's breakdown views load with the page or the `usage`/`stats` command.
   expect(inputs.has("apps/cli/src/view/usage-breakdown.ts")).toBe(false)
   // /profiles and what it names of an override (labels, groups, summaries) load with the page.

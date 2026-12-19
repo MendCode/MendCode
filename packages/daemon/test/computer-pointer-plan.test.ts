@@ -92,3 +92,65 @@ test.skipIf(!canCompile)("whatever is still held when an action ends, fails or i
     { released: [], held: 0 },
   ])
 })
+
+// A node's identity, as the real helper compares it right before an action: its position and size are not part of it, so a window
+// that moved or was resized since the observation keeps every node; a renamed or disabled node is another one.
+test.skipIf(!canCompile)("a node keeps its identity when its window moves or is resized, and loses it when renamed or disabled", () => {
+  const save = { role: "AXButton", title: "Save", identifier: "save", enabled: true, value: "" }
+  const cases = [
+    { ...save, bounds: [120, 80, 80, 24] },
+    { ...save, bounds: [920, 540, 80, 24] },
+    { ...save, bounds: [1300, 80, 120, 32] },
+    { ...save, title: "Save As" },
+    { ...save, enabled: false },
+  ]
+  const run = Bun.spawnSync([helper, "--signature"], { stdin: new TextEncoder().encode(cases.map((item) => JSON.stringify(item)).join("\n") + "\n") })
+  const [observed, moved, resized, renamed, disabled] = run.stdout.toString().trim().split("\n").map((line) => (JSON.parse(line) as { signature: string }).signature)
+  expect(moved).toBe(observed!)
+  expect(resized).toBe(observed!)
+  expect(renamed).not.toBe(observed!)
+  expect(disabled).not.toBe(observed!)
+})
+
+// Which window a pointer event posted to a background app is stamped with, from a recorded window-server list (front to back).
+test.skipIf(!canCompile)("a posted pointer event names the app's own window under the point, where it is now, and the point inside it", () => {
+  const app = 7, other = 9
+  const moved = { pid: app, number: 11, bounds: [900, 500, 640, 480] }
+  const cases = [
+    // The session window moved: the stamp follows its live frame, and the local point is relative to it.
+    { pid: app, preferred: 11, point: [960, 552], windows: [moved] },
+    // Another app's window in front does not take the event: it is for the bound app's window behind it.
+    { pid: app, preferred: 11, point: [960, 552], windows: [{ pid: other, number: 30, bounds: [0, 0, 2000, 1200] }, moved] },
+    // A sheet of the same app in front of the session's window gets it, as a real click there would.
+    { pid: app, preferred: 11, point: [960, 552], windows: [{ pid: app, number: 12, bounds: [940, 520, 300, 200] }, moved] },
+    // The point is not in the session's window any more: no stamp.
+    { pid: app, preferred: 11, point: [100, 100], windows: [{ pid: app, number: 12, bounds: [0, 0, 300, 300] }, moved] },
+    // Menus and panels above the normal level are never the target.
+    { pid: app, point: [960, 552], windows: [{ pid: app, number: 40, layer: 101, bounds: [900, 500, 200, 300] }, moved] },
+  ]
+  const run = Bun.spawnSync([helper, "--window-stamp"], { stdin: new TextEncoder().encode(cases.map((item) => JSON.stringify(item)).join("\n") + "\n") })
+  expect(run.stdout.toString().trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+    { number: 11, local: [60, 52] },
+    { number: 11, local: [60, 52] },
+    { number: 12, local: [20, 32] },
+    { none: true },
+    { number: 11, local: [60, 52] },
+  ])
+})
+
+// Background control in the helper's source: the code that performs an action never activates the app, raises a window, moves the
+// user's pointer or posts to the whole session; every event goes to the bound process.
+test("the helper's action path never asks for focus: no activation, raise, pointer warp or session-wide event", async () => {
+  const source = await Bun.file(path.join(import.meta.dir, "../assets/computer.swift")).text()
+  const start = source.indexOf("func perform(_ step: Step"), end = source.indexOf("func dispatch(_ request: Object)")
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const perform = source.slice(start, end)
+  for (const forbidden of [".activate(", "kAXRaiseAction", "kAXMainAttribute", "kAXFrontmostAttribute", "CGWarpMouseCursorPosition", "CGDisplayMoveCursor", ".post(tap:", "SetFrontProcess", "makeKeyAndOrderFront"]) expect(perform).not.toContain(forbidden)
+  // Its events go through post() and hold(), which address the bound process only.
+  const posting = source.slice(source.indexOf("func post(_ event"), source.indexOf("let keyCodes"))
+  expect(posting.match(/postToPid\(pid\)/g)).toHaveLength(2)
+  expect(posting).not.toContain(".post(tap:")
+  const aim = source.slice(source.indexOf("func aim("), source.indexOf("func post(_ event"))
+  expect(aim).toContain("windowStamp(")
+})

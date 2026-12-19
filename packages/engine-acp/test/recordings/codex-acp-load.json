@@ -1,0 +1,226 @@
+{
+ "agent": "codex-acp",
+ "flow": "load",
+ "observed": {
+  "outcomes": [
+   "ok",
+   "ok"
+  ],
+  "found": [
+   true,
+   true
+  ],
+  "asked": [],
+  "toolCards": 0,
+  "agentRequests": [],
+  "loaded": true,
+  "imageSent": false,
+  "itemErrors": []
+ },
+ "processes": [
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"@agentclientprotocol/codex-acp\",\"title\":\"Codex\",\"version\":\"2.13.0\"},\"agentCapabilities\":{\"auth\":{\"logout\":{},\"status\":{}},\"providers\":{},\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{\"resume\":{},\"list\":{},\"close\":{},\"delete\":{},\"fork\":{},\"options\":{},\"title\":{},\"additionalDirectories\":{},\"systemPrompt\":{}},\"mcpCapabilities\":{\"acp\":true,\"http\":true,\"sse\":false},\"_meta\":{\"authStatus\":{}}},\"authMethods\":[{\"id\":\"api-key\",\"name\":\"API Key\",\"description\":\"\",\"_meta\":{\"api-key\":{\"provider\":\"openai\"}}},{\"id\":\"chat-gpt\",\"name\":\"ChatGPT\",\"description\":\"\"}],\"_meta\":{\"steering\":{\"supported\":true},\"sessionRead\":{\"supported\":true}}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"_auth/status_update\",\"params\":{\"authStatus\":{\"kind\":\"account\",\"label\":\"ChatGPT Pro\",\"account\":{\"email\":\"user@example.com\",\"plan\":\"pro\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"ChatGPT Pro\",\"active\":true,\"email\":\"user@example.com\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"models\":{\"availableModels\":[{\"modelId\":\"gpt-6.2-sol[low]\",\"name\":\"6.2 Sol (low)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[medium]\",\"name\":\"6.2 Sol (medium)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[high]\",\"name\":\"6.2 Sol (high)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[xhigh]\",\"name\":\"6.2 Sol (xhigh)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[max]\",\"name\":\"6.2 Sol (max)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[ultra]\",\"name\":\"6.2 Sol (ultra)\",\"description\":\"\"}],\"currentModelId\":\"gpt-6.1-sol[xhigh]\"},\"modes\":{\"availableModes\":[{\"id\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"id\":\"workspace-write\",\"name\":\"Workspace access\",\"description\":\"\"},{\"id\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"id\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}],\"currentModeId\":\"agent\"},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6.1-sol\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"},{\"value\":\"ultra\",\"name\":\"Ultra\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"configId\":\"model\",\"value\":\"gpt-6-luna\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"modeId\":\"read-only\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"read-only\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"prompt\":[{\"type\":\"text\",\"text\":\"Remember the code word TANGERINE. Reply with exactly OK.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"active\",\"activeFlags\":[]}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"title\":\"Remember code word TANGERINE\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_04219d087da29333016b1aca23c75887d2b56784889c7d3f96\",\"content\":{\"type\":\"text\",\"text\":\"OK\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":29510,\"size\":258400}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"totalTokens\":29510,\"inputTokens\":29408,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"outputTokens\":102,\"thoughtTokens\":95},\"_meta\":{\"quota\":{\"token_count\":{\"totalTokens\":29510,\"inputTokens\":29408,\"cachedInputTokens\":0,\"cacheWriteInputTokens\":0,\"outputTokens\":102,\"reasoningOutputTokens\":95},\"model_usage\":[{\"model\":\"gpt-6-luna\",\"token_count\":{\"totalTokens\":29510,\"inputTokens\":29408,\"cachedInputTokens\":0,\"cacheWriteInputTokens\":0,\"outputTokens\":102,\"reasoningOutputTokens\":95}}]}}}}"
+   }
+  ],
+  [
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"mendcode\",\"title\":\"MendCode\",\"version\":\"2\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"@agentclientprotocol/codex-acp\",\"title\":\"Codex\",\"version\":\"2.13.0\"},\"agentCapabilities\":{\"auth\":{\"logout\":{},\"status\":{}},\"providers\":{},\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{\"resume\":{},\"list\":{},\"close\":{},\"delete\":{},\"fork\":{},\"options\":{},\"title\":{},\"additionalDirectories\":{},\"systemPrompt\":{}},\"mcpCapabilities\":{\"acp\":true,\"http\":true,\"sse\":false},\"_meta\":{\"authStatus\":{}}},\"authMethods\":[{\"id\":\"api-key\",\"name\":\"API Key\",\"description\":\"\",\"_meta\":{\"api-key\":{\"provider\":\"openai\"}}},{\"id\":\"chat-gpt\",\"name\":\"ChatGPT\",\"description\":\"\"}],\"_meta\":{\"steering\":{\"supported\":true},\"sessionRead\":{\"supported\":true}}}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/load\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"cwd\":\"/work\",\"mcpServers\":[]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"_auth/status_update\",\"params\":{\"authStatus\":{\"kind\":\"account\",\"label\":\"ChatGPT Pro\",\"account\":{\"email\":\"user@example.com\",\"plan\":\"pro\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"ChatGPT Pro\",\"active\":true,\"email\":\"user@example.com\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"title\":\"Remember code word TANGERINE\"}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"messageId\":\"01a260a5-880b-7180-9803-11f6cc64d3c8\",\"content\":{\"type\":\"text\",\"text\":\"Remember the code word TANGERINE. Reply with exactly OK.\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_04219d087da29333016b1aca23c75887d2b56784889c7d3f96\",\"content\":{\"type\":\"text\",\"text\":\"OK\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Warning: `[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.\\n\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"models\":{\"availableModels\":[{\"modelId\":\"gpt-6.2-sol[low]\",\"name\":\"6.2 Sol (low)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[medium]\",\"name\":\"6.2 Sol (medium)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[high]\",\"name\":\"6.2 Sol (high)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[xhigh]\",\"name\":\"6.2 Sol (xhigh)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[max]\",\"name\":\"6.2 Sol (max)\",\"description\":\"\"},{\"modelId\":\"gpt-6.2-sol[ultra]\",\"name\":\"6.2 Sol (ultra)\",\"description\":\"\"}],\"currentModelId\":\"gpt-6.1-sol[xhigh]\"},\"modes\":{\"availableModes\":[{\"id\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"id\":\"workspace-write\",\"name\":\"Workspace access\",\"description\":\"\"},{\"id\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"id\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}],\"currentModeId\":\"agent\"},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6.1-sol\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"},{\"value\":\"ultra\",\"name\":\"Ultra\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"configId\":\"model\",\"value\":\"gpt-6-luna\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Warning: This session was recorded with model `gpt-6-luna` but is resuming with `gpt-6.1-sol`. Consider switching back to `gpt-6-luna` as it may affect Codex performance.\\n\\n\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":29510,\"size\":258400}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"agent\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"modeId\":\"read-only\"}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"description\":\"\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gpt-6-luna\",\"options\":[{\"value\":\"gpt-6.2-sol\",\"name\":\"6.2 Sol\",\"description\":\"\"},{\"value\":\"gpt-6.2-astra\",\"name\":\"6.2 Astra\",\"description\":\"\"},{\"value\":\"gpt-6.1-terra\",\"name\":\"6.1 Terra\",\"description\":\"\"},{\"value\":\"gpt-6.1-sol\",\"name\":\"6.1 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-astra\",\"name\":\"6 Astra\",\"description\":\"\"},{\"value\":\"gpt-6-sol\",\"name\":\"6 Sol\",\"description\":\"\"},{\"value\":\"gpt-6-luna\",\"name\":\"6 Luna\",\"description\":\"\"},{\"value\":\"gpt-5.6-luna\",\"name\":\"5.6 Luna\",\"description\":\"\"}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"low\",\"name\":\"Low\",\"description\":\"\"},{\"value\":\"medium\",\"name\":\"Medium\",\"description\":\"\"},{\"value\":\"high\",\"name\":\"High\",\"description\":\"\"},{\"value\":\"xhigh\",\"name\":\"Xhigh\",\"description\":\"\"},{\"value\":\"max\",\"name\":\"Max\",\"description\":\"\"}]},{\"id\":\"fast-mode\",\"name\":\"Fast mode\",\"description\":\"\",\"category\":\"speed\",\"type\":\"select\",\"currentValue\":\"on\",\"options\":[{\"value\":\"off\",\"name\":\"Off\",\"description\":\"\"},{\"value\":\"on\",\"name\":\"On\",\"description\":\"\"}]},{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"read-only\",\"options\":[{\"value\":\"read-only\",\"name\":\"Read-only\",\"description\":\"\"},{\"value\":\"agent\",\"name\":\"Auto review\",\"description\":\"\"},{\"value\":\"agent-full-access\",\"name\":\"Full access\",\"description\":\"\"}]},{\"id\":\"collaboration_mode\",\"name\":\"Collaboration mode\",\"description\":\"\",\"category\":\"collaboration_mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"plan\",\"name\":\"Plan\",\"description\":\"\"}]}]}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}"
+   },
+   {
+    "dir": "out",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"prompt\":[{\"type\":\"text\",\"text\":\"What code word did I ask you to remember? Reply with that word only.\"}]}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"active\",\"activeFlags\":[]}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"rs_04219d087da29333016b1aca27b1d487d284bb716417f5e324\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"messageId\":\"rs_04219d087da29333016b1aca27b1d487d284bb716417f5e324\",\"content\":{\"type\":\"text\",\"text\":\"(thinking)\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_04219d087da29333016b1aca2a3b8c87d2979a61de2463787c\",\"content\":{\"type\":\"text\",\"text\":\"T\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_04219d087da29333016b1aca2a3b8c87d2979a61de2463787c\",\"content\":{\"type\":\"text\",\"text\":\"ANGER\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"msg_04219d087da29333016b1aca2a3b8c87d2979a61de2463787c\",\"content\":{\"type\":\"text\",\"text\":\"INE\"}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":33311,\"size\":258400}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"01a260a5-8235-7b12-a30b-f8b42a3b129f\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}}}}"
+   },
+   {
+    "dir": "in",
+    "line": "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"totalTokens\":33311,\"inputTokens\":3960,\"cachedReadTokens\":29312,\"cachedWriteTokens\":0,\"outputTokens\":39,\"thoughtTokens\":30},\"_meta\":{\"quota\":{\"token_count\":{\"totalTokens\":33311,\"inputTokens\":3960,\"cachedInputTokens\":29312,\"cacheWriteInputTokens\":0,\"outputTokens\":39,\"reasoningOutputTokens\":30},\"model_usage\":[{\"model\":\"gpt-6-luna\",\"token_count\":{\"totalTokens\":33311,\"inputTokens\":3960,\"cachedInputTokens\":29312,\"cacheWriteInputTokens\":0,\"outputTokens\":39,\"reasoningOutputTokens\":30}}]}}}}"
+   }
+  ]
+ ]
+}

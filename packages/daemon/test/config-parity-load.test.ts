@@ -53,11 +53,12 @@ test("other work runs while a large folder is being read", async () => {
   let turns = 0
   let finished = false
   const ticker = (async () => { while (!finished) { await new Promise<void>((resolve) => setImmediate(resolve)); if (!finished) turns += 1 } })()
-  await exportBundleAsync(base(dir), 4)
+  // A slice of 0 ms gives the thread back at every step, so the count says how many steps there are, not how fast this machine is.
+  await exportBundleAsync(base(dir), 0)
   finished = true
   await ticker
   // The plain export is one uninterrupted turn; the sliced one leaves room for many.
-  expect(turns).toBeGreaterThan(5)
+  expect(turns).toBeGreaterThan(100)
 }, 30_000)
 
 test("an unchanged file is remembered and a changed one is read again", async () => {
