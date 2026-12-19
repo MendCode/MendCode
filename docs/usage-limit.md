@@ -125,6 +125,8 @@ Automatic resume asks again if the paused model changed or is no longer availabl
 
 Turning off `usage_resume` still affects new pauses; use Cancel to disarm an existing schedule.
 
+A headless `mendcode run` whose turn is paused with a resume armed keeps waiting: it says so on stderr, follows the resumed turn and exits with that turn's result. A pause that waits for you (no reset time, snoozed, or the daemon asks first) ends the run with exit 1 and names the session to attach to. Ctrl+C stops the run; the armed resume still happens.
+
 ## Quota refresh
 
 A provider's quota windows are known only when a turn on that provider ran. In a session that uses another provider, they age.

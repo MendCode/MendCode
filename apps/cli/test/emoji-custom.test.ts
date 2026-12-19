@@ -321,6 +321,24 @@ describe("drawing", () => {
     expect(gate.placements(0)).toEqual([])
   })
 
+  test("outside the full tier the gate draws nothing and never reads the emoji folder, even with emoji added", async () => {
+    const dir = await dataWith()
+    let frames = 0
+    let tier = "balanced"
+    const gate = createEmojiGate({ dataDir: dir, enabled: () => tier === "full", protocol: () => "kitty", requestFrame: () => frames++ })
+    const lines = [line(":spin: :blob:")]
+    expect(gate.lines(lines)).toBe(lines)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(frames).toBe(0)
+    expect(gate.animating).toBe(false)
+    expect(gate.placements(0)).toEqual([])
+    tier = "full"
+    gate.lines(lines)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(frames).toBe(1)
+    gate.stop()
+  })
+
   test("the animation timer runs only while an animated emoji is on screen", async () => {
     const dir = await dataWith()
     let clock = 0

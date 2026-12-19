@@ -638,3 +638,15 @@ test("an open sub-agent's thread whose start is loaded pages the session back no
   expect(screen(h)).toContain("You are a senior advisor auditing the goal.")
   expect(screen(h)).not.toMatch(/earlier · scroll up|loading earlier/)
 })
+
+test("a background sub-agent whose engine process died says so under its call and in the strip, and is no longer at work", async () => {
+  const { h, talk, child } = await chat()
+  talk.emit({ type: "item.completed", itemId: "item_b_tool", status: "ok", text: "/work/b.txt" })
+  child("item_b", "item_b_end", "agent_message")
+  talk.emit({ type: "item.completed", itemId: "item_b_end", status: "interrupted", text: "", meta: { agentParent: "item_b", agentEnd: true, stoppedBy: "engine", endReason: "engine exited" } })
+  talk.emit({ type: "item.completed", itemId: "item_b", status: "interrupted" })
+  h.app.render()
+  expect(screen(h)).toMatch(/└ interrupted · engine exited · 1 tool/)
+  expect(screen(h)).toMatch(/Agents\s+1 running/)
+  expect(screen(h)).not.toMatch(/[├└] Read b\.txt\s+await\s+\$ find/)
+})

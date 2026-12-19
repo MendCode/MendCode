@@ -148,6 +148,8 @@ export type AgentThread = {
   status: "running" | "ok" | "error" | "interrupted" | "cancelled"
   /** Stopped by the user's esc and not yet followed by another turn: it is shown as stopped, to be started again (`/relaunch`). */
   stoppedByUser?: true
+  /** Why it ended when nothing it did ended it: "engine exited" once the process that ran it is gone. */
+  endReason?: string
   startedAt: number | undefined
   endedAt: number | undefined
   /** Tools it has called, the title of the latest, and the tokens it used once it has ended. */
@@ -174,7 +176,7 @@ const isTurnEnd = (event: SessionEvent): event is TurnEndEvent => TURN_ENDS.has(
 const bySeq = (a: SessionEvent, b: SessionEvent) => a.seq - b.seq
 /** Blocks named after the event that made them (`note:<seq>:<i>`, `goal:<seq>`, …): the seq the walk in `joinOlder` reads. */
 const SEQ_NAMED = /^(?:note|goal|limit|checkpoint):(\d+)/
-type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean } | undefined }
+type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean; reason?: string } | undefined }
 
 export type ImageRow = { sha256: string; index: number; row: number; rows: number; cols: number; col: number }
 
@@ -1104,12 +1106,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
 
   /**
    * A running block's rows for the rest of this synchronous pass. A frame asks for them three times (the line counts, the total and
-   * the viewport) and nothing it shows can change in between; the next pass (a delta, a tick) lays them out again.
+   * the viewport) and nothing it shows can change in between; the next pass (a delta, a tick) lays them out again. Kept per block:
+   * several calls run at once (sub-agents, parallel tools), and one slot made each of them lay out three times a frame.
    */
-  let liveLines: { itemId: ItemId; revision: number; width: number; key: string; text: string; at: number; tick: number; lines: ViewLine[] } | undefined
-  function keepLive(entry: NonNullable<typeof liveLines>) {
-    if (!liveLines) queueMicrotask(() => { liveLines = undefined })
-    liveLines = entry
+  const liveLines = new Map<ItemId, { revision: number; width: number; key: string; text: string; at: number; tick: number; lines: ViewLine[] }>()
+  function keepLive(itemId: ItemId, entry: NonNullable<ReturnType<typeof liveLines.get>>) {
+    if (!liveLines.size) queueMicrotask(() => liveLines.clear())
+    liveLines.set(itemId, entry)
   }
 
   function linesOf(block: Block, width: number): ViewLine[] {
@@ -1121,18 +1124,18 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       retain(block.itemId)
       return cached.lines
     }
-    const live = finished ? undefined : liveLines
+    const live = finished ? undefined : liveLines.get(block.itemId)
     // A running block can be drawn from the clock and the animation frame alone (an image canvas, a spinner, elapsed time).
     const at = now()
     const tick = frame()
-    if (live && live.itemId === block.itemId && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
+    if (live && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
     const lines = layOut(block, width, hidden)
     if (finished) {
       const before = block.kind === "reasoning" ? cached : undefined
       const other = before && before.key !== key ? { key: before.key, count: before.count, lines: before.lines } : before?.other
       cache.set(block.itemId, { key, count: lines.length, lines, ...(other ? { other } : {}) })
       retain(block.itemId)
-    } else keepLive({ itemId: block.itemId, revision, width, key, text: block.text, at, tick, lines })
+    } else keepLive(block.itemId, { revision, width, key, text: block.text, at, tick, lines })
     return lines
   }
 
@@ -1282,9 +1285,15 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       else replayed.set(thread, [own])
     }
     else thread.transcript.apply(own)
+    const ended = thread.ended
     countThread(thread, event)
     cache.delete(parent)
-    invalidateCounts()
+    // A step changes only its call's rows; whether the sub-agent still runs also changes the turn's closing line, so only that recounts every block.
+    if (thread.ended !== ended) invalidateCounts()
+    else {
+      revision++
+      grown.add(parent)
+    }
     return true
   }
 
@@ -1314,7 +1323,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (event.type === "item.completed" && event.meta?.agentEnd === true) {
       const count = (value: unknown) => (typeof value === "number" ? value : 0)
       if (event.text?.trim()) thread.answer = event.text.slice(0, AGENT_ANSWER_CHARS)
-      thread.ended = { status: event.status === "ok" ? "ok" : event.status === "error" ? "error" : event.status === "cancelled" ? "cancelled" : "interrupted", at: event.at, tools: count(event.meta.toolCalls) || thread.tools, tokens: count(event.meta.tokens), durationMs: count(event.meta.durationMs), byUser: event.meta.stoppedBy === "user" }
+      thread.ended = { status: event.status === "ok" ? "ok" : event.status === "error" ? "error" : event.status === "cancelled" ? "cancelled" : "interrupted", at: event.at, tools: count(event.meta.toolCalls) || thread.tools, tokens: count(event.meta.tokens), durationMs: count(event.meta.durationMs), byUser: event.meta.stoppedBy === "user", ...(typeof event.meta.endReason === "string" && event.meta.endReason ? { reason: event.meta.endReason } : {}) }
     }
   }
 
@@ -1345,6 +1354,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return {
       itemId: block.itemId, description, agent: typeof block.meta?.agent === "string" ? block.meta.agent : "agent", background, running, status,
       ...(stoppedByUser ? { stoppedByUser: true as const } : {}),
+      ...(!running && thread?.ended?.reason ? { endReason: thread.ended.reason } : {}),
       startedAt: block.at, endedAt: thread?.ended?.at ?? block.endAt, tools: thread?.ended?.tools ?? thread?.tools ?? 0, last: thread?.last, tokens: thread?.ended?.tokens || undefined, ...(model ? { model } : {}),
       current: thread ? [...thread.open.values()].at(-1) : undefined, steps: thread?.steps ?? 0, stepAt: thread?.stepAt,
     }
@@ -1354,13 +1364,15 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   function agentRow(block: Block): Line | undefined {
     if (block.meta?.subagent !== true) return undefined
     const thread = agentThread(block)
-    if (!thread.tools && !thread.running) return undefined
+    if (!thread.tools && !thread.running && !thread.endReason) return undefined
     const tools = `${thread.tools} tool${thread.tools === 1 ? "" : "s"}`
     const took = thread.startedAt !== undefined && thread.endedAt !== undefined ? formatElapsed(thread.endedAt - thread.startedAt) : undefined
     const text = thread.running
       ? [thread.last ?? (thread.background ? "running in background" : "starting"), ...(thread.tools ? [tools] : [])].join(` ${g.sep} `)
       : [tools, ...(took ? [took] : []), ...(thread.tokens ? [`${thread.tokens < 1000 ? thread.tokens : `${Math.round(thread.tokens / 1000)}k`} tokens`] : [])].join(` ${g.sep} `)
-    return [{ text: `${INDENT}  ${thread.running ? "↳" : "└"} `, fg: "muted" }, { text, fg: "muted" }]
+    // An agent whose engine went away says so first, in the warning colour the Agents strip uses for it.
+    const ended: Line = thread.endReason ? [{ text: `interrupted ${g.sep} ${thread.endReason}`, fg: "warning" }, { text: ` ${g.sep} `, fg: "muted" }] : []
+    return [{ text: `${INDENT}  ${thread.running ? "↳" : "└"} `, fg: "muted" }, ...ended, { text, fg: "muted" }]
   }
 
   /** Streamed text of answers and thoughts among the changes `revision` counts: `toolsRevision` leaves them out. */

@@ -149,7 +149,7 @@ After a process restart, the conversation resumes with `session/load` when the a
 
 ### Tools supplied to the agent
 
-An agent that advertises `mcpCapabilities.http` gets MendCode's own tools as the loopback `mendcode` server in `session/new` and `session/load`. Feature `harness_tools`, in balanced and full, supplies code graph, memory, computer use when on, settings…
+An agent that advertises `mcpCapabilities.http` gets MendCode's own tools as the loopback `mendcode` server in `session/new` and `session/load`. Feature `harness_tools`, on in balanced, full and installs with no tier, supplies code graph, memory, computer use when on, settings…
 
 These use the same bearer, approvals and turn ownership as [Claude Code](claude-code.md). An agent without HTTP support gets an empty list and its own tools only.
 

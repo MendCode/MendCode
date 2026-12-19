@@ -1,4 +1,5 @@
 import { DAEMON_HELP } from "./help-text"
+import { DAEMON_START_LIMIT_MS, DAEMON_START_WAIT_MS } from "./restart-mark"
 import path from "node:path"
 import { sameDir } from "@mendcode/program/data-dir"
 import type { CommandInput, CommandReply } from "@mendcode/client"
@@ -33,6 +34,8 @@ export type DaemonServiceCommand = {
 
 /** How long `restart --force` waits for a running command, background task or agent before the stop kills it. */
 export const RESTART_GRACE_S = 120
+/** How often a restart waiting for a starting daemon renews its mark, well inside the mark's life (`RESTART_MARK_MS`). */
+const RESTART_MARK_RENEW_MS = 5_000
 
 /** The sessions a restart waits on, one per line, with what runs in each. */
 export function heldLines(held: ReadonlyArray<{ sessionId: string; title: string; items: string[] }>) {
@@ -233,19 +236,33 @@ export function createDaemonServiceCli(deps: DaemonServiceDeps) {
       const unanswered = (report: DaemonStatusReport | NotAnswering) => {
         if (!report.running && report.unanswered) throw new Error(`Daemon process ${report.unanswered} holds ${deps.dir} but does not answer; stop it (kill ${report.unanswered}) and retry`)
       }
-      const started = async (remote?: string[]) => {
+      /**
+       * Starts the daemon and waits for it to answer. One that already holds the data directory is starting (a large store takes
+       * seconds to open): it is waited for, up to `DAEMON_START_LIMIT_MS`, and a restart keeps its mark so terminals wait for it too.
+       */
+      const started = async (remote?: string[], restarting = false) => {
         const before = await readStatus()
         if (before.running) return
         unanswered(before)
         const service = await deps.host.status()
         if (service.installed && path.resolve(service.dataDir) === path.resolve(deps.dir)) await deps.host.control("start")
         else await deps.launch(remote)
-        const deadline = deps.now() + 5000
+        const begun = deps.now()
+        let deadline = begun + DAEMON_START_WAIT_MS
+        let marked = begun
+        let said = false
         while (deps.now() < deadline) {
           if ((await readStatus()).running) return
+          const owner = deps.lockOwner?.()
+          if (owner) {
+            deadline = Math.min(begun + DAEMON_START_LIMIT_MS, Math.max(deadline, deps.now() + DAEMON_START_WAIT_MS))
+            if (!said && deps.now() - begun >= DAEMON_START_WAIT_MS && !command.json) { said = true; deps.err.write(`Daemon process ${owner} is starting…\n`) }
+            if (restarting && deps.now() - marked >= RESTART_MARK_RENEW_MS) { marked = deps.now(); deps.restarting?.(true) }
+          }
           await deps.sleep(20)
         }
-        throw new Error("Daemon did not start within 5000 ms; inspect daemon logs")
+        const owner = deps.lockOwner?.()
+        throw new Error(owner ? `Daemon process ${owner} holds ${deps.dir} but did not answer within ${DAEMON_START_LIMIT_MS / 1000} s; see mendcode daemon logs` : `Daemon did not start within ${DAEMON_START_WAIT_MS} ms; inspect daemon logs`)
       }
       if (command.action === "logs") {
         const logs = await deps.host.logs(command.lines)
@@ -313,7 +330,7 @@ export function createDaemonServiceCli(deps: DaemonServiceDeps) {
           }
           peer?.close(); peer = undefined
           await stopped()
-          await started(remote)
+          await started(remote, true)
         } finally { deps.restarting?.(false) }
         const report = await readStatus()
         result(report, daemonStatusText(report))

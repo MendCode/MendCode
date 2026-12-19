@@ -326,6 +326,8 @@ When that work has ended, or after `--grace S` (0–3600 seconds, 120 by default
 
 The session that runs the restart command itself is not waited for.
 
+The next daemon can take a while to answer on a large data directory. While it holds the data directory it counts as starting: the command waits for it, up to a minute, saying `Daemon process N is starting…`, and terminals that lost the old daemon wait for it too instead of starting one of their own. A terminal that finds a daemon which took the data directory moments ago and does not answer yet attaches to it the same way.
+
 A session that only waits for you (an approval or a question card, with no tool running yet) is not waited for either: the command lists it under "Waiting for you", the stop interrupts its turn, and the turn resumes after the restart like any other, so the model can ask again.
 
 Keep the command running until it is done: if it goes away during the wait, the daemon lets the wait go, the sessions it paused go on and nothing is interrupted; a session held by your cancel stays held.
@@ -385,6 +387,10 @@ Any other keyword (`$ref`, `pattern`, `oneOf`, `minimum`, ...) makes the schema 
 ### Run exit codes
 
  `0` completed, `1` failed (turn error, daemon error, unwritable `-o` file), `2` stopped (cancelled or interrupted), `3` answer rejected by `--output-schema`, `4` `--max-turns` reached, `5` the turn completed but an approval was denied for lack of `--approve` and nothing ran after it, `64` usage error (bad flag, unreadable or unsupported schema file) before any session exists. `--json` keeps streaming the raw event lines and uses the same exit codes; with `--compat` the `session.completed` line of an exit-5 turn carries `"approvalDenied": true`.
+
+A turn paused at a usage limit with its resume armed keeps the run waiting, and the run exits with the resumed turn's code ([usage limit](usage-limit.md#resuming)).
+
+`run`, `session send --wait` and `session wait` end with `129` when the process that started them dies (an agent's shell killed, a closed script): the turn goes on in the daemon. If the daemon stops while they wait, they never start one; they wait up to 30 seconds for a daemon someone else starts (a `daemon restart`), then exit `1`.
 
 ### Shell environment
 

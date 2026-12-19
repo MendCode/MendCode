@@ -55,7 +55,7 @@ describe("feature manifest", () => {
     expect(featureOn({ tier: "minimalist" }, "usage_resume")).toBe(true)
     expect(featureOn({ tier: "minimalist", features: { usage_resume: false } }, "usage_resume")).toBe(false)
     expect(rows.threads).toEqual([false, true, true])
-    expect(tierDiff("minimalist", "balanced")).toEqual({ added: ["profile_tools", "codegraph", "subagents", "script_workflows", "computer", "threads", "pr_watch", "pr_review", "output_filters", "forecast", "review_order", "session_meta", "limit_checkpoint", "graph_context", "handoff", "instruction_includes", "profile_capabilities", "caveman", "webfetch_modes", "official_profiles", "web_routing", "panel", "panel_models", "file_viewer", "aux_tools", "harness_tools", "ui_tool", "orientation", "git_hub", "git_actions", "compact_notice", "task_bare", "cheap_subagents", "claude_compact", "one_tree", "overlap_notes", "advisor", "visible_plan", "memory_auto", "plan_files", "whats_new", "image_default"], removed: [] })
+    expect(tierDiff("minimalist", "balanced")).toEqual({ added: ["profile_tools", "codegraph", "subagents", "script_workflows", "computer", "threads", "pr_watch", "pr_review", "output_filters", "forecast", "review_order", "session_meta", "limit_checkpoint", "graph_context", "handoff", "instruction_includes", "profile_capabilities", "caveman", "webfetch_modes", "official_profiles", "web_routing", "panel", "panel_models", "file_viewer", "aux_tools", "harness_tools", "ui_tool", "orientation", "git_hub", "git_actions", "compact_notice", "task_bare", "cheap_subagents", "claude_compact", "one_tree", "overlap_notes", "advisor", "visible_plan", "memory_auto", "plan_files", "whats_new", "image_default", "emoji_shortcodes"], removed: [] })
     // `/whatsnew` is balanced's and full's; with no tier it is there as before tiers; minimalist keeps only the release notes' prompt.
     expect(rows.whats_new).toEqual([false, true, true])
     expect(featureOn({}, "whats_new")).toBe(true)
@@ -69,6 +69,7 @@ describe("feature manifest", () => {
     // The project backlog is the full tier's alone: no tool and no prompt text, so it costs a request nothing.
     expect(tierDiff("balanced", "full").added).toContain("backlog")
     expect(tierDiff("balanced", "full").added).toContain("voice")
+    expect(tierDiff("balanced", "full").added).toContain("custom_emoji")
     // The advisor is only permitted by a tier; it consults nothing until the user picks the advisor model.
     expect(rows.advisor).toEqual([false, true, true])
     expect(featureOn({}, "advisor")).toBe(true)
@@ -100,6 +101,19 @@ describe("feature manifest", () => {
 })
 
 describe("featureState", () => {
+  test("emoji: minimalist has none, balanced has shortcodes only, full adds custom emoji; no tier keeps both; an override wins", () => {
+    const on = (settings: TierSettings) => [featureOn(settings, "emoji_shortcodes"), featureOn(settings, "custom_emoji")]
+    expect(on({ tier: "minimalist" })).toEqual([false, false])
+    expect(on({ tier: "balanced" })).toEqual([true, false])
+    expect(on({ tier: "full" })).toEqual([true, true])
+    expect(on({})).toEqual([true, true])
+    expect(on({ tier: "minimalist", features: { emoji_shortcodes: true, custom_emoji: true } })).toEqual([true, true])
+    expect(on({ tier: "full", features: { emoji_shortcodes: false } })).toEqual([false, true])
+    // Terminal-only: neither gives the model a tool or prompt text.
+    for (const id of ["emoji_shortcodes", "custom_emoji"] as const) expect(FEATURES[id]).toMatchObject({ mode: "tier", cost: ["chrome"] })
+    for (const id of ["emoji_shortcodes", "custom_emoji"] as const) expect(FEATURES[id].tools).toBeUndefined()
+  })
+
   test("panel presets require balanced; galaxy is a full-tier permission with its own opt-in command", () => {
     expect(FEATURES.panel).toMatchObject({ tier: "balanced", mode: "permit", own: "/panel" })
     expect(FEATURES.panel_orbit).toMatchObject({ label: "Session galaxy", tier: "full", mode: "permit", own: "/panel galaxy" })

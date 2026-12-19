@@ -20,7 +20,7 @@ export const STRIP_ROWS = AGENTS_SHOWN + COMMANDS_SHOWN
 const ACTIVE: ReadonlySet<TaskRecord["state"]> = new Set(["queued", "running", "needs_input"])
 
 /** What a row of the strip needs of a sub-agent: a child task of the daemon, or a thread an engine reports inside the session. */
-export type StripTask = Pick<TaskRecord, "taskId" | "description" | "agent" | "background" | "state" | "createdAt" | "updatedAt" | "startedAt"> & { run?: TaskRecord["run"]; /** How full its context is: the tokens, and the limit when it is known. */ context?: { tokens: number; limit?: number | undefined } | undefined; /** Stopped by the user's esc: its row stays, saying how to start it again. */ stoppedByUser?: true }
+export type StripTask = Pick<TaskRecord, "taskId" | "description" | "agent" | "background" | "state" | "createdAt" | "updatedAt" | "startedAt"> & { run?: TaskRecord["run"]; /** How full its context is: the tokens, and the limit when it is known. */ context?: { tokens: number; limit?: number | undefined } | undefined; /** Stopped by the user's esc: its row stays, saying how to start it again. */ stoppedByUser?: true; /** Why it was interrupted when nothing it did ended it ("engine exited"). */ endReason?: string }
 
 /**
  * What a sub-agent runs on, in one line: `Sol 6.1 · openai · native · low · fast`. Each fact has its own colour, so the line reads
@@ -62,7 +62,7 @@ export function doing(task: StripTask, activity: AgentActivity | undefined, sep:
   if (task.state === "failed") return { text: "failed", fg: "error" }
   if (task.stoppedByUser) return { text: `stopped by you ${sep} /relaunch`, fg: "warning" }
   if (task.state === "cancelled") return { text: "cancelled", fg: "muted" }
-  if (task.state === "interrupted") return { text: "interrupted", fg: "warning" }
+  if (task.state === "interrupted") return { text: task.endReason ? `interrupted ${sep} ${task.endReason}` : "interrupted", fg: "warning" }
   if (task.state === "needs_input" || activity?.state === "waiting_approval") return { text: activity?.pending ? `needs you: ${activity.pending}` : "needs you", fg: "warning" }
   if (activity?.paused) return { text: "paused", fg: "warning" }
   if (task.state === "queued") return { text: "queued", fg: "muted" }

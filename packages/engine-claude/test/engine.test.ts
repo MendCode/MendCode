@@ -1991,6 +1991,85 @@ describe("claude engine background tasks", () => {
     h.engine.stop()
   })
 
+  test("a background agent whose process dies after its turn ends interrupted with the reason, and the session's background list empties", async () => {
+    const fake = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_agent", "Agent", { description: "Audit quotes", subagent_type: "general-purpose", prompt: "audit", run_in_background: true })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Async agent launched successfully. agentId: a0d1" }] } })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a0d1", task_type: "local_agent", description: "Audit quotes" }] })
+        streamText(api, 1, "launched")
+        api.push(result())
+      },
+    })
+    const late: Array<{ turnId: string; event: EngineEvent }> = []
+    const reported: unknown[][] = []
+    const h = engineWith([fake], { notify: () => {}, onAgentEvent: (_sessionId, turnId, event) => void late.push({ turnId, event }), onBackground: (_sessionId, tasks) => void reported.push(tasks) })
+    const first = turnInput()
+    expect(await h.engine.runTurn(first.input)).toEqual({ status: "ok" })
+    const call = first.events.find((event) => event.type === "item.started" && event.meta?.subagent === true)
+    if (call?.type !== "item.started") throw new Error("no agent call")
+    // The process is killed (no task notification ever comes): the agent ends under its turn, and nothing is left running.
+    fake.api.exit("Killed: 9")
+    await Bun.sleep(10)
+    const end = late.find((entry) => entry.event.type === "item.completed" && entry.event.meta?.agentEnd === true)
+    expect(end?.turnId).toBe(first.input.turnId)
+    expect(end?.event).toMatchObject({ status: "interrupted", meta: { agentParent: call.itemId, agentEnd: true, stoppedBy: "engine", endReason: "engine exited" } })
+    expect(reported.at(-1)).toEqual([])
+    expect(h.engine.busy()).toBe(false)
+    h.engine.stop()
+  })
+
+  test("a killed process whose output a child still holds open is taken as ended once its exit grace passes: its background agent ends too", async () => {
+    const clock = createVirtualClock()
+    const fake = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_agent", "Agent", { description: "Audit quotes", subagent_type: "general-purpose", prompt: "audit", run_in_background: true })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Async agent launched successfully. agentId: a0d1" }] } })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a0d1", task_type: "local_agent", description: "Audit quotes" }] })
+        api.push(result())
+      },
+    })
+    // The process exits, but its records never end (a grandchild inherited its stdout).
+    let kill!: () => void
+    const exited = new Promise<number>((resolve) => (kill = () => resolve(137)))
+    const held = { ...fake, transport: { ...fake.transport, exited } }
+    const late: EngineEvent[] = []
+    const closes: string[] = []
+    const h = engineWith([held], { clock, notify: () => {}, onAgentEvent: (_sessionId, _turnId, event) => void late.push(event), onClose: (_sessionId, reason) => void closes.push(reason) })
+    expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+    kill()
+    await Bun.sleep(5)
+    expect(closes).toEqual([])
+    clock.advance(5_000)
+    await Bun.sleep(5)
+    expect(closes).toEqual(["process exited"])
+    expect(late.find((event) => event.type === "item.completed" && event.meta?.agentEnd === true)).toMatchObject({ status: "interrupted", meta: { endReason: "engine exited" } })
+    expect(h.engine.busy()).toBe(false)
+    h.engine.stop()
+  })
+
+  test("a background agent of a turn its process dies in ends interrupted inside that turn", async () => {
+    const fake = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_agent", "Agent", { description: "Audit quotes", subagent_type: "general-purpose", prompt: "audit", run_in_background: true })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Async agent launched successfully. agentId: a0d1" }] } })
+        queueMicrotask(() => api.exit("Killed: 9"))
+      },
+    })
+    const late: Array<{ turnId: string; event: EngineEvent }> = []
+    const h = engineWith([fake], { notify: () => {}, onAgentEvent: (_sessionId, turnId, event) => void late.push({ turnId, event }) })
+    const first = turnInput()
+    expect(await h.engine.runTurn(first.input)).toMatchObject({ status: "error", code: "claude_exited" })
+    const call = first.events.find((event) => event.type === "item.started" && event.meta?.subagent === true)
+    if (call?.type !== "item.started") throw new Error("no agent call")
+    expect(first.events.find((event) => event.type === "item.completed" && event.meta?.agentEnd === true)).toMatchObject({ status: "interrupted", meta: { agentParent: call.itemId, stoppedBy: "engine", endReason: "engine exited" } })
+    expect(late).toEqual([])
+    h.engine.stop()
+  })
+
   test("a sub-agent launched before the process was replaced and started again by a message opens its own thread instead of being dropped", async () => {
     const fake = fakeClaude({
       onUser(api) {

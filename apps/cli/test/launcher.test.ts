@@ -38,6 +38,29 @@ describe("a daemon that owns the data directory but does not listen yet", () => 
     }
   })
 
+  test("a terminal that finds a daemon still starting attaches to it past its own start timeout, and never starts a second one", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mendd-starting-"))
+    const owner = fakeDaemon(dir)
+    await commandShown(owner.pid, "__daemon")
+    const server = createServer()
+    const notes: string[] = []
+    try {
+      writeFileSync(path.join(dir, "mendd.lock"), String(owner.pid))
+      // It opens a large store: it listens only after the terminal's own timeout has passed.
+      setTimeout(() => server.listen(path.join(dir, "mendd.sock")), 1_500)
+      const up = await ensureDaemon({ dir, engine: "faux", timeoutMs: 500, onWait: (note) => void notes.push(note) })
+      expect(up).toMatchObject({ socketPath: path.join(dir, "mendd.sock"), started: false })
+      expect(notes).toEqual([`waiting for the daemon (process ${owner.pid}) to finish starting…`])
+      // No second daemon raced it: none lost the lock and recorded a start failure.
+      expect(existsSync(path.join(dir, "logs", "daemon-start-failure.txt"))).toBe(false)
+      expect(readFileSync(path.join(dir, "mendd.lock"), "utf8")).toBe(String(owner.pid))
+    } finally {
+      server.close()
+      owner.kill()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 15_000)
+
   test("a lock without a live owner, or none at all, is not waited for", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "mendd-owner-"))
     const gone = Bun.spawn(["true"])
@@ -408,6 +431,9 @@ describe("a previous daemon that holds the data directory without answering (sto
     const stuck = fakeDaemon(dir)
     await commandShown(stuck.pid, "__daemon")
     writeFileSync(path.join(dir, "mendd.lock"), String(stuck.pid))
+    // It took the data directory long ago: a daemon still stopping, not one starting.
+    const old = new Date(Date.now() - 10 * 60_000)
+    utimesSync(path.join(dir, "mendd.lock"), old, old)
     const notes: string[] = []
     try {
       let settled = false

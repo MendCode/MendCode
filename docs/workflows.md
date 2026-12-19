@@ -436,7 +436,7 @@ The `/workflows` page shows phase progress, map child counts and queue status, w
 
 ## Ask for a workflow
 
-Write `fanout` (or `ultracode`) in a prompt and the model may write a workflow script for the request and start it. The word is your consent: the script starts right away, with no approval prompt (deny rules and plan mode still apply), and you follow it in `/workflows`. A word inside backticks or after a backslash is only a mention, and `--no-fanout` skips the trigger for one prompt.
+Write `fanout` (or `ultracode`) in a prompt and the model may write a workflow script for the request and start it. The word is your consent: the script starts right away, with no approval prompt (deny rules and plan mode still apply), and you follow it in `/workflows`. A word inside backticks or after a backslash is only a mention, and `--no-fanout` skips the trigger for one prompt. It works where the `workflow_script` tool is offered (balanced and full, `script_workflows`); in minimalist the word adds nothing to the message unless `/tier script_workflows on` or `tools.workflow_script: true`.
 
 `/autoflow on` makes every prompt eligible (the `workflows.auto` setting); `/autoflow off` turns it off. `/autoflow small|medium|large|unrestricted` sets the size guideline (`workflows.size`, default medium) that the model is told: small is about 6 agents in 2 phases, medium 20 in 4, large 60 in 6, unrestricted has no limit.
 

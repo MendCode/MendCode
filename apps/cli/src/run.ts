@@ -64,6 +64,31 @@ export function createHeadlessRun(options: RunOptions) {
 
   /** The turn's last event arrived; the run settles after `finish`, and nothing after that event belongs to the turn. */
   let ended = false
+  /** The turn failed and the run asked the daemon a question to learn whether a usage-limit pause follows (its events come before the answer). */
+  let failure: Extract<SessionEvent, { type: "turn.failed" }> | undefined
+  /** The daemon armed the turn's usage-limit pause: the run waits for the resumed turn and follows it as the same work. */
+  let awaitingResume = false
+  /** The last usage-limit event of the failed turn, seen while the run's question was on its way. */
+  let limitState: Extract<SessionEvent, { type: "usage.limit" }> | undefined
+
+  function fail(event: Extract<SessionEvent, { type: "turn.failed" }>) {
+    options.err.write(`error: ${event.error.code}: ${event.error.message}\n`)
+    settle(event.error.code === "max_steps" ? EXIT.limit : EXIT.failed)
+  }
+
+  /** A usage-limit pause of the run's turn changed: armed, the run keeps waiting; one that needs the user ends the run as failed. */
+  function onUsageLimit(event: Extract<SessionEvent, { type: "usage.limit" }>) {
+    if (event.state === "resumed") return
+    if (event.state === "scheduled") {
+      if (!awaitingResume && !options.json) options.err.write(`usage limit reached; the turn resumes by itself${event.resetsAt ? ` at ${new Date(event.resetsAt).toLocaleTimeString()}` : ""} and this run waits for it (ctrl+c stops waiting; the session still resumes)\n`)
+      awaitingResume = true
+      return
+    }
+    awaitingResume = false
+    ended = true
+    options.err.write(`error: usage limit: ${event.message} \nthe turn waits for you to resume it (pause ${event.state}): mendcode session attach ${sessionId}\n`)
+    settle(EXIT.failed)
+  }
 
   function handle(event: SessionEvent) {
     if (finished || ended || event.sessionId !== sessionId) return
@@ -71,8 +96,23 @@ export function createHeadlessRun(options: RunOptions) {
       if (event.type === "turn.started" && queueId && (event.queueId === queueId || event.joinedQueueIds?.includes(queueId as QueueId))) turnId = event.turnId
       else return
     }
+    // The resumed turn is a new turn that starts with the daemon's own "pick it back up" message: the run follows it.
+    if (awaitingResume && event.type === "item.started" && event.kind === "user_message" && event.meta?.usageLimit === "resume") {
+      awaitingResume = false
+      failure = undefined
+      turnId = event.turnId
+      return
+    }
+    if (event.type === "usage.limit") {
+      if (event.turnId !== turnId) return
+      if (options.json) options.out.write(`${JSON.stringify(options.compat ? compatEnvelope({ kind: "event", event }) : event)}\n`)
+      // Right after the failure the answer to the run's question decides; before it, only remember the state.
+      if (failure) limitState = event
+      else onUsageLimit(event)
+      return
+    }
     if ("turnId" in event && event.turnId !== turnId) return
-    if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.cancelled" || event.type === "turn.interrupted") ended = true
+    if (event.type === "turn.completed" || event.type === "turn.cancelled" || event.type === "turn.interrupted") ended = true
     if (options.json) {
       const output = options.compat
         ? event.type === "turn.completed"
@@ -175,8 +215,21 @@ export function createHeadlessRun(options: RunOptions) {
         break
       case "turn.failed":
         if (event.turnId === turnId) {
-          options.err.write(`error: ${event.error.code}: ${event.error.message}\n`)
-          settle(event.error.code === "max_steps" ? EXIT.limit : EXIT.failed)
+          // The daemon opens a usage-limit pause right after the failure, before it answers anything this run asks next:
+          // the answer to one cheap read tells whether the turn waits for its reset or the run ends here.
+          failure = event
+          limitState = undefined
+          const decide = () => {
+            const failed = failure
+            const limit = limitState
+            failure = undefined
+            limitState = undefined
+            if (finished || !failed) return
+            if (limit) return onUsageLimit(limit)
+            ended = true
+            fail(failed)
+          }
+          void options.client.send({ type: "session.get", sessionId }).then(decide, decide)
         }
         break
       case "turn.cancelled":

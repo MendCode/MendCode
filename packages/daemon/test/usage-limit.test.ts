@@ -465,6 +465,18 @@ describe("usage limit in the daemon", () => {
     expect(states(h, sessionId)).toEqual(["scheduled", "resumed"])
   }, 20_000)
 
+  test("a subscribed client receives the failed turn and then its pause, in seq order: the pause opened inside the failure's broadcast does not hide it", async () => {
+    const h = await start([limited(3600)])
+    const sessionId = await openSession(h)
+    await h.client.send({ type: "user.submit", sessionId, text: "long job", attachments: [] })
+    await until(() => h.events.some((event) => event.sessionId === sessionId && event.type === "usage.limit"))
+    const received = h.events.filter((event) => event.sessionId === sessionId)
+    const ends = received.filter((event) => event.type === "turn.failed" || event.type === "usage.limit").map((event) => event.type)
+    expect(ends).toEqual(["turn.failed", "usage.limit"])
+    const seqs = received.map((event) => event.seq)
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
+  })
+
   test("`/tier usage_resume off` (features.usage_resume) leaves the pause to the user, and Cancel and Resume at reset still work", async () => {
     const h = await start([limited(3600)])
     h.store.settings.set({ features: { usage_resume: false } })
