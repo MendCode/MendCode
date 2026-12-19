@@ -113,6 +113,9 @@ export function createWorkflowsHost(options: {
   /** Answers the approval a task's session waits on (`requestId` when known); an error names why it cannot be answered from here. */
   answerRequest?(input: { sessionId: SessionId; requestId?: string | undefined; decision: { kind: "approve"; scope: "once" } | { kind: "deny"; reason?: string } }): Promise<{ ok: true; answered: string } | { ok: false; message: string }>
 }) {
+  /** The request each approval call showed the user, by call, until it is answered. */
+  const shownRequests = new Map<string, string>()
+  const SHOWN_REQUESTS_KEPT = 64
   /** The run as clients see it, with why its sessions hold tool limits when they do. */
   const summarize = (run: WorkflowRun): WorkflowSummary => {
     const limitedBy = options.limitedBy?.(run.rootSessionId)
@@ -445,11 +448,15 @@ export function createWorkflowsHost(options: {
           if (!runs.length) return workflowId ? `unknown workflow ${workflowId}` : "no workflows in this project"
           return runs.map((run) => statusReceipt(summarize(run))).join("\n\n")
         },
-        async previewAnswer(workflowId, taskId) {
+        async previewAnswer(workflowId, taskId, callId) {
           const run = service?.get(workflowId as WorkflowId) ?? options.store.all().find((entry) => entry.workflowId === workflowId)
           if (!run || run.directory !== directory) return "unknown workflow in this project"
           const task = waitingTask(run, taskId)
           if ("message" in task) return task.message
+          if (callId && task.asking?.requestId) {
+            shownRequests.set(callId, task.asking.requestId)
+            if (shownRequests.size > SHOWN_REQUESTS_KEPT) shownRequests.delete(shownRequests.keys().next().value!)
+          }
           return redactSecrets(`Task ${task.id} of workflow "${run.name}" waits for approval:\n${task.asking ? askingLine(task.asking) : "a request in its session"}`).text
         },
         async previewControl(workflowId) {
@@ -474,12 +481,16 @@ export function createWorkflowsHost(options: {
             const task = waitingTask(run, extra.taskId)
             if ("message" in task) return { ok: false, message: task.message }
             if (!options.answerRequest) return { ok: false, message: "task approvals cannot be answered here" }
+            // The user approved what the call showed them: a request answered elsewhere meanwhile, or another one asked since, is not it.
+            if (action === "approve" && (!task.asking?.requestId || shownRequests.get(extra.callId ?? "") !== task.asking.requestId)) return { ok: false, message: `${task.id} now waits for something else than what was approved; nothing was answered. Read workflow_status and ask again` }
+            shownRequests.delete(extra.callId ?? "")
             const decision = action === "approve" ? { kind: "approve" as const, scope: "once" as const } : { kind: "deny" as const, ...(extra.reason ? { reason: extra.reason } : {}) }
             const answered = await options.answerRequest({ sessionId: task.sessionId, requestId: task.asking?.requestId, decision })
             return answered.ok ? { ok: true, output: `${action === "approve" ? "Approved" : "Denied"} for ${task.id}: ${answered.answered}` } : { ok: false, message: answered.message }
           }
           const limits = options.limitsFor?.(sessionId)
-          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...extra }, limits ? { ...LOCAL, limits } : LOCAL)
+          const { callId: _callId, ...options_ } = extra
+          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...options_ }, limits ? { ...LOCAL, limits } : LOCAL)
           return reply.ok ? { ok: true, output: action === "delete" ? `Deleted workflow ${workflowId}` : statusReceipt(reply.result!.workflow as WorkflowSummary) } : { ok: false, message: reply.message }
         },
       }

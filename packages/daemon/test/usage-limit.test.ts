@@ -475,6 +475,23 @@ describe("usage limit pause and an early reset", () => {
     expect(t.store.usagePauses.get(t.sessionId)).toMatchObject({ state: "scheduled", resetsAt: NOW + 3 * 24 * HOUR })
   })
 
+  test("a reading that leaves out the spent window resumes nothing; the next one that names it with room does", async () => {
+    const t = await limited("claude")
+    const now = NOW + 10 * 60_000
+    const weekly = { id: "seven_day", resetsAt: NOW + 3 * 24 * HOUR }, hourly = { id: "five_hour", resetsAt: NOW + HOUR }
+    const full = reading("claude", NOW - 60_000, [{ ...weekly, used: 100 }, { ...hourly, used: 80 }])
+    const partial = reading("claude", now - 2, [{ ...hourly, used: 20 }])
+    t.manager.quotaChanged(full, partial)
+    const again = reading("claude", now - 1, [{ ...hourly, used: 21 }])
+    t.manager.quotaChanged(partial, again)
+    await flush()
+    expect(t.resumed).toEqual([])
+    expect(t.store.usagePauses.get(t.sessionId)?.state).toBe("scheduled")
+    t.manager.quotaChanged(again, reading("claude", now, [{ ...hourly, used: 22 }, { ...weekly, used: 0, resetsAt: NOW + WEEK }]))
+    await flush()
+    expect(t.resumed).toEqual([t.sessionId])
+  })
+
   test("a stale or ambiguous reading resumes nothing", async () => {
     const t = await limited("codex")
     const spent = reading("codex", NOW - 60_000, [{ used: 100, resetsAt: NOW + 3 * 24 * HOUR }])

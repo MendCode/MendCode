@@ -1321,13 +1321,14 @@ export const PackagesRemove = lazySchema(() => z.strictObject({
   purge: z.boolean().optional(),
 }))
 
-/** Brings the newest trashed copy of a removed profile back (disabled until enabled). Ack: `PackagesReport`. */
+/** Brings a trashed copy of a removed profile back (disabled until enabled): the newest, or the one removed at `removedAt`. Ack: `PackagesReport`. */
 export const PackagesRestore = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("profiles.restore"),
   directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(64),
   scope: z.enum(["user", "project"]),
+  removedAt: z.number().int().positive().optional(),
 }))
 
 /**

@@ -113,6 +113,14 @@ describe("Claude Code turn usage from the process's running total", () => {
     expect(events).toEqual([expect.objectContaining({ model: "claude-opus-4-7[1m]", output: 10, contextWindow: 1_000_000 })])
   })
 
+  test("a first turn cut before its result, whose model the result then names with the suffix, counts once", () => {
+    const mark: ClaudeSpendMark = { spend: {} }
+    const cut = runTurn(mark, [mainCall("msg_1", { input_tokens: 3, output_tokens: 700, cache_read_input_tokens: 10_000, cache_creation_input_tokens: 0 }, "claude-opus-4-7")], { finish: "interrupted", model: "claude-opus-4-7" })
+    expect(cut).toEqual([expect.objectContaining({ output: 700, partial: true })])
+    const next = runTurn(mark, [result({ input_tokens: 1, output_tokens: 60 }, { "claude-opus-4-7[1m]": { inputTokens: 4, outputTokens: 960, cacheReadInputTokens: 10_000 } })], { model: "claude-opus-4-7" })
+    expect(next).toEqual([expect.objectContaining({ model: "claude-opus-4-7[1m]", input: 1, output: 260, cacheRead: 0 })])
+  })
+
   test("a synthetic message (an API error) leaves the context at the last real call's", () => {
     const events = runTurn({ spend: {} }, [
       mainCall("msg_1", { input_tokens: 2, output_tokens: 500, cache_read_input_tokens: 190_000, cache_creation_input_tokens: 10_000 }),

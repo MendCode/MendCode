@@ -50,7 +50,10 @@ export function recallMemory(deps: Deps, directory: string, input: MemoryRecallI
   if (settings.memoryEnabled === false) return { memories: [], budgetTokens, tokens: 0, omitted: 0, disabled: true }
   const task = input.task?.trim() ?? ""
   const budgetChars = budgetTokens * 4
-  const eligible = readable(deps, directory)
+  // The user's profile stands for the memories it folds, as in a chat's prompt: its rules come first and those are not listed again.
+  const profile = deps.store.memoryProfiles.read(deps.profile(directory))
+  const folded = new Set(profile?.rules.flatMap((rule) => rule.sources))
+  const eligible = readable(deps, directory).filter((entry) => entry.pinned || !folded.has(entry.memoryId))
   const ids = new Set(eligible.map((entry) => entry.memoryId as string))
   const hits = task ? deps.store.memories.related({ text: task, directory, profile: deps.profile(directory), limit: MAX_HITS }).filter((hit) => ids.has(hit.memory.memoryId)) : []
   const links = eligible.length > 1 ? deps.store.memories.links(eligible.map((entry) => entry.memoryId)) : []
@@ -63,11 +66,17 @@ export function recallMemory(deps: Deps, directory: string, input: MemoryRecallI
   }
   const ranked = selectMemories({ entries: eligible, hits, links, now: deps.now(), maxChars: budgetChars, ambient: !task })
 
-  // Whatever must come before the ranked memories (the user's consolidated profile) is placed at the front of `ordered`; the cut below treats every entry alike.
-  const ordered = ranked
   const memories: RecalledMemory[] = []
   let used = 0
-  for (const entry of ordered) {
+  for (const rule of profile?.rules ?? []) {
+    const text = redactSecrets(rule.text).text
+    const reason = `standing rule of the user's profile (${rule.sources.length} ${rule.sources.length === 1 ? "memory" : "memories"})`
+    const size = text.length + reason.length + ENTRY_OVERHEAD_CHARS
+    if (used + size > budgetChars) continue
+    used += size
+    memories.push({ memoryId: rule.sources[0]!, scope: "user", category: "preferences", text, pinned: false, reason })
+  }
+  for (const entry of ranked) {
     const text = redactSecrets(entry.text).text
     const reason = reasonFor({ entry, rank: rankOf.get(entry.memoryId), total: hits.length, linked: linked.has(entry.memoryId), task: task.length > 0 })
     const size = text.length + reason.length + ENTRY_OVERHEAD_CHARS
@@ -75,7 +84,7 @@ export function recallMemory(deps: Deps, directory: string, input: MemoryRecallI
     used += size
     memories.push({ memoryId: entry.memoryId, scope: entry.scope === "user" ? "user" : "project", category: memoryCategoryId(entry.category), text, pinned: entry.pinned === true, reason })
   }
-  return { memories, budgetTokens, tokens: estimateTokens(used), omitted: eligible.length - memories.length }
+  return { memories, budgetTokens, tokens: estimateTokens(used), omitted: eligible.length + (profile?.rules.length ?? 0) - memories.length }
 }
 
 const fromPackage = (entry: MemoryEntry) => entry.details?.originSource === "package"

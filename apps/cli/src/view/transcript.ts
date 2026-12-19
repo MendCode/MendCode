@@ -2221,6 +2221,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const gone = new Set(all.splice(0, drop).map((block) => block.itemId))
     for (const itemId of gone) {
       byItem.delete(itemId)
+      childNotices.delete(itemId)
       cache.delete(itemId)
       retained.delete(itemId)
       grown.delete(itemId)

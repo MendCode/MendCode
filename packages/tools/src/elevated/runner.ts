@@ -13,8 +13,9 @@ import { shellWord, type ElevatedBinding } from "./binding"
  * a folder of ours would turn a root write into any file): it prints to its own output, keeps its private state in a folder root
  * makes, and only tests whether our cancel file exists. It enters the approved folder, runs a private copy when this account could
  * swap the program, checks the program's sha256 against the approval, and runs it with the fixed environment, no input and its own
- * process group. A watcher stops that group at the time limit, when the cancel file appears or when MendCode's process is gone; the
- * last line names the outcome after a per-run mark. Nothing elevated outlives it, and no sudo ticket is left behind.
+ * process group. A watcher stops that group at the time limit, when the cancel file appears or when MendCode's process is gone, and
+ * what the program left running in its group when it ended is stopped too; the last line names the outcome after a per-run mark. Only a
+ * program that detaches itself into a session of its own (a service) outlives it, and no sudo ticket is left behind.
  */
 export const ROOT_SCRIPT = `cwd=$1 ticks=$2 dir=$3 sum=$4 copy=$5 owner=$6 path=$7 home=$8 mark=$9
 shift 9
@@ -37,6 +38,7 @@ if [ "$copy" = 1 ]; then
   run=$tmp/program
 fi
 same "$run" "$sum" || { echo "[shell_admin] the program changed after it was approved; nothing ran"; end changed; }
+tree() { for child in $(pgrep -P "$1"); do echo "$child"; tree "$child"; done; }
 stop() { for child in $(pgrep -P "$2"); do stop "$1" "$child"; done; kill -"$1" "$2"; }
 set -m
 /usr/bin/env -i PATH="$path" HOME="$home" LANG=C "$run" "$@" < /dev/null 2>&1 &
@@ -45,7 +47,7 @@ pid=$!
   while /bin/sleep 0.2; do
     n=$((n+1)); why=
     if [ -e "$dir/cancel" ] || ! kill -0 "$owner" 2>/dev/null; then why=cancelled; elif [ "$n" -ge "$ticks" ]; then why=timeout; fi
-    if [ -n "$why" ]; then echo "$why" > "$tmp/why"; kill -TERM -"$pid"; stop TERM "$pid"; /bin/sleep 2; kill -KILL -"$pid"; stop KILL "$pid"; exit 0; fi
+    if [ -n "$why" ]; then tree "$pid" > "$tmp/tree"; echo "$why" > "$tmp/why"; kill -TERM -"$pid"; stop TERM "$pid"; /bin/sleep 2; kill -KILL -"$pid"; stop KILL "$pid"; exit 0; fi
   done ) > /dev/null 2>&1 &
 watch=$!
 set +m
@@ -53,6 +55,12 @@ wait "$pid"
 code=$?
 kill -TERM -"$watch"
 stop TERM "$watch"
+if kill -TERM -"$pid"; then
+  n=0
+  while [ "$n" -lt 10 ] && kill -0 -"$pid"; do /bin/sleep 0.2; n=$((n+1)); done
+  kill -KILL -"$pid"
+fi
+for left in $(/bin/cat "$tmp/tree"); do kill -KILL "$left"; done
 why=$(/bin/cat "$tmp/why" 2>/dev/null)
 end "\${why:-$code}"`
 
@@ -93,10 +101,11 @@ function rootOwned(file: string): boolean {
  * (SSH) or no display: refused, since the dialog would show on a screen nobody watching this session sees, or nowhere.
  */
 export function elevationMethod({ platform = process.platform, environment = process.env, usable = rootOwned }: { platform?: NodeJS.Platform; environment?: Readonly<NodeJS.ProcessEnv>; usable?: (file: string) => boolean } = {}): ElevationMethod | { refusal: string } {
-  if (platform === "darwin") return usable("/usr/bin/osascript") ? { kind: "macos" } : { refusal: "this Mac has no /usr/bin/osascript to show the admin dialog" }
-  if (platform !== "linux") return { refusal: `running a command as administrator is not supported on ${platform}` }
+  if (platform !== "linux" && platform !== "darwin") return { refusal: `running a command as administrator is not supported on ${platform}` }
   const headless = `there is no local desktop to show the admin dialog on (${environment.SSH_CONNECTION || environment.SSH_TTY ? "this is a remote SSH session" : "no DISPLAY or WAYLAND_DISPLAY"}). Tell the user the exact command and why, so they can run it in their own terminal on that machine, or allow that one command without a password in sudoers (NOPASSWD), after which sudo -n runs it in the shell`
-  if (environment.SSH_CONNECTION || environment.SSH_TTY || !(environment.DISPLAY || environment.WAYLAND_DISPLAY)) return { refusal: headless }
+  if (environment.SSH_CONNECTION || environment.SSH_TTY) return { refusal: headless }
+  if (platform === "darwin") return usable("/usr/bin/osascript") ? { kind: "macos" } : { refusal: "this Mac has no /usr/bin/osascript to show the admin dialog" }
+  if (!(environment.DISPLAY || environment.WAYLAND_DISPLAY)) return { refusal: headless }
   for (const program of ["/usr/bin/pkexec", "/bin/pkexec"]) if (usable(program)) return { kind: "pkexec", program }
   const askpass = environment.SUDO_ASKPASS
   if (askpass && usable(askpass)) for (const sudo of ["/usr/bin/sudo", "/bin/sudo"]) if (usable(sudo)) return { kind: "askpass", sudo, askpass }

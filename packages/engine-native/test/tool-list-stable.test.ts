@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { Settings } from "@mendcode/protocol"
 import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
+import { MAX_DISCOVERED_TOOLS } from "../src/tool-discovery"
 import { createNativeEngine, memoryHistory, type ModelRequest } from "../src"
 import { callTool, scriptedProvider, stop, turn } from "./harness"
 
@@ -13,11 +14,11 @@ import { callTool, scriptedProvider, stop, turn } from "./harness"
 const tool = (name: string) => defineTool({ name, description: `${name} fixture`, permission: "read", args: z.object({ path: z.string().optional() }), execute: async () => ({ output: `${name} ran`, title: name, isError: false, truncated: false }) })
 const names = (request: ModelRequest) => request.tools.map((spec) => spec.name)
 
-function chat(steps: Parameters<typeof scriptedProvider>[0], runningBefore: (call: number) => boolean) {
+function chat(steps: Parameters<typeof scriptedProvider>[0], runningBefore: (call: number) => boolean, more: string[] = []) {
   const { provider, requests } = scriptedProvider(steps)
   const settings: Settings = { tier: "full" }
   const engine = createNativeEngine({
-    provider, history: memoryHistory(), tools: [tool("read"), tool("shell_output"), tool("shell_kill")],
+    provider, history: memoryHistory(), tools: [tool("read"), tool("shell_output"), tool("shell_kill"), ...more.map(tool)],
     cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize", permissionPolicy: () => settings,
     // A background command runs only while the given calls are prepared (the call about to be sent is `requests.length + 1`).
     background: () => ({ list: () => (runningBefore(requests.length + 1) ? [{ id: "bg_1" }] : []) }) as never,
@@ -41,6 +42,16 @@ describe("a chat's tool list only grows", () => {
       const before = lists[index - 1]!, now = lists[index]!
       expect(now.slice(0, before.length), `call ${index + 1} starts with call ${index}'s list`).toEqual(before)
     }
+  })
+
+  test("a list full of found tools still takes the ones a running background command needs", async () => {
+    const found = Array.from({ length: MAX_DISCOVERED_TOOLS + 2 }, (_, index) => `catalog_${index}`)
+    const { engine, requests } = chat([...found.map((name) => callTool(name, {})), callTool("read", { path: "a" }), stop("done")], (call) => call > found.length, found)
+    await engine.runTurn(turn({ text: "work", mode: () => "full" }).input)
+    const full = names(requests[found.length - 1]!), last = names(requests.at(-1)!)
+    expect(full.filter((name) => name.startsWith("catalog_"))).toHaveLength(MAX_DISCOVERED_TOOLS)
+    expect(last).toEqual(expect.arrayContaining(["shell_output", "shell_kill"]))
+    expect(last.slice(0, full.length)).toEqual(full)
   })
 
   test("each session keeps its own list", async () => {

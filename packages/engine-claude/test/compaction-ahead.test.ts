@@ -82,6 +82,21 @@ describe("compaction ahead hooks module", () => {
     expect(h.core()).toBe(1)
   })
 
+  test("any covered message that changed drops the summary: one in the middle, or a correction as long as the text it replaces", async () => {
+    const long = `${"a".repeat(300)} use Redis`
+    for (const [at, before, after] of [[1, undefined, undefined], [2, long, `${"a".repeat(300)} use MySQL`]] as const) {
+      const h = await harness()
+      await h.step(500)
+      if (before) h.transcript[2] = { role: "user", text: before, toolUses: [] }
+      await h.step(810)
+      h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- stale" })
+      await Bun.sleep(0)
+      h.transcript[at] = { ...h.transcript[at]!, text: after ?? `${h.transcript[at]!.text}!` }
+      await h.compact()
+      expect(h.core()).toBe(1)
+    }
+  })
+
   test("a sub-agent's compaction, a precompute and a /compact with the user's own instructions stay Claude Code's", async () => {
     const h = await harness()
     await h.step(500)

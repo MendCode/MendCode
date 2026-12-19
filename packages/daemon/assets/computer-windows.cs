@@ -420,10 +420,26 @@ static class Helper {
             Hold(KeyInput(vk, 0, extended), KeyInput(vk, 0, extended | 2));
         } finally { ReleaseAll(); }
     }
-    static void TypeText(string value) {
+    const string SecureFocus = "A secure or unknown field has the keyboard focus, so no key was sent to it; what was typed before may be partial";
+    /** What real keys reach right now: the approved app in front, with a focused element that is known and is not a password. */
+    static AutomationElement Recipient(Dictionary<string, object> target) {
+        Running(target, true);
+        try {
+            var focused = AutomationElement.FocusedElement;
+            if (focused != null && !focused.Current.IsPassword) return focused;
+        } catch (Exception error) { if (error is Failure) throw; }
+        Fail(SecureFocus);
+        return null;
+    }
+    static void TypeText(string value, Dictionary<string, object> target) {
+        int pid = Int(target, "pid", 0), since = 0;
         foreach (char unit in value) {
             if (cancelled) Fail("Typing was cancelled; the result may be partial");
-            if (unit == '\n') { Tap(0x0D, new string[0]); continue; }
+            // Real keys go to whatever is in front: the user may have switched apps since the last one.
+            if (ForegroundPid() != pid) Fail("Another app came to the front while typing; no more was sent and the result is partial");
+            if (since++ >= 16) { Recipient(target); since = 0; }
+            // Enter may move the focus to another field.
+            if (unit == '\n') { Tap(0x0D, new string[0]); since = 16; continue; }
             if (unit == '\r') continue;
             try { Hold(KeyInput(0, unit, 4), KeyInput(0, unit, 4 | 2)); } finally { ReleaseAll(); }
         }
@@ -578,7 +594,7 @@ static class Helper {
                 // Only when it is not focused yet: focusing a text field again can select all of its text.
                 if (element != null && element.Current.IsKeyboardFocusable && !element.Current.HasKeyboardFocus) { try { element.SetFocus(); } catch { } }
                 Thread.Sleep(30);
-                Running(target, true);
+                var recipient = Recipient(target);
                 if (name == "key") {
                     var key = Str(input, "key") ?? "";
                     ushort vk;
@@ -591,7 +607,8 @@ static class Helper {
                 } else {
                     var value = Str(input, "value");
                     if (value == null || element == null || !Textual.Contains(Role(element, false))) Fail("Not a text input");
-                    TypeText(value);
+                    if (!Descendant(recipient, element)) Fail("Cannot focus this field for keyboard input; nothing was sent");
+                    TypeText(value, target);
                 }
                 return;
             }
@@ -717,7 +734,7 @@ static class Helper {
                 left = x; top = y; width = right - x; height = bottom - y;
             }
             shot = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-            using (var graphics = Graphics.FromImage(shot)) graphics.CopyFromScreen(left, top, 0, 0, shot.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
+            using (var graphics = Graphics.FromImage(shot)) graphics.CopyFromScreen(left, top, 0, 0, shot.Size, CopyPixelOperation.SourceCopy);
         }
         using (shot) {
             double scale = Math.Min(1.0, (double)limit / Math.Max(shot.Width, shot.Height));
@@ -823,10 +840,11 @@ static class Helper {
         return new Dictionary<string, object> { { "pid", 0 }, { "bundleID", bundle }, { "appName", Clipped(name) } };
     }
     static object Activate(Dictionary<string, object> target) {
-        RequireControl();
         var bundle = Str(target, "bundleID");
         if (bundle == null) Fail("Missing bundle ID");
+        // A running app is only identified: nothing of it changes, so an observe-only session needs no indicator.
         if (Int(target, "pid", 0) > 0) return TargetObject(Running(target, false));
+        RequireControl();
         var path = Installed(bundle);
         if (path == null) Fail("Application is not installed");
         var before = new HashSet<IntPtr>(TopWindows());

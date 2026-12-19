@@ -50,6 +50,21 @@ Long conversations and chats that run on another machine get most of this releas
 - A headless run follows a turn that resumed after a usage limit even when the connection dropped meanwhile.
 - The agents card follows sub-agents that started before you opened the terminal, and an older list never replaces a newer one.
 - The image size set in the settings is used with a ChatGPT login too.
+- Custom emoji: a GIF too large to decode is refused, downloads only reach public addresses, selecting text beside an emoji copies what is drawn, and one replaced under its name shows at once.
+- `:name:` stays as typed inside code with several backticks and inside nested fences.
+- `mendcode upgrade --check` names the npm command of your channel, so a beta is not replaced by the stable build.
+- Computer use on Windows and Linux stops typing when another app comes to the front, and never sends a key to a password field that has the focus.
+- Computer use on Windows takes screenshots again.
+- Approving a workflow task from the chat approves exactly the request shown, never one that replaced it meanwhile.
+- Commands that run as admin: only a program in the foreground of a terminal on this machine can approve one, never over SSH; each card belongs to its own call; what a command leaves running in the background is stopped when it ends.
+- /profiles: the Trash restores the copy you select, an undo that only partly works says so and can be repeated, and an install that ends late no longer closes the next form.
+- Turning sync off on a hub tells the chats that were waiting for a device's answer.
+- Undoing a browser tab change also brings back windows that emptied along the way, and a refused message with many comments loses none.
+- Claude Code compaction ahead never uses a summary of messages that were changed since.
+- A goal keeps two similar steps apart, and a sub-agent's brief or todo list no longer enters the goal's plan.
+- Extension rules about reads also cover files with unusual names, such as one with a line break.
+- Saving a credential no longer cuts the MCP calls that are running.
+- Computer use can look at a running app on Wayland, and text with accents or emoji is typed whole on Linux.
 - Reading usage stays free when a limit is reached or Claude Code is old, and a model list that could not refresh says why.
 - The syntax check after an edit accepts every valid TOML date and time, and names the line of a JSON or TOML error again.
 - After an edit, MendCode checks the syntax of the changed TypeScript, JavaScript, JSON, YAML or TOML file. A clean file adds nothing; a broken one adds the file, line and column of the error to the tool result so the agent fixes it right away. `/tier syntax_check off` turns it off.
@@ -73,11 +88,13 @@ Long conversations and chats that run on another machine get most of this releas
 - A finished sub-agent you write to in its own view shows as working again in its header and in its parent's agents list, and its new answer reaches the parent like the first one, instead of staying marked done.
 - A chat can install a profile from a local folder, or update an installed one to a newer version, with one approval card. Big profiles with many scripts are no longer sent to the terminal: the card lists the first runnable files, says how many more there are, and is voided if anything changes after it.
 - Claude Code sessions no longer stop for about a minute when their context compacts: the summary is written in the background before the compaction point and swapped in when Claude Code compacts. `/compaction mode classic` keeps the old behavior.
+- With a Sign in with ChatGPT login, turning on `ownLogins` stops web search and image generation from using the Codex CLI's login at once, not only after a restart.
+- A chat whose `compaction` role has a model or an effort of its own keeps using it: no summary is written ahead with the chat's model. Turning compaction off also stops a summary that was still being written from being installed, and `mendcode compaction reset` restores `idle` too.
 - `/profiles` manages profiles from the terminal: `i` installs (pick a folder with Tab, read what it adds, Enter), `u` updates from the profile's source showing old → new version, `v` and `d` remove several after one confirmation with `z` to undo, and `t` opens the Trash to restore. `/profiles install|update|remove|restore|trash` open the same steps.
 - Every archived memory now records a short reason, and replacing a memory (accepting a Dream update, or merging a duplicate) links the kept memory to the replaced one as `supersedes`.
 - Dream tries a model call up to three times when the provider cannot be reached, with growing waits, and never retries a login or request error. If it still fails, `memory status` shows the failure until a later run succeeds.
 - Packages and extensions can read the memory that applies to a task (`memory.recall`, `api.memory.recall`, `mendcode memory recall`) and propose a learning that always waits in Pending with its package, session and evidence (`memory.contribute`), at most 10 per session.
-- Dream keeps a short profile of your standing rules, such as the language to answer in, and every prompt carries it first instead of many near-identical memories, so the memory part of each prompt is smaller and your general preferences always apply.
+- Dream keeps a short profile of your standing rules, such as the language to answer in, and every prompt carries it first instead of many near-identical memories, so the memory part of each prompt is smaller and your general preferences always apply. When you edit, move, archive or delete a memory, the rule written from it goes too. Packages that read memory get the profile first.
 - A Hermes bot in the sidebar shows working while another chat asks it something over ACP, and that conversation is listed under the bot while it runs. Before, the bot read idle until its own chats did something.
 - The memory review reads every message you wrote since the last review, not only the first and the newest, so rules you state mid-conversation or show by correcting the agent are remembered, and kept for every project when they are about how you work. It no longer saves the progress of the task at hand.
 - A reply from the terminal that arrives in pieces while the terminal is busy no longer types stray text into the prompt or counts as Esc and cancels the answer that is streaming.
@@ -86,7 +103,7 @@ Long conversations and chats that run on another machine get most of this releas
 - Dream merges saved memories that say the same thing, keeping the clearest one, even when they are old.
 - The agent can read memory status and a preview of what the next prompt carries, from its shell (`mendcode memory status|preview`) or with the `memory` tool's `preview` action; editing, deleting and settings stay with you.
 - `mendcode docs memory`, the memory tool's status, the memory assistant and the Extraction tab now show the memory settings that really apply (tier defaults, caps), not the raw saved values.
-- Memory review no longer saves the same rule again in other words: a new memory that says almost what a saved one says refreshes it instead, the reviewer is shown the closest saved rules so it does not repeat them, and a rule that names one of your projects is saved for that project instead of for every chat.
+- Memory review no longer saves the same rule again in other words: a new memory that says almost what a saved one says refreshes it instead, the reviewer is shown the closest saved rules so it does not repeat them, and a rule that names one of your projects is saved for that project instead of for every chat. A correction that turns a saved rule around ("never" where it said "always") is kept as a new memory.
 - Memories injected into a chat now follow the prompt: unrelated saved memories are no longer added as filler, and a memory kept from an earlier turn drops out a few turns after the conversation stops matching it.
 - The model now reaches for MendCode's own tools and plain system commands (grep, sed, awk, jq, find on macOS and Linux, PowerShell on Windows) before writing a Python script, and uses Python only when the project does, the task needs it or you ask.
 - A long answer that streams in one big list, table or code block no longer slows the terminal as it grows: lines already written are not styled or highlighted again at every new piece of text.
@@ -113,7 +130,7 @@ Long conversations and chats that run on another machine get most of this releas
 - The left list marks only the chats that run on a hub with the remote mark; a project's header no longer shows it, so a local project with a few remote chats no longer reads as remote.
 - The daemon removes the empty chats left from earlier runs faster when it starts on a large data directory, and the same chats are removed as before.
 - When the daemon cannot start, the terminal and the daemon's log now say why, instead of an unrelated internal error from its shutdown, and the data directory is released so the next start can take it.
-- A session paused on a usage limit no longer keeps waiting after the provider resets the window early: once a fresh reading shows the limit gone, an armed resume continues at once, and a paused one becomes ready to continue. Another provider's reset never resumes it.
+- A session paused on a usage limit no longer keeps waiting after the provider resets the window early: once a fresh reading shows the limit gone, an armed resume continues at once, and a paused one becomes ready to continue. Another provider's reset never resumes it, and neither does a reading that leaves out the limit that stopped it.
 - The daemon starts as fast on a data directory with years of chats and attachments as on a new one, so `/restart` into a new build and `mendcode daemon restart` switch over without a wait of several seconds. A restart also no longer waits while sync retries a hub it cannot reach.
 - A daemon stop or restart that comes while the daily storage clean-up runs now ends that clean-up first, instead of letting it fail against the closed database.
 - Computer use gives the model more time to think: an action can use an observation up to two minutes old, and a session stays open for three minutes without a call. A different app or window, or a minimized one, is still refused.

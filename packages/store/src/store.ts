@@ -3,6 +3,7 @@ import { SessionOwnedElsewhere } from "./session-owned"
 import type { createSyncState } from "./sync-state"
 import { createLimitCheckpoints } from "./limit-checkpoints"
 import { createContinuityRecords } from "./continuity"
+import { createMemoryProfiles } from "./memory-profiles"
 import { createMemorySharingRecords, sharedMemoryRevision } from "./memory-sharing"
 import { createMessageRevisions } from "./message-revisions"
 import { createTranscriptPrefix } from "./transcript-prefix"
@@ -20,6 +21,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 
 import path from "node:path"
 import {
   DEFAULT_AREA,
+  MEMORY_PROFILE_REASON,
   RENAMED_SETTINGS,
   createIdFactory,
   currentSettingKeys,
@@ -149,22 +151,6 @@ const MEMORY_SELECT = `SELECT ${memoryColumns()} FROM memories`
 export const MAX_MEMORY_LINKS = 16
 /** The stored profile of a memory: '' for personal, so rows from before profiles belong to personal. */
 const profileKey = (profile: string | undefined) => (profile === undefined ? null : profile === DEFAULT_AREA ? "" : profile)
-const MEMORY_PROFILE_KEY = "memory-profile:user:"
-/** A stored profile is at most this long (rules plus their source ids); Dream's own limits keep it well under. */
-const MEMORY_PROFILE_MAX_CHARS = 12_000
-
-/** A stored memory profile, or undefined when the row is not one (it is then ignored, never thrown). */
-function parseMemoryProfile(raw: string): MemoryProfile | undefined {
-  try {
-    const value = JSON.parse(raw) as { rules?: unknown; at?: unknown }
-    if (!Array.isArray(value.rules) || typeof value.at !== "number") return undefined
-    const rules = value.rules.flatMap((rule: { text?: unknown; sources?: unknown }) =>
-      typeof rule?.text === "string" && Array.isArray(rule.sources) ? [{ text: rule.text, sources: rule.sources.filter((id): id is string => typeof id === "string") }] : [])
-    return { rules, at: value.at }
-  } catch {
-    return undefined
-  }
-}
 
 /** Why a memory was archived: required, one short line. Rows archived before this stay without one. */
 export const MEMORY_ARCHIVE_REASON_MAX = 200
@@ -568,6 +554,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   }
 
   const memorySharing = createMemorySharingRecords(db)
+  const memoryProfiles = createMemoryProfiles(db, now)
   db.run("CREATE TABLE IF NOT EXISTS memory_revision_bases (proposal_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE, revision TEXT NOT NULL) WITHOUT ROWID")
 
   /**
@@ -1116,6 +1103,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         db.transaction(() => {
           db.query("UPDATE memories SET text = ?, category = ?, status = ?, pinned = ?, reason = ?, model_data = ?, updated_at = ? WHERE id = ?").run(next.text, next.category, next.status, next.pinned, reason, patch.details ? JSON.stringify(patch.details) : current.model_data, now(), memoryId)
           db.query("UPDATE memories_fts SET text = ?, category = ? WHERE memory_id = ?").run(next.text, next.category, memoryId)
+          if (next.text !== current.text || next.status !== current.status && next.status !== "saved" && reason !== MEMORY_PROFILE_REASON) memoryProfiles.forget(memoryId)
         })()
         return true
       },
@@ -1129,7 +1117,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           sessionId: place.scope === "session" ? (place.sessionId ?? null) : null,
           profile: place.scope === "user" ? (profileKey(place.profile) ?? "") : "",
         }
-        return db.query("UPDATE memories SET scope = ?, directory = ?, session_id = ?, profile = ?, updated_at = ? WHERE id = ?").run(place.scope, scoped.directory, scoped.sessionId, scoped.profile, now(), memoryId).changes > 0
+        return db.transaction(() => {
+          memoryProfiles.forget(memoryId)
+          return db.query("UPDATE memories SET scope = ?, directory = ?, session_id = ?, profile = ?, updated_at = ? WHERE id = ?").run(place.scope, scoped.directory, scoped.sessionId, scoped.profile, now(), memoryId).changes > 0
+        })()
       },
       /**
        * Saved memories pinned in one place: a profile (user scope), a directory (project) or a session, not counting
@@ -1142,6 +1133,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       },
       delete(memoryId: MemoryId) {
         return db.transaction(() => {
+          memoryProfiles.forget(memoryId)
           db.query("DELETE FROM memories_fts WHERE memory_id = ?").run(memoryId)
           db.query("DELETE FROM memory_links WHERE from_id = ?1 OR to_id = ?1").run(memoryId)
           return db.query("DELETE FROM memories WHERE id = ?").run(memoryId).changes > 0
@@ -1196,6 +1188,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           if (!accept) return { result: "rejected" as const, targetId, kind }
           const target = db.query<MemoryRow, [string]>(`${MEMORY_SELECT} WHERE id = ?`).get(targetId)
           if (!target || target.status !== "saved" || (sharedRevision && sharedMemoryRevision(toMemory(target)) !== sharedRevision) || (baseRevision && sharedMemoryRevision(toMemory(target)) !== baseRevision)) return { result: "stale" as const, targetId, kind }
+          // An archive Dream proposed because a rule carries this memory: without that rule it would only be lost.
+          if (kind === "archive" && proposal.reason === MEMORY_PROFILE_REASON && !memoryProfiles.folds(targetId)) return { result: "stale" as const, targetId, kind }
+          if (kind === "update" || proposal.reason !== MEMORY_PROFILE_REASON) memoryProfiles.forget(targetId)
           const why = archiveReason(proposal.reason || (kind === "update" ? "Replaced by an accepted update" : "Archive proposal accepted"))
           if (kind === "update") {
             // The replaced text stays as an archived memory the kept one supersedes, so the change is traceable in the graph.
@@ -1316,21 +1311,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         return db.query<{ key: string; value: string }, [string, string, number]>("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").all(prefix, `${prefix}￿`, limit)
       },
     },
-    /**
-     * The consolidated user profile of each area (Dream writes it, the memory block carries it first): one `meta` row per area,
-     * key `memory-profile:user:<area>`, no table of its own. `read` returns undefined for a missing or malformed row.
-     */
-    memoryProfiles: {
-      read(area: string): MemoryProfile | undefined {
-        const raw = db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(`${MEMORY_PROFILE_KEY}${area}`)?.value
-        return raw ? parseMemoryProfile(raw) : undefined
-      },
-      write(area: string, profile: MemoryProfile) {
-        const value = JSON.stringify({ rules: profile.rules.map((rule) => ({ text: rule.text, sources: rule.sources })), at: profile.at })
-        if (value.length > MEMORY_PROFILE_MAX_CHARS) throw new RangeError(`[STORE]: a memory profile holds at most ${MEMORY_PROFILE_MAX_CHARS} characters`)
-        db.query("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`${MEMORY_PROFILE_KEY}${area}`, value)
-      },
-    },
+    memoryProfiles,
     limitCheckpoints: createLimitCheckpoints(db, codec),
     /**
      * Per-session digests Dream reads instead of transcripts. `get` returns one only while the session has not changed

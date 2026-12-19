@@ -5,7 +5,10 @@
 
 type Expecting = "value" | "valueOrClose" | "key" | "colon" | "next" | "end"
 const SKIP = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+/y
-const TOKEN = /"(?:[^"\\\n]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])|(?:true|false|null)(?!\w)|[{}[\],:]/y
+const TOKEN = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])|(?:true|false|null)(?!\w)|[{}[\],:]/y
+
+/** The part of a string before what breaks it: an escape JSON has not, a raw control character, or the end of the text. */
+const STRING_HEAD = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*/y
 
 /** The offset of the first token that does not belong in `text` as JSON with comments and trailing commas (its length when it ends too soon); undefined when it reads whole. */
 export function jsonErrorOffset(text: string): number | undefined {
@@ -18,7 +21,12 @@ export function jsonErrorOffset(text: string): number | undefined {
     if (at >= text.length) return expecting === "end" ? undefined : text.length
     TOKEN.lastIndex = at
     const token = TOKEN.exec(text)?.[0]
-    if (token === undefined) return at
+    if (token === undefined) {
+      STRING_HEAD.lastIndex = at
+      // Inside a string that a bad character or escape breaks, the place is that character; one that only never closes is named by its start.
+      const broken = STRING_HEAD.exec(text) ? STRING_HEAD.lastIndex : at
+      return broken < text.length && text[broken] !== "\n" ? broken : at
+    }
     const inside = open.at(-1)
     const closes = token === (inside === "{" ? "}" : "]") && inside !== undefined
     if (closes && (expecting === "next" || expecting === "key" || expecting === "valueOrClose")) {

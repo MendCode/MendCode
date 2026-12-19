@@ -18,7 +18,7 @@ export type PackagesOverridesState = { key: string; selected: number }
 /** What the install step shows of a source before anything is kept: a local folder is read and checked; npm and git are only fetched on install. */
 export type InstallPreview = { source: string; name?: string; version?: string; /** The version installed now, when the source replaces it. */ from?: string; description?: string; contents?: PackageInfo["contents"]; replaces?: boolean; errors: string[]; warnings: string[]; note?: string }
 /** `i` installs, `u` updates: the source being typed (`text`), its folder completions, then the checked preview. `updating` names the installed profile `u` started from. */
-export type PackagesInstallState = { text: string; scope: PackageInfo["source"]; step: "source" | "checking" | "preview" | "installing"; matches: string[]; selected: number; preview?: InstallPreview; error?: string; updating?: { name: string; from: string | undefined } }
+export type PackagesInstallState = { text: string; scope: PackageInfo["source"]; step: "source" | "checking" | "preview" | "installing"; matches: string[]; selected: number; preview?: InstallPreview; error?: string; updating?: { name: string; from: string | undefined }; /** Which check or install this step waits for: one that ends after its step was closed changes no other. */ run?: number }
 /** A removed profile still in the Trash (`t`): `daysLeft` is how long it can still be restored. */
 export type TrashRow = { name: string; scope: PackageInfo["source"]; version?: string; description?: string; removedAt: number; daysLeft: number }
 /** `rows` is undefined until the Trash folder has been read. */
@@ -61,7 +61,7 @@ export type PackagesPageAction =
   | { type: "remove-many"; targets: Array<{ name: string; scope: PackageInfo["source"] }> }
   | { type: "undo" }
   | { type: "trash" }
-  | { type: "restore"; name: string; scope: PackageInfo["source"] }
+  | { type: "restore"; name: string; scope: PackageInfo["source"]; /** Set for a copy older than the newest of its profile. */ removedAt?: number }
   | { type: "resource"; key: string; resource: string; enabled: boolean }
 
 const NONE: PackagesPageAction = { type: "none" }
@@ -211,7 +211,7 @@ function trashKey(state: PackagesPageState, trash: PackagesTrashState, key: stri
   if (UP.has(key)) return move(selected - 1)
   if (DOWN.has(key)) return move(selected + 1)
   const target = rows[selected]
-  if (target && (key === "\r" || key === "r" || key === " ")) return { state, action: { type: "restore", name: target.name, scope: target.scope } }
+  if (target && (key === "\r" || key === "r" || key === " ")) return { state, action: { type: "restore", name: target.name, scope: target.scope, ...(rows.slice(0, selected).some((row) => row.name === target.name && row.scope === target.scope) ? { removedAt: target.removedAt } : {}) } }
   return { state, action: NONE }
 }
 

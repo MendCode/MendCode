@@ -115,22 +115,21 @@ function missingTabs(snapshot, currentIds) {
 }
 
 /**
- * What puts the browser back to the snapshot. idMap sends a snapshot tab id to the id it has now (a reopened tab has a new one), and
- * windowMap a window closed since to the one opened in its place.
+ * What puts the browser back to the snapshot. idMap sends a snapshot tab id to the id it has now (a reopened tab has a new one). The
+ * windows are the snapshot's: one closed since is opened again when its first tab goes back (undo).
  */
-function restoreLayout(snapshot, idMap, windowMap = new Map()) {
+function restoreLayout(snapshot, idMap) {
   const now = (id) => idMap.get(id)
-  const windowNow = (id) => (windowMap.has(id) ? windowMap.get(id) : id)
   const present = snapshot.tabs.filter((tab) => now(tab.id) !== undefined)
   const pins = present.map((tab) => ({ tabId: now(tab.id), pinned: tab.pinned }))
   const ungroup = present.map((tab) => now(tab.id))
-  const moves = [...present].sort((a, b) => a.windowId - b.windowId || a.index - b.index).map((tab) => ({ tabId: now(tab.id), windowId: windowNow(tab.windowId), index: tab.index }))
+  const moves = [...present].sort((a, b) => a.windowId - b.windowId || a.index - b.index).map((tab) => ({ tabId: now(tab.id), windowId: tab.windowId, index: tab.index, pinned: tab.pinned }))
   const groups = snapshot.groups
     .map((group) => ({
       title: group.title,
       color: group.color,
       collapsed: group.collapsed,
-      windowId: windowNow(group.windowId),
+      windowId: group.windowId,
       tabIds: present.filter((tab) => tab.groupId === group.id).sort((a, b) => a.index - b.index).map((tab) => now(tab.id)),
     }))
     .filter((group) => group.tabIds.length)
@@ -238,18 +237,14 @@ async function undo() {
       reopened++
     }
   }
-  const windowMap = await reopenWindows(snapshot, idMap)
-  const layout = restoreLayout(snapshot, idMap, windowMap)
+  const layout = restoreLayout(snapshot, idMap)
   for (const { tabId, pinned } of layout.pins) await chrome.tabs.update(tabId, { pinned }).catch(() => {})
   for (const tabId of layout.ungroup) await chrome.tabs.ungroup(tabId).catch(() => {})
   let misplaced = 0
-  for (const { tabId, windowId, index } of layout.moves) {
-    await chrome.tabs.move(tabId, { windowId, index }).catch(() => {
-      misplaced++
-    })
-  }
+  const windowMap = new Map()
+  for (const move of layout.moves) if (!(await putBack(move, windowMap))) misplaced++
   for (const group of layout.groups) {
-    const groupId = await chrome.tabs.group({ tabIds: group.tabIds, createProperties: { windowId: group.windowId } }).catch(() => undefined)
+    const groupId = await chrome.tabs.group({ tabIds: group.tabIds, createProperties: { windowId: windowMap.get(group.windowId) ?? group.windowId } }).catch(() => undefined)
     if (groupId !== undefined) await chrome.tabGroups.update(groupId, { title: group.title, color: group.color, collapsed: group.collapsed }).catch(() => {})
   }
   // The snapshot is spent: its tabs have new ids now, and a second undo would open them all again.
@@ -257,16 +252,18 @@ async function undo() {
   return { restored: layout.moves.length - misplaced, reopened, notRecoverable: lost, ...(misplaced ? { misplaced } : {}), note: "bookmarks created by bookmark_tabs stay" }
 }
 
-/** A window whose last tab was closed is gone: another is opened around the first of its tabs, and the rest move there. */
-async function reopenWindows(snapshot, idMap) {
-  const windowMap = new Map()
-  const open = new Set((await chrome.tabs.query({})).map((tab) => tab.windowId))
-  for (const tab of [...snapshot.tabs].sort((a, b) => a.index - b.index)) {
-    if (open.has(tab.windowId) || windowMap.has(tab.windowId) || !idMap.has(tab.id)) continue
-    const created = await chrome.windows.create({ tabId: idMap.get(tab.id), focused: false }).catch(() => null)
-    if (created) windowMap.set(tab.windowId, created.id)
-  }
-  return windowMap
+/**
+ * Moves one tab back to its window. A window without tabs is gone, and it may go at any point of an undo (its last tab just went back to
+ * another window), so this is asked at each move: another is opened around the first of its tabs, and the rest go there.
+ */
+async function putBack({ tabId, windowId, index, pinned }, windowMap) {
+  const target = windowMap.get(windowId) ?? windowId
+  if ((await chrome.tabs.query({})).some((tab) => tab.windowId === target)) return chrome.tabs.move(tabId, { windowId: target, index }).then(() => true, () => false)
+  const created = await chrome.windows.create({ tabId, focused: false }).catch(() => null)
+  if (!created) return false
+  windowMap.set(windowId, created.id)
+  if (pinned) await chrome.tabs.update(tabId, { pinned: true }).catch(() => {})
+  return true
 }
 
 async function folderUnder(root, segments) {

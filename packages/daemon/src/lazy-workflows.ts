@@ -25,6 +25,7 @@ export function lazyWorkflows(options: Parameters<typeof createWorkflowsHost>[0]
         start: async (...args) => (await port()).start(...args),
         status: async (...args) => (await port()).status(...args),
         previewControl: async (...args) => (await port()).previewControl!(...args),
+        previewAnswer: async (...args) => (await port()).previewAnswer!(...args),
         save: async (...args) => (await port()).save!(...args),
         ledger: async (...args) => (await port()).ledger!(...args),
         control: async (...args) => (await port()).control!(...args),

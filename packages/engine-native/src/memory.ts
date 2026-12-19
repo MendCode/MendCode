@@ -23,17 +23,18 @@ export const PROFILE_BLOCK_CHARS = 1_600
  */
 export const PROFILED_BLOCK_CHARS = 3_600
 
-/** The profile's rules as block lines, whole rules only, within PROFILE_BLOCK_CHARS. */
-function profileLines(profile: MemoryProfile | undefined): string[] {
-  const lines: string[] = []
-  let used = 0
-  for (const rule of profile?.rules ?? []) {
-    const line = `- [user/profile] ${escape(rule.text.replace(/\s+/g, " ").trim())}`
-    if (used + line.length + 1 > PROFILE_BLOCK_CHARS) break
-    lines.push(line)
-    used += line.length + 1
-  }
-  return lines
+const profileLine = (text: string) => `- [user/profile] ${escape(text.replace(/\s+/g, " ").trim())}`
+
+/** The profile with the rules that fit, whole ones only, in PROFILE_BLOCK_CHARS and `maxChars`; undefined when none does. */
+function fittingProfile(profile: MemoryProfile | undefined, maxChars: number): MemoryProfile | undefined {
+  let left = Math.min(PROFILE_BLOCK_CHARS, maxChars)
+  const rules = (profile?.rules ?? []).filter((rule) => {
+    const size = profileLine(rule.text).length + 1
+    if (size > left) return false
+    left -= size
+    return true
+  })
+  return rules.length ? { ...profile!, rules } : undefined
 }
 
 /**
@@ -45,7 +46,7 @@ function profileLines(profile: MemoryProfile | undefined): string[] {
 export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHARS, options: { ordered?: boolean; total?: number; profile?: MemoryProfile | undefined } = {}) {
   const ordered = options.ordered ? entries : [...entries.filter((e) => e.scope === "session"), ...entries.filter((e) => e.scope === "project"), ...entries.filter((e) => e.scope === "user")]
   // The user's consolidated profile comes first, within its own cap; the entries follow in what is left.
-  const lines = profileLines(options.profile)
+  const lines = (fittingProfile(options.profile, maxChars)?.rules ?? []).map((rule) => profileLine(rule.text))
   const profileCount = lines.length
   let used = lines.reduce((total, line) => total + line.length + 1, 0)
   for (const entry of ordered) {
@@ -64,6 +65,9 @@ export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHAR
     "</mendcode_memory>",
   ].join("\n")
 }
+
+/** What the block's entries may take of a budget of `tokens`: the rest is its head and its last lines. */
+const blockChars = (tokens: number) => Math.max(0, tokens * 4 - 256)
 
 /** What relevance retrieval reads: the saved memories a session may see, and which of them match its prompt. */
 export type MemoryRetrievalPort = {
@@ -136,6 +140,7 @@ export function selectMemories(input: {
   const chosen: MemoryEntry[] = []
   let used = 0
   const take = (memory: MemoryEntry, limit: number) => {
+    if (chosen.includes(memory)) return false
     const size = memoryLine(memory).length + 1
     if (used + size > limit) return false
     chosen.push(memory)
@@ -167,16 +172,17 @@ export function createMemorySelector(port: MemoryRetrievalPort, options: { now?:
     block(input: { directory: string; sessionId?: SessionId; prompt: string }): string {
       const { memories, total, profile } = selector.select(input)
       const cap = options.settings?.(input.directory).memoryMaxPromptTokens ?? 10_000
-      const block = memoryBlock(memories, Math.min((options.maxChars ?? MEMORY_BLOCK_CHARS) * 3, cap === undefined ? Infinity : Math.max(0, cap * 4 - 256)), { ordered: true, total, profile })
-      return cap !== undefined && block.length > cap * 4 ? "" : block
+      const block = memoryBlock(memories, Math.min((options.maxChars ?? MEMORY_BLOCK_CHARS) * 3, blockChars(cap)), { ordered: true, total, profile })
+      return block.length > cap * 4 ? "" : block
     },
     select(input: { directory: string; sessionId?: SessionId; prompt: string }): { memories: MemoryEntry[]; total: number; profile?: MemoryProfile } {
       const settings = options.settings?.(input.directory) ?? {}
       if (settings.memoryEnabled === false || (options.settings ? settings.memoryUse !== true : settings.memoryUse === false)) return { memories: [], total: 0 }
-      // The profile's rules stand for the memories they fold: those are not offered again on their own (pinned ones always are).
-      const profile = port.profile?.({ directory: input.directory })
+      // The profile's rules stand for the memories they fold: those are not offered again on their own (pinned ones always are). The
+      // memories of a rule the budget has no room for are.
+      const profile = fittingProfile(port.profile?.({ directory: input.directory }), blockChars(settings.memoryMaxPromptTokens ?? 10_000))
       const folded = new Set(profile?.rules.flatMap((rule) => rule.sources))
-      const profileChars = profileLines(profile).reduce((total, line) => total + line.length + 1, 0)
+      const profileChars = (profile?.rules ?? []).reduce((total, rule) => total + profileLine(rule.text).length + 1, 0)
       const withProfile = <T extends { memories: MemoryEntry[]; total: number }>(result: T) => (profileChars ? { ...result, profile: profile! } : result)
       let projectCount = 0
       const entries = port.visible({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }).filter((memory) => memory.pinned || !folded.has(memory.memoryId)).filter((memory) => memory.scope !== "project" || ++projectCount <= (settings.memoryProjectMaxEntries ?? 3)).slice(0, settings.memoryMaxEntries ?? 50)

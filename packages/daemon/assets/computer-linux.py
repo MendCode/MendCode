@@ -847,6 +847,20 @@ def grab_focus(ref):
     if element is not None and "Component" in interfaces(element) and not states(element)("FOCUSED"):
         safe(Atspi.Component.grab_focus, False, element)
 
+def refuse_secure_focus(pid):
+    """Real keys go to whatever has the focus in the app, not to the node named: never to a password."""
+    app = atspi_app(pid) if Atspi is not None else None
+    for frame in frames(app) if app is not None else []:
+        if not states(frame)("ACTIVE"):
+            continue
+        stack, visited = [frame], 0
+        while stack and visited < 3000:
+            element = stack.pop()
+            visited += 1
+            if states(element)("FOCUSED") and role_of(element, states(element)) == "AXSecureTextField":
+                fail("A secure field has the keyboard focus, so no key was sent to it")
+            stack.extend(children(element)[:200])
+
 def perform(step, target):
     global last_rung
     ref, data, name = step["ref"], step["input"], step["name"]
@@ -870,11 +884,12 @@ def perform(step, target):
             if name == "setValue":
                 ok = safe(Atspi.EditableText.set_text_contents, False, element, value)
             else:
+                # The length is in UTF-8 bytes, as AT-SPI counts it.
                 # Inserted at the caret through the text's own interface: no keyboard, no clipboard, nothing else moves.
                 caret = safe(Atspi.Text.get_caret_offset, -1, element)
                 if caret < 0:
                     caret = safe(Atspi.Text.get_character_count, 0, element)
-                ok = safe(Atspi.EditableText.insert_text, False, element, caret, value, len(value.encode("utf-16-le")) // 2)
+                ok = safe(Atspi.EditableText.insert_text, False, element, caret, value, len(value.encode("utf-8")))
             last_rung = "accessibility"
             if not ok:
                 fail("The text change was refused by the app; inspect the target before retrying")
@@ -898,7 +913,8 @@ def perform(step, target):
         if name in ("key", "typeText"):
             grab_focus(ref)
             time.sleep(0.03)
-            running(target, foreground=True)
+            pid = running(target, foreground=True)
+            refuse_secure_focus(pid)
             if name == "key":
                 key = data.get("key") or ""
                 keysym = KEYSYMS.get(key) or (ord(key) if len(key) == 1 else 0)
@@ -912,7 +928,12 @@ def perform(step, target):
                 for char in value:
                     if cancelled:
                         fail("Typing was cancelled; the result may be partial")
+                    if foreground_pid() != pid:
+                        fail("Another app came to the front while typing; no more was sent and the result is partial")
                     tap(char_keysym(char))
+                    if char == "\n":
+                        # Enter may move the focus to another field.
+                        refuse_secure_focus(pid)
             return
         x, y = center(ref)
         before = pointer()
@@ -1190,14 +1211,15 @@ def resolve(bundle):
     return {"pid": 0, "bundleID": bundle, "appName": clipped(entry["name"] if entry and entry["name"] else bundle)}
 
 def activate(target):
-    require_control()
     bundle = target.get("bundleID")
     if not isinstance(bundle, str):
         fail("Missing bundle ID")
     if int(target.get("pid") or 0) > 0:
+        # A running app is only identified: nothing of it changes, so an observe-only session needs no indicator.
         return target_object(running(target))
     if WAYLAND:
         fail(NO_WAYLAND)
+    require_control()
     entry, path = installed(bundle)
     if path is None and entry is not None and entry["exec"]:
         path = shutil.which(entry["exec"])

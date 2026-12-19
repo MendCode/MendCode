@@ -148,13 +148,13 @@ export const workflowControlTool = defineTool({
   // An approval a task waits on belongs to the user: approving it from here shows them the request and waits for their answer, in every mode.
   approvalFor: ({ action }) => action === "approve",
   async preview({ workflowId, action, taskId }, context) {
-    if ((action === "approve" || action === "deny") && taskId && context.workflows?.previewAnswer) return context.workflows.previewAnswer(workflowId, taskId)
+    if ((action === "approve" || action === "deny") && taskId && context.workflows?.previewAnswer) return context.workflows.previewAnswer(workflowId, taskId, context.callId)
     if ((action === "resume" || action === "retry") && context.workflows?.previewControl) return context.workflows.previewControl(workflowId)
     return context.workflows?.status(workflowId)
   },
   async execute({ workflowId, action, ...extra }, context) {
     if (!context.workflows?.control) return fail({ title: "workflow_control", message: "workflow controls are not available here" })
-    const result = await context.workflows.control(workflowId, action, extra)
+    const result = await context.workflows.control(workflowId, action, { ...extra, ...(action === "approve" && context.callId ? { callId: context.callId } : {}) })
     return result.ok ? { output: result.output, title: `Workflow ${action}`, isError: false, truncated: false } : fail({ title: `workflow ${action}`, message: result.message })
   },
 })

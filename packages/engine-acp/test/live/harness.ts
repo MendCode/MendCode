@@ -91,8 +91,19 @@ const keyOf = (line: string): string => {
 }
 
 /**
+ * What a write says (its parameters, or the answer it gives), as the recording keeps it, with the keys in one order. Only the words
+ * and the picture of a prompt are left out: they are this file's own and were worded or encoded otherwise when some agents were recorded.
+ */
+const payloadOf = (line: string): string => {
+  const { method, params, result, error } = JSON.parse(trimLists(line)) as { method?: string; params?: { prompt?: Array<Record<string, unknown>> }; result?: unknown; error?: unknown }
+  if (method === "session/prompt" && Array.isArray(params?.prompt)) params.prompt = params.prompt.map(({ text: _text, data: _data, ...block }) => block)
+  return JSON.stringify({ params, result, error }, (_key, value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1)) : value)
+}
+
+/**
  * Plays one recorded process back: the agent's lines up to the next line MendCode wrote, then waits for MendCode to write
- * it (matched by method, or by the id it answers), and so on. A write that matches nothing recorded is reported.
+ * it (matched by method, or by the id it answers), and so on. A write that matches nothing recorded, or says something
+ * else than the recorded one (another mode, another answer to a permission), is reported.
  */
 export function replayTransport(lines: Line[], mismatches: string[]): AcpTransport {
   let cursor = 0
@@ -123,6 +134,8 @@ export function replayTransport(lines: Line[], mismatches: string[]): AcpTranspo
         if (lines[at]!.dir !== "out") continue
         seen++
         if (keyOf(lines[at]!.line) !== key) continue
+        const [recorded, written] = [payloadOf(lines[at]!.line), payloadOf(line)]
+        if (recorded !== written) mismatches.push(`${key} says ${written.slice(0, 300)}, recorded ${recorded.slice(0, 300)}`)
         lines.splice(at, 1)
         flush()
         return

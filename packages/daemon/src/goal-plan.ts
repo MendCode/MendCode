@@ -37,22 +37,39 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text)
 /** Steps match by their words, not their punctuation, accents or case. */
 const keyOf = (text: string) => text.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim()
-/** The words that tell steps apart: short ones (the, and, los, del) are left out. */
-const wordsOf = (key: string) => new Set(key.split(" ").filter((word) => word.length > 3))
+/** Words that tell no step from another, in English and Spanish; every other word does, however short ("add", "api", "2"). */
+const FILLERS: ReadonlySet<string> = new Set("a an and or the of to in on for with other el la los las un una unos unas y e o u de del en con para por al otros otras".split(" "))
+const wordsOf = (key: string) => new Set(key.split(" ").filter((word) => word && !FILLERS.has(word)))
+/** A reworded step may say a little more, never something else. */
+const REWORDED = { minWords: 6, extraShare: 0.2 } as const
 
 /**
- * Whether two steps are the same step reworded: most of the words of the shorter one are in the other. Agents restate a
- * catch-all step ("finish X, Y and Z") a little differently every turn; each version kept would fill the plan with copies.
+ * Whether two steps are the same step reworded: a long one whose every word is in the other, which adds hardly any. Agents restate
+ * a catch-all step ("finish X, Y and Z") a little differently every turn; each version kept would fill the plan with copies. A word
+ * changed for another ("create", "delete") is another step: a copy too many costs a line, a step taken for another loses open work.
  */
 function sameStep(a: string, b: string): boolean {
   if (a === b) return true
-  const left = wordsOf(a)
-  const right = wordsOf(b)
-  // Short steps differ by one word ("build the main screen", "build the settings screen"): only the same words match.
-  if (left.size < 3 || right.size < 3) return false
-  let shared = 0
-  for (const word of left) if (right.has(word)) shared += 1
-  return shared / Math.min(left.size, right.size) >= 0.75
+  const [short, long] = [wordsOf(a), wordsOf(b)].sort((left, right) => left.size - right.size) as [Set<string>, Set<string>]
+  if (short.size < REWORDED.minWords || (long.size - short.size) / long.size > REWORDED.extraShare) return false
+  for (const word of short) if (!long.has(word)) return false
+  return true
+}
+
+/** For each old step, the listed one that is it: the same words first, then a rewording. Each listed step stands for one old step only. */
+function pairSteps(old: readonly string[], listed: readonly string[]): Map<number, number> {
+  const pairs = new Map<number, number>()
+  const taken = new Set<number>()
+  for (const same of [(a: string, b: string) => a === b, sameStep]) {
+    for (const [at, key] of old.entries()) {
+      if (pairs.has(at)) continue
+      const match = listed.findIndex((other, index) => !taken.has(index) && same(other, key))
+      if (match < 0) continue
+      pairs.set(at, match)
+      taken.add(match)
+    }
+  }
+  return pairs
 }
 
 export const emptyPlan = (): GoalPlan => ({ steps: [], asks: [], dropped: 0, idle: 0 })
@@ -83,23 +100,20 @@ export function mergeTodo(plan: GoalPlan, todoText: string): { plan: GoalPlan; a
   const working = listed.some((step) => step.status === "in_progress")
   const merged = [...listed]
   const leftOut = new Set<PlanStep>()
-  let previous: string | undefined
-  for (const step of plan.steps) {
-    const key = keyOf(step.text)
-    if (!listedKeys.some((listedKey) => sameStep(listedKey, key))) {
+  const pairs = pairSteps(plan.steps.map((step) => keyOf(step.text)), listedKeys)
+  let previous: PlanStep | undefined
+  for (const [at, step] of plan.steps.entries()) {
+    const match = pairs.get(at)
+    if (match === undefined) {
       // Left out: it goes back after the step it followed (open work stays to do, finished work stays as the record).
-      const after = previous === undefined ? -1 : merged.findIndex((other) => sameStep(keyOf(other.text), previous!))
+      const after = previous === undefined ? -1 : merged.indexOf(previous)
       const kept: PlanStep = working && step.status === "in_progress" ? { ...step, status: "pending" } : { ...step }
       merged.splice(after + 1, 0, kept)
       leftOut.add(kept)
-    }
-    previous = key
+      previous = kept
+    } else previous = listed[match]!
   }
-  const oldKeys = plan.steps.map((step) => ({ key: keyOf(step.text), status: step.status }))
-  const moved = listed.some((step, index) => {
-    const old = oldKeys.find((candidate) => sameStep(candidate.key, listedKeys[index]!))
-    return old !== undefined && step.status !== "cancelled" && RANK[step.status] > RANK[old.status]
-  })
+  const moved = [...pairs].some(([at, match]) => listed[match]!.status !== "cancelled" && RANK[listed[match]!.status] > RANK[plan.steps[at]!.status])
   const steps = trimSteps(merged.filter((step) => step.status !== "cancelled"), leftOut)
   return { plan: { ...plan, steps }, advanced: moved || (plan.steps.length === 0 && steps.length > 0) }
 }
