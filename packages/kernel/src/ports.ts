@@ -110,7 +110,7 @@ export type TurnInput = {
   text: string
   attachments: BlobRef[]
   /** Original user authority, before file expansion or synthetic notices. */
-  authority?: { sourceId: string; text: string; synthetic?: boolean }
+  authority?: { sourceId: string; text: string; synthetic?: boolean; /** Every message of the turn was typed in the user's own local terminal (not remote, a peer, a script or a session's shell). Never persisted. */ attended?: boolean }
   selection?: { model?: import("@mendcode/protocol").ModelChoice | undefined; agent?: string | undefined } | undefined
   /** Narrowing options of this turn only (`noReply`, `excludeTools`, `format`); the daemon refuses them for engines that cannot honour them. */
   turnOptions?: import("@mendcode/protocol").TurnOptions | undefined
@@ -181,8 +181,9 @@ export interface EnginePort {
   /**
    * The native tools another harness (Claude Code) may call through the daemon's loopback bridge: everything the session's tier,
    * agent and limits offer, minus what that harness already has of its own (files, shell, search, questions, plans, sub-agents).
+   * `alwaysLoad`: a tool the harness lists with its schema from the start instead of behind its own tool search (the code graph's lookups, `remember`).
    */
-  hostTools?(input: { directory: string; sessionId: SessionId }): Promise<Array<{ name: string; description: string; parameters: unknown }>>
+  hostTools?(input: { directory: string; sessionId: SessionId }): Promise<Array<{ name: string; description: string; parameters: unknown; alwaysLoad?: boolean }>>
   /** One such call inside the other harness's turn: the same approvals, authority, masking, output limits and card as a native call. */
   hostCall?(input: { turn: TurnInput; name: string; args: unknown }): Promise<{ output: string; isError: boolean; images?: Array<{ mime: "image/png" | "image/jpeg"; bytes: Uint8Array }> }>
   runTurn(input: TurnInput): Promise<TurnOutcome>

@@ -74,6 +74,8 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   /** Set on a copy of a chat the sync hub owns and runs (docs/sync.md): the hub's name, and the folder it has there (`directory` is the mapped local one). */
   hub: z.string().max(64).optional(),
   hubDirectory: z.string().max(4096).optional(),
+  /** Set on such a copy while the link to its hub is down: when it went down (ms). The copy's running state is then the last the hub reported, not live. */
+  hubAway: z.number().int().nonnegative().optional(),
   /** A Today chat (docs/today.md), made in Today's own folder: lists show it under Today, not under a project. Only `session.list` sets it. */
   today: z.literal(true).optional(),
   /** True when the user gave the session its title (`session.rename`), not the first message. */
@@ -833,7 +835,10 @@ const SharedSettings = lazySchema(() => z.strictObject({
   share: z.enum(["manual", "auto", "disabled"]).optional(),
   enterprise: z.strictObject({ url: ConsoleUrl.optional() }).optional(),
 }))
-export const ProjectRuntimeConfig = lazySchema(() => SharedSettings.pick({ models: true, defaultPermission: true, defaultAgent: true, shell: true, permission: true, codegraph_index: true }))
+export const ProjectRuntimeConfig = lazySchema(() => SharedSettings.pick({ models: true, defaultPermission: true, defaultAgent: true, shell: true, permission: true, codegraph_index: true }).extend({
+  /** The folders of the project the code graph indexes (`/graph scope <dir>…`, docs/code-graph.md): relative paths; unset indexes the whole folder. */
+  codegraph_scope: z.array(z.string().min(1).max(512)).min(1).max(32).optional(),
+}))
 export const Settings = lazySchema(() => SharedSettings.extend({
   projectConfig: z.record(z.string().min(1).max(4096), ProjectRuntimeConfig).optional(),
   budgets: BudgetPolicy.optional(),
@@ -886,7 +891,7 @@ export const DaemonInfoReport = lazySchema(() => z.strictObject({
   })).max(4).optional(),
   /** The `ownLogins` setting in force: the native engine signs in to ChatGPT for itself, without the Codex CLI's login. */
   ownLogins: z.boolean().optional(),
-  /** The quota refresh probe per listed provider (docs/usage-limit.md); absent when the user listed none. */
+  /** The quota refresh per provider (docs/usage-limit.md): the ones the user listed and the free reads running by themselves; absent when none runs. */
   quotaRefresh: z.array(z.strictObject({
     provider: z.enum(["codex", "claude"]),
     everyMinutes: z.number().int(),
@@ -895,6 +900,8 @@ export const DaemonInfoReport = lazySchema(() => z.strictObject({
     lastProbeAt: z.number().int().optional(),
     probesToday: z.number().int().nonnegative(),
     lastError: z.string().max(200).optional(),
+    /** A free read of the provider's usage page (it spends no quota), running by itself or listed by the user. */
+    free: z.boolean().optional(),
   })).max(2).optional(),
 }))
 export type DaemonInfoReport = z.infer<typeof DaemonInfoReport>
@@ -1015,12 +1022,14 @@ export type StorageReport = z.infer<typeof StorageReport>
 
 export const StorageWorktree = lazySchema(() => z.strictObject({
   directory: z.string().max(4096),
-  /** Who made it: a project sandbox, a loop, fan-out, workflow, workflow merge or compound run, or a worktree git lists that MendCode did not make. */
-  kind: z.enum(["sandbox", "loop", "fanout", "workflow", "merge", "compound", "external"]).optional(),
+  /** Who made it: a project sandbox, a loop, fan-out, workflow, workflow merge, compound run, isolated task, a workflow item's worktree under `<repo>/.mend/worktrees`, or a worktree git lists that MendCode did not make. */
+  kind: z.enum(["sandbox", "loop", "fanout", "workflow", "merge", "compound", "task", "item", "external"]).optional(),
   branch: z.string().max(300).nullable(),
   bytes: z.number().int().nonnegative(),
   /** merged: branch is in the project's HEAD · unmerged: has commits not merged · missing: directory is gone. */
   state: z.enum(["merged", "unmerged", "missing"]),
+  /** Unmerged, but its commits stay after the worktree goes: on MendCode's own branch for it, or pushed. */
+  recorded: z.literal(true).optional(),
   clean: z.boolean(),
   /** false: `bytes` is 0 because the size has not been measured yet (a listing answers without measuring; `worktrees size` does). */
   bytesKnown: z.literal(false).optional(),
@@ -1055,6 +1064,8 @@ export const StorageWorktreesReport = lazySchema(() => z.strictObject({
   managedBytes: z.number().int().nonnegative().optional(),
   /** How many worktrees have no measured size yet. */
   unmeasured: z.number().int().positive().optional(),
+  /** Free bytes on the disk that holds the daemon's data directory; new worktrees are refused below 2 GB. */
+  freeBytes: z.number().int().nonnegative().optional(),
   /** Heavy ignored output (dist, target, .next, node_modules) of idle worktrees and stale `bun build` leftovers; listed only when asked. */
   artifacts: z.array(StorageArtifact).max(500).optional(),
   artifactBytes: z.number().int().nonnegative().optional(),
@@ -1449,6 +1460,8 @@ export const EventsWindow = lazySchema(() => z.strictObject({
   sessionLastSeq: z.number().int().nonnegative(),
   /** The newest window only, when none of its events is a usage record (a long turn of an engine that records one per turn): the session's latest, older than the window, so the context and cache figures still show. */
   usage: SessionEvent.optional(),
+  /** The newest window only, when it begins inside a turn: that turn's `turn.started`, older than the window, so its closing line needs no pages back. */
+  turnStarted: SessionEvent.optional(),
 }))
 export type EventsWindow = z.infer<typeof EventsWindow>
 

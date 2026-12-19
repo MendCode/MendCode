@@ -307,7 +307,7 @@ CREATE TABLE IF NOT EXISTS usage_tools (
 
 -- Usage insights (usage-insights.ts). Efforts: turns per reasoning effort ("default" when the session has
 -- none), counted at turn.started; not backfilled (effort is not in older events). Skills: skill loads per day,
--- from tool_call items titled "skill: <name>". Session stats: turns, tokens (input + output) and active_ms
+-- from tool_call items titled "skill: <name>". Session stats: turns, tokens (input + output + cache read + write) and active_ms
 -- (sum of turn durations) per session. Skills and session stats are backfilled once from the event log.
 CREATE TABLE IF NOT EXISTS usage_efforts (
   day TEXT NOT NULL,
@@ -434,7 +434,8 @@ CREATE TABLE IF NOT EXISTS undone_messages (
 
 -- Session goals (goals.ts): one row per goal. The current goal of a session is its only row with superseded_at NULL; a
 -- replaced or cleared goal stays as history. time_used_ms is the wall time of finished goal turns, active_since the start
--- of the goal turn in progress. budget_notice_sent and pending_steer are the daemon's bookkeeping for one-shot steering.
+-- of the goal turn in progress. budget_notice_sent and pending_steer are the daemon's bookkeeping for one-shot steering;
+-- plan is the goal's plan (JSON, bounded: steps, the user's messages since the goal was set, how the last turn ended).
 CREATE TABLE IF NOT EXISTS goals (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -449,6 +450,7 @@ CREATE TABLE IF NOT EXISTS goals (
   note TEXT,
   budget_notice_sent INTEGER NOT NULL DEFAULT 0,
   pending_steer TEXT,
+  plan TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   superseded_at INTEGER

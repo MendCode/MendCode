@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
-import type { LedgerCategory, LedgerEntry, LedgerPage, LedgerQuery, LedgerScope, Loop, WorkflowRetention, WorkflowRun } from "@mendcode/protocol"
+import { askingLine, type LedgerCategory, type LedgerEntry, type LedgerPage, type LedgerQuery, type LedgerScope, type Loop, type WorkflowRetention, type WorkflowRun } from "@mendcode/protocol"
 
 export const LEDGER_RUN_LIMIT = 50
 export const LEDGER_ENTRY_LIMIT = 512
@@ -96,7 +96,8 @@ export function createAutomationLedger(db: Database) {
   function workflow(run: WorkflowRun, before?: WorkflowRun, historical = true) {
     const drafts: Array<{ key: string; entry: Draft }> = []
     const add = (category: LedgerCategory, kind: string, title: string, summary: string, data: Record<string, unknown>, extra: Partial<Draft> = {}, key = kind) => drafts.push({ key, entry: { run: 0, category, kind, title, summary: summary.slice(0, 2_000), at: run.updatedAt, data, ...extra } })
-    if (!before || before.state !== run.state) add("event", `workflow.${run.state}`, run.name, run.reason ?? run.state, { state: run.state, planHash: run.planHash }, {}, "workflow-state")
+    const waiting = run.state === "needs_input" ? run.tasks.flatMap((task) => (task.state === "needs_input" ? [`${task.id} ${task.asking ? `waits for approval: ${askingLine(task.asking)}` : "waits for input"}`] : [])).join("; ") : ""
+    if (!before || before.state !== run.state) add("event", `workflow.${run.state}`, run.name, run.reason ?? (waiting || run.state), { state: run.state, planHash: run.planHash }, {}, "workflow-state")
     if (before && (before.permissionMode !== run.permissionMode || before.sessionPermission !== run.sessionPermission)) add("event", "workflow.permissions", "Workflow permission settings changed", run.permissionReason ?? `policy ${run.permissionMode ?? "inherited"} · session ${run.sessionPermission ?? "inherited"}`, { permissionMode: run.permissionMode, sessionPermission: run.sessionPermission }, {}, "workflow-permissions")
     if (!before) {
       const { tasks, ...plan } = run.plan
@@ -106,7 +107,8 @@ export function createAutomationLedger(db: Database) {
     for (const task of run.tasks) {
       const old = before?.tasks.find((entry) => entry.id === task.id)
       const extra = { taskId: task.id, ...(task.sessionId ? { sessionId: task.sessionId } : {}) }
-      if (!old || old.state !== task.state || old.attempt !== task.attempt) add("event", `task.${task.state}`, task.title, task.reason ?? `${task.id} · attempt ${task.attempt}`, { state: task.state, attempt: task.attempt }, extra, `task-state:${task.id}`)
+      const asks = task.state === "needs_input" && task.asking && old?.asking?.requestId !== task.asking.requestId
+      if (!old || old.state !== task.state || old.attempt !== task.attempt || asks) add("event", `task.${task.state}`, task.title, task.state === "needs_input" && task.asking ? `waits for approval: ${askingLine(task.asking)}` : task.reason ?? `${task.id} · attempt ${task.attempt}`, { state: task.state, attempt: task.attempt, ...(task.state === "needs_input" && task.asking ? { asking: task.asking } : {}) }, extra, `task-state:${task.id}`)
       if (task.result !== undefined || task.reason !== undefined) add("artifact", "task-result", task.title, task.result ?? task.reason!, { state: task.state, attempt: task.attempt, result: task.result, reason: task.reason }, extra, `task-result:${task.id}:${task.attempt}`)
       if (task.output) add("artifact", "task-output", task.title, `${task.output.kind} output`, { ...task.output, attempt: task.attempt }, extra, `task-output:${task.id}:${task.attempt}`)
     }

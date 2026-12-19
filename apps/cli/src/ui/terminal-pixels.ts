@@ -65,7 +65,7 @@ export function terminalPixels(input: { size(): { width: number; height: number 
         }
         return "" // Late reports are still terminal replies, never editor text.
       })
-      const partial = /\x1b\[[468];[\d;]*$/.exec(rest)
+      const partial = /\x1b\[[468](?:;[\d;]*)?$/.exec(rest)
       if (partial) {
         pending = partial[0]
         rest = rest.slice(0, partial.index)

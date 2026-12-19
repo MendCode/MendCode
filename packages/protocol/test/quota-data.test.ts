@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test"
-import { quotaFresh, quotaReadings, shortSpan, QUOTA_MAX_AGE_MS } from "../src/quota-data"
+import { describe, expect, test } from "bun:test"
+import { EARLY_RESET_DROP, earlyResets, keepResetCredits, RESET_CREDIT_SOON_MS, resetCreditsSummary, quotaFresh, quotaReadings, shortSpan, QUOTA_MAX_AGE_MS } from "../src/quota-data"
 import { effectiveSettings, featureOn, FEATURES, type Tier } from "../src/tier-data"
 
 test("quota freshness rejects future, non-finite and old observations", () => {
@@ -44,4 +44,49 @@ test("continuity stays free in every tier, while minimalist omits optional tools
   expect(minimal.tools["mcp__*"]).toBe(false)
   expect(minimal.tools["graph_*"]).toBe(false)
   expect(minimal.experimental.reasoning_auto).toBe(false)
+})
+
+describe("early resets the provider grants", () => {
+  const HOUR = 3_600_000
+  const at = 1_800_000_000_000
+  const reading = (usedPercent: number, resetsAt: number, fetchedAt = at) => ({ provider: "codex", fetchedAt, source: "t", windows: [{ id: "primary", label: "7d", usedPercent, resetsAt }] })
+
+  test("usage falling sharply, or the reset moving later, inside a window that had not ended is an early reset", () => {
+    expect(earlyResets(reading(80, at + 3 * 24 * HOUR, at - HOUR), reading(0, at + 3 * 24 * HOUR))).toEqual(["7d"])
+    expect(earlyResets(reading(80, at + 3 * 24 * HOUR, at - HOUR), reading(2, at + 7 * 24 * HOUR))).toEqual(["7d"])
+    expect(earlyResets(reading(5, at + 2 * HOUR, at - HOUR), reading(5, at + 7 * 24 * HOUR))).toEqual(["7d"])
+  })
+
+  test("a window that reached its own reset, a small wobble, another provider or an older reading is not one", () => {
+    expect(earlyResets(reading(80, at - 1_000, at - HOUR), reading(0, at + 7 * 24 * HOUR))).toEqual([])
+    expect(earlyResets(reading(40, at + 24 * HOUR, at - HOUR), reading(30, at + 24 * HOUR + 30_000))).toEqual([])
+    expect(earlyResets({ ...reading(80, at + 24 * HOUR, at - HOUR), provider: "claude" }, reading(0, at + 24 * HOUR))).toEqual([])
+    expect(earlyResets(reading(80, at + 24 * HOUR, at + HOUR), reading(0, at + 24 * HOUR))).toEqual([])
+    expect(earlyResets(undefined, reading(0, at + 24 * HOUR))).toEqual([])
+    expect(EARLY_RESET_DROP).toBeGreaterThanOrEqual(10)
+  })
+})
+
+describe("reset credits the provider granted", () => {
+  const HOUR = 3_600_000
+  const now = 1_800_000_000_000
+  const snap = (resetCredits?: object) => ({ provider: "codex", fetchedAt: now, source: "t", windows: [], ...(resetCredits ? { resetCredits } : {}) }) as never
+
+  test("counts the ones not expired, names the nearest expiry and how many expire within a day", () => {
+    expect(resetCreditsSummary(snap({ available: 2, usableNow: 0, expiresAt: [now + 19 * HOUR, now + 14 * 24 * HOUR] }), now)).toEqual({ available: 2, nextExpiresAt: now + 19 * HOUR, expiringSoon: 1 })
+    expect(resetCreditsSummary(snap({ available: 2, usableNow: 0, expiresAt: [now - HOUR, now + 14 * 24 * HOUR] }), now)).toEqual({ available: 1, nextExpiresAt: now + 14 * 24 * HOUR, expiringSoon: 0 })
+    expect(resetCreditsSummary(snap({ available: 3, usableNow: 0 }), now)).toEqual({ available: 3, expiringSoon: 0 })
+    expect(resetCreditsSummary(snap({ available: 0, usableNow: 0, expiresAt: [] }), now)).toBeUndefined()
+    expect(resetCreditsSummary(snap(), now)).toBeUndefined()
+    expect(RESET_CREDIT_SOON_MS).toBe(24 * HOUR)
+  })
+
+  test("a reading that does not speak of them keeps the last listed ones; one that lists them replaces them", () => {
+    const kept = { available: 2, usableNow: 0, expiresAt: [now + HOUR] }
+    const headers: { type: string; provider: string; windows: never[]; fetchedAt: number; source: string; resetCredits?: unknown } = { type: "quota.snapshot", provider: "codex", windows: [], fetchedAt: now, source: "headers" }
+    expect(keepResetCredits(headers, [snap(kept)])).toEqual({ ...headers, resetCredits: kept })
+    const listed = { ...headers, resetCredits: { available: 0, usableNow: 0, expiresAt: [] } }
+    expect(keepResetCredits(listed, [snap(kept)])).toBe(listed)
+    expect(keepResetCredits({ ...headers, provider: "claude" }, [snap(kept)])).not.toHaveProperty("resetCredits")
+  })
 })

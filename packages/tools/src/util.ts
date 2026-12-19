@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto"
+import { statSync, type Stats } from "node:fs"
 import { mkdir, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { OUTPUT_LIMITS, type ToolResult } from "./tool"
@@ -228,6 +229,15 @@ export async function withFileLock<T>(paths: readonly string[], work: () => Prom
   } finally {
     for (const key of keys) if (fileTurns.get(key) === settled) fileTurns.delete(key)
   }
+}
+
+/**
+ * The entry at `file`, or undefined when there is none or it cannot be looked up. `statSync`'s `throwIfNoEntry: false` covers only
+ * ENOENT: a path under a file (ENOTDIR), a name too long (ENAMETOOLONG), a loop (ELOOP) or no permission (EACCES) still throw, and
+ * a probe of a path the model or a command line named must never end a turn.
+ */
+export function statQuietly(file: string): Stats | undefined {
+  try { return statSync(file, { throwIfNoEntry: false }) } catch { return undefined }
 }
 
 export async function exists(path: string): Promise<boolean> {

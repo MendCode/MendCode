@@ -217,7 +217,8 @@ export function createScreen(
       entered = true
       left = false
       if (inline) output.write(`${titles ? "\x1b[22;0t" : ""}\x1b[?25l\x1b[?2004h${focusOn}`)
-      else output.write(`\x1b[?1049h${titles ? "\x1b[22;0t" : ""}\x1b[?25l\x1b[?2004h${focusOn}${mouseOn}${keepFrame ? "" : "\x1b[2J"}`)
+      // After `/restart` the shell's title is still on the stack under the previous process's, which stays shown until this one sets its own.
+      else output.write(`\x1b[?1049h${titles && !keepFrame ? "\x1b[22;0t" : ""}\x1b[?25l\x1b[?2004h${focusOn}${mouseOn}${keepFrame ? "" : "\x1b[2J"}`)
       keepFrame = false
       // Back from the shell or an editor (leaving turned the reports off and put the terminal's colours back): asked again, as it may have changed meanwhile.
       if (modeSubscribed && modeAllowed) output.write(MODE_SUBSCRIBE)
@@ -237,7 +238,8 @@ export function createScreen(
       const altPop = altKeyboard ? keyboard.alternate(false) : ""
       altKeyboard = false
       // Our images go before the alternate screen is left so none stays on the screen we return to.
-      const closing = `\x1b[0m${paintRestore()}${cursorShape === "default" ? "" : "\x1b[0 q"}${keyboard.release()}${mouseOff}${modeSubscribed ? MODE_UNSUBSCRIBE : ""}${focusOff}\x1b[?2004l\x1b[?25h${titles && title ? "\x1b[23;0t" : ""}${images?.clearAll() ?? ""}`
+      // Handing over, the title stays (no flash of the shell's in the tab): the next process takes over its place on the title stack.
+      const closing = `\x1b[0m${paintRestore()}${cursorShape === "default" ? "" : "\x1b[0 q"}${keyboard.release()}${mouseOff}${modeSubscribed ? MODE_UNSUBSCRIBE : ""}${focusOff}\x1b[?2004l\x1b[?25h${titles && title && !(handOver && !inline) ? "\x1b[23;0t" : ""}${images?.clearAll() ?? ""}`
       if (!inline) return void output.write(handOver ? `${closing}\x1b[?25l` : `${closing}\x1b[?1049l`)
       // The prompt and footer go; the history stays in the scrollback and the shell continues under it.
       if (alt) { alt = false; previous = []; output.write(`${mouseOff}${altPop}\x1b[?1049l`) }

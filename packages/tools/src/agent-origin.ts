@@ -156,7 +156,7 @@ RULES.plugins = RULES.profile!
 /** `plugin list|enable|disable|…` is the profile command of that name; any other `plugin <module>` installs an extension (RULES.plugin). */
 const PLUGIN_PROFILE_WORDS = new Set(["list", "status", "enable", "disable", "config", "remove", "restore", "new", "check"])
 /** First words that only read or work inside the session's own authority; the first known first word decides. */
-const SAFE_HEADS = new Set(["run", "session", "sessions", "ps", "logs", "kill", "attach", "docs", "status", "doctor", "context", "usage", "stats", "export", "db", "generate", "completion", "help", "apply", "pr", "acp", "app-server", "ai", "system", "setup", "budget", "remote"])
+const SAFE_HEADS = new Set(["run", "session", "sessions", "ps", "logs", "kill", "attach", "docs", "status", "doctor", "context", "usage", "stats", "export", "db", "generate", "completion", "help", "apply", "pr", "acp", "app-server", "ai", "system", "setup", "budget", "remote", "emoji"])
 const APPROVAL_FLAGS = ["--approve", "--dangerously-skip-permissions"]
 
 /** Words of one command line, split into simple commands; quotes are resolved, substitutions are returned to be read on their own. */
@@ -336,4 +336,61 @@ export function ownerCommandRefusal({ command, cwd, environment }: { command: st
   if (command.length > 200_000) return undefined
   const base = environment ?? process.env
   return checkText(command, { cwd, environment: base, own: real(agentDataDir(base)), variables: new Map() }, 0)
+}
+
+// ---- commands that ask for an administrator's password ---------------------------------------------------------------
+
+/** Programs that run a command as another user after a password prompt (or an OS dialog the user never saw a card for). */
+const ELEVATORS = new Set(["sudo", "doas", "pkexec", "su", "run0", "gsudo"])
+/** `sudo -n` / `doas -n` never prompt: they run only what the user allowed without a password (sudoers NOPASSWD), and fail otherwise. */
+const NON_INTERACTIVE = /^-[a-zA-Z]*n[a-zA-Z]*$|^--non-interactive$/
+/**
+ * The agent shell's answer to `sudo` and the like: the prompt has no terminal here, and a password must never pass through a session.
+ * It names the way that works, `shell_admin` (docs/permissions.md, "Commands that need admin rights").
+ */
+export const ADMIN_SHELL_INSTEAD = "needs admin rights: sudo, doas, su, pkexec and osascript's administrator privileges are refused in this shell (no terminal can take a password here, and none may pass through a session). Call shell_admin instead (find it with tool_search): the user approves the exact command on a card and signs in in the system's own dialog; MendCode never sees the password. sudo -n still runs what the user allowed without a password."
+
+function elevatedText(text: string, depth: number): boolean {
+  if (depth > 4) return false
+  const { commands, nested } = splitCommands(text)
+  return commands.some((words) => elevatedWords(words, depth)) || nested.some((inner) => elevatedText(inner, depth + 1))
+}
+
+function elevatedWords(words: string[], depth: number): boolean {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    if (ASSIGNMENT.test(word)) continue
+    const name = baseName(word).toLowerCase()
+    if (name === "env") {
+      while (i + 1 < words.length && (words[i + 1]!.startsWith("-") || ASSIGNMENT.test(words[i + 1]!))) i++
+      continue
+    }
+    if (WRAPPERS.has(name)) {
+      while (i + 1 < words.length && (words[i + 1]!.startsWith("-") || /^\d+(?:\.\d+)?[smhd]?$/.test(words[i + 1]!))) i++
+      continue
+    }
+    if (ELEVATORS.has(name)) {
+      if (name !== "sudo" && name !== "doas") return true
+      for (let at = i + 1; at < words.length && words[at]!.startsWith("-"); at++) if (NON_INTERACTIVE.test(words[at]!)) return false
+      return true
+    }
+    if (name === "eval") return elevatedText(words.slice(i + 1).join(" "), depth + 1)
+    if (SHELLS.has(name)) {
+      const at = words.findIndex((next, index) => index > i && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(next))
+      return at > 0 && words[at + 1] !== undefined && elevatedText(words[at + 1]!, depth + 1)
+    }
+    return false
+  }
+  return false
+}
+
+/**
+ * Why a session's shell does not run this command: it asks for an administrator's password (`sudo`, `su`, `pkexec`, `doas`, found
+ * through `env`, wrappers, `sh -c`, `eval` and substitutions) or opens the macOS admin dialog behind the user's back (`osascript …
+ * with administrator privileges`). Undefined for everything else, `sudo -n` included.
+ */
+export function privilegeRefusal(command: string): string | undefined {
+  if (command.length > 200_000) return undefined
+  const dialog = /with\s+administrator\s+privileges/i.test(command)
+  return dialog || elevatedText(command, 0) ? `refused: this command ${ADMIN_SHELL_INSTEAD}` : undefined
 }

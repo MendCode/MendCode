@@ -427,7 +427,7 @@ describe("relevance retrieval through the daemon's memory port", () => {
     const forA = texts(a, "how do I deploy this?")
     expect(forA[0]).toBe("Never force push to main")
     expect(forA.slice(1, 3).sort()).toEqual(["Deploy with fly deploy after tagging the release", "Session a is migrating the deploy scripts"])
-    expect(forA).toContain("Lunch is at noon in the kitchen")
+    expect(forA).not.toContain("Lunch is at noon in the kitchen")
     const forB = texts(b, "how do I deploy this?")
     expect(forB).not.toContain("Session a is migrating the deploy scripts")
     expect(forB.slice(0, 2)).toEqual(["Never force push to main", "Deploy with fly deploy after tagging the release"])

@@ -125,12 +125,13 @@ export function systemText(report: SystemReport) {
   return `${JSON.stringify(report.facts, null, 2)}\n`
 }
 
-export const COMMANDS = ["backlog", "run", "export", "acp", "app-server", "session", "memory", "loop", "workflow", "usage", "storage", "worktrees", "profile", "recipe", "area", "customize", "control-plane", "tui", "help", "context", "status", "doctor", "debug", "generate", "completion", "agent", "bot", "import", "uninstall", "cache", "daemon", "loops", "db", "tsm", "github", "pr", "ps", "logs", "kill", "attach"]
+export const COMMANDS = ["backlog", "run", "export", "acp", "app-server", "session", "memory", "loop", "workflow", "usage", "storage", "worktrees", "profile", "recipe", "area", "customize", "control-plane", "tui", "help", "context", "status", "doctor", "debug", "generate", "completion", "agent", "bot", "import", "uninstall", "cache", "compaction", "daemon", "loops", "db", "tsm", "github", "pr", "ps", "logs", "kill", "attach"]
 const SUBCOMMANDS: Record<string, string> = {
   "control-plane": "ai system tui tsm", ai: "env status", env: "status",
   system: "status doctor check toolchain config-paths config-layers precedence adapter-status", debug: "rg config info paths scrap skill startup agent file lsp snapshot wait", rg: "tree files search",
   session: "list create get status inspect export rename fork delete send wait events cancel",
   backlog: "list add done reopen remove clear",
+  compaction: "status mode set reset",
   memory: "list add search", loop: "list create pause resume stop run delete fire",
   workflow: "list preview start show pause resume stop verify delete retry accept",
   package: "list install remove enable disable", recipe: "list apply", profile: "list add remove",

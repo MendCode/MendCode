@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
 import type { SessionEvent, UsageInsights, UsageSession } from "@mendcode/protocol"
+import { usageTokens } from "@mendcode/protocol/wire"
 
 /**
  * Usage insights projections: turns per reasoning effort, skill loads, and per-session turns/tokens/active
@@ -11,6 +12,8 @@ const TERMINAL_TURNS = new Set(["turn.completed", "turn.cancelled", "turn.interr
 const SKILL_PREFIX = "skill: "
 const MAX_SKILL = 100
 const BACKFILL_KEY = "usage_insights_backfill"
+/** Set once session tokens count input + output + cache read + cache write; before, they were input + output. */
+const TOKENS_KEY = "usage_insights_all_tokens"
 const DAY_MS = 86_400_000
 const LIMIT = 10
 
@@ -65,7 +68,7 @@ export function createUsageInsights(input: { db: Database; dayOf: (at: number) =
       turnStarts.delete(event.sessionId)
       if (started !== undefined) q.bumpStats.run(event.sessionId, 0, 0, Math.max(0, event.at - started), dayOf(event.at))
     } else if (event.type === "usage.recorded") {
-      q.bumpStats.run(event.sessionId, 0, event.input + event.output, 0, dayOf(event.at))
+      q.bumpStats.run(event.sessionId, 0, usageTokens(event), 0, dayOf(event.at))
     } else if (event.type === "item.started" && event.kind === "tool_call") {
       const skill = skillOf(event.meta?.tool)
       if (skill) q.bumpSkill.run(dayOf(event.at), skill, 1)
@@ -96,8 +99,8 @@ export function createUsageInsights(input: { db: Database; dayOf: (at: number) =
         starts.delete(row.session_id)
         if (started !== undefined) stat.ms += Math.max(0, row.at - started)
       } else if (row.type === "usage.recorded") {
-        const usage = JSON.parse(row.payload) as { input?: number; output?: number }
-        stat.tokens += (usage.input ?? 0) + (usage.output ?? 0)
+        const usage = JSON.parse(row.payload) as { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
+        stat.tokens += usageTokens({ input: usage.input ?? 0, output: usage.output ?? 0, cacheRead: usage.cacheRead ?? 0, cacheWrite: usage.cacheWrite ?? 0 })
       } else {
         const skill = skillOf((JSON.parse(row.payload) as { meta?: { tool?: unknown } }).meta?.tool)
         if (skill) {
@@ -116,6 +119,22 @@ export function createUsageInsights(input: { db: Database; dayOf: (at: number) =
         q.bumpStats.run(sessionId, 0, 0, 0, stat.last)
       }
       db.query("INSERT INTO meta(key, value) VALUES (?, '1')").run(BACKFILL_KEY)
+      // Counted from the log with every token already: nothing to recount.
+      db.query("INSERT OR IGNORE INTO meta(key, value) VALUES (?, '1')").run(TOKENS_KEY)
+    })()
+  }
+
+  /**
+   * Once: sessions counted before tokens meant input + output + cache read + cache write (`usageTokens`) take that count from their
+   * per-session daily sums (`usage_scope_daily`), one grouped pass; a session those sums do not cover keeps its count. Needs the
+   * scope tables, so it runs after they exist.
+   */
+  function recountTokens() {
+    if (db.query("SELECT 1 FROM meta WHERE key = ?").get(TOKENS_KEY)) return
+    db.transaction(() => {
+      db.run(`WITH sums AS (SELECT session_id, SUM(input + output + cache_read + cache_write) AS tokens FROM usage_scope_daily GROUP BY session_id)
+        UPDATE usage_session_stats SET tokens = MAX(usage_session_stats.tokens, sums.tokens) FROM sums WHERE sums.session_id = usage_session_stats.session_id`)
+      db.query("INSERT INTO meta(key, value) VALUES (?, '1')").run(TOKENS_KEY)
     })()
   }
 
@@ -125,8 +144,9 @@ export function createUsageInsights(input: { db: Database; dayOf: (at: number) =
     FROM usage_session_stats s JOIN sessions x ON x.id = s.session_id`
 
   function read(input: { from: string; to: string; today: string }): UsageInsights {
-    const lifetime = db.query<{ tokens: number | null; since: string | null }, []>("SELECT SUM(input + output) AS tokens, MIN(day) AS since FROM usage_daily").get()
-    const peak = db.query<{ day: string; tokens: number }, []>("SELECT day, SUM(input + output) AS tokens FROM usage_daily GROUP BY day ORDER BY tokens DESC, day DESC LIMIT 1").get()
+    // Tokens as every usage total counts them (`usageTokens`).
+    const lifetime = db.query<{ tokens: number | null; since: string | null }, []>("SELECT SUM(input + output + cache_read + cache_write) AS tokens, MIN(day) AS since FROM usage_daily").get()
+    const peak = db.query<{ day: string; tokens: number }, []>("SELECT day, SUM(input + output + cache_read + cache_write) AS tokens FROM usage_daily GROUP BY day ORDER BY tokens DESC, day DESC LIMIT 1").get()
     const days = db
       .query<{ day: string }, []>("SELECT day FROM usage_daily UNION SELECT day FROM usage_activity WHERE prompts > 0 ORDER BY day")
       .all()
@@ -151,5 +171,5 @@ export function createUsageInsights(input: { db: Database; dayOf: (at: number) =
     }
   }
 
-  return { record, backfill, read }
+  return { record, backfill, recountTokens, read }
 }

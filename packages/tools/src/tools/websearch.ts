@@ -207,6 +207,8 @@ const SUBSCRIPTION_MAX_OUTPUT_TOKENS = 10_000
 
 async function subscriptionSearch({ query, count, recency, fetch, signal, subscription }: Pick<SearchInput, "query" | "count" | "recency" | "fetch" | "signal"> & { subscription: SubscriptionSearch }): Promise<SearchOutcome> {
   let headers: Record<string, string>
+  // Asked again here: the login that was there when the tool was made may be gone, or no longer allowed.
+  if (!subscription.available()) return { ok: false, message: "no ChatGPT login it may use: sign in with /connect chatgpt or set a search API key" }
   try { headers = await subscription.headers() } catch (error) { return { ok: false, message: error instanceof Error ? error.message.replace(/^\[[A-Z]+\]: /, "") : "no ChatGPT login" } }
   const response = await requestJson({
     fetch,
@@ -273,6 +275,7 @@ export function createWebSearchTool({
     description:
       "Search the web and return titles, links, dates and short snippets. Use it for current information, documentation and facts you cannot read from the project; follow up with webfetch to read a result page.",
     permission: "read",
+    concurrent: true,
     args,
     async execute({ query, numResults, recency }, context): Promise<ToolResult> {
       const title = `Search ${query}`.slice(0, 80)

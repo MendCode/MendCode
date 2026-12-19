@@ -88,7 +88,7 @@ describe("pinned memories", () => {
     expect(store.memories.pinnedIn({ scope: "project", directory: "/repo" }, one)).toBe(0)
     store.memories.update(two, { pinned: true })
     expect(store.memories.pinnedIn({ scope: "project", directory: "/repo" })).toBe(2)
-    store.memories.update(one, { status: "archived" })
+    store.memories.update(one, { status: "archived", reason: "test" })
     expect(store.memories.get(one)?.pinned).toBeUndefined()
     expect(store.memories.pinnedIn({ scope: "project", directory: "/repo" })).toBe(1)
     store.close()

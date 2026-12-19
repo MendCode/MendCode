@@ -1,4 +1,5 @@
 import { ContinuitySummary } from "./continuity"
+import { AHEAD_DISCARD_REASONS } from "./compaction-ahead-data"
 import { z } from "zod"
 import { AttachmentDescription, TranscriptMetadata } from "./session-transfer"
 import { PlanReview, PlanReviewReply } from "./plan-review"
@@ -426,6 +427,16 @@ export const QuotaSnapshot = lazySchema(() => z.strictObject({
       resetKind: z.enum(["daily", "weekly", "monthly"]).nullable().optional(),
     })
     .optional(),
+  /**
+   * Early resets the provider granted the account (ChatGPT's reset credits): how many it holds, and how many it can apply now (a
+   * provider lets one be applied only at a limit). Absent when the provider does not say; never guessed.
+   */
+  resetCredits: z.strictObject({
+    available: z.number().int().nonnegative(),
+    usableNow: z.number().int().nonnegative(),
+    /** When each available one expires (epoch ms, soonest first), when the provider lists them. */
+    expiresAt: z.array(z.number().int().nonnegative()).max(16).optional(),
+  }).optional(),
   status: z.enum(["allowed", "warning", "rejected"]).optional(),
   fetchedAt: z.number().int().nonnegative(),
   source: z.string().min(1).max(200),
@@ -486,6 +497,8 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   type: z.literal("session.activity"),
   lifecycle: SessionLifecycle.optional(),
   sessionId: SessionId,
+  /** Set on a sub-agent's push: the session that started it, so a list that did not hold the child keeps it under its parent, never as a row of its own. */
+  parentId: SessionId.optional(),
   directory: z.string().max(4096),
   title: z.string().max(200),
   state: ForegroundState,
@@ -503,6 +516,8 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   agents: z.number().int().nonnegative().max(99).optional(),
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
+  /** True while a shell or edit call of the session runs at the same time as another one in its repository (overlap notes); omitted otherwise. */
+  sharing: z.boolean().optional(),
   /** Null explicitly clears the archive timestamp; omitted by older daemons. */
   archivedAt: z.number().int().nonnegative().nullable().optional(),
   /** The session's unsent draft, so other terminals can label an untitled session; null says it was cleared; omitted by older daemons and for peers. */
@@ -510,6 +525,8 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   /** Set on a copy of a chat the sync hub owns and runs: the hub's name and its folder of the chat, as `session.list` carries them, so a terminal that was open before the copy appeared labels it. */
   hub: z.string().max(64).optional(),
   hubDirectory: z.string().max(4096).optional(),
+  /** Set on such a copy while the link to its hub is down: when it went down (ms). The copy's running state is then the last the hub reported, not live. */
+  hubAway: z.number().int().nonnegative().optional(),
 }))
 
 /** A loop changed (created, woke, finished a run, paused…); carries the whole bounded record. */
@@ -592,8 +609,20 @@ export const ChildrenWaiting = lazySchema(() => z.strictObject({
   children: z.array(z.strictObject({ sessionId: SessionId, title: z.string().max(200) })).max(12),
 }))
 /**
+ * Compaction ahead (docs/compaction.md): the background summary of a session is being written (`writing`), is ready to replace the
+ * history (`ready`), or there is none (`none`, with the reason when one was dropped). Wire only (gseq 0, not stored), local terminals.
+ */
+export const CompactionAhead = lazySchema(() => z.strictObject({
+  ...globalBase,
+  gseq: z.number().int().nonnegative(),
+  type: z.literal("compaction.ahead"),
+  sessionId: SessionId,
+  state: z.enum(["writing", "ready", "none"]),
+  reason: z.enum(AHEAD_DISCARD_REASONS).optional(),
+}))
+/**
  * The code graph of one project directory, for a footer: counts when the index changed, never per request. Sent on the wire only (gseq 0, not stored), and again to a client that connects.
- * `none`: a first build ended without a graph, or a skip no longer holds. `skipped`: the folder is not indexed, and `reason` says why in a few words (`large folder`).
+ * `none`: a first build ended without a graph, or a skip no longer holds. `skipped`: the folder is not indexed, and `reason` says why in a few words (`no git repo`).
  */
 export const CodegraphStatus = lazySchema(() => z.strictObject({
   ...globalBase,
@@ -608,6 +637,11 @@ export const CodegraphStatus = lazySchema(() => z.strictObject({
   reason: z.string().max(40).optional(),
   /** While `indexing`: how much of the first build is done (0 to 99, in steps of ten); absent when it is not known. */
   percent: z.number().int().min(0).max(100).optional(),
+  /** When the file cap cut the index: the source files found (`foundMore`: at least that many); `files` holds the most recently changed. */
+  found: z.number().int().nonnegative().optional(),
+  foundMore: z.literal(true).optional(),
+  /** The top folder that fits the cap, as a `/graph scope` hint. */
+  suggest: z.string().max(200).optional(),
 }))
 /**
  * The PR reviews this daemon runs now, whole each time one changes: each job's watching session, its PR, when it started and its
@@ -641,7 +675,7 @@ export const MflowWaiting = lazySchema(() => z.strictObject({ ...globalBase, typ
 export const TuiControlRequest = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("tui.control.request"), directory: z.string().max(4096), ...TuiRequest.shape }))
 /** An on-device dictation of this terminal, live: the microphone level (0..1) and the transcript so far. Sent only to the terminal that records. */
 export const VoiceLive = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("voice.live"), level: z.number().min(0).max(1).optional(), text: z.string().max(20_000).optional() }))
-export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [VoiceLive, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CodegraphStatus, TuiChanged, AsideChanged, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
+export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [VoiceLive, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CompactionAhead, CodegraphStatus, TuiChanged, AsideChanged, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
 export type GlobalEvent = z.infer<typeof GlobalEvent>
 
 export const ErrorPayload = lazySchema(() => z.strictObject({

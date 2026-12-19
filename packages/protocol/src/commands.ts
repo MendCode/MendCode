@@ -8,7 +8,8 @@ import { BudgetPolicy, SetupPreset } from "./setup"
 import { DebugInput } from "./debug"
 import { MemoryModelInput, MemoryAssistantSelection } from "./memory-model"
 import { ServerHealth, ServerMemory, ServerConfigGet, ServerConfigUpdate, ServerDispose, AppLog, ServerUpgrade } from "./server-rest"
-import { MemoryControlInput, DreamControlInput } from "./memory-control"
+import { MemoryControlInput, MemoryInspectInput, DreamControlInput } from "./memory-control"
+import { MemoryContributeInput, MemoryRecallInput } from "./memory-package"
 import { MemoryWorkspaceList, MemoryBrowse, MemorySharingStatus, MemorySharingConfigure, MemorySharingExport, MemorySharingImport } from "./memory-sharing"
 import { z } from "zod"
 import { currentSettingKeys } from "./settings-renames"
@@ -524,6 +525,8 @@ export const ModelsList = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("models.list"),
   sessionId: SessionId.optional(),
+  /** Ask every provider that can list its models for a new list first (`mendcode models --refresh`); a local client only. */
+  refresh: z.boolean().optional(),
 }))
 
 /** Sets (or with `choice: null`, clears) a session's own model; it applies from the session's next model call, a model of another engine from its next turn. Ack: `ModelsReport`. */
@@ -924,11 +927,14 @@ export const MemoryUpdate = lazySchema(() => z
     text: z.string().min(1).max(2_000).optional(),
     category: z.string().max(64).optional(),
     status: MemoryStatus.optional(),
+    /** Why the memory is archived; required with `status: "archived"`. */
+    reason: z.string().max(200).optional(),
     pinned: z.boolean().optional(),
     scope: MemoryScope.optional(),
     directory: z.string().min(1).max(4096).optional(),
     sessionId: SessionId.optional(),
   })
+  .refine((command) => command.status !== "archived" || (command.reason?.trim().length ?? 0) > 0, { message: "archiving a memory needs a reason", path: ["reason"] })
   .refine((command) => command.scope !== "project" || command.directory !== undefined, { message: "project scope needs a directory", path: ["directory"] })
   .refine((command) => command.scope !== "session" || command.sessionId !== undefined, { message: "session scope needs a sessionId", path: ["sessionId"] })
   .refine((command) => command.scope !== undefined || (command.directory === undefined && command.sessionId === undefined), { message: "directory and sessionId only go with scope", path: ["scope"] })
@@ -1062,7 +1068,8 @@ export const AttachmentClipboard = lazySchema(() => z.strictObject({
 
 /**
  * One chunk of an image or document the session already holds (a user attachment, a tool's image), for drawing it in the
- * transcript. Only blobs the session's own events reference are served, never a path; local clients only. Ack:
+ * transcript. Only blobs the session's own events reference are served, never a path; a local client also reads, for the prompt's
+ * preview, the images it attached on this connection and those of the session's saved draft. Ack:
  * `{ sha256, mime, bytes, offset, data (base64, at most ATTACHMENT_READ_CHUNK bytes), done }`; `target_mismatch` for an unknown blob.
  */
 export const ATTACHMENT_READ_CHUNK = 96 * 1024
@@ -1191,6 +1198,8 @@ export const AcpChats = lazySchema(() => z.strictObject({
 export const SettingsSet = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("settings.set"),
+  /** The chat of another machine (a sync hub's) whose model roles this changes: the change is made on that machine, with only `models` in the patch. */
+  sessionId: SessionId.optional(),
   /** Names renamed in a later version (`profiles` is now `areas`) are read as their current names. */
   patch: z.record(z.string(), z.unknown()).transform(currentSettingKeys),
 }))
@@ -1312,13 +1321,14 @@ export const PackagesRemove = lazySchema(() => z.strictObject({
   purge: z.boolean().optional(),
 }))
 
-/** Brings the newest trashed copy of a removed profile back (disabled until enabled). Ack: `PackagesReport`. */
+/** Brings a trashed copy of a removed profile back (disabled until enabled): the newest, or the one removed at `removedAt`. Ack: `PackagesReport`. */
 export const PackagesRestore = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("profiles.restore"),
   directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(64),
   scope: z.enum(["user", "project"]),
+  removedAt: z.number().int().positive().optional(),
 }))
 
 /**
@@ -1712,6 +1722,11 @@ export const MemoryAssistantArchiveCommand = lazySchema(() => z.strictObject({ .
 }))
 
 export const MemoryControl = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.control"), directory: z.string().min(1).max(4096), input: MemoryControlInput }))
+export const MemoryInspect = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.inspect"), directory: z.string().min(1).max(4096), input: MemoryInspectInput }))
+/** A package reads the memory that applies to a task, ranked and within a budget. Read-only; a session's shell asks for its own project only. */
+export const MemoryRecall = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.recall"), directory: z.string().min(1).max(4096), input: MemoryRecallInput }))
+/** A package or agent proposes a learning for the session's project; it always lands Pending (never saved) and is rate-limited per session. */
+export const MemoryContribute = lazySchema(() => z.strictObject({ ...base, type: z.literal("memory.contribute"), sessionId: SessionId, input: MemoryContributeInput }))
 export const DreamControl = lazySchema(() => z.strictObject({ ...base, type: z.literal("dream.control"), directory: z.string().min(1).max(4096), input: DreamControlInput }))
 
 export const PlanReviewList = lazySchema(() => z.strictObject({ ...base, type: z.literal("plan.review.list"), sessionId: SessionId }))
@@ -2315,6 +2330,9 @@ export const COMMAND_SCHEMAS = {
   "memory.assistant.cancel": MemoryAssistantCancel,
   "memory.assistant.archive": MemoryAssistantArchiveCommand,
   "memory.control": MemoryControl,
+  "memory.inspect": MemoryInspect,
+  "memory.recall": MemoryRecall,
+  "memory.contribute": MemoryContribute,
   "dream.control": DreamControl,
   "plan.review.list": PlanReviewList,
   "prompt.status": PromptStatusQuery,
