@@ -154,3 +154,61 @@ describe("question card", () => {
     expect(h.app.editor.text).toBe("half a thought")
   })
 })
+
+describe("a question that arrives while the person is typing", () => {
+  /** A chat where "half a thought" was typed key by key at `clock.t`, then the question arrives. */
+  async function askingMidSentence(clock: { t: number }, typed: string) {
+    const h = appHarness({ width: 80, height: 40, dataDir: tempDir(), directory: "/work/project", mode: "balanced", now: () => clock.t })
+    h.app.applySettings({ onboarded: true })
+    const chat = conversation(h.sessionId, h.app.onEvent)
+    chat.exchange("Build the deck", "Making the slides first.")
+    for (const key of typed) await h.type(key)
+    const turnId = ids("turn"), requestId = ids("request")
+    chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+    chat.emit({ type: "server.request", requestId, turnId, kind: "question", title: "Images", detail: "How do we make the slides?", options: OPTIONS })
+    chat.emit({ type: "foreground.state", state: "waiting_approval", turnId })
+    h.app.render()
+    return { ...h, chat, requestId, resolved: () => h.sentOf("request.resolve").map((command) => (command as { decision: unknown }).decision) }
+  }
+
+  test("typing goes on in the prompt, a hint says a question waits, and the card shows after a pause with the text parked", async () => {
+    const clock = { t: 1_000_000 }
+    const h = await askingMidSentence(clock, "half")
+    expect(h.text().join("\n")).toContain("question waiting")
+    expect(h.text().join("\n")).not.toContain("How do we make the slides?")
+    // Keys typed while it waits are text, never answers (1 would pick the first option).
+    clock.t += 500
+    await h.type("1")
+    await h.type("\x1b")
+    expect(h.app.editor.text).toBe("half1")
+    expect(h.resolved()).toEqual([])
+    expect(h.text().join("\n")).toContain("question waiting")
+    // A pause: the card takes the prompt, and what was typed comes back after the answer.
+    clock.t += 2000
+    h.app.render()
+    expect(h.text().join("\n")).toContain("How do we make the slides?")
+    expect(h.text().join("\n")).not.toContain("question waiting")
+    await h.app.onKey("2")
+    expect(h.resolved()).toEqual([{ kind: "answer", text: "Run image_gen.py here" }])
+    h.chat.emit({ type: "server.request.resolved", requestId: h.requestId, resolution: "answered" })
+    h.app.render()
+    expect(h.app.editor.text).toBe("half1")
+  })
+
+  test("Enter while it is held sends nothing: it brings the card up and keeps the text", async () => {
+    const clock = { t: 1_000_000 }
+    const h = await askingMidSentence(clock, "not an answer")
+    await h.type("\r")
+    expect(h.resolved()).toEqual([])
+    expect(h.text().join("\n")).toContain("How do we make the slides?")
+    await h.app.onKey("\x1b")
+    expect(h.resolved()).toEqual([{ kind: "deny" }])
+  })
+
+  test("with an empty prompt the card shows at once", async () => {
+    const clock = { t: 1_000_000 }
+    const h = await askingMidSentence(clock, "")
+    expect(h.text().join("\n")).toContain("How do we make the slides?")
+    expect(h.text().join("\n")).not.toContain("question waiting")
+  })
+})

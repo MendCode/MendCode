@@ -633,6 +633,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   subagentOwnerWake: z.boolean().optional(),
   /** Minutes an approval of a background sub-agent waits before it is rejected as timed out and its parent is told (10 when unset; 0 waits for ever). */
   subagentApprovalTimeout: intIn(0, 1440).optional(),
+  /** Minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected; 0 waits for ever. Default 10. */
+  unattendedApprovalTimeout: intIn(0, 1440).optional(),
   /** A turn an orderly daemon stop interrupted continues when the daemon starts again; `false` leaves it interrupted (default on). */
   resumeAfterRestart: z.boolean().optional(),
   /** Sub-agents the `task` tool's description names (built-ins first, 6 when unset); the rest are listed on demand (`agent: "?"`). */
@@ -1443,6 +1445,8 @@ export const EventsWindow = lazySchema(() => z.strictObject({
   lastSeq: z.number().int().nonnegative(),
   more: z.boolean(),
   sessionLastSeq: z.number().int().nonnegative(),
+  /** The newest window only, when none of its events is a usage record (a long turn of an engine that records one per turn): the session's latest, older than the window, so the context and cache figures still show. */
+  usage: SessionEvent.optional(),
 }))
 export type EventsWindow = z.infer<typeof EventsWindow>
 

@@ -147,6 +147,9 @@ export const SYNC_HELP = text([
   "                          back (repeatable)",
   "  follow on|off           keep the hub level on its own (full token of the",
   "                          saved remote; never code)",
+  "  look [on|off|GROUPS]    keep the terminal look in step with the hub: theme,",
+  "                          pet, names, layout (also: enable --look GROUPS);",
+  "                          the newer profile wins, fonts and keys stay local",
 ])
 
 export const MFLOW_HELP = text([

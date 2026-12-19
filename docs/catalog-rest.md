@@ -32,7 +32,7 @@ None is in `READ_ONLY_COMMANDS`. Directory/workspace routing, size limits, CORS 
 | POST `/mcp/:name/auth/authenticate` | waits for an existing flow; otherwise HTTP 202 plus authorization URL |
 | DELETE `/mcp/:name/auth` | forget registration/tokens and disconnect; `{success: true}` |
 | POST `/mcp/:name/connect`, `/disconnect` | `true`; disconnect suppresses lazy discovery until explicit reconnect |
-| GET `/provider` | `{all, default, connected}` with native/preset/plugin model metadata |
+| GET `/provider` | `{all, default, connected}` with native/preset/plugin model metadata; ACP agents (bots) are the provider `acp`, not ChatGPT models |
 | GET `/provider/auth` | provider-keyed indexed `{type, label, prompts?}[]` |
 | POST `/provider/:providerID/oauth/authorize` | `{method, inputs?}` → `{url, method, instructions}` |
 | POST `/provider/:providerID/oauth/callback` | `{method, code?}` → `true`, only for this project's pending method |

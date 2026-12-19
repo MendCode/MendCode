@@ -37,7 +37,11 @@ export function readEventsWindow(input: { store: Store; sessionId: SessionId; be
   const lastSeq = raw.at(-1)?.seq ?? (forward ? (input.after ?? 0) : (input.before ?? 0))
   const more = forward ? lastSeq < sessionLastSeq : raw.length > 0 && store.readBefore(sessionId, firstSeq, 1).length > 0
   const projected = store.messages.project(raw)
-  return { events: input.includeReverted ? projected : withoutUndone(store, sessionId, projected), firstSeq, lastSeq, more, sessionLastSeq }
+  const events = input.includeReverted ? projected : withoutUndone(store, sessionId, projected)
+  // An engine that records one usage per turn leaves a long turn's window without it: the context and cache figures would read n/a.
+  const newest = input.before === undefined && !forward
+  const usage = newest && more && !events.some((event) => event.type === "usage.recorded") ? store.recentUsage(sessionId, 1)[0] : undefined
+  return { events, firstSeq, lastSeq, more, sessionLastSeq, ...(usage && usage.seq < firstSeq ? { usage } : {}) }
 }
 
 /** Cuts the window to what one frame can carry, keeping the end nearest the cursor: the newest events when paging backwards, the oldest when forwards. */

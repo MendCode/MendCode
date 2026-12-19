@@ -215,6 +215,17 @@ describe("output formatting", () => {
     expect(lines(json.out)[0]).toEqual({ schema: SCHEMA, kind: "result", command: "session.create", data: { sessionId } })
   })
 
+  test("session create --hub sends the folder as typed, marked as the hub's, and refuses what a chat on the hub cannot have", async () => {
+    const send: Send = () => ({ ok: true, result: { sessionId } })
+    const hub = harness({ send })
+    expect(await runAutomation(parsed("session", "create", "--hub", "--dir", "~/projects/app", "--model", "claude/opus"), hub.deps)).toBe(0)
+    expect(hub.sent[0]).toMatchObject({ type: "session.create", directory: "~/projects/app", hub: true, title: "" })
+    const bare = harness({ send })
+    await runAutomation(parsed("session", "create", "--hub"), bare.deps)
+    expect(bare.sent[0]).toMatchObject({ directory: "~", hub: true })
+    for (const argv of [["session", "create", "--hub", "--parent", "x"], ["session", "create", "--hub", "--title", "T"], ["session", "list", "--hub"]]) expect([argv, parseAutomation(argv).ok]).toEqual([argv, false])
+  })
+
   test("session send --async reports the queued id", async () => {
     const queueId = ids("queue")
     const send: Send = () => ({ ok: true, result: { queueId } })

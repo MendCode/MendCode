@@ -710,6 +710,8 @@ There is no second input under it, no
   order, unanswered ones included; Enter there sends `request.resolve` with
   `decision.answers: string[][]` (labels containing commas stay intact).
 - Whatever the prompt held when the question came stays aside and comes back once it is gone.
+- A question that arrives while the prompt has text and a key was typed in the last 1.8 s is held: the prompt keeps the keys,
+  the top rule says "question waiting", and the card shows after the pause. Enter in that time shows the card instead of sending.
 
 ### Limits and client helper
 

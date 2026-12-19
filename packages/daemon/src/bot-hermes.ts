@@ -1,6 +1,6 @@
 import { redactSecrets, type BotActivityReport, type ExternalBotInfo } from "@mendcode/protocol"
 import type { AcpAgentConfig } from "../../engine-acp/src/agents"
-import { offerConnectorAgents } from "./bot-connector-agents"
+import { offerConnectorAgents, type ConnectorBot } from "./bot-connector-agents"
 import type { BotConnector } from "./bot-service"
 
 /**
@@ -190,6 +190,7 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
       }
       const active = new Set<string>(activity.keys())
       const agents: Record<string, AcpAgentConfig> = {}
+      const described: Record<string, ConnectorBot> = {}
       const bots = profiles.filter((profile) => PROFILE_NAME.test(profile.name ?? "")).map((profile): ExternalBotInfo => {
         const agent = `hermes-${profile.name}`
         agents[agent] = {
@@ -197,6 +198,7 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
           args: [...from.args, ...(profile.name === "default" ? [] : ["-p", profile.name]), "acp"],
           ...(from.home ? { env: { HERMES_HOME: from.home } } : {}),
         }
+        described[agent] = { name: (profile.display_name || profile.name).slice(0, 100), origin: "hermes", ...(profile.model ? { model: profile.model.slice(0, 100) } : {}) }
         return {
           origin: "hermes",
           id: profile.name,
@@ -211,7 +213,7 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
           ...(finished.get(profile.name)?.length ? { recent: finished.get(profile.name)!.sort(newest).slice(0, RECENT_MAX) } : {}),
         }
       })
-      offerConnectorAgents("hermes-", agents)
+      offerConnectorAgents("hermes-", agents, described)
       listed = { at: now(), bots }
       return bots
   }

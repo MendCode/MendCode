@@ -117,6 +117,14 @@ The `acp.registry` command (`operation: list|add`, `agentId` for add) is lazy-va
 
 Remote/peer clients cannot edit `acpAgents`. A full-token remote client can run ACP turns only when the host lists the agent in the local-only `remoteEngines` setting (`["acp:<agent>"]`, or `["acp"]` for every configured agent; `"pi"` does the same for pi). Nothing is listed by default, read-only tokens never run turns, and a remote client cannot change the setting. See [remote.md](remote.md#remote-engines).
 
+### Over HTTP, bots and the agent's own chats
+
+An HTTP client with a full token that reaches the daemon's loopback port itself (the machine's own user: no forwarding header, no foreign `Host`, so not a tunnel) runs ACP turns without `remoteEngines`; every other HTTP or remote client still needs the host to list the agent. Read-only tokens never run turns.
+
+`GET /provider` lists ACP agents under one provider, `acp` (name "Bots"), apart from the ChatGPT models. A bot from a connector (a Hermes profile) carries `name` (its own display name) and `bot: { agent, origin, name, model }` with the model the profile really runs; sessions on a bot report `model.providerID: "acp"`, and a prompt may still name the bot with `openai` or `chatgpt` as older builds did. A turn that names an ACP bot (`selection.model`) makes it the session's model.
+
+`acp.chats` (local clients and the loopback full token only; it starts the agent process) reads what the agent keeps itself: `operation: "list"` (`session/list`, one page, optionally of one `cwd`), `"read"` (`session/load` replayed and not kept) and `"resume"` (a new session in `directory` bound to that chat, so the next message continues it). An agent without the method answers `supported: false`. The agent decides what it lists: Hermes lists only chats whose source is `acp`.
+
 ## Agent transport
 
 MendCode starts the agent with its stdio as the transport (one JSON-RPC 2.0 message per line) and acts as the ACP client:
@@ -139,7 +147,7 @@ Full-tier per-agent [thread bridge opt-in](thread-mcp.md) supplies a loopback HT
 
 ### Prompt content
 
-`session/prompt` sends the text and, when the agent accepts images, image blocks. Other attachments become a text marker.
+`session/prompt` sends the text and what the agent declared it takes (`promptCapabilities`): image blocks for images, audio blocks for audio, and any other file up to 2 MB as an embedded resource when it declares `embeddedContext` (text files as text, the rest as a blob). What the agent did not declare becomes a text marker.
 
 ACP has no system prompt. The first prompt of a new agent session, not one resumed with `session/load`, starts with one more text block: what MendCode draws and where its docs are (`mendcode docs`), as [Claude Code](claude-code.md) gets after its prompt.
 

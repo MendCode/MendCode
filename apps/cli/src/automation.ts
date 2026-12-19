@@ -58,10 +58,10 @@ export const SCHEMA = "mendcode.cli"
 export const EXIT = { ok: 0, failed: 1, stopped: 2, timeout: 3, needsInput: 4, denied: 5, usage: 64 } as const
 
 export const NAMES = ["backlog", "session", "memory", "loop", "workflow", "usage", "storage", "profile", "package", "recipe", "area", "customize", "control-plane", "tui", "help", "stats", "prompt", "context", "status", "doctor", "debug", "generate", "completion", "export", "import", "worktree", "workflows", "packages", "profiles", "marketplace", "runtime", "plugin", "plugins", "plug", "plugin-auth", "db", "tsm", "github", "pr", "mflow", "console", "share", "login", "logout", "switch", "orgs", "open", "sync"] as const
-const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code"])
+const BOOLEAN_FLAGS = new Set(["json", "all", "wait", "approve", "dangerously-skip-permissions", "follow", "user", "now", "goal", "help", "clean", "dry-run", "vacuum", "compact", "worktrees", "project", "replace", "yes", "no-audit", "preview", "auto", "deterministic", "apply", "enable", "disable", "use", "no-use", "input", "no-input", "generate", "no-generate", "output", "no-output", "show-full", "all-projects", "active", "archived", "restore", "async", "keep-open", "idle", "version", "httpapi", "hono", "index", "sanitize", "latest", "reasoning", "no-reasoning", "no-tools", "metadata", "no-metadata", "timestamps", "no-timestamps", "purge", "switch", "summary", "fast", "no-memories", "no-settings", "code", "hub"])
 /** `workflow list` shows the newest this many runs unless `--limit` says otherwise. */
 const WORKFLOW_LIST_LIMIT = 50
-const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir"])
+const VALUE_FLAGS = new Set(["dir", "commit", "title", "limit", "timeout", "after", "every", "daily", "runs", "days", "engine", "session", "format", "name", "criteria", "category", "status", "older-than", "delta-idle", "worktree-idle", "permission", "task", "reason", "note", "compat", "state", "preset", "proposal", "backup", "scope", "tags", "from-file", "from", "max-proposals", "mode", "provider", "model", "max-prompt-tokens", "max-entries", "project-max-entries", "global-compaction-max-entries", "dream-consolidation-policy", "tools", "focus", "role", "workflow", "data-dir", "parent", "agent", "variant", "effort", "max-count", "since", "search", "message-id", "timeout-ms", "interval-ms", "command", "query", "id", "description", "kind", "channel", "source-type", "source-url", "compat-mendcode", "compat-runtime-pack", "plan-file", "definition-id", "revision-id", "task-id", "source", "before", "run", "location", "url", "type", "entry", "request-id", "args", "out", "agents", "tokens", "usd", "minutes", "sync-token-file", "move-dir", "look"])
 /** Flags that may be given several times; their values are collected in order. */
 const REPEAT_FLAGS = new Set(["check", "file", "glob", "include", "exclude", "path-map", "allow-flagged"])
 const DEFAULT_LIST_LIMIT = 50
@@ -197,6 +197,7 @@ export const USAGE: Record<string, string> = {
     "           --project PATH --state STATE --search TEXT --agent A --model P/M",
     "  create   --title T --parent ID --agent A --model P/M --variant V",
     "           --effort LEVEL --fast",
+    "           --hub   run it on the sync hub: --dir is the hub's folder (default ~)",
     "  inspect  --limit N --summary",
     "  send     --async | --wait   --mode auto|queue|steer|restart",
     "           --approve | --dangerously-skip-permissions",
@@ -1585,9 +1586,13 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     }
 
     case "session.create": {
-      const selected = await sessionSelection(client, command, { directory: dir })
+      // On the hub the model is the hub's to check (its own list), so it goes as typed instead of being looked up in this machine's.
+      const selected = command.hub
+        ? { ok: true as const, model: command.model ? { model: command.model, ...(command.variant ? { variant: command.variant } : {}), ...(command.effort ? { effort: command.effort } : {}), ...(command.fast ? { fast: true as const } : {}) } : undefined, agent: undefined }
+        : await sessionSelection(client, command, { directory: dir })
       if (!selected.ok) return fail(selected.message)
-      const reply = await daemon({ type: "session.create", directory: dir, title: command.title, ...(command.parent ? { parentId: command.parent as SessionId } : {}), ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}) })
+      // `--hub`: the folder is the sync hub's own (`--dir` as typed, `~` when absent) and the chat runs there.
+      const reply = await daemon({ type: "session.create", directory: command.hub ? command.projectDir ?? "~" : dir, ...(command.hub ? { hub: true as const } : {}), title: command.title, ...(command.parent ? { parentId: command.parent as SessionId } : {}), ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}) })
       if (!reply.ok) return fail(reply.message)
       return result({ sessionId: reply.result.sessionId }, `${reply.result.sessionId}\n`)
     }

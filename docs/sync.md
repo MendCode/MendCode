@@ -15,7 +15,7 @@ mendcode sync status
 `--sync` creates a second token on the hub, `<device>-sync`, that may only sync (it cannot run turns, read settings or anything else; `--run` lets it also run turns in the hub's projects, see [Running on the hub](#running-on-the-hub)), saves it to `<data dir>/remote/<remote>.sync-token` (mode 0600) and writes `<data dir>/sync.json`. By hand, with a token from `mendcode remote token create --sync --name laptop-sync` on the hub:
 
 ```sh
-mendcode sync enable vps --sync-token-file ~/.mendcode/remote/vps.sync-token [--path-map /Users/me/code=/home/me/code] [--no-memories] [--no-settings]
+mendcode sync enable vps --sync-token-file ~/.mendcode/remote/vps.sync-token [--path-map /Users/me/code=/home/me/code] [--no-memories] [--no-settings] [--look GROUPS]
 mendcode sync disable
 ```
 
@@ -76,6 +76,16 @@ A device whose sync token was made with `--run` (`remote setup HOST --sync --run
 
 The run token adds only these commands to what a sync token may send: start a chat (in a folder the hub already works in, with no parent, agent, model or title), send a prompt (to a root chat of the hub that no device holds; its images, PDFs and pasted text are uploaded to the hub first, see [Attachments to a hub chat](#attachments-to-a-hub-chat)), cancel, answer an approval (without saving rules or memories), act on the chat's queue (send now, steer, drop, edit, move a queued message), `/cd` for a root chat of the hub (`session.cd`: the folder must exist on the hub and lie inside a folder it already works in, the same rule as a new chat, and the chat must be idle and not held by a device; the mirror follows with the hub's workspace change) and the folder list that `/cd` completion shows (`session.dirs`: the names of the subfolders of such a folder, nothing else, at most 500 names; no file names or contents). Paths in these two commands are the hub's: relative ones start at the chat's folder on the hub and `~` is the hub's home. A path outside the hub's project folders, or that does not exist, is refused with the reason; with the hub unreachable they say "hub is not connected". A hub built before these two commands answers that it does not know them (the device says to update the hub or make the token with `--run`); the existing `--run` token covers them, nothing is re-issued. It cannot run a shell, read files, change settings or a chat's permission mode, start sub-agents or touch anything else. A plain sync token (`--sync` alone) cannot run anything: the refusal says so.
 
+### Start on the hub
+
+A chat can start in any folder of the hub from this machine in one step, with no chat made on the hub first.
+
+- In the terminal: `+ New chat…` (or `N`) › `Browse <hub>…`, then pick a project or walk its folders ([the picker](sidebar.md#new-chat)). The chat starts on the model of the chat you have open, so set it with `/model` first or after: `/model` on a chat the hub owns changes that chat's model on the hub.
+- From the command line: `mendcode session create --hub [--dir PATH] [--model ID] [--effort LEVEL]`. `--dir` is the hub's folder, read there (`~` and `..` work; default `~`), and the model is checked against the hub's own list.
+- The folder must exist on the hub and lie inside a folder it already works in (its default folder or a project with chats), the same rule as `/cd`. A folder it refuses, or one it does not have, is refused before any chat exists, with the reason.
+
+`session.dirs` with no `sessionId` lists a hub folder for this, and `session.create` with `hub: true` names the folder as the hub's own. Both need a `--run` token. The hub decides the permission mode (`syncRunPermission`) as for any chat a device starts.
+
 ### Live streaming
 
 While sync is on, the device keeps one extra connection to the hub that follows up to 16 of the hub's chats (`sync.peer` op `tail` with `push`, up to 20 s per wait): the chats live here first (one this machine runs on the hub, one a terminal holds open), then those the hub's change feed says run a turn, then the copies the hub changed most recently. The hub sends new events on that connection as it stores them: the first after a pause at once, a steady stream at most every 80 ms with what arrived meanwhile, so streamed text, a turn that starts or ends, and the running and idle marks in the lists reach this machine one network trip after the hub stored them, and opening a chat that ran meanwhile finds it already copied. A hub built before `push` gets plain long polls instead: it answers as soon as a followed chat has news (after gathering what arrives within 15 ms on a current hub). A hub that does not know `tail` at all is simply polled; the device asks again after 10 minutes. The same ordering and de-duplication rules apply, and a batch that would leave a gap is asked for again. The polling round stays on as a 1.5 s safety net while a chat runs here, and takes over at 300 ms when the push does not work. The hub holds at most one wait per device; a quiet device sends one wait every 20 s.
@@ -85,6 +95,28 @@ A round copies a chat's running turn as far as it got when the hub says the chat
 ### When the hub is away
 
 A command of a chat the hub already owns (prompt, cancel, approval, queue action) given while the hub is unreachable is held on this machine and sent, in order, when the link is back; the screen says "sending when reconnected", and `mendcode sync status` shows how many are held. At most 32 are held, for at most 10 minutes each. Starting a new chat is refused with a short "hub is not connected" message instead. While something is held or a hub chat is live, the device looks for the hub again every 2 seconds at most (a quiet device backs off up to a minute).
+
+## Keeping the terminal look in step
+
+The terminal's look and personal settings (`tui/profile.json`) are not copied by sessions, memories or `parity`. They sync on their own, per group, only when you turn a group on:
+
+```sh
+mendcode sync look on                # every group
+mendcode sync look theme,pet         # only these
+mendcode sync look off
+mendcode sync enable REMOTE --look names,layout
+```
+
+| Group | Keys |
+|---|---|
+| `theme` | the theme and its colors (`theme`, `userTint`, `statusColors`, `markdownColors`, `sessionAccent`…) |
+| `pet` | the pet and the home mascot (`pet`, `petSize`, `homeMascot`, `mascotMotion`…) |
+| `names` | the names, leads and logo text (`username`, `userLead`, `assistantName`, `tagline`, `logoKind`, `footerText`…) |
+| `layout` | every other portable key: density, sidebar, footer rows, message layout, what the status line shows |
+
+On every sixth sync round (with the settings), a device compares each key of the groups on with the hub. A key only one side changed since the last sync goes to the other; when both changed, or there was no last sync, the profile file written later wins. A key removed on one side is removed on the other. Values are checked with the profile's own validation, a refused one is skipped, and the profile is written as `/customize` writes it (a backup first, atomically, the other keys left alone).
+
+Never synced, in any group: what depends on the terminal or the machine (fonts, key protocol, glyph mode, mouse and clipboard options, notifications, the terminal title, hidden project folders, remembered visits and the tutorial mark, slash command lists, quota refresh) and every key a profile may not set (`processMode`, `copyOnSelect`, `fileOpener`…). Custom theme and pet files are not in the profile: `sync parity --apply` sends themes, and a built-in pet needs nothing. A hub built before this answers that it does not know the look yet, and `sync status` says so.
 
 ## Keeping the hub like this machine
 
@@ -107,7 +139,7 @@ mendcode sync enable REMOTE --follow          # or: sync follow on|off
 | graft | Reported only: the version here and there. Parity installs no tools |
 | Preference settings | Listed when they differ; session sync carries them (`--no-settings` turns that off) |
 
-Left alone, always: what only the hub has (listed as `only there`), credentials and logins (providers, keys, MCP sign-ins, tokens), authority and machine settings (permissions, tier, models, execution, trusted folders), the terminal's own look (`tui/`, `activation.json`) and bot state. A unit the hub keeps behind a link (a `skills` folder pointing into a checkout) is `blocked`, never written through.
+Left alone, always: what only the hub has (listed as `only there`), credentials and logins (providers, keys, MCP sign-ins, tokens), authority and machine settings (permissions, tier, models, execution, trusted folders), the terminal's own look (`tui/`, `activation.json`; [look sync](#keeping-the-terminal-look-in-step) carries it when asked) and bot state. A unit the hub keeps behind a link (a `skills` folder pointing into a checkout) is `blocked`, never written through.
 
 It runs on this machine and talks to the hub with the full token of the saved remote (`remote add NAME HOST:PORT --token-file F`; `remote setup` saves one). The hub accepts it only from a full token: a sync, run, bot or read-only token is refused, so a device that can only sync cannot change the hub's configuration. The hub checks the bundle's hashes, plans it as a configuration import that replaces what differs, and applies it with a journal and backups: `mendcode config-bundle rollback ID --dir HUB_DIR` on the hub undoes it. A bundle holds at most 32 MiB.
 
@@ -125,7 +157,7 @@ Each round sends at most 64 requests, one at a time; a history page holds at mos
 
 | File | What it holds |
 |---|---|
-| `sync.json` | This machine is a device: the remote's name, the token file, `pathMap`, `memories`, `settings`, `follow` (mode 0600, no token) |
+| `sync.json` | This machine is a device: the remote's name, the token file, `pathMap`, `memories`, `settings`, `follow`, `look` (mode 0600, no token) |
 | `sync-hub.json` | This machine serves as a hub |
 | `remote/<remote>.sync-token` | The sync-only token (mode 0600, never printed) |
 

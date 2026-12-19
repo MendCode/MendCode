@@ -15,7 +15,7 @@ import type { QuestionInfo } from "@mendcode/protocol"
 export function createRequests(ctx: AppContext, actions: {
   secretTail: ReturnType<typeof createSecrets>["secretTail"]
 }) {
-  const { input, state, editor, report, requestFrame, say, fail, glyphs: g } = ctx
+  const { input, state, now, editor, report, requestFrame, say, fail, glyphs: g } = ctx
   const { secretTail } = actions
 
   /** The plan the agent presented (the text of its plan_submit card), for editing. */
@@ -132,6 +132,36 @@ export function createRequests(ctx: AppContext, actions: {
   let batch: QuestionDraft | undefined
   /** What was typed in the prompt when a question arrived: it waits here while the card holds the editor, and comes back after. */
   let parked: string | undefined
+
+  /** How long the prompt must be still before a question that arrived mid-sentence takes it over. */
+  const HOLD_MS = 1800
+  let lastKeyAt = Number.NEGATIVE_INFINITY
+  let holdTimer: ReturnType<typeof setTimeout> | undefined
+
+  function releaseQuestionHold() {
+    lastKeyAt = Number.NEGATIVE_INFINITY
+    requestFrame()
+  }
+
+  /** A terminal read: the person is typing. One assignment per read, nothing else. */
+  function noteTyping() {
+    lastKeyAt = now()
+  }
+
+  /**
+   * True while a question waits behind what the person is typing: the card has not taken the prompt yet, the prompt has text, and
+   * the last keystroke was under HOLD_MS ago. Once the card shows (or the prompt is empty) it is never held again for that request.
+   * The only cost is a timer that exists while a question is held.
+   */
+  function questionHeld(): boolean {
+    // Cheapest tests first: this runs every frame, and nothing is held unless a key came in the last HOLD_MS with text in the prompt.
+    const left = lastKeyAt + HOLD_MS - now()
+    if (left <= 0 || editor.isEmpty()) return false
+    const request = state.transcript.pendingRequests[0]
+    if (!request || request.kind !== "question" || batch?.requestId === request.requestId) return false
+    holdTimer ??= setTimeout(() => { holdTimer = undefined; requestFrame() }, left + 20)
+    return true
+  }
 
   /** The questions a request asks, with secrets masked: a batch's own, or its single question (title as header, detail as the text). */
   function questionsOf(request: PanelRequest): QuestionInfo[] {
@@ -371,7 +401,7 @@ export function createRequests(ctx: AppContext, actions: {
   /** The pending request as the panels draw it: the transcript's title and detail plus the wire extras. */
   function pendingPanelRequest(): (PanelRequest & { kind: "approval" | "question" }) | undefined {
     const request = state.transcript.pendingRequests[0]
-    if (!request) return undefined
+    if (!request || questionHeld()) return undefined
     const extras = state.turnState.extras(request.requestId)
     return { ...request, title: maskSecretMarkers(request.title, secretTail), detail: maskSecretMarkers(request.detail, secretTail), ...extras }
   }
@@ -450,5 +480,5 @@ export function createRequests(ctx: AppContext, actions: {
     const drawn = ctx.views.draw("approval", model, { width, height: Math.max(8, input.screen.size.height - 4) })
     return { rows: drawn.lines, hits: panelHits(drawn.hits), kind: "approval" }
   }
-  return { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel }
+  return { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold }
 }

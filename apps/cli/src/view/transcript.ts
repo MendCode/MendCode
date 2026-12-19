@@ -1274,7 +1274,15 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         compactionUpdates.set(event.turnId, event)
         addNotes(event, usageNotes.apply(event))
         for (const block of blocks) if (block.kind === "compaction" && block.turnId === event.turnId) cache.delete(block.itemId)
-        if (event.state === "packed" && lastUsage) lastUsage = { ...lastUsage, contextTokens: undefined }
+        if (event.state === "packed" && lastUsage) {
+          // An engine that compacts itself says how large the history became (`postTokens`): that is the context until its next call is recorded.
+          // Records from before the engine sent it carry the same figure in the card's words: "~205000 → ~70000 tokens".
+          const card = blocks.findLast((block) => block.kind === "compaction" && block.turnId === event.turnId && block.status === "ok")
+          const packedTo = typeof card?.meta?.postTokens === "number" ? card.meta.postTokens : /Claude Code compacted its context: ~\d+ → ~(\d+) tokens\./.exec(card?.text ?? "")?.[1]
+          const packedTokens = packedTo === undefined ? undefined : Number(packedTo)
+          const { contextApprox: _approx, ...kept } = lastUsage
+          lastUsage = packedTokens !== undefined && Number.isFinite(packedTokens) && packedTokens > 0 ? { ...kept, contextTokens: packedTokens, contextApprox: true } : { ...kept, contextTokens: undefined }
+        }
         invalidateCounts()
         break
       case "turn.started":
@@ -2047,6 +2055,16 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
      */
     agentThreadLoaded: (itemId: ItemId): boolean => index.has(itemId),
     prepend,
+    /**
+     * The session's latest usage record when the opening window holds none (a long turn of an engine that records one per turn): it
+     * gives the context and the cache figures their last reading without a note or a position in the log. Applied before the window.
+     */
+    seedUsage(event: Extract<SessionEvent, { type: "usage.recorded" }>) {
+      if (lastUsage) return
+      lastUsage = { provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
+      usageNotes.apply(event)
+      revision++
+    },
     release,
     get lastSeq() {
       return lastSeq

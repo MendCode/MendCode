@@ -5,7 +5,7 @@ import type { SessionId } from "@mendcode/protocol"
 /** `mendcode sync …` (docs/sync.md): this machine's session sync with a saved remote, the hub. */
 export type SyncAutomation = {
   kind: "sync"
-  action: "enable" | "disable" | "status" | "now" | "take" | "release" | "handoff" | "hub-off" | "parity" | "follow"
+  action: "enable" | "disable" | "status" | "now" | "take" | "release" | "handoff" | "hub-off" | "parity" | "follow" | "look"
   remote?: string
   id?: string
   tokenFile?: string
@@ -13,19 +13,31 @@ export type SyncAutomation = {
   memories?: boolean
   settings?: boolean
   follow?: boolean
+  /** `look`: the groups of the terminal profile kept in step (theme, pet, names, layout); empty turns it off. */
+  look?: string[]
   /** `parity`: bring the hub level (else only compare), and what that may send. */
   apply?: boolean
   allowFlagged?: string[]
   allowCode?: boolean
 }
 
-export const SYNC_USAGE = "usage: sync enable REMOTE [--sync-token-file F] [--path-map LOCAL=REMOTE]... [--no-memories] [--no-settings] [--follow] | disable | status | now | take ID | release ID | handoff ID | hub-off | parity [REMOTE] [--apply] [--code] [--allow-flagged PATH]... | follow on|off"
+export const SYNC_USAGE = "usage: sync enable REMOTE [--sync-token-file F] [--path-map LOCAL=REMOTE]... [--no-memories] [--no-settings] [--follow] [--look GROUPS] | disable | status | now | take ID | release ID | handoff ID | hub-off | parity [REMOTE] [--apply] [--code] [--allow-flagged PATH]... | follow on|off | look [on|off|GROUPS]"
+
+/** `on`, `off` or a comma list of the look groups (the same groups as packages/daemon/src/sync/look.ts). */
+const LOOK_GROUPS = ["theme", "pet", "names", "layout"]
+function parseLookGroups(text: string): string[] | { error: string } {
+  if (text === "off") return []
+  if (text === "on") return [...LOOK_GROUPS]
+  const groups = text.split(",").map((word) => word.trim()).filter(Boolean)
+  const unknown = groups.filter((group) => !LOOK_GROUPS.includes(group))
+  return !groups.length || unknown.length ? { error: `look groups are ${LOOK_GROUPS.join(", ")} (or on, off); not ${unknown.join(", ") || "empty"}` } : [...new Set(groups)]
+}
 
 export function parseSyncAutomation(words: string[], flags: Map<string, string | true>, repeated: Map<string, string[]>): SyncAutomation | { error: string } {
   const [action, target, ...extra] = words
   if (extra.length) return { error: SYNC_USAGE }
-  const enableOnly = flags.has("sync-token-file") || repeated.has("path-map") || flags.has("no-memories") || flags.has("no-settings")
-  if (action !== "enable" && enableOnly) return { error: "--sync-token-file, --path-map, --no-memories and --no-settings belong to sync enable" }
+  const enableOnly = flags.has("sync-token-file") || repeated.has("path-map") || flags.has("no-memories") || flags.has("no-settings") || flags.has("look")
+  if (action !== "enable" && enableOnly) return { error: "--sync-token-file, --path-map, --no-memories, --no-settings and --look belong to sync enable (`sync look` changes the look later)" }
   if (action !== "enable" && flags.has("follow")) return { error: "--follow belongs to sync enable; `sync follow on|off` changes it later" }
   if (action !== "parity" && (flags.has("apply") || flags.has("code") || repeated.has("allow-flagged"))) return { error: "--apply, --code and --allow-flagged belong to sync parity" }
   switch (action) {
@@ -33,7 +45,10 @@ export function parseSyncAutomation(words: string[], flags: Map<string, string |
       if (!target || !/^[A-Za-z0-9_-]{1,64}$/.test(target)) return { error: "sync enable needs the name of a saved remote (mendcode remote list)" }
       const tokenFile = flags.get("sync-token-file")
       const pathMap = repeated.get("path-map") ?? []
-      return { kind: "sync", action, remote: target, ...(typeof tokenFile === "string" ? { tokenFile } : {}), ...(pathMap.length ? { pathMap } : {}), memories: !flags.has("no-memories"), settings: !flags.has("no-settings"), follow: flags.has("follow") }
+      const lookText = flags.get("look")
+      const look = lookText === undefined ? [] : typeof lookText === "string" ? parseLookGroups(lookText) : { error: "--look needs on, off or groups (theme, pet, names, layout)" }
+      if ("error" in look) return look
+      return { kind: "sync", action, remote: target, look, ...(typeof tokenFile === "string" ? { tokenFile } : {}), ...(pathMap.length ? { pathMap } : {}), memories: !flags.has("no-memories"), settings: !flags.has("no-settings"), follow: flags.has("follow") }
     }
     case "parity": {
       if (target && !/^[A-Za-z0-9_-]{1,64}$/.test(target)) return { error: "sync parity takes the name of a saved remote (mendcode remote list)" }
@@ -43,6 +58,10 @@ export function parseSyncAutomation(words: string[], flags: Map<string, string |
     }
     case "follow":
       return target === "on" || target === "off" ? { kind: "sync", action, follow: target === "on" } : { error: "usage: sync follow on|off" }
+    case "look": {
+      const groups = parseLookGroups(target ?? "on")
+      return "error" in groups ? groups : { kind: "sync", action, look: groups }
+    }
     case "disable": case "status": case "now": case "hub-off":
       return target ? { error: SYNC_USAGE } : { kind: "sync", action }
     case "take": case "release": case "handoff":
@@ -66,6 +85,8 @@ function statusText(status: Record<string, unknown>) {
   const lines = [`Sync: with ${status.remote} · ${status.connected ? "connected" : "not connected"} · last round ${time(status.lastOkAt)}${status.lastError ? ` · ${status.lastError}` : ""}`]
   const follow = status.follow as { at: number; ok: boolean; summary: string } | undefined
   if (follow) lines.push(`  hub follows this machine's configuration: ${follow.at ? `${follow.ok ? "last check" : "failed"} ${time(follow.at)} · ${follow.summary}` : "not checked yet"}`)
+  const look = status.look as { groups: string[]; at: number; note?: string } | undefined
+  if (look) lines.push(`  look synced: ${look.groups.join(", ")} · ${look.note ?? (look.at ? `last ${time(look.at)}` : "not checked yet")}`)
   for (const session of sessions) lines.push(`  ${session.sessionId}  ${(session.title || "untitled").slice(0, 50)}  · owned by ${session.owner}${session.note ? ` · ${session.note}` : ""}`)
   return `${lines.join("\n")}\n`
 }
@@ -99,6 +120,16 @@ export async function runSyncAutomation(command: SyncAutomation, ctx: Context): 
     if (!reply.ok) return ctx.fail(reply.message)
     return ctx.result(reply.result, parityText(reply.result))
   }
+  if (command.action === "look") {
+    const { readSyncConfig, writeSyncConfig } = await import("@mendcode/daemon/sync-config")
+    const current = readSyncConfig(ctx.dataDir)
+    if (!current) return ctx.fail("sync is off on this machine (mendcode sync enable REMOTE)")
+    const look = command.look ?? []
+    writeSyncConfig(ctx.dataDir, { ...current, look })
+    const reloaded = await control({ action: "reload" })
+    if (!reloaded.ok) return ctx.fail(reloaded.message)
+    return ctx.result(reloaded.result, look.length ? `Look sync on with ${current.remote} for: ${look.join(", ")}. The profile written later wins a conflict; machine-specific keys (fonts, key protocol, folders, notifications) never travel.\n` : "Look sync off. The profile stays as it is on each machine.\n")
+  }
   if (command.action === "follow") {
     const { readSyncConfig, writeSyncConfig } = await import("@mendcode/daemon/sync-config")
     const current = readSyncConfig(ctx.dataDir)
@@ -117,7 +148,7 @@ export async function runSyncAutomation(command: SyncAutomation, ctx: Context): 
       let pathMap
       try { pathMap = (command.pathMap ?? []).map(parsePathRule) } catch (error) { return ctx.fail((error as Error).message, 64) }
       const tokenFile = path.resolve(command.tokenFile ?? path.join(ctx.dataDir, "remote", `${command.remote}.sync-token`))
-      writeSyncConfig(ctx.dataDir, { remote: command.remote!, tokenFile, pathMap, memories: command.memories !== false, settings: command.settings !== false, follow: command.follow === true })
+      writeSyncConfig(ctx.dataDir, { remote: command.remote!, tokenFile, pathMap, memories: command.memories !== false, settings: command.settings !== false, follow: command.follow === true, look: command.look ?? [] })
     } else if (readSyncConfig(ctx.dataDir)) writeSyncConfig(ctx.dataDir, undefined)
     const reply = await control({ action: "reload" })
     if (!reply.ok) return ctx.fail(reply.message)

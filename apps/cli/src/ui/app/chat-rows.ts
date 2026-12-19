@@ -77,6 +77,8 @@ export function createChatRows(ctx: AppContext, actions: {
   statusRow: (width: number) => Line
   statusRows: (width: number) => Line[]
   suggestionPool: ReturnType<typeof createPrompt>["suggestionPool"]
+  /** True while a question waits behind what the person is typing; the prompt's rule says so. */
+  questionHeld: () => boolean
   requestPanel: (width: number) => { rows: Line[]; hits: Array<{ row: number; index: number; from?: number; to?: number }>; kind: "approval" | "question"; cursor?: { row: number; col: number } } | undefined
   extOn: () => boolean
   slotContext: (width: number, height: number) => SlotContext
@@ -122,7 +124,7 @@ export function createChatRows(ctx: AppContext, actions: {
    * The chat frame. With `inlineView` (inline mode) it is only the live region: the unfinished blocks (`inlineView.tail`), what sits
    * above the prompt, the prompt and the footer, with no top bar, pet or scrolling; finished blocks are not part of it.
    */
-  function chatRows(width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], toastRow?: Line) {
+  function chatRows(width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], shownToast?: Line) {
     state.contextArea = undefined
     const comments = ctx.comments
     comments.beginFrame()
@@ -130,6 +132,8 @@ export function createChatRows(ctx: AppContext, actions: {
     // into, so there is one input on screen, and the working row would only repeat that the turn waits (docs/layout.md, "Questions").
     const request = requestPanel(width)
     const asking = request?.kind === "question"
+    // A question held behind typing says so on the same rule a notice uses, so nothing moves while the person types.
+    const toastRow = shownToast ?? (actions.questionHeld() ? [{ text: "question waiting · it shows when you pause", fg: "muted" as const }] : undefined)
     const editorLines = editor.lines()
     // Balanced and full draw v1's prompt: straight rules with a 2-cell margin, a `❭` lead, v1's row under it. Minimal keeps bare rules and nothing below.
     const rich = state.mode !== "minimal"

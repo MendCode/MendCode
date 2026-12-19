@@ -151,7 +151,7 @@ export function createGraphAutopilot(options: AutopilotOptions): GraphAutopilot 
     const drift = await indexer.drift({ cwd, signal, touchBytes: AUTOPILOT.TOUCH_BYTES })
     if (!drift) return
     if (drift.bytes < AUTOPILOT.REFRESH_BYTES) return
-    log(`[GRAPH]: autopilot sees ${drift.changed} of ${drift.indexed} files changed, ${drift.bytes} bytes of code (threshold ${AUTOPILOT.REFRESH_BYTES}): ${cwd}`)
+    log(`[GRAPH]: autopilot sees ${drift.changed} files changed, new or gone against ${drift.indexed} indexed, ${drift.bytes} bytes of code (threshold ${AUTOPILOT.REFRESH_BYTES}): ${cwd}`)
     await start(cwd, entry, "refreshing")
   }
 

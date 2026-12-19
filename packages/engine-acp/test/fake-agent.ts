@@ -73,6 +73,14 @@ async function prompt(id: number, params: any) {
     reply("there")
     return done("end_turn")
   }
+  if (said.startsWith("giveup")) {
+    // Asks for a permission and, after a moment, gives up on that request (the agent's own wait ran out).
+    const upcoming = nextRequest
+    setTimeout(() => send({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: upcoming } }), 30)
+    const answer = await ask("session/request_permission", { sessionId, toolCall: { toolCallId: "g1", title: "Run ls", kind: "execute", status: "pending" }, options: [{ optionId: "allow-1", name: "Allow once", kind: "allow_once" }, { optionId: "reject-1", name: "Reject", kind: "reject_once" }] })
+    reply(`answered:${answer.result?.outcome?.outcome}`)
+    return done("end_turn")
+  }
   if (said.startsWith("tool")) {
     const kind = said.includes("edit") ? "edit" : said.includes("read") ? "read" : "execute"
     update(sessionId, { sessionUpdate: "tool_call", toolCallId: "t1", title: kind === "execute" ? "Run ls -la" : `${kind} a.txt`, kind, status: "pending", rawInput: { command: "ls -la" } })
@@ -157,7 +165,7 @@ for await (const chunk of Bun.stdin.stream()) {
         id,
         result: {
           protocolVersion: 1,
-          agentCapabilities: { loadSession: process.env.FAKE_ACP_LOAD === "1", promptCapabilities: { image: process.env.FAKE_ACP_IMAGE === "1" }, mcpCapabilities: { http: process.env.FAKE_ACP_HTTP === "1" } },
+          agentCapabilities: { loadSession: process.env.FAKE_ACP_LOAD === "1", promptCapabilities: { image: process.env.FAKE_ACP_IMAGE === "1", audio: process.env.FAKE_ACP_AUDIO === "1", embeddedContext: process.env.FAKE_ACP_EMBED === "1" }, mcpCapabilities: { http: process.env.FAKE_ACP_HTTP === "1" } },
           authMethods: process.env.FAKE_ACP_AUTH === "1" ? [{ id: "login", name: "Sign in" }] : [],
         },
       })
@@ -193,6 +201,8 @@ for await (const chunk of Bun.stdin.stream()) {
       update(params.sessionId, { sessionUpdate: "user_message_chunk", content: text("old question") })
       update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: text("old answer") })
       send({ jsonrpc: "2.0", id, result: null })
+    } else if (method === "session/list" && process.env.FAKE_ACP_LIST === "1") {
+      send({ jsonrpc: "2.0", id, result: { sessions: [{ sessionId: "old-1", cwd: params.cwd ?? "/home", title: "First chat", updatedAt: "2026-11-01T10:00:00Z" }, { sessionId: "old-2", cwd: "/work" }], ...(params.cursor ? {} : { nextCursor: "page-2" }) } })
     } else if (method === "session/prompt") {
       void prompt(id, params)
     } else if (method === "session/cancel") {

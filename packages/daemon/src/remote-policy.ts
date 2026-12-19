@@ -37,11 +37,12 @@ export function remoteEngineAllowed(allowed: readonly string[] | undefined, engi
 
 const LOCAL_ONLY_NOTE = "[DAEMON]: this engine runs local tools and is local only"
 
-/** Why a remote client may not run a turn on this model, or undefined. Opencode and Cursor are never remote; pi and ACP agents run only when the host lists them. */
-export function remoteEngineRefusal(input: { engine: string | undefined; model: string; allowed: readonly string[] | undefined }): string | undefined {
-  const { engine, model, allowed } = input
+/** Why a remote client may not run a turn on this model, or undefined. Opencode and Cursor are never remote; pi and ACP agents run only when the host lists them (ACP agents also for `directLocal`). */
+export function remoteEngineRefusal(input: { engine: string | undefined; model: string; allowed: readonly string[] | undefined; directLocal?: boolean }): string | undefined {
+  const { engine, model, allowed, directLocal } = input
   if (engine === "opencode" || engine === "cursor") return LOCAL_ONLY_NOTE
   if (engine === "pi") return remoteEngineAllowed(allowed, "pi") ? undefined : `${LOCAL_ONLY_NOTE}; the host lists it in remoteEngines to allow it`
-  if (model.startsWith("acp:")) return remoteEngineAllowed(allowed, model.split("/")[0]!) ? undefined : "[DAEMON]: ACP agents run local tools and are local only; the host lists them in remoteEngines to allow them"
+  // The machine's own user at the loopback port (full token, no tunnel in between) runs ACP agents like a local terminal does.
+  if (model.startsWith("acp:")) return directLocal || remoteEngineAllowed(allowed, model.split("/")[0]!) ? undefined : "[DAEMON]: ACP agents run local tools and are local only; the host lists them in remoteEngines to allow them"
   return undefined
 }

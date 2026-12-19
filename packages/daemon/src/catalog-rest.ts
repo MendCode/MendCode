@@ -5,6 +5,16 @@ import type { ProviderService } from "./providers"
 import type { ProviderAuthService } from "./provider-auth"
 import type { DaemonExtensions } from "./extensions"
 import type { ModelCatalog } from "./models"
+import { connectorBot } from "./bot-connector-agents"
+import type { ModelInfo } from "@mendcode/protocol"
+
+/** One ACP agent as the `acp` provider lists it: a bot's own name and real model for a connector's bot, and the agent's models under it. */
+function botModel(model: ModelInfo) {
+  const agent = model.id.slice("acp:".length).split("/")[0]!
+  const bot = connectorBot(agent)
+  const own = !model.id.includes("/")
+  return { ...model, ...(bot && own ? { name: bot.name } : {}), providerID: "acp", bot: { agent, ...(bot ? { origin: bot.origin, name: bot.name, ...(bot.model ? { model: bot.model } : {}) } : {}) } }
+}
 
 export class CatalogRestError extends Error {
   constructor(readonly code: "unsupported" | "invalid_command" | "target_mismatch" | "busy", message: string) { super(message) }
@@ -73,8 +83,11 @@ export function createCatalogRest(options: {
       if (existing) { existing.models = { ...existing.models, ...models }; existing.configured ||= Boolean(owned?.authenticated); existing.enabled ||= Boolean(owned?.authenticated) }
       else all.push({ id, name: id, source: "config", env: [], options: {}, models, configured: true, enabled: Boolean(owned?.authenticated) })
     }
-    const models = catalog.filter((entry) => !entry.provider && !entry.engine)
+    const bots = catalog.filter((entry) => !entry.provider && !entry.engine && entry.id.startsWith("acp:"))
+    const models = catalog.filter((entry) => !entry.provider && !entry.engine && !entry.id.startsWith("acp:"))
     if (models.length) all.push({ id: "chatgpt", name: "ChatGPT", source: "config", env: [], options: {}, models: Object.fromEntries(models.map((model) => [model.id, { ...model, providerID: "chatgpt" }])), configured: subscription.state === "authorized", enabled: subscription.state === "authorized" })
+    // ACP agents (Hermes profiles and the like) are bots, not models of the ChatGPT subscription: one provider, the bot's own name, and the model it really runs.
+    if (bots.length) all.push({ id: "acp", name: "Bots", source: "config", env: [], options: {}, models: Object.fromEntries(bots.map((model) => [model.id, botModel(model)])), configured: true, enabled: true })
     const connected = all.filter((entry) => entry.enabled).map((entry) => entry.id)
     const defaults = Object.fromEntries(all.flatMap((entry) => {
       const priority = ["gpt-5", "claude-sonnet-4", "big-pickle", "gemini-3-pro"]

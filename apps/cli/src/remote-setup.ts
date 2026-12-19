@@ -513,7 +513,7 @@ systemctl --user enable --now mendcode-cert.timer >&2`)
   say(`  ${address} answers · saved as ${command.name}${command.makeDefault ? " (default)" : ""}`)
   if (command.sync) {
     const { writeSyncConfig } = await import("@mendcode/daemon/sync-config")
-    writeSyncConfig(command.dir, { remote: command.name, tokenFile: syncTokenFile(command.dir, command.name), pathMap: command.pathMaps, memories: true, settings: true, follow: false })
+    writeSyncConfig(command.dir, { remote: command.name, tokenFile: syncTokenFile(command.dir, command.name), pathMap: command.pathMaps, memories: true, settings: true, follow: false, look: [] })
     say(`  session sync on with ${command.name}: it starts with this machine's daemon, or now with \`mendcode sync now\``)
   }
 

@@ -82,6 +82,10 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("memories-put"), rows: z.array(SyncMemoryRow).min(1).max(SYNC_MEMORY_PAGE) }),
   z.strictObject({ op: z.literal("settings") }),
   z.strictObject({ op: z.literal("settings-put"), patch: z.record(z.string(), z.unknown()) }),
+  /** The hub's look: the values of the terminal profile keys of the groups the device asks for (`groups`), and when its profile file was written. */
+  z.strictObject({ op: z.literal("look"), groups: z.array(z.enum(["theme", "pet", "names", "layout"])).min(1).max(4) }),
+  /** Look values a device sends (`null` removes a key); the hub writes only keys of look groups, each checked by the profile's own validation. */
+  z.strictObject({ op: z.literal("look-put"), patch: z.record(z.string(), z.unknown()) }),
 ]))
 export type SyncPeerInput = z.infer<typeof SyncPeerInput>
 

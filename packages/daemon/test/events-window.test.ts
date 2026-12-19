@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
-import { createIdFactory, MAX_FRAME_BYTES, visibleEvents, type EventsWindow, type SessionEvent, type SessionId } from "@mendcode/protocol"
+import { createIdFactory, MAX_FRAME_BYTES, visibleEvents, type EventsWindow, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
 import { boot, openSession, say, stop, until, type NativeHarness } from "./native-harness"
 
 const harnesses: NativeHarness[] = []
@@ -183,5 +183,31 @@ describe("client window helpers", () => {
     } finally {
       viewer.close()
     }
+  })
+})
+
+describe("the newest window of a long turn that recorded no usage yet", () => {
+  const usage = (turnId: TurnId) => ({ type: "usage.recorded" as const, turnId, provider: "claude", model: "claude-opus-5-5", input: 128, output: 175_306, reasoning: 0, cacheRead: 8_434_194, cacheWrite: 1_271_597, context: 98_571, contextWindow: 1_000_000, compactAt: 250_000 })
+
+  test("carries the session's latest usage record when the window holds none, never inside the paged events, never for older pages", async () => {
+    const { h, sessionId } = await session(["one"])
+    const turnId = (h.store.readAfter(sessionId, 0, 100).find((event) => event.type === "turn.started") as Extract<SessionEvent, { type: "turn.started" }>).turnId
+    h.store.sessionSink.append({ ...usage(turnId), sessionId })
+    const recorded = h.store.readAfter(sessionId, 0, 100).findLast((event) => event.type === "usage.recorded")!
+    const ids = createIdFactory()
+    for (let n = 0; n < 12; n++) {
+      const itemId = ids("item")
+      h.store.sessionSink.append({ type: "item.started", sessionId, turnId, itemId, kind: "tool_call" })
+      h.store.sessionSink.append({ type: "item.completed", sessionId, itemId, status: "ok", text: "ok" })
+    }
+    const newest = windowOf(await h.client.send({ type: "session.events", sessionId, limit: 6 }))
+    expect(newest.events.some((event) => event.type === "usage.recorded")).toBe(false)
+    expect(newest.usage).toMatchObject({ type: "usage.recorded", seq: recorded.seq, context: 98_571, contextWindow: 1_000_000 })
+    expect(newest.usage!.seq).toBeLessThan(newest.firstSeq)
+    const older = windowOf(await h.client.send({ type: "session.events", sessionId, before: newest.firstSeq, limit: 6 }))
+    expect(older.usage).toBeUndefined()
+    // A window that holds the record itself, or a session that fits whole, adds nothing.
+    const wide = windowOf(await h.client.send({ type: "session.events", sessionId, limit: 100 }))
+    expect(wide.usage).toBeUndefined()
   })
 })

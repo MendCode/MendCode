@@ -65,7 +65,7 @@ import { BUILTIN_TOOLS, sandboxPolicy, canonicalDir, shellSession, createToolDef
 import { createDaemonImageGenTool } from "./image-generation"
 import { ptyAvailable } from "./pty-native"
 import { createAcpAgents } from "../../engine-acp/src/agents"
-import { connectorAgents, lazyHermesConnector } from "./bot-connector-agents"
+import { connectorAgents, connectorBot, lazyHermesConnector } from "./bot-connector-agents"
 import { withAcpEngine } from "../../engine-acp/src/router"
 import { createPiConfig, piCapabilities, probePi } from "../../engine-pi/src/config"
 import { withPiEngine } from "../../engine-pi/src/router"
@@ -327,7 +327,7 @@ const codexModels = () => chatgptModels.list()
 const acpAgents = createAcpAgents({
   dir,
   extra: connectorAgents,
-  displayName: acpAgentName,
+  displayName: (agent) => acpAgentName(agent) ?? connectorBot(agent)?.name,
   catalogEfforts: (model) => {
     const slash = model.indexOf("/")
     const facts = slash > 0 ? modelsDev.facts(model.slice(0, slash), model.slice(slash + 1)) : undefined
@@ -484,6 +484,11 @@ const otlp = otlpFromEnvironment(process.env)
 /** The home whose other programs this daemon may read: the user's for the default data directory, a given one for tests, none for a private `--dir`. */
 const foreignRoot = process.env.MENDCODE_FOREIGN_HOME || (atDefaultDir ? homedir() : undefined)
 export const daemon = await startDaemon({
+  acpChats: {
+    known: (agent) => acpAgents.get(agent) !== undefined,
+    list: async (input) => (await import("../../engine-acp/src/history")).createAcpHistory({ agents: acpAgents }).list(input),
+    read: async (input) => (await import("../../engine-acp/src/history")).createAcpHistory({ agents: acpAgents }).read(input),
+  },
   ...(arg("http-listen") ? { httpListen: arg("http-listen")! } : {}),
   runtimeInfo: { version: packageJson.version, channel: packageJson.version.includes("beta") ? "beta" : packageJson.version.includes("dev") ? "dev" : "stable" },
   ...(arg("http-server") ? { http: JSON.parse(arg("http-server")!) } : {}),

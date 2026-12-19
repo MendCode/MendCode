@@ -33,6 +33,9 @@ type ActiveTurn = {
   finish(outcome: TurnOutcome): void
 }
 
+/** The largest file sent to an agent as an embedded resource; bigger ones stay a note. */
+const EMBEDDED_MAX_BYTES = 2 * 1024 * 1024
+const TEXT_MIME = /^(?:text\/|application\/(?:json|xml|x-yaml|yaml|toml|javascript|typescript|x-sh)\b)/
 type Connection = {
   sessionId: SessionId
   agent: string
@@ -45,7 +48,7 @@ type Connection = {
   acpSessionId?: string
   /** The agent session was created by `session/new` and has had no prompt yet: the next one carries `appendSystem`. */
   unprompted?: boolean
-  capabilities: { loadSession: boolean; image: boolean; http: boolean }
+  capabilities: { loadSession: boolean; image: boolean; audio: boolean; embedded: boolean; http: boolean }
   /** The agent's `model` config option, when it offers one, and the value in force. */
   modelOption?: { configId?: string; current?: string }
   /** The agent's session modes (ACP `modes`) and the one in force. */
@@ -159,7 +162,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
     return undefined
   }
 
-  async function answerPermission(connection: Connection, params: Json): Promise<unknown> {
+  async function answerPermission(connection: Connection, params: Json, signal: AbortSignal): Promise<unknown> {
     const choices: PermissionOption[] = Array.isArray(params.options) ? params.options.filter((option: any) => option && typeof option.optionId === "string").map((option: any) => ({ optionId: option.optionId, name: String(option.name ?? ""), kind: String(option.kind ?? "") })) : []
     const selected = (optionId: string | undefined) => (optionId === undefined ? { outcome: { outcome: "cancelled" } } : { outcome: { outcome: "selected", optionId } })
     const turn = connection.turn
@@ -178,6 +181,8 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       tool: String(tool.title ?? tool.kind ?? "tool").slice(0, 200),
       permission,
       ...(itemId ? { itemId } : {}),
+      // The agent gave up on this request (`$/cancel_request`, or it went away): the approval card leaves with it.
+      signal,
     }
     turn.waitingUser = true
     turn.watchdog?.cancel()
@@ -193,8 +198,8 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
     return selected(undefined)
   }
 
-  function onRequest(connection: Connection, method: string, params: Json): Promise<unknown> {
-    if (method === "session/request_permission") return answerPermission(connection, params)
+  function onRequest(connection: Connection, method: string, params: Json, signal: AbortSignal): Promise<unknown> {
+    if (method === "session/request_permission") return answerPermission(connection, params, signal)
     // No fs or terminal capability was advertised, so a well-behaved agent never asks.
     return Promise.reject(new AcpRpcError(`method not supported: ${method}`, -32601))
   }
@@ -292,12 +297,12 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
     const cwd = options.cwdFor(sessionId)
     const environment = options.environment?.(sessionId)
     const transport = options.transportFactory?.({ agent, config, cwd, env: environment?.values ?? {} }) ?? spawnAcp({ command: config.command, args: config.args ?? [], env: { ...config.env, ...environment?.values }, cwd })
-    const connection: Connection = { sessionId, agent, envKey: environmentKey(environment), transport, rpc: undefined as unknown as RpcPeer, ready: Promise.resolve(""), capabilities: { loadSession: false, image: false, http: false }, closed: false }
+    const connection: Connection = { sessionId, agent, envKey: environmentKey(environment), transport, rpc: undefined as unknown as RpcPeer, ready: Promise.resolve(""), capabilities: { loadSession: false, image: false, audio: false, embedded: false, http: false }, closed: false }
     connection.rpc = createRpcPeer({
       transport,
       trace: options.trace,
       handlers: {
-        onRequest: (method, params) => onRequest(connection, method, params),
+        onRequest: (method, params, signal) => onRequest(connection, method, params, signal),
         onNotification: (method, params) => onNotification(connection, method, params),
         onClosed: () => onClosed(connection),
       },
@@ -315,7 +320,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       )) as Json
       const capabilities: Json = init?.agentCapabilities ?? {}
       if (options.mcpServers?.length && capabilities.mcpCapabilities?.http !== true) throw new AcpRpcError("agent does not advertise HTTP MCP support; disable its thread bridge opt-in or use an HTTP-capable agent")
-      connection.capabilities = { loadSession: capabilities.loadSession === true, image: capabilities.promptCapabilities?.image === true, http: capabilities.mcpCapabilities?.http === true }
+      connection.capabilities = { loadSession: capabilities.loadSession === true, image: capabilities.promptCapabilities?.image === true, audio: capabilities.promptCapabilities?.audio === true, embedded: capabilities.promptCapabilities?.embeddedContext === true, http: capabilities.mcpCapabilities?.http === true }
       return establishSession(connection, cwd)
     })()
     // A failed start is reported by runTurn; without this a connection nobody awaits would be an unhandled rejection.
@@ -352,9 +357,16 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
 
   async function content(input: TurnInput, connection: Connection): Promise<Array<Record<string, unknown>>> {
     const block = async (ref: TurnInput["attachments"][number]): Promise<Record<string, unknown>> => {
-      if (ref.mime.startsWith("image/") && connection.capabilities.image && options.readBlob) {
+      // What the agent declared it takes (`promptCapabilities`) is sent as it asks: an image or audio block, or a file as an embedded resource (text as text, anything else as a blob). Otherwise a note says it was not sent.
+      const { image, audio, embedded } = connection.capabilities
+      const kind = ref.mime.startsWith("image/") ? (image ? "image" : undefined) : ref.mime.startsWith("audio/") ? (audio ? "audio" : undefined) : embedded && ref.bytes <= EMBEDDED_MAX_BYTES ? "resource" : undefined
+      if (kind && options.readBlob) {
         const bytes = await options.readBlob(ref).catch(() => undefined)
-        if (bytes) return { type: "image", mimeType: ref.mime, data: Buffer.from(bytes).toString("base64") }
+        if (bytes && kind !== "resource") return { type: kind, mimeType: ref.mime, data: Buffer.from(bytes).toString("base64") }
+        if (bytes) {
+          const uri = `attachment:///${encodeURIComponent(ref.name ?? ref.sha256.slice(0, 12))}`
+          return { type: "resource", resource: TEXT_MIME.test(ref.mime) ? { uri, mimeType: ref.mime, text: Buffer.from(bytes).toString("utf8") } : { uri, mimeType: ref.mime, blob: Buffer.from(bytes).toString("base64") } }
+        }
       }
       return { type: "text", text: `[attachment ${ref.name ?? ref.sha256.slice(0, 12)} · ${ref.mime} · not sent]` }
     }

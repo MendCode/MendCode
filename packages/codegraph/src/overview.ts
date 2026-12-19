@@ -74,12 +74,18 @@ export function fileOverview({ graph, limit = CODEGRAPH_OVERVIEW.defaultFiles }:
 
 export type CodeOverview = (args: { directory: string; limit?: number | undefined; signal: AbortSignal }) => Promise<CodegraphOverview>
 
-/** What the overview host is asked: one project, the cache folder its index lives in, the overview's size and the walk's cap. */
-export type OverviewRequest = { cwd: string; cacheDir: string; limit?: number | undefined; maxFiles?: number | undefined }
+/** What the overview host is asked: one project, the cache folder its index lives in, the overview's size and the walk's cap, and the stamp of the overview the daemon already holds. */
+export type OverviewRequest = { cwd: string; cacheDir: string; limit?: number | undefined; maxFiles?: number | undefined; stamp?: string | undefined }
+/** The host's one line: the stamp of the project's files, and the overview unless that stamp is the one it was given (then the held overview stands). */
+export type OverviewReply = { stamp: string; overview?: Ready }
 /** How a daemon starts the overview host (`overviewHostCommand`) and what it tells it. */
 export type OverviewHost = { command: string[]; cacheDir: string; maxFiles: number }
-/** Projects whose last hosted overview is kept for a repeat request. */
+/** Projects whose last overview is kept for a repeat request. */
 const DRAWN_KEPT = 16
+/** An overview younger than this is served as it is; an older one is served too and redrawn in the background, once. */
+export const OVERVIEW_FRESH_MS = 15_000
+/** A host that has not answered in this long is killed; the held overview stays. */
+const HOST_LIMIT_MS = 120_000
 const BUNFS = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/
 
 /** The command line of the overview host: the binary itself when compiled, `overview-host.ts` under the same runtime from source. */
@@ -88,7 +94,7 @@ export function overviewHostCommand(main = Bun.main, executable = process.execPa
 }
 
 /** The project's files as one walk sees them (paths, sizes, times), its workspace packages and its graft wiring, as one hash. */
-async function walkStamp(cwd: string, maxFiles: number, signal: AbortSignal): Promise<string> {
+export async function walkStamp(cwd: string, maxFiles: number, signal: AbortSignal): Promise<string> {
   const [walk, wiring] = await Promise.all([walkProject({ cwd, signal, maxFiles }), wiringStamp(cwd)])
   const hash = new Bun.CryptoHasher("sha1")
   for (const [path, file] of walk.files) hash.update(`${path}\0${file.size}\0${file.mtimeMs}\0${file.ctimeMs}\n`)
@@ -96,10 +102,12 @@ async function walkStamp(cwd: string, maxFiles: number, signal: AbortSignal): Pr
   return hash.digest("hex")
 }
 
-/** Runs the overview host for one request and reads its one line; rejects when it cannot start, fails or is cancelled. */
-async function hostedOverview(input: { command: string[]; request: OverviewRequest; signal: AbortSignal }): Promise<Ready> {
+/** Runs the overview host for one request and reads its one line; rejects when it cannot start, fails, is cancelled or outlasts `HOST_LIMIT_MS`. The host walks the project, so the daemon's loop never does. */
+async function hostedOverview(input: { command: string[]; request: OverviewRequest; signal: AbortSignal }): Promise<OverviewReply> {
   const child = Bun.spawn(input.command, { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: process.env })
   const kill = () => child.kill()
+  const limit = setTimeout(kill, HOST_LIMIT_MS)
+  limit.unref?.()
   input.signal.addEventListener("abort", kill, { once: true })
   try {
     const ignore = () => {}
@@ -111,50 +119,103 @@ async function hostedOverview(input: { command: string[]; request: OverviewReque
     const [text, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     if (input.signal.aborted) throw new DOMException("aborted", "AbortError")
     if (code !== 0) throw new Error(`the code graph overview host exited with ${code}`)
-    const overview = JSON.parse(text) as CodegraphOverview
-    if (overview.state !== "ready") throw new Error("the code graph overview host gave no overview")
-    return overview
+    const reply = JSON.parse(text) as Partial<OverviewReply>
+    if (typeof reply.stamp !== "string" || (reply.overview !== undefined && reply.overview.state !== "ready")) throw new Error("the code graph overview host gave no overview")
+    return reply as OverviewReply
   } finally {
+    clearTimeout(limit)
     input.signal.removeEventListener("abort", kill)
   }
 }
 
+type Drawn = { stamp: string | undefined; overview: Ready; at: number }
+type Flight = { promise: Promise<CodegraphOverview>; controller: AbortController; waiters: number }
+const cancelled: CodegraphOverview = { state: "failed", reason: "cancelled" }
+
 /**
  * `codegraph.overview` for a daemon: an explicit request for the code graph of `directory`, so it builds or refreshes the index like a
  * graph tool does, and like them refuses the home folder and the directories above it without reading anything.
+ *
+ * What keeps the daemon's loop free when the panel asks often: identical requests in flight share one drawing; the last overview of a
+ * project is served from memory (at once while fresh, and again after `freshMs` with one redrawing in the background); and the hosted
+ * drawing walks the project in its own process, so no walk runs on the daemon's loop.
  */
-export function createCodeOverview({ indexer, home, host }: { indexer: Indexer; home?: string | undefined; host?: OverviewHost | undefined }): CodeOverview {
-  /** The last overview of each project the host drew, with the walk it was drawn from; bounded, a few KB each. */
-  const drawn = new Map<string, { stamp: string; overview: Ready }>()
+export function createCodeOverview({ indexer, home, host, now = Date.now, freshMs = OVERVIEW_FRESH_MS }: { indexer: Indexer; home?: string | undefined; host?: OverviewHost | undefined; now?: (() => number) | undefined; freshMs?: number | undefined }): CodeOverview {
+  /** The last overview of each project, with the stamp of the files it was drawn from; bounded, a few KB each. */
+  const drawn = new Map<string, Drawn>()
+  const flights = new Map<string, Flight>()
+
+  async function draw({ directory, limit, signal, known }: { directory: string; limit: number | undefined; signal: AbortSignal; known: Drawn | undefined }): Promise<Drawn> {
+    const here = async (): Promise<Drawn> => ({ stamp: undefined, overview: fileOverview({ graph: await indexer.graph({ cwd: directory, signal }), limit }), at: now() })
+    // A graph this process already holds (the graph tools use it), or a first build (its progress is shown): drawn here.
+    if (!host || indexer.peek(directory) || indexer.progress(directory) || !await Bun.file(indexer.cachePath(directory)).exists()) return here()
+    // Otherwise the panel is all that asks: a host process loads the index, refreshes it and draws it, so the daemon never holds a
+    // project's whole graph (tens of MB, and the allocator keeps the pages) to show two dozen files. The same files on disk as at
+    // the last drawing, and the same wiring, give the same overview: the host says so after walking, without loading the index.
+    try {
+      const reply = await hostedOverview({ command: host.command, request: { cwd: directory, cacheDir: host.cacheDir, limit, maxFiles: host.maxFiles, ...(known?.stamp ? { stamp: known.stamp } : {}) }, signal })
+      if (reply.overview) return { stamp: reply.stamp, overview: reply.overview, at: now() }
+      if (known && known.stamp === reply.stamp) return { ...known, at: now() }
+      throw new Error("the code graph overview host answered for a drawing it was not given")
+    } catch (error) {
+      if (signal.aborted) throw error
+      // A host that could not start or failed: drawn here, as before there was one.
+      return here()
+    }
+  }
+
+  /** The one drawing of `key` in flight, started if there is none. A failed drawing drops what was kept, so the next request says why. */
+  function flight(key: string, args: { directory: string; limit: number | undefined }): Flight {
+    const running = flights.get(key)
+    if (running && !running.controller.signal.aborted) return running
+    const controller = new AbortController()
+    const promise = draw({ ...args, signal: controller.signal, known: drawn.get(key) }).then(
+      (result): CodegraphOverview => {
+        drawn.delete(key)
+        drawn.set(key, result)
+        if (drawn.size > DRAWN_KEPT) drawn.delete(drawn.keys().next().value!)
+        return result.overview
+      },
+      (error): CodegraphOverview => {
+        drawn.delete(key)
+        if (error instanceof DOMException && error.name === "AbortError") return cancelled
+        return { state: "failed", reason: clip(errorMessage(error).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim() || "unknown error", CODEGRAPH_OVERVIEW.reason) }
+      },
+    ).finally(() => { if (flights.get(key) === started) flights.delete(key) })
+    const started: Flight = { promise, controller, waiters: 0 }
+    flights.set(key, started)
+    return started
+  }
+
+  /** Waits for a shared drawing; it is cancelled only when every request that waits for it has gone. */
+  function wait(shared: Flight, signal: AbortSignal): Promise<CodegraphOverview> {
+    if (signal.aborted) return Promise.resolve(cancelled)
+    shared.waiters++
+    return new Promise<CodegraphOverview>((resolve) => {
+      const onAbort = () => {
+        resolve(cancelled)
+        if (--shared.waiters === 0) shared.controller.abort()
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+      void shared.promise.then((result) => {
+        if (signal.aborted) return
+        signal.removeEventListener("abort", onAbort)
+        shared.waiters--
+        resolve(result)
+      })
+    })
+  }
+
   return async ({ directory, limit, signal }) => {
     if (!isAbsolute(directory)) return { state: "failed", reason: "the directory is not an absolute path" }
     // The reason is short on purpose: the panel's row is about 50 cells and says `Code graph is off here · not a project`.
     if (holdsHome(directory, home)) return { state: "off", reason: "not a project" }
-    try {
-      // A graph this process already holds (the graph tools use it), or a first build (its progress is shown): drawn here.
-      if (!host || indexer.peek(directory) || indexer.progress(directory) || !await Bun.file(indexer.cachePath(directory)).exists()) {
-        return fileOverview({ graph: await indexer.graph({ cwd: directory, signal }), limit })
-      }
-      // Otherwise the panel is all that asks: a host process loads the index, refreshes it and draws it, so the daemon never holds a
-      // project's whole graph (tens of MB, and the allocator keeps the pages) to show two dozen files. The same files on disk as at
-      // the last drawing, and the same wiring, give the same overview without starting the host.
-      const key = `${directory}\0${limit ?? ""}`
-      const stamp = await walkStamp(directory, host.maxFiles, signal)
-      const known = drawn.get(key)
-      if (known?.stamp === stamp) return known.overview
-      const overview = await hostedOverview({ command: host.command, request: { cwd: directory, cacheDir: host.cacheDir, limit, maxFiles: host.maxFiles }, signal })
-        .catch(async (error) => {
-          if (signal.aborted) throw error
-          // A host that could not start or failed: drawn here, as before there was one.
-          return fileOverview({ graph: await indexer.graph({ cwd: directory, signal }), limit })
-        })
-      drawn.delete(key)
-      drawn.set(key, { stamp, overview })
-      if (drawn.size > DRAWN_KEPT) drawn.delete(drawn.keys().next().value!)
-      return overview
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return { state: "failed", reason: "cancelled" }
-      return { state: "failed", reason: clip(errorMessage(error).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim() || "unknown error", CODEGRAPH_OVERVIEW.reason) }
+    const key = `${directory}\0${limit ?? ""}`
+    const known = drawn.get(key)
+    if (known) {
+      if (now() - known.at >= freshMs) flight(key, { directory, limit })
+      return known.overview
     }
+    return wait(flight(key, { directory, limit }), signal)
   }
 }

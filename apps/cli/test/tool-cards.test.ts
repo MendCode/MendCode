@@ -295,6 +295,14 @@ describe("web, search, task and unknown tools", () => {
     expect(rows({ title: "web_search", text: "bun latest · bun notes", level: "summary" })).toEqual(["   ⌁ Web search bun latest · bun notes"])
   })
 
+  test("Claude Code's search counts its Links line and shows their titles", () => {
+    const links = JSON.stringify([{ title: "Bun docs", url: "https://bun.sh" }, { title: "", url: "https://bun.sh/blog" }])
+    const text = `Web search results for query: "bun"\n\nLinks: ${links}\n\nBun is a runtime.`
+    expect(rows({ title: "web_search: bun", text, level: "summary" })).toEqual(['   ⌁ Web search "bun"  2 results'])
+    expect(rows({ title: "web_search: bun", text, level: "preview" }).slice(1)).toEqual(["   │ 1. Bun docs", "   │ 2. https://bun.sh/blog"])
+    expect(rows({ title: "web_search: bun", text: 'Web search results for query: "bun"\n\nLinks: []', level: "summary" })).toEqual(['   ⌁ Web search "bun"  no results'])
+  })
+
   test("a sub-agent is one row: agent, model, calls, and the duration at the right edge", () => {
     const out = rows({ title: "task: Review the cards", text: "Looks right.", agent: "reviewer", model: "gpt-5.5", toolCalls: 7, elapsedMs: 65_000, level: "preview" })
     expect(out).toHaveLength(1)

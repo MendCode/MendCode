@@ -83,7 +83,7 @@ describe("graph autopilot in the daemon", () => {
     // The three small edits still differ from the index, so the refresh scans them with the two large new files.
     await h.until(() => h.scans.length >= 45)
     expect(h.scans).toHaveLength(45)
-    expect(h.logs.some((line) => line.includes("sees 5 of 40 files changed") && line.includes("bytes of code"))).toBe(true)
+    expect(h.logs.some((line) => line.includes("sees 5 files changed, new or gone against 40 indexed") && line.includes("bytes of code"))).toBe(true)
   })
 
   test("the home folder gets no build, however the session got there", async () => {

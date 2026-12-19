@@ -1,4 +1,6 @@
 import { Command, type HttpServerConfig, MAX_FRAME_BYTES, PROTOCOL_VERSION, createIdFactory, parseCommand, type Frame, type RestServerEvent } from "@mendcode/protocol"
+import { realpathSync, statSync } from "node:fs"
+import { isLoopbackHost } from "@mendcode/protocol/wire"
 import { remoteBackoff, remoteTokens } from "./remote"
 import { createWorkspaces } from "./workspaces"
 import { createHttpSessions, sessionRestOpenApi } from "./http-sessions"
@@ -14,8 +16,25 @@ import type { PtyConnection, PtySocket } from "./pty"
 import { createHttpConsole, consoleOpenApi } from "./http-console"
 import { DEV_VERSION } from "@mendcode/program"
 
-export type HttpPeer = { name: string; hash: string; readOnly: boolean }
+/** `loopback`: the request came straight from this machine (see `directLoopback`); it is set per request, never stored with the token. */
+export type HttpPeer = { name: string; hash: string; readOnly: boolean; loopback?: boolean }
+const FORWARDING_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "cf-connecting-ip", "cf-ray", "true-client-ip", "via", "tailscale-user-login"]
+/**
+ * Whether a request is the machine's own user at the loopback port, not a tunnel or proxy that reaches it: the socket peer is
+ * loopback, no proxy header says otherwise and the Host names a loopback address. Used only to let ACP agents run their local tools.
+ */
+export function directLoopback(request: Request, address: string): boolean {
+  if (!isLoopbackHost(address.startsWith("::ffff:") ? address.slice(7) : address)) return false
+  if (FORWARDING_HEADERS.some((name) => request.headers.has(name))) return false
+  const host = request.headers.get("host")
+  if (host === null) return true
+  const name = host.startsWith("[") ? host.slice(1, host.indexOf("]")) : host.split(":")[0]!
+  return name === "localhost" || isLoopbackHost(name)
+}
+const SESSION_ROUTE = /^\/(?:api\/)?session(?:\/|$)/
 export type HttpBridge = {
+  /** Whether the daemon holds sessions of this folder (or one inside it): the one folder check a session read relaxes. */
+  knownProject?(directory: string): boolean
   request(command: Command, peer: HttpPeer, directory: string, signal: AbortSignal): Promise<Frame>
   stream(peer: HttpPeer, directory: string, write: (data: Uint8Array) => number, end: () => void): { receive(data: Uint8Array): void; close(): void }
   events?(peer: HttpPeer, directory: string | undefined, write: (event: RestServerEvent) => void): () => void
@@ -158,6 +177,15 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
     if (!response.ok) throw response
     return response.json()
   } })
+  /** The canonical folder a request names when it is a project the daemon holds sessions of (never a workspace id), else undefined. */
+  function knownProject(request: Request, url: URL): string | undefined {
+    const named = request.headers.get("x-opencode-directory") ?? url.searchParams.get("directory")
+    if (!named || request.headers.get("x-mendcode-workspace") || url.searchParams.has("workspace") || !input.bridge.knownProject) return undefined
+    try {
+      const resolved = realpathSync(named)
+      return statSync(resolved).isDirectory() && input.bridge.knownProject(resolved) ? resolved : undefined
+    } catch { return undefined }
+  }
   function resolveDirectory(request: Request, url: URL) {
     return workspaces.resolve({ directory: request.headers.get("x-opencode-directory") ?? url.searchParams.get("directory") ?? undefined, workspaceId: request.headers.get("x-mendcode-workspace") ?? url.searchParams.get("workspace") ?? undefined })
   }
@@ -187,11 +215,17 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
       peer = input.bridge.pty?.consume(selected, connect![1]!, ticket)
       if (!peer || !active(peer)) { backoff.fail(address); return json({ error: { code: "forbidden", message: "Invalid PTY ticket" } }, 403) }
     } else peer = authenticate(request, address)
+    if (peer && !peer.readOnly && directLoopback(request, address)) peer = { ...peer, loopback: true }
     if (!peer) return new Response(JSON.stringify({ error: { code: "unauthorized", message: "token required" } }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="MendCode", charset="UTF-8"' } })
     if (url.pathname === "/" && request.method === "GET" && input.web) return new Response(input.web, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ${url.protocol === "https:" ? "wss" : "ws"}://${url.host}; base-uri 'none'; frame-ancestors 'none'` } })
     if (request.method === "GET" && (url.pathname === "/doc" || url.pathname === "/openapi.json")) return json(httpOpenApi())
     let directory: string
-    try { directory = selected ?? resolveDirectory(request, url) } catch { return json({ error: { code: "target_mismatch", message: "unknown workspace or directory mismatch" } }, 403) }
+    try { directory = selected ?? resolveDirectory(request, url) } catch {
+      // Listing and reading the sessions of a project the daemon already has sessions in needs no registered workspace; nothing else does (files, shells, writes).
+      const known = request.method === "GET" && SESSION_ROUTE.test(url.pathname) ? knownProject(request, url) : undefined
+      if (!known) return json({ error: { code: "target_mismatch", message: "unknown workspace or directory mismatch" } }, 403)
+      directory = known
+    }
     if (connect) {
       if (peer.readOnly) return json({ error: { code: "forbidden", message: "Full token required" } }, 403)
       const check = await execute({ type: "pty.get", ptyId: connect[1], directory, id: ids("command"), clientId }, peer, directory, request.signal)
