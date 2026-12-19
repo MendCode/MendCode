@@ -39,7 +39,7 @@ function titleFor(command: string): string {
 export default defineTool({
   name: "shell",
   description:
-    "Run a command with /bin/sh -c (Windows: PowerShell or the configured shell). stdout and stderr merged; long output keeps head and tail; a failure ends with [exit N]. Timeout 120000 ms by default, max 600000. " +
+    "Run a command with /bin/sh -c (Windows: Git Bash when installed, else PowerShell, or the configured shell). stdout and stderr merged; long output keeps head and tail; a failure ends with [exit N]. Timeout 120000 ms by default, max 600000. " +
     "background: true returns a task id at once for servers, watchers and long builds (read with shell_output, stop with shell_kill); you are told when it exits; do not poll.",
   permission: "execute",
   args: z.object({
@@ -69,7 +69,8 @@ export default defineTool({
 
     if (background) {
       if (!context.background) return fail({ title, message: "background tasks are not available here; run it without background" })
-      const started = context.background.start({ command, cwd, ...(context.shell ? { shell: context.shell } : {}), ...(context.environment ? { environment: context.environment } : {}), ...(context.sandbox ? { sandbox: context.sandbox } : {}), ...(context.shellPolicy ? { policy: context.shellPolicy } : {}) })
+      const taskPolicy = context.shellPolicy?.login ? await import("../shell-snapshot").then((module) => module.snapshotPolicy({ shell: context.shell ?? defaultShell(), policy: context.shellPolicy, environment: context.environment ?? process.env })) : context.shellPolicy
+      const started = context.background.start({ command, cwd, ...(context.shell ? { shell: context.shell } : {}), ...(context.environment ? { environment: context.environment } : {}), ...(context.sandbox ? { sandbox: context.sandbox } : {}), ...(taskPolicy ? { policy: taskPolicy } : {}) })
       if (!started.ok) return fail({ title, message: started.error })
       return {
         output: `started ${started.task.id} in the background. When it exits you are told after your next tool result, or in a new turn if you have answered: do not poll or sleep for it. shell_output reads it now, shell_kill stops it.`,
@@ -84,7 +85,10 @@ export default defineTool({
     const started = Date.now()
     const shellFile = context.shell ?? defaultShell()
     const launch = owner ? { policy: context.shellPolicy, environment: context.environment ?? process.env } : agentShellLaunch({ shell: shellFile, policy: context.shellPolicy, environment: context.environment })
-    const wrapped = sandboxCommand({ argv: shellArgv({ shell: shellFile, command, policy: launch.policy }), policy: context.sandbox })
+    // `loginShell`: the login shell's environment is read once and sourced, not rebuilt by a login shell for every command.
+    const policy = launch.policy?.login ? await import("../shell-snapshot").then((module) => module.snapshotPolicy({ shell: shellFile, policy: launch.policy, environment: launch.environment })) : launch.policy
+    if (context.signal.aborted) return fail({ title, message: "cancelled" })
+    const wrapped = sandboxCommand({ argv: shellArgv({ shell: shellFile, command, policy }), policy: context.sandbox })
     if (!wrapped.ok) return fail({ title, message: wrapped.error })
     const [binary, ...binaryArguments] = wrapped.argv as [string, ...string[]]
 

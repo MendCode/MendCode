@@ -441,7 +441,7 @@ been verified on a Windows machine.
   Unix socket. Elsewhere it is opt-in: `MENDCODE_LOCAL_TRANSPORT=tcp` (or `--local-transport tcp` on the daemon);
   `unix` forces sockets on Windows. The launcher finds a running daemon on either transport. `--socket` still means a Unix
   socket attach. Anything that can read the daemon directory has full daemon authority, as with the socket.
-- **Shell tool.** `shell`, background tasks and `!command` run in `pwsh`, else `powershell`, else `%ComSpec%`, unless the
+- **Shell tool.** `shell`, background tasks and `!command` run in Git Bash (Git for Windows, found in its install folders, next to `git`, or at `MENDCODE_GIT_BASH`), else `pwsh`, else `powershell`, else `%ComSpec%`, unless the
   `shell` setting names another (`bash`/`sh` keep `-c`; `cmd` gets `/d /s /c`). PowerShell runs with `-NoLogo -NoProfile
   -NonInteractive`, UTF-8 output, and a native command's exit code is restored. Timeouts and cancel stop the whole tree
   with `taskkill /T` (no console window opens). POSIX hosts keep `/bin/sh -c`.
