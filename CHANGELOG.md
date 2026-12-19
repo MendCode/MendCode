@@ -21,6 +21,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- A plan that was waiting before you opened its chat shows the full plan page, and its keys do what the page says.
 - Deleting a chat with a lot of tool output no longer freezes every other chat while it is cleaned up.
 - Pressing Esc many times while MendCode is busy stops the turn once, puts the message back once, and says it is stopping.
 - `/changes` shows your edited files first in a folder with thousands of untracked files, and opens faster there.
