@@ -3,7 +3,7 @@ import path from "node:path"
 import { verifyProvenance } from "./provenance"
 import { UpgradeError } from "./errors"
 import type { UpgradeFs, UpgradePorts } from "./ports"
-import { DOWNLOAD_TIMEOUT_MS, FETCH_TIMEOUT_MS, GITHUB_API, MAX_DOWNLOAD_BYTES, MAX_JSON_BYTES, PRIVATE_REPO_HINT, SMOKE_TIMEOUT_MS, TOKEN_ENVS } from "./settings"
+import { DOWNLOAD_TIMEOUT_MS, FETCH_TIMEOUT_MS, GITHUB_API, MAX_DOWNLOAD_BYTES, MAX_JSON_BYTES, PRIVATE_REPO_HINT, SMOKE_KILL_GRACE_MS, SMOKE_TIMEOUT_MS, TOKEN_ENVS } from "./settings"
 
 const HEADERS = { accept: "application/vnd.github+json, application/octet-stream", "user-agent": "mendcode-upgrade" }
 
@@ -163,18 +163,28 @@ export const nodeFs: UpgradeFs = {
  * Starts the staged program with `--version` (it prints and exits before any data directory or daemon is touched) so a download that
  * cannot run on this machine, whatever its checksum, is refused before it replaces the working one.
  */
-export async function smokeRun(file: string, timeoutMs = SMOKE_TIMEOUT_MS) {
+export async function smokeRun(file: string, timeoutMs = SMOKE_TIMEOUT_MS, graceMs = SMOKE_KILL_GRACE_MS) {
   let child: ReturnType<typeof Bun.spawn>
   try {
     child = Bun.spawn([file, "--version"], { stdin: "ignore", stdout: "ignore", stderr: "pipe" })
   } catch (error) {
     throw new UpgradeError("smoke", `the downloaded program cannot be started (${error instanceof Error ? error.message : String(error)}); the installed one was not replaced`)
   }
-  const timer = setTimeout(() => child.kill(), timeoutMs)
+  // The deadline ends the wait itself: a program that ignores SIGTERM is killed, and one that left a child holding its pipes open cannot keep the read going.
+  const timers: Array<ReturnType<typeof setTimeout>> = []
+  const ended = new Promise<never>((_, reject) => {
+    timers.push(setTimeout(() => {
+      child.kill()
+      timers.push(setTimeout(() => {
+        child.kill("SIGKILL")
+        reject(new UpgradeError("smoke", `the downloaded program does not start on this machine (it did not finish within ${Math.round(timeoutMs / 1000)}s and was killed); the installed one was not replaced`))
+      }, graceMs))
+    }, timeoutMs))
+  })
   try {
-    const [stderr, code] = await Promise.all([new Response(child.stderr as ReadableStream).text(), child.exited])
+    const [stderr, code] = await Promise.race([Promise.all([new Response(child.stderr as ReadableStream).text(), child.exited]), ended])
     if (code !== 0) throw new UpgradeError("smoke", `the downloaded program does not start on this machine (exit ${code}${stderr.trim() ? `: ${stderr.trim().split("\n")[0]!.slice(0, 200)}` : ""}); the installed one was not replaced`)
-  } finally { clearTimeout(timer) }
+  } finally { for (const timer of timers) clearTimeout(timer) }
 }
 
 /** The real ports: GitHub over HTTPS (with the user's token when there is one) and the local filesystem. */

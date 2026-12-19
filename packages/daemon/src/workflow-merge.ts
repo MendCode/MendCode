@@ -23,10 +23,19 @@ async function identity(cwd: string): Promise<Record<string, string>> {
 const slug = (text: string) => text.replace(/^wfl_/, "").replace(/[^A-Za-z0-9]+/g, "").slice(-10) || "run"
 
 /** True when `directory` is a worktree (routing workspace or merge worktree) of a workflow run that has not finished. */
-export function workflowWorktreeHeld(options: { dir: string; run: { workflowId: string; originSessionId?: string | undefined; state: string }; directory: string }): boolean {
+export function workflowWorktreeHeld(options: { dir: string; run: { workflowId: string; originSessionId?: string | undefined; state: string; directory?: string }; directory: string }): boolean {
   if (["completed", "failed", "stopped"].includes(options.run.state)) return false
   const within = (...parts: string[]) => { const root = path.join(options.dir, ...parts); return options.directory === root || options.directory.startsWith(`${root}${path.sep}`) }
-  return within("workflows", "merge", slug(options.run.workflowId)) || within("workflows", "workspaces", options.run.workflowId) || (options.run.originSessionId !== undefined && within("workflows", "workspaces", options.run.originSessionId))
+  return within("workflows", "merge", slug(options.run.workflowId)) || within("workflows", "workspaces", options.run.workflowId) || (options.run.originSessionId !== undefined && within("workflows", "workspaces", options.run.originSessionId)) || itemOfRun(options.run, options.directory)
+}
+
+/** A script that runs in a repository makes its items' worktrees under `<repository>/.mend/worktrees`: a running one holds all of them. */
+function itemOfRun(run: { directory?: string }, directory: string): boolean {
+  const marker = `${path.sep}.mend${path.sep}worktrees${path.sep}`
+  const at = directory.lastIndexOf(marker)
+  if (at <= 0 || !run.directory) return false
+  const owner = directory.slice(0, at)
+  return run.directory === owner || run.directory.startsWith(`${owner}${path.sep}`) || owner.startsWith(`${run.directory}${path.sep}`)
 }
 
 async function numstat(cwd: string, range: string[]): Promise<Pick<WorktreeSummary, "files" | "insertions" | "deletions" | "changed">> {
@@ -66,8 +75,8 @@ export function createWorkflowMerge(options: { dir: string }): ScriptMergePort {
       const target = path.join(root, slug(workflowId))
       if (!existsSync(target)) {
         mkdirSync(root, { recursive: true })
-        const added = await git(top.out, ["worktree", "add", "--detach", target, "HEAD"])
-        if (!added.ok) return { ok: false, message: `could not create the integration worktree: ${added.err.slice(-300)}` }
+        const added = await (await import("./light-worktree")).addWorktree({ repo: top.out, target, base: "HEAD" })
+        if (!added.ok) return { ok: false, message: `could not create the integration worktree: ${added.message.slice(-300)}` }
         const switched = await git(target, ["checkout", "-q", "-B", branch])
         if (!switched.ok) return { ok: false, message: `could not create ${branch}: ${switched.err.slice(-300)}` }
       }

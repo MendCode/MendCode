@@ -1,4 +1,5 @@
 import type { LoopGate, SessionId, WorkflowContract, WorkflowFailureClass, WorkflowId, WorkflowPlan, WorkflowRetryPolicy, WorkflowRun, WorkflowRunState, WorkflowTask, WorkflowVerification } from "@mendcode/protocol"
+import { redactSecrets } from "@mendcode/protocol"
 import { barrierSatisfied, compositionBytes, expandedTasks, outputValue, phaseReady, taskSpec, taskTerminal } from "./composition"
 
 /**
@@ -74,11 +75,17 @@ const needsDone = (run: WorkflowRun, task: WorkflowTask) => task.needs.every((id
 
 /** Recomputes the run state after a change; `completed`/terminal states record when the run ended. */
 export function settle(run: WorkflowRun, at: number): WorkflowRun {
-  const withSkips = cascadeSkips(run)
+  const withSkips = withoutStaleAsks(cascadeSkips(run))
   const state = deriveWorkflowState(withSkips)
   const ended = state === "completed" || state === "failed" || state === "stopped"
   const { endedAt: _endedAt, ...rest } = withSkips
   return { ...rest, state, updatedAt: at, ...(ended ? { endedAt: withSkips.endedAt ?? at } : {}) }
+}
+
+/** Only a task that waits keeps the request it waits on. */
+function withoutStaleAsks(run: WorkflowRun): WorkflowRun {
+  if (!run.tasks.some((task) => task.asking && task.state !== "needs_input")) return run
+  return { ...run, tasks: run.tasks.map(({ asking, ...task }) => (asking && task.state === "needs_input" ? { ...task, asking } : task)) }
 }
 
 /** Pending tasks whose need failed, was skipped or stopped become skipped (transitively). */
@@ -176,13 +183,22 @@ export function answerHuman(run: WorkflowRun, taskId: string, decision: "approve
   return finishTask(run, taskId, { outcome: "done", result: text || "approved", ...(text ? { output: { kind: "text" as const, value: text } } : {}), at })
 }
 
-/** The task's session opened or resolved a request: the only source of `needs_input` (W-I1). */
-export function setWaiting(run: WorkflowRun, taskId: string, waiting: boolean, at: number): WorkflowRun {
+/** What a waiting task asks for: its session's open request, in short. */
+export type TaskAsking = NonNullable<WorkflowTask["asking"]>
+
+/** A session request as a task's `asking`: the tool, the request's title and its detail on one short line. */
+export function askingOf(request: { requestId: string; title?: string | undefined; detail?: string | undefined; tool?: string | undefined }): TaskAsking {
+  const detail = redactSecrets((request.detail ?? "").replace(/\s+/g, " ").trim()).text
+  return { requestId: request.requestId, ...(request.tool ? { tool: clip(request.tool, 80) } : {}), title: clip((request.title ?? "").replace(/\s+/g, " ").trim() || "approval", 80), detail: clip(detail, 300) }
+}
+
+/** The task's session opened or resolved a request: the only source of `needs_input` (W-I1). `asking` names what it waits on. */
+export function setWaiting(run: WorkflowRun, taskId: string, waiting: boolean, at: number, asking?: TaskAsking): WorkflowRun {
   const task = run.tasks.find((candidate) => candidate.id === taskId)
   if (!task || (task.state !== "running" && task.state !== "needs_input")) return run
   const next = waiting ? "needs_input" : "running"
-  if (task.state === next) return run
-  return settle(withTask(run, taskId, (current) => ({ ...current, state: next })), at)
+  if (task.state === next && (!waiting || !asking || task.asking?.requestId === asking.requestId)) return run
+  return settle(withTask(run, taskId, ({ asking: _asking, ...current }) => ({ ...current, state: next, ...(waiting && asking ? { asking } : {}) })), at)
 }
 
 /** Title of the tool the task is running, for display. */

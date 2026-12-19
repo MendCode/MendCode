@@ -5,7 +5,7 @@ import { cacheName } from "./cache-name"
 import { HOSTED_SCAN_FILES, hostedScan } from "./scan-host"
 import { readWiring, wiringStamp } from "./graft"
 import { scanSource } from "./scan"
-import { walkProject, type WalkedFile } from "./walk"
+import { walkProject, type Walk, type WalkedFile } from "./walk"
 import { CACHE_VERSION, LANGUAGES, MAX_FILE_BYTES, MAX_INDEXED_FILES, SYMBOL_KINDS, type CacheFile, type FileRec } from "./types"
 
 export type IndexerOptions = {
@@ -14,6 +14,8 @@ export type IndexerOptions = {
   /** Called once per file the own scanner reads (tests count re-scans through it). */
   onScan?: ((path: string) => void) | undefined
   maxFiles?: number | undefined
+  /** Per project: its own file cap (instead of `maxFiles`) and the folders `/graph scope` limits it to. */
+  walkOptions?: ((cwd: string) => ProjectWalk) | undefined
   /** Called when the index of a project starts its first build in this process and whenever a refresh changed it: never per request, never per frame. */
   onIndex?: ((status: IndexStatus) => void) | undefined
   /** Called while a first build scans, at every tenth of its files (`indexing` with `percent`): a client that shows progress asks for it; `onIndex` stays one event at the start and one at the end. */
@@ -23,7 +25,22 @@ export type IndexerOptions = {
 }
 
 /** What an index holds, for a client that shows it: the count of files, symbols and call edges, and whether the first build is still running (`none`: it ended without a graph). */
-export type IndexStatus = { cwd: string; state: "indexing" | "indexed" | "none"; files: number; symbols: number; edges: number; partial: boolean; /** While `indexing`: how much of the first build is done, 0 to 99, in steps of ten. */ percent?: number }
+export type IndexStatus = {
+  cwd: string; state: "indexing" | "indexed" | "none"; files: number; symbols: number; edges: number; partial: boolean
+  /** While `indexing`: how much of the first build is done, 0 to 99, in steps of ten. */ percent?: number
+  /** When the cap cut the walk: the source files found (`foundMore`: at least that many), and the top folder that fits the cap. */
+  found?: number; foundMore?: true; suggest?: string
+}
+
+/** One project's walk: its file cap and its `/graph scope` folders (relative; empty or absent: the whole folder). */
+export type ProjectWalk = { maxFiles?: number | undefined; scope?: readonly string[] | undefined }
+
+/** What a status says about a graph the cap cut; nothing for a whole one. */
+const reach = (graph: Pick<Graph, "found" | "foundMore" | "suggest" | "files">) => graph.found !== undefined && graph.found > graph.files.size ? { found: graph.found, ...(graph.foundMore ? { foundMore: true as const } : {}), ...(graph.suggest ? { suggest: graph.suggest } : {}) } : {}
+
+/** The cut a walk made, as a cache and a graph keep it: nothing when every source file found is indexed. */
+const cutOf = (walk: Walk) => walk.found > walk.files.size ? { found: walk.found, ...(walk.foundMore ? { foundMore: true } : {}), ...(walk.suggest ? { suggest: walk.suggest } : {}) } : {}
+const sameCut = (cache: CacheFile, walk: Walk) => JSON.stringify(cutOf(walk)) === JSON.stringify({ ...(cache.found !== undefined ? { found: cache.found } : {}), ...(cache.foundMore ? { foundMore: true } : {}), ...(cache.suggest ? { suggest: cache.suggest } : {}) })
 
 /** The first build of a project in this process: files scanned of those to scan. */
 export type IndexProgress = { done: number; total: number }
@@ -39,7 +56,7 @@ export type IndexDrift = { changed: number; indexed: number; bytes: number }
 export function indexStatus(graph: Graph): IndexStatus {
   let edges = 0
   for (const callees of graph.callees.values()) edges += callees.length
-  return { cwd: graph.cwd, state: "indexed", files: graph.files.size, symbols: graph.nodes.length, edges, partial: graph.partial }
+  return { cwd: graph.cwd, state: "indexed", files: graph.files.size, symbols: graph.nodes.length, edges, partial: graph.partial, ...reach(graph) }
 }
 
 export type Indexer = {
@@ -90,7 +107,7 @@ async function loadCache({ file, cwd }: { file: string; cwd: string }): Promise<
     if (!data || data.version !== CACHE_VERSION || data.cwd !== cwd || typeof data.files !== "object" || data.files === null || Array.isArray(data.files)) return undefined
     if (!Object.entries(data.files).every(([path, rec]) => !path.startsWith("/") && !path.includes("\\") && !path.split("/").includes("..") && validFile(rec))) return undefined
     if (data.packages !== undefined && (!Array.isArray(data.packages) || !data.packages.every((pkg) => pkg && typeof pkg.name === "string" && typeof pkg.dir === "string" && pkg.entries && typeof pkg.entries === "object" && Object.values(pkg.entries).every((values) => Array.isArray(values) && values.every((value) => typeof value === "string"))))) return undefined
-    return { version: CACHE_VERSION, cwd, builtAt: Number.isFinite(data.builtAt) ? data.builtAt! : 0, graftMtimeMs: typeof data.graftMtimeMs === "number" ? data.graftMtimeMs : null, graftStamp: typeof data.graftStamp === "string" ? data.graftStamp : null, partial: data.partial === true, files: data.files, packages: data.packages ?? [] }
+    return { version: CACHE_VERSION, cwd, builtAt: Number.isFinite(data.builtAt) ? data.builtAt! : 0, graftMtimeMs: typeof data.graftMtimeMs === "number" ? data.graftMtimeMs : null, graftStamp: typeof data.graftStamp === "string" ? data.graftStamp : null, partial: data.partial === true, files: data.files, packages: data.packages ?? [], ...(Number.isInteger(data.found) && data.found! > 0 ? { found: data.found } : {}), ...(data.foundMore === true ? { foundMore: true } : {}), ...(typeof data.suggest === "string" && data.suggest.length <= 4096 ? { suggest: data.suggest } : {}) }
   } catch {
     return undefined
   }
@@ -112,7 +129,16 @@ export const MAX_PROJECTS_IN_MEMORY = 2
 /** A project's graph nobody asked for in this long is dropped from memory; the next question rebuilds it from the cache file. */
 export const IDLE_DROP_MS = 10 * 60_000
 
-export function createIndexer({ cacheDir, now, onScan, onIndex, onProgress, scanHost, maxFiles = MAX_INDEXED_FILES }: IndexerOptions): Indexer {
+export function createIndexer({ cacheDir, now, onScan, onIndex, onProgress, scanHost, maxFiles = MAX_INDEXED_FILES, walkOptions }: IndexerOptions): Indexer {
+  const walkOf = (cwd: string, signal: AbortSignal) => {
+    const own = walkOptions?.(cwd)
+    return walkProject({ cwd, signal, maxFiles: own?.maxFiles ?? maxFiles, scope: own?.scope })
+  }
+  /** The graph of a cache, carrying the cut its walk made. */
+  const graphOf = (cwd: string, cache: CacheFile, packages: CacheFile["packages"]) => ({
+    ...buildGraph({ cwd, files: cache.files, partial: cache.partial, builtAt: cache.builtAt, packages: packages ?? [] }),
+    ...(cache.found !== undefined ? { found: cache.found } : {}), ...(cache.foundMore ? { foundMore: true } : {}), ...(cache.suggest ? { suggest: cache.suggest } : {}),
+  })
   const states = new Map<string, State>()
   const queues = new Map<string, Promise<unknown>>()
   /** When each project's graph was last asked for; one left alone for `IDLE_DROP_MS` is dropped from memory (its cache file stays). */
@@ -156,11 +182,11 @@ export function createIndexer({ cacheDir, now, onScan, onIndex, onProgress, scan
     const { cache } = state
     // The first build of a project in this process is the slow one: tell the client it is running (later refreshes are incremental and quick).
     if (state.graph === undefined) onIndex?.({ cwd, state: "indexing", files: Object.keys(cache.files).length, symbols: 0, edges: 0, partial: cache.partial })
-    const walk = await walkProject({ cwd, signal, maxFiles })
+    const walk = await walkOf(cwd, signal)
     const stamp = await wiringStamp(cwd)
     const graftChanged = (stamp?.key ?? null) !== (cache.graftStamp ?? null)
     const wiring = graftChanged ? await readWiring(cwd) : undefined
-    let changed = state.dirty || graftChanged || walk.partial !== cache.partial || state.graph === undefined || JSON.stringify(cache.packages ?? []) !== JSON.stringify(walk.packages)
+    let changed = state.dirty || graftChanged || walk.partial !== cache.partial || state.graph === undefined || JSON.stringify(cache.packages ?? []) !== JSON.stringify(walk.packages) || !sameCut(cache, walk)
     let incomplete = walk.partial
     let sinceYield = 0
     // Files this run will scan: the denominator of the progress a client or a tool result reports for a first build.
@@ -240,7 +266,11 @@ export function createIndexer({ cacheDir, now, onScan, onIndex, onProgress, scan
       cache.graftStamp = stamp?.key ?? null
       cache.builtAt = now()
       cache.packages = walk.packages
-      state.graph = buildGraph({ cwd, files: cache.files, partial: cache.partial, builtAt: cache.builtAt, packages: walk.packages })
+      delete cache.found
+      delete cache.foundMore
+      delete cache.suggest
+      Object.assign(cache, cutOf(walk))
+      state.graph = graphOf(cwd, cache, walk.packages)
       state.dirty = false
       await saveCache({ file: cachePath(cwd), cache })
       onIndex?.(indexStatus(state.graph))
@@ -262,7 +292,7 @@ export function createIndexer({ cacheDir, now, onScan, onIndex, onProgress, scan
           if (!cache || !Object.keys(cache.files).length) return undefined
           // A refresh that started meanwhile has loaded the same file: its state wins.
           if (states.has(cwd)) return states.get(cwd)?.graph
-          const graph = buildGraph({ cwd, files: cache.files, partial: cache.partial, builtAt: cache.builtAt, packages: cache.packages ?? [] })
+          const graph = graphOf(cwd, cache, cache.packages)
           states.set(cwd, { cache, graph, dirty: false })
           touch(cwd)
           onIndex?.(indexStatus(graph))
@@ -276,7 +306,7 @@ export function createIndexer({ cacheDir, now, onScan, onIndex, onProgress, scan
     async drift({ cwd, signal, touchBytes = 0 }) {
       const cache = states.get(cwd)?.cache ?? (await loadCache({ file: cachePath(cwd), cwd }))
       if (!cache) return undefined
-      const walk = await walkProject({ cwd, signal, maxFiles })
+      const walk = await walkOf(cwd, signal)
       let changed = 0
       let bytes = 0
       for (const [path, walked] of walk.files) {

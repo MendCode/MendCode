@@ -1,6 +1,6 @@
 import type { ExtensionLayer } from "@mendcode/packages"
 import path from "node:path"
-import { MAX_FRAME_BYTES, redactSecrets, sameFolder, summarizeWorkflow, WORKFLOW_PERMISSION_RANK, type LedgerPage, type ErrorCode, type PermissionMode, type QueueId, type SessionEvent, type SessionId, type TurnId, type WorkflowId, type WorkflowPlan, type WorkflowPlanInput, type WorkflowRun, type WorkflowSummary } from "@mendcode/protocol"
+import { askingLine, MAX_FRAME_BYTES, redactSecrets, sameFolder, summarizeWorkflow, WORKFLOW_PERMISSION_RANK, type LedgerPage, type ErrorCode, type PermissionMode, type QueueId, type SessionEvent, type SessionId, type TurnId, type WorkflowId, type WorkflowPlan, type WorkflowPlanInput, type WorkflowRun, type WorkflowSummary } from "@mendcode/protocol"
 import type { CheckRunner } from "@mendcode/loops"
 import type { WorkflowPort } from "@mendcode/tools"
 import type { ScriptHostPort, ScriptJournalPort, ScriptMergePort, WorkflowDefinitionsPort, WorkflowService, WorkflowStorePort } from "@mendcode/workflows"
@@ -110,7 +110,12 @@ export function createWorkflowsHost(options: {
   emit(event: { type: "workflow.changed"; workflow: WorkflowSummary; deleted?: boolean }): void
   /** Tells the session that started a run how it ended (completed, failed or blocked). */
   notifyOrigin?(sessionId: SessionId, text: string): void
+  /** Answers the approval a task's session waits on (`requestId` when known); an error names why it cannot be answered from here. */
+  answerRequest?(input: { sessionId: SessionId; requestId?: string | undefined; decision: { kind: "approve"; scope: "once" } | { kind: "deny"; reason?: string } }): Promise<{ ok: true; answered: string } | { ok: false; message: string }>
 }) {
+  /** The request each approval call showed the user, by call, until it is answered. */
+  const shownRequests = new Map<string, string>()
+  const SHOWN_REQUESTS_KEPT = 64
   /** The run as clients see it, with why its sessions hold tool limits when they do. */
   const summarize = (run: WorkflowRun): WorkflowSummary => {
     const limitedBy = options.limitedBy?.(run.rootSessionId)
@@ -443,6 +448,17 @@ export function createWorkflowsHost(options: {
           if (!runs.length) return workflowId ? `unknown workflow ${workflowId}` : "no workflows in this project"
           return runs.map((run) => statusReceipt(summarize(run))).join("\n\n")
         },
+        async previewAnswer(workflowId, taskId, callId) {
+          const run = service?.get(workflowId as WorkflowId) ?? options.store.all().find((entry) => entry.workflowId === workflowId)
+          if (!run || run.directory !== directory) return "unknown workflow in this project"
+          const task = waitingTask(run, taskId)
+          if ("message" in task) return task.message
+          if (callId && task.asking?.requestId) {
+            shownRequests.set(callId, task.asking.requestId)
+            if (shownRequests.size > SHOWN_REQUESTS_KEPT) shownRequests.delete(shownRequests.keys().next().value!)
+          }
+          return redactSecrets(`Task ${task.id} of workflow "${run.name}" waits for approval:\n${task.asking ? askingLine(task.asking) : "a request in its session"}`).text
+        },
         async previewControl(workflowId) {
           const run = service?.get(workflowId as WorkflowId) ?? options.store.all().find((entry) => entry.workflowId === workflowId)
           if (!run || run.directory !== directory) return "unknown workflow in this project"
@@ -461,8 +477,20 @@ export function createWorkflowsHost(options: {
         async control(workflowId, action, extra = {}) {
           const run = service?.get(workflowId as WorkflowId) ?? options.store.all().find((entry) => entry.workflowId === workflowId)
           if (!run || run.directory !== directory) return { ok: false, message: "unknown workflow in this project" }
+          if (action === "approve" || action === "deny") {
+            const task = waitingTask(run, extra.taskId)
+            if ("message" in task) return { ok: false, message: task.message }
+            if (!options.answerRequest) return { ok: false, message: "task approvals cannot be answered here" }
+            // The user approved what the call showed them: a request answered elsewhere meanwhile, or another one asked since, is not it.
+            if (action === "approve" && (!task.asking?.requestId || shownRequests.get(extra.callId ?? "") !== task.asking.requestId)) return { ok: false, message: `${task.id} now waits for something else than what was approved; nothing was answered. Read workflow_status and ask again` }
+            shownRequests.delete(extra.callId ?? "")
+            const decision = action === "approve" ? { kind: "approve" as const, scope: "once" as const } : { kind: "deny" as const, ...(extra.reason ? { reason: extra.reason } : {}) }
+            const answered = await options.answerRequest({ sessionId: task.sessionId, requestId: task.asking?.requestId, decision })
+            return answered.ok ? { ok: true, output: `${action === "approve" ? "Approved" : "Denied"} for ${task.id}: ${answered.answered}` } : { ok: false, message: answered.message }
+          }
           const limits = options.limitsFor?.(sessionId)
-          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...extra }, limits ? { ...LOCAL, limits } : LOCAL)
+          const { callId: _callId, ...options_ } = extra
+          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...options_ }, limits ? { ...LOCAL, limits } : LOCAL)
           return reply.ok ? { ok: true, output: action === "delete" ? `Deleted workflow ${workflowId}` : statusReceipt(reply.result!.workflow as WorkflowSummary) } : { ok: false, message: reply.message }
         },
       }
@@ -554,6 +582,7 @@ export function ledgerReceipt(kind: "events" | "artifacts", page: LedgerPage): s
   }
   if (!page.entries.length) lines.push("(no entries)")
   if (next) lines.push(`next_before: ${next}`)
+  if (kind === "events" && page.entries.some((entry) => entry.kind === "task.needs_input")) lines.push(`A task that still waits shows in workflow_status. ${ANSWER_HINT}`)
   return redactSecrets(lines.join("\n")).text
 }
 
@@ -563,16 +592,33 @@ export function endNotice(run: WorkflowSummary) {
   return `[workflow ${run.workflowId} ${run.state}]\n${statusReceipt(run)}\n(${next})`
 }
 
-/** A bounded status receipt for the model. */
+/** The agent task of a run whose session waits on an approval; a human step is the user's own and is never answered here. */
+function waitingTask(run: WorkflowRun, taskId: string | undefined): (WorkflowRun["tasks"][number] & { sessionId: SessionId }) | { message: string } {
+  const task = run.tasks.find((entry) => entry.id === taskId)
+  if (!task) return { message: `unknown task ${taskId ?? ""} in this workflow` }
+  if (task.kind === "human") return { message: `${task.id} is a step for the user: they approve or reject it in /workflows` }
+  if (task.state !== "needs_input" || !task.sessionId) return { message: `${task.id} is ${task.state}, not waiting for an approval` }
+  return task as WorkflowRun["tasks"][number] & { sessionId: SessionId }
+}
+
+/** How a waiting task is answered: from the starting chat (the user confirms an approval there) or in /workflows. */
+const ANSWER_HINT = "To answer: workflow_control action approve or deny with that taskId (an approval asks the user in this chat first), or the user opens /workflows, selects the task and presses enter to answer it in its session."
+const HUMAN_HINT = "A human step waits for the user: they approve or reject it in /workflows (y or n)."
+
+/** A bounded status receipt for the model: a waiting task names what it asks for and how to answer it. */
 function statusReceipt(run: WorkflowSummary) {
   const done = run.tasks.filter((task) => task.state === "done").length
   const last = run.verification
-  return [
+  const waiting = run.tasks.filter((task) => task.state === "needs_input")
+  const taskLine = (task: WorkflowSummary["tasks"][number]) => task.state === "needs_input" && task.kind !== "human" ? `- ${task.id}: needs_input — waits for approval: ${task.asking ? askingLine(task.asking) : "a request in its session"}` : `- ${task.id}: ${task.state}${task.reason ? ` — ${task.reason}` : ""}`
+  return redactSecrets([
     `${run.workflowId} "${run.name}" · ${run.state}${run.reason ? ` (${run.reason})` : ""} · ${done}/${run.tasks.length} tasks`,
     ...(run.revisionId ? [`definition_id: ${run.definitionId}`, `revision_id: ${run.revisionId} (#${run.revision})`, `plan_hash: ${run.planHash}`] : []),
-    ...run.tasks.map((task) => `- ${task.id}: ${task.state}${task.reason ? ` — ${task.reason}` : ""}`),
+    ...(waiting.some((task) => task.kind !== "human") ? [ANSWER_HINT] : []),
+    ...(waiting.some((task) => task.kind === "human") ? [HUMAN_HINT] : []),
+    ...run.tasks.map(taskLine),
     ...(last ? [`verification round ${last.round}: ${last.accepted ? "accepted" : "rejected"} · ${last.criteria.map((entry) => `${entry.id} ${entry.status}`).join(", ")}`] : []),
-  ].join("\n").slice(0, 4_000)
+  ].join("\n")).text.slice(0, 4_000)
 }
 
 export type WorkflowsHost = ReturnType<typeof createWorkflowsHost>

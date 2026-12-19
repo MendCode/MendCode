@@ -11,6 +11,19 @@ export const ASIDE_AGENT = "explore"
 /** The thread keeps this many entries (questions, answers, tool lines); the oldest go first. */
 const MAX_ENTRIES = 64
 const MAX_TEXT = 24_000
+/** What a tool printed, as the panel shows it: its first lines, for the newest question's first tools. The whole thread is published at every step, so this stays small. */
+const OUTPUT_LINES = 12
+const OUTPUT_CHARS = 800
+const OUTPUT_TOOLS = 8
+
+/** The first lines of `text` and how many it has; nothing for an empty result. */
+export function asideOutput(text: string): { output: string; lines: number } | undefined {
+  const clean = text.trimEnd()
+  if (!clean.trim()) return undefined
+  let lines = 1
+  for (let at = clean.indexOf("\n"); at >= 0; at = clean.indexOf("\n", at + 1)) lines++
+  return { output: clean.slice(0, OUTPUT_CHARS * 4).split("\n").slice(0, OUTPUT_LINES).map((line) => line.slice(0, 200)).join("\n").slice(0, OUTPUT_CHARS), lines }
+}
 
 export const ASIDE_BRIEF = [
   "You are the side chat (/btw) of a coding session the user is running in parallel. The <session> blocks below show that session's",
@@ -19,7 +32,8 @@ export const ASIDE_BRIEF = [
   "see the rest, and say so when what you were not shown matters.",
   "You may read files, search and run read-only commands (git status, git log, git diff, ls) to check facts before answering. Never",
   "change files, install, commit, push or start long-running processes: the main session may be editing the same files. A command",
-  "that needs approval is refused here: say what the user can run instead. Be brief and direct. Answer in the language of the question.",
+  "that needs approval is refused here: say what the user can run instead. Be brief and direct. Show a change you suggest as a ```diff block with the file and line before it.",
+  "Answer in the language the user writes in this session.",
 ].join(" ")
 
 const sideKey = (main: SessionId) => `aside.session:${main}`
@@ -115,7 +129,7 @@ export function createAsideSessions(deps: {
       const { error: _error, status: _status, ...kept } = previous
       // What the side chat has seen of the main session so far: grows with each update, starts over with a new side session.
       const context = { ...(fresh ? {} : kept.context ?? {}), seen: (fresh ? 0 : kept.context?.seen ?? 0) + update.text.length, cut: (fresh ? false : kept.context?.cut ?? false) || update.cut }
-      const entry: Live = { main, thread: { ...kept, messages: [...kept.messages, { role: "user", text: question }], busy: true, context, ...(model ? { model } : {}) }, items: new Map(), started: new Map(), done: () => undefined }
+      const entry: Live = { main, thread: { ...kept, messages: [...kept.messages.map(({ output: _output, lines: _lines, ...message }) => message), { role: "user", text: question }], busy: true, context, ...(model ? { model } : {}) }, items: new Map(), started: new Map(), done: () => undefined }
       const ended = new Promise<AsideThread>((resolve) => { entry.done = resolve })
       live.set(side, entry)
       publish(entry, true)
@@ -172,6 +186,8 @@ export function createAsideSessions(deps: {
           else {
             message.status = event.status === "ok" ? "ok" : "error"
             message.ms = Math.max(0, deps.now() - (entry.started.get(event.itemId) ?? deps.now()))
+            const printed = event.text && messages.filter((other) => other.output !== undefined).length < OUTPUT_TOOLS ? asideOutput(deps.redact(event.text.slice(0, 16_000))) : undefined
+            if (printed) Object.assign(message, printed)
           }
           entry.started.delete(event.itemId)
           setStatus(entry)

@@ -7,7 +7,7 @@ import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, type AsideThread, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import { asideTranscript } from "../src/aside"
-import { ASIDE_BRIEF } from "../src/aside-session"
+import { ASIDE_BRIEF, asideOutput } from "../src/aside-session"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -105,6 +105,25 @@ describe("side chat tools, retries and approvals", () => {
     const { client, sessionId } = await boot()
     await client.send({ type: "session.aside", sessionId, text: "/tool 20" })
     expect((await thread(client, sessionId)).messages).toMatchObject([{ role: "user", text: "/tool 20" }, { role: "tool", text: "faux", status: "ok", ms: expect.any(Number) }, { role: "assistant", text: "echo: /tool 20" }])
+  })
+
+  test("a tool keeps the first lines it printed and how many there were, until the next question", async () => {
+    const { client, sessionId } = await boot()
+    await client.send({ type: "session.aside", sessionId, text: "/tool 20" })
+    const tool = (await thread(client, sessionId)).messages.find((message) => message.role === "tool")!
+    expect(tool.output).toBeTruthy()
+    expect(tool.output!.length).toBeLessThanOrEqual(800)
+    expect(tool.lines).toBeGreaterThan(0)
+    await client.send({ type: "session.aside", sessionId, text: "and now?" })
+    expect((await thread(client, sessionId)).messages.filter((message) => message.output !== undefined)).toEqual([])
+  })
+
+  test("a long or empty tool result is bounded", () => {
+    const printed = asideOutput(Array.from({ length: 5_000 }, (_, line) => `${line} ${"x".repeat(500)}`).join("\n"))!
+    expect(printed.lines).toBe(5_000)
+    expect(printed.output.length).toBeLessThanOrEqual(800)
+    expect(printed.output.split("\n").length).toBeLessThanOrEqual(12)
+    expect(asideOutput("\n \n")).toBeUndefined()
   })
 
   test("a provider retry shows as the thread's status while it waits, and the answer clears it", async () => {

@@ -68,9 +68,13 @@ describe("goal templates", () => {
     expect(continuation).toContain("<objective>\nship the release\n</objective>")
     expect(continuation).toContain("Tokens remaining: 880")
     expect(continuation).toContain("Keep it whole")
-    expect(continuation).toContain("the objective wins")
+    // Earlier messages yield to the objective; the user's messages since the goal was set win over it.
+    expect(continuation).toContain("before the goal was set yield to it")
+    expect(continuation).toContain("the message wins")
+    expect(continuation).not.toContain("the objective wins")
     expect(continuation).toContain("usage is not a reason to stop")
     expect(continuation).toContain("todo tool")
+    expect(continuation).toContain("never replace it with a fresh list")
     expect(continuation).toContain("audit it against the actual current state, requirement by requirement")
     expect(continuation).toContain("at least 3 consecutive goal turns")
     expect(continuation).toContain("call update_goal with status \"complete\"")
@@ -110,6 +114,10 @@ describe("goal templates", () => {
     writeFileSync(path.join(dir(project), "continuation.md"), "PROJECT v2 {{objective}}")
     expect(prompts.render("continuation", args)).toBe("PROJECT v2 ship the release")
     expect(createGoalPrompts({ layersFor: () => layers, enabled: false }).render("continuation", args)).toContain("Continue working toward the active goal")
+    // The goal plan reaches an overridden template too: after its text, or where it puts {{plan}}.
+    expect(prompts.render("continuation", { ...args, plan: "<goal_plan>P</goal_plan>" })).toBe("PROJECT v2 ship the release\n\n<goal_plan>P</goal_plan>")
+    writeFileSync(path.join(dir(project), "continuation.md"), "{{plan}}\nPROJECT v3 {{objective}}")
+    expect(prompts.render("continuation", { ...args, plan: "<goal_plan>P</goal_plan>" })).toBe("<goal_plan>P</goal_plan>\nPROJECT v3 ship the release")
   })
 
   test("a missing packaged template is reported, not replaced by something invented", () => {

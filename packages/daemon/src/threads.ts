@@ -99,13 +99,18 @@ export function createThreads(input: ThreadsInput) {
     while (map.size > MAX_GRANT_SESSIONS * 4) map.delete(map.keys().next().value!)
   }
 
-  /** Sessions of other projects each session has written to: their last answer may be read back, nothing else of them. */
-  const wrote = new Map<SessionId, Set<SessionId>>()
-  function remember(from: SessionId, target: SessionId) {
-    const set = wrote.get(from) ?? new Set<SessionId>()
-    set.add(target)
+  /**
+   * Sessions of other projects each session has written to: only the answer to that message may be read back (`at` is the tick
+   * of the message, `turn` the tick of the first turn that started after it and `reply` that turn's latest answer). Nothing else of them,
+   * and no answer of a later turn.
+   */
+  type Written = { at: number; turn?: number; reply?: string }
+  const wrote = new Map<SessionId, Map<SessionId, Written>>()
+  function remember(from: SessionId, target: SessionId, at: number) {
+    const map = wrote.get(from) ?? new Map<SessionId, Written>()
+    map.set(target, { at })
     wrote.delete(from)
-    wrote.set(from, set)
+    wrote.set(from, map)
     while (wrote.size > MAX_GRANT_SESSIONS) wrote.delete(wrote.keys().next().value!)
   }
   /** The session of another project `ref` names, when `from` wrote to it. */
@@ -291,6 +296,15 @@ export function createThreads(input: ThreadsInput) {
         if (typeof event.text === "string" && event.text.trim()) {
           answers.delete(sessionId)
           answers.set(sessionId, event.text.slice(0, ANSWER_CHARS))
+          // The last answer of the first turn that began after a message from another project is that message's reply (what the model said on the way
+          // to it gives way to it); the answers of later turns are not.
+          const turn = startedAt(sessionId)
+          for (const map of wrote.values()) {
+            const entry = map.get(sessionId)
+            if (!entry || turn <= entry.at || entry.turn !== undefined && entry.turn !== turn) continue
+            entry.turn = turn
+            entry.reply = event.text.slice(0, ANSWER_CHARS)
+          }
           while (answers.size > MAX_GRANT_SESSIONS * 4) answers.delete(answers.keys().next().value!)
         }
       }
@@ -320,13 +334,14 @@ export function createThreads(input: ThreadsInput) {
         const resolved = resolve(from, ref)
         return resolved.ok ? run(resolved.id, resolved.title) : resolved
       }
-      /** Read-only: a session of another project that this one wrote to gives its last answer, whatever machine runs it. */
+      /** Read-only: a session of another project that this one wrote to gives the answer to that message; what it answered to anyone else stays unread. */
       const writtenAnswer = (ref: string): ThreadResult | undefined => {
         if (resolve(from, ref).ok) return undefined
         const other = writtenTo(from, ref)
-        if (!other) return undefined
-        const answer = lastAnswer(other.id)
-        return { ok: true, output: `${head(other.id, other.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
+        const entry = other ? wrote.get(from)?.get(other.id) : undefined
+        if (!other || !entry) return undefined
+        if (entry.reply === undefined) return { ok: true, output: `${head(other.id, other.title)}\n(no answer to your message yet)` }
+        return { ok: true, output: `${head(other.id, other.title)}\nlast answer:\n${redactSecrets(entry.reply).text}` }
       }
       /** A session of a connected device: only what it last answered to this hub's messages is here; its history stays on that machine. */
       const deviceAnswer = (ref: string): ThreadResult | undefined => {
@@ -443,7 +458,8 @@ export function createThreads(input: ThreadsInput) {
           }
           // Marked before the send: the target's turn may start before `tell` returns, and that start must count.
           const previous = messaged.get(resolved.id)
-          messaged.set(resolved.id, ++tick)
+          const sentAt = ++tick
+          messaged.set(resolved.id, sentAt)
           const sent = await input.peers(from).tell(resolved.id, request.text, request.elsewhere === true ? { elsewhere: true } : undefined)
           if (!sent.ok) {
             if (previous === undefined) messaged.delete(resolved.id)
@@ -451,7 +467,7 @@ export function createThreads(input: ThreadsInput) {
             return sent
           }
           trimTicks(messaged)
-          if (request.elsewhere === true) remember(from, resolved.id)
+          if (request.elsewhere === true) remember(from, resolved.id, sentAt)
           return { ok: true, output: `Message queued for ${resolved.id}. ${sent.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` }
         },
         wait: async (request) => {
@@ -473,6 +489,8 @@ export function createThreads(input: ThreadsInput) {
             const kept = deviceAnswers.get(deviceKey(from, device.sessionId))
             return { ok: true, output: `thread ${device.sessionId} on ${JSON.stringify(device.device)} is not connected now.\n${kept ? `last answer to a message from here:\n${redactSecrets(kept).text}` : "(no answer yet)"}\nA message it has not answered yet comes back here as a notice once it is connected again.` }
           }
+          const written = writtenAnswer(resolved.id)
+          if (written) return written
           const answer = lastAnswer(resolved.id)
           return { ok: true, output: `${head(resolved.id, resolved.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
         },

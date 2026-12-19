@@ -88,7 +88,7 @@ export function createChildTasks(options: {
   /** What each live child spent and wrote in its running generation, from its earlier generations on. */
   const tallies = new Map<string, Tally>()
   // The previous process cannot own a live child in this single-writer store.
-  for (const task of store.tasks.list()) if (ACTIVE.has(task.state)) change(task, { state: "interrupted", result: "Daemon restarted; resume with task_id." }, false)
+  for (const task of store.tasks.unsettled(["queued", "running", "needs_input"])) if (ACTIVE.has(task.state)) change(task, { state: "interrupted", result: "Daemon restarted; resume with task_id." }, false)
 
   async function wait(parentId: SessionId, taskId: string, timeoutMs: number, signal: AbortSignal) {
     const end = Date.now() + timeoutMs
@@ -239,7 +239,8 @@ export function createChildTasks(options: {
       admit(parent.rootId)
       store.meta.set(`orchestration.lineage:${childId}`, JSON.stringify({ rootId: parent.rootId, depth }))
     },
-    start: (parentId: SessionId, input: TaskInput, command: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }) => port.run(parentId, input, new AbortController().signal, command),
+    /** `limits`: what the client that typed the command adds to its parent's own (a remote client's or a device's exclusions). */
+    start: (parentId: SessionId, input: TaskInput, command: { displayText: string; attachments: BlobRef[]; model?: ModelChoice }, limits?: ToolLimits) => port.run(parentId, input, new AbortController().signal, command, limits),
     get,
     /** The tool calls a running child has made so far, from its own session's events (never stored before it ends). */
     liveCalls: (taskId: SessionId) => tallies.get(taskId)?.calls,
@@ -250,8 +251,14 @@ export function createChildTasks(options: {
       return change(task, { background: true })
     },
     observe(event: SessionEvent) {
-      const task = get(event.sessionId)
-      if (!task || !ACTIVE.has(task.state)) return
+      const found = get(event.sessionId)
+      if (!found) return
+      // A turn on a settled child (the user wrote in its own view, or resumed it) is its next generation, in the background:
+      // it works again for its parent's list and waits, and its new answer wakes the parent under its own id.
+      const task = !ACTIVE.has(found.state) && event.type === "turn.started"
+        ? change(found, { state: "running", generation: found.generation + 1, background: true, result: "", startedAt: now() })
+        : found
+      if (!ACTIVE.has(task.state)) return
       if (event.type === "turn.started" || event.type === "server.request.resolved") change(task, { state: "running" })
       if (event.type === "server.request") change(task, { state: "needs_input" })
       // The child's answers are known from their start: a streamed answer is hundreds of events long, so its start is not looked up among the latest ones.
