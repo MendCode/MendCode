@@ -671,7 +671,8 @@ async function restartTerminal(): Promise<{ ok: false; message: string }> {
   }
   const exec = await (await import("./relaunch")).selfExec()
   if (!exec || !app) return { ok: false, message: "this terminal cannot restart in place · reopen it" }
-  await reopenTerminal(exec, "restart", async () => {
+  // Into a newer build the new process says it was updated (and names /whatsnew); otherwise that it restarted.
+  await reopenTerminal(exec, newBuildInstalled ? "update" : "restart", async () => {
     if (!hosting) return
     client.close()
     await soloHost!.stop()
@@ -690,16 +691,16 @@ async function reopenTerminal(exec: (file: string, args: readonly string[], env:
   const compiled = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main)
   const args = [...(compiled ? [] : [Bun.main]), ...relaunchArgs(process.argv.slice(2), { project, sessionId })]
   leaving = true
-  // A restart enters again at once: the frame stays on screen until the new process paints over it.
-  screen.leave(reason !== "update")
+  // The new process enters again at once: the frame stays on screen until it paints over it.
+  screen.leave(true)
   screen.releaseKeyboard()
   process.stdin.setRawMode?.(false)
   await Promise.all([draftsSaved(), extensionsStopped()])
   await stopDaemon()
   client.close()
   exec(process.execPath, args, { ...process.env, [RELAUNCHED_ENV]: reason })
-  // Only reached when the system refused to start the binary; a restart had kept the alternate screen.
-  if (reason !== "update" && altScreen) process.stdout.write("\x1b[?25h\x1b[?1049l")
+  // Only reached when the system refused to start the binary; the alternate screen was kept for the new process.
+  if (altScreen) process.stdout.write("\x1b[?25h\x1b[?1049l")
   process.stderr.write(`mendcode: could not restart · reopen with: mendcode --session ${sessionId}\n`)
   process.exit(1)
 }
@@ -1222,11 +1223,11 @@ process.stdout.on("resize", () => {
   if (crash.active) crash.redraw()
   else app?.render()
 })
-let lastInputAt = Date.now()
+/** An install replaced this terminal's binary: `/restart` then switches to that build. */
+let newBuildInstalled = false
 // One decoder for the whole stream: a character whose bytes arrive in two reads (ñ, CJK, an emoji) is completed, not replaced.
 const stdinText = new TextDecoder()
 process.stdin.on("data", (data: Buffer) => {
-  lastInputAt = Date.now()
   soloHost?.noteInput()
   const text = stdinText.decode(data, { stream: true })
   if (!text) return
@@ -1248,35 +1249,20 @@ if (soloHost && processMode === "auto") {
   }, HAND_OFF_CHECK_MS)
   handOff.unref?.()
 }
-// An install replaces the binary this terminal runs. The terminal says so above the prompt at once, and restarts into it by itself, in place
-// and on the same session, when that interrupts nothing of its own: no turn here, nothing typed, the chat showing, no key for a while.
+// An install replaces the binary this terminal runs. The terminal says so above the prompt and keeps running as it is: it switches to
+// the new build only when the user asks with `/restart`, never by itself.
 if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun.main) && !remoteAttach && !startup?.isolated && !startup?.ephemeral) {
-  const { binaryStamp, selfExec, RELAUNCH_CHECK_MS, RELAUNCH_QUIET_MS } = await import("./relaunch")
+  const { binaryStamp, RELAUNCH_CHECK_MS } = await import("./relaunch")
   const launched = binaryStamp(process.execPath)
   let seen: string | undefined
-  let checking = false
-  const timer = setInterval(async () => {
-    if (checking || leaving || !app) return
+  const timer = setInterval(() => {
+    if (leaving || !app) return
     const stamp = binaryStamp(process.execPath)
-    // The same new file on two checks in a row: one still being written is not started.
+    // The same new file on two checks in a row: one still being written is not announced.
     if (!stamp || stamp === launched || stamp !== seen) return void (seen = stamp)
+    newBuildInstalled = true
     app.announceUpdate()
-    if (app.page !== "chat" || app.editor.text !== "" || Date.now() - lastInputAt < RELAUNCH_QUIET_MS || crash.active) return
-    // Only this terminal's own session has to rest: other sessions' turns run in the daemon, which a terminal restart leaves alone.
-    // A terminal that hosts the daemon itself waits for all of its work.
-    if (app.transcript.activeTurn || app.transcript.pendingRequests.length) return
-    checking = true
-    try {
-      if (soloHost && !soloHost.stopped) {
-        const status = await client.send({ type: "daemon.status" })
-        const work = status.ok ? (status.result ?? {}) as { activeTurns?: number; backgroundJobs?: number } : undefined
-        if (!work || work.activeTurns || work.backgroundJobs) return
-      }
-      const exec = await selfExec()
-      if (!exec) return clearInterval(timer)
-      clearInterval(timer)
-      await reopenTerminal(exec, "update", () => leaveSoloHost(false))
-    } finally { checking = false }
+    clearInterval(timer)
   }, RELAUNCH_CHECK_MS)
   timer.unref?.()
 }

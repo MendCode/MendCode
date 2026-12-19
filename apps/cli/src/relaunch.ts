@@ -3,8 +3,6 @@ import { fileSignature } from "@mendcode/protocol/wire"
 
 /** How often an open terminal looks at its own binary: one `stat`, nothing else. */
 export const RELAUNCH_CHECK_MS = 20_000
-/** The terminal is left alone for this long after the last key before it restarts into a new build. */
-export const RELAUNCH_QUIET_MS = 10_000
 /** Set for the process a terminal restarted into, so it can say once that it is the new build. */
 export const RELAUNCHED_ENV = "MENDCODE_RELAUNCHED"
 

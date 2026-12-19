@@ -9,6 +9,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+- An open terminal no longer restarts by itself when a new build is installed: it says so above the prompt and switches only when you type `/restart`.
+
 ## v0.0.22 - 2026-12-06
 
 Sync and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, a chat can start on the hub from New chat, and a device with a run token reads, stops and approves a hub chat's work on the hub. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions, and your own terminal can run against a versioned client contract. Long chats stay fast and light, typing stays responsive while an answer streams, upgrades replace the program you run after checking it starts, and computer use says what an action really did.

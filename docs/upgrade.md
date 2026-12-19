@@ -143,16 +143,9 @@ On macOS and Linux, an open terminal checks its own binary every 20 seconds. Whe
 
 The notice sits on the right of the prompt's top rule. It takes no row, so nothing above the prompt moves; a prompt without that rule shows it right-aligned on a row of its own.
 
-The terminal restarts in place on the same chat once all these conditions hold:
+The terminal never restarts by itself: it keeps running as it is until you type `/restart`, which reopens it in place on the same chat with the new build. A terminal that hosts the daemon itself asks you to wait while other work runs.
 
-- No turn is running in its chat.
-- Nothing is typed in the prompt.
-- The chat is showing.
-- No key has been pressed for 10 seconds.
-
-Turns of other chats run in the daemon and do not hold it back. A terminal that hosts the daemon itself still waits for all of its work. Until then it keeps running as it is.
-
-After restarting, `✓ Updated to the new build` takes the same place until the first key, so a restart nobody watched is still seen.
+After `/restart` into the new build, `✓ Updated to the new build` takes the same place until the first key.
 
 It is the same process, with the same pid and terminal tab, not a second one. A chat with no messages comes back as a new empty chat.
 
