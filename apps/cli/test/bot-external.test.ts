@@ -59,7 +59,7 @@ describe("external bots in the sidebar", () => {
 
     test("folded by default: one row with the count, and no bot under it while none has a recent chat", () => {
       const rows = rowsOf().join("\n")
-      expect(rows).toMatch(/▸ hermes · 23/)
+      expect(rows).toMatch(/▸ hermes +23/)
       expect(rows).not.toContain("Bot 00")
       expect(multiStops(many)).toEqual(["new:", "active:", "xgroup:hermes"])
     })
@@ -80,10 +80,10 @@ describe("external bots in the sidebar", () => {
     const withChats: BotListReport = { bots: [], external: [{ origin: "hermes", id: "ada", name: "Ada", state: "working", chat: "acp:hermes-ada", projects: [{ directory: "/work/app", state: "working", sessions: [{ sessionId: "s1" as never, title: "Plan the week", status: "running", updatedAt: NOW }] }] }], problems: [] }
     const full: MultiInput = { ...input, sessions: [{ sessionId: "s1", title: "Plan the week", directory: "/work/app", state: "generating", queued: 0, updatedAt: NOW, model: { model: "acp:hermes-ada" } }, { sessionId: "s2", title: "Plain one", directory: "/work/app", state: "idle", queued: 0, updatedAt: NOW - 60_000 }] as never, bots: withChats, sections: ["projects", "bots"], current: "s2", open: new Map([["xgroup:hermes", true]]), projects: { isProject: () => true, count: 5 } }
 
-    test("a `chats` row under the bot lists them and the chat never shows under Projects", () => {
-      expect(renderMultiSidebar({ ...full, height: 40 }).rows.map(plain).join("\n")).toContain("▸ chats")
+    test("the bot lists them right under its row and the chat never shows under Projects", () => {
+      expect(renderMultiSidebar({ ...full, height: 40, open: new Map([["xbot:hermes:ada", false]]) }).rows.map(plain).join("\n")).toMatch(/▸ . Ada +● working +1 \+ │/)
       const rows = renderMultiSidebar({ ...full, height: 40, open: new Map([["xgroup:hermes", true], ["xbot:hermes:ada", true]]) }).rows.map(plain).join("\n")
-      expect(rows).toContain("▾ chats")
+      expect(rows).toMatch(/▾ . Ada +● working +1 \+ │/)
       const bots = rows.slice(rows.indexOf("Bots"))
       const projects = rows.slice(rows.indexOf("Projects"), rows.indexOf("Bots") > rows.indexOf("Projects") ? rows.indexOf("Bots") : undefined)
       expect(rows.match(/Plan the week/g)).toHaveLength(1)
@@ -91,6 +91,15 @@ describe("external bots in the sidebar", () => {
       expect(projects).toContain("Plain one")
       expect(bots).toBeDefined()
       expect(multiStops({ ...full, open: new Map([["xgroup:hermes", true], ["xbot:hermes:ada", true]]) })).toContain("s1")
+    })
+
+    test("a chat through an agent the user set up for the same bot is the bot's, whichever of its models it runs", () => {
+      const also: BotListReport = { ...withChats, external: [{ ...withChats.external[0]!, projects: [], also: ["acp:my-ada"] }] }
+      const on = (model: string) => ({ ...full, bots: also, sessions: [{ sessionId: "s1", title: "By hand", directory: "/work/app", state: "idle", queued: 0, updatedAt: NOW, model: { model } }] as never, current: "s1", sections: ["bots", "projects"] as MultiInput["sections"] })
+      const under = (model: string) => { const rows = renderMultiSidebar({ ...on(model), height: 40 }).rows.map(plain); return rows.findIndex((row) => row.includes("By hand")) === rows.findIndex((row) => row.includes(" Ada")) + 1 }
+      expect(under("acp:my-ada")).toBe(true)
+      expect(under("acp:my-ada/openai:x")).toBe(true)
+      expect(under("acp:my-adam")).toBe(false)
     })
 
     test("a chat on the bot's model counts as its chat before any list holds it, and so does one the terminal started", () => {
@@ -149,5 +158,47 @@ describe("the page of an external bot", () => {
     expect(lines(card.render({ width: 80, height: 24, now: NOW })).join("\n")).not.toContain("Open in")
     await card.key("o")
     expect(calls).toEqual([])
+  })
+})
+
+describe("bots that live in a cloud account", () => {
+  const bot = (id: string, over: Partial<BotListReport["external"][number]> = {}) => ({ origin: "hermes", id, name: id, state: "idle" as const, chat: `acp:hermes-${id}`, place: "cloud" as const, ...over })
+  const draw = (external: BotListReport["external"], over: Partial<MultiInput> = {}) => renderMultiSidebar({ ...input, bots: { bots: [], external, problems: [] }, ...over }).rows.map(plain)
+
+  test("they have their own group, apart from the ones only on this machine", () => {
+    const rows = draw([bot("ada"), bot("kai"), bot("old", { place: "local" })])
+    expect(rows.find((row) => row.includes("hermes · cloud"))).toContain("2")
+    expect(rows.find((row) => row.includes("hermes · local"))).toContain("1")
+  })
+
+  test("a working one shows its task and since when; one whose app does not answer reads offline", () => {
+    const rows = draw([bot("ada", { state: "working", doing: { title: "Invoices of May", since: NOW - 120_000 } }), bot("kai", { stale: true })], { open: new Map([["xgroup:hermes:cloud", true]]) })
+    expect(rows.find((row) => row.includes("Invoices of May"))).toMatch(/2m │$/)
+    expect(rows.find((row) => row.includes("kai"))).toMatch(/◌ offline/)
+    expect(rows.join("\n")).not.toContain("idle")
+  })
+
+  test("folded, a whole team used today shows the ones at work and the last used, not everyone", () => {
+    const team = Array.from({ length: 30 }, (_, n) => bot(`b${String(n).padStart(2, "0")}`, { recent: [{ id: `r${n}`, title: `Chat ${n}`, activeAt: NOW - n * 60_000 }] }))
+    team[29] = { ...team[29]!, state: "working" } as never
+    const rows = draw(team, { height: 80 })
+    expect(rows.find((row) => row.includes("hermes · cloud"))).toContain("1 active")
+    const shown = rows.filter((row) => /\bb\d\d /.test(row)).map((row) => /b\d\d/.exec(row)![0])
+    expect(shown).toEqual(["b29", "b00", "b01", "b02", "b03", "b04", "b05", "b06"])
+  })
+
+  test("its open page takes what the app tells now and keeps the cursor on its row", async () => {
+    const info = (state: "idle" | "working") => ({ name: "Ada", description: "", identity: { origin: "hermes" }, file: "", state, projects: [] }) as BotInfo
+    const opened: string[] = []
+    const none = async () => {}
+    const card = createBotCard({ bot: info("idle"), folders: [], external: { place: "cloud", offline: true, chats: [{ id: "c1", title: "First chat" }] }, actions: { openSession: none, newSession: none, edit: none, delete: none, memory: none, openAppChat: async (id) => { opened.push(id) }, close() {}, redraw() {} } })
+    const text = () => lines(card.render({ width: 110, height: 30, now: NOW })).join("\n")
+    expect(text()).toContain("offline")
+    await card.key("\x1b[B")
+    card.update({ bot: info("working"), external: { place: "cloud", doing: { title: "Invoices of May" }, running: [{ id: "c2", title: "New chat" }], chats: [{ id: "c1", title: "First chat" }] } })
+    expect(text()).toContain("Invoices of May")
+    expect(text()).toContain("hermes · cloud")
+    await card.key("\r")
+    expect(opened).toEqual(["c1"])
   })
 })

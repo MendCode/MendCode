@@ -23,7 +23,12 @@ import { addBotMemory, clearBotMemory, readBotMemory } from "./bot-memory"
 export type BotConnector = {
   /** The origin its bots carry in their `bot.origin`. */
   id: string
-  list(): Promise<ExternalBotInfo[]>
+  /** `fresh` waits for what is true now (`bot` also reads that one's chats again); without it, what is known answers at once. */
+  list(input?: { fresh?: boolean | undefined; bot?: string | undefined }): Promise<ExternalBotInfo[]>
+  /** A newer answer is on its way: a `fresh` list waits for it. */
+  pending?(): boolean
+  /** Why part of its bots are stale, when it still listed them. */
+  problem?(): string | undefined
   /** The newest messages of one of a bot's sessions in its own app (`activity[].id`), to read; absent when the app offers none. */
   session?(input: { bot: string; session: string; limit?: number | undefined }): Promise<BotActivityReport>
 }
@@ -91,12 +96,15 @@ const UNUSED_CHAT_EVENTS = 2
  * (the connector's own state stands while they are all idle). Generic per origin: nothing here names an app.
  */
 function withChats(bot: ExternalBotInfo, context: BotContext, now: number): ExternalBotInfo {
+  const models = [...(bot.chat ? [bot.chat] : []), ...(bot.also ?? [])]
+  // The store matches a model by its start, so `acp:app-ana` would also bring the chats of `acp:app-anabel`.
+  const of = (list: ((model: string) => SessionDetail[]) | undefined) => models.flatMap((model) => (list?.(model) ?? []).filter((session) => !session.model || session.model.model === model || session.model.model.startsWith(`${model}/`)))
   // A chat nobody used (no title, idle, nothing queued, a log that stops at its first events) is not listed: the sidebar draws the rest by title, and these would all read `Untitled session`.
-  const chats = (bot.chat ? context.sessionsOfModel?.(bot.chat) ?? [] : []).filter((session) => context.unusedChat ? !context.unusedChat(session.sessionId) : session.title.trim() !== "" || session.queued > 0 || session.state !== "idle" || session.lastSeq > UNUSED_CHAT_EVENTS)
+  const chats = of(context.sessionsOfModel).filter((session) => context.unusedChat ? !context.unusedChat(session.sessionId) : session.title.trim() !== "" || session.queued > 0 || session.state !== "idle" || session.lastSeq > UNUSED_CHAT_EVENTS)
   // A session another chat started on the bot's model (asking it over ACP) is listed while it is busy: the bot works then, and the
   // terminal follows that session's pushes to see it stop.
   const listed = new Set(chats.map((session) => session.sessionId))
-  const delegated = (bot.chat ? context.busySessionsOfModel?.(bot.chat) ?? [] : []).filter((session) => !listed.has(session.sessionId))
+  const delegated = of(context.busySessionsOfModel).filter((session) => !listed.has(session.sessionId))
   const sessions = [...chats, ...delegated]
   if (!sessions.length) return bot
   const byProject = new Map<string, SessionDetail[]>()
@@ -114,7 +122,7 @@ function withChats(bot: ExternalBotInfo, context: BotContext, now: number): Exte
   }
 }
 
-export async function listBots(context: BotContext): Promise<BotListReport> {
+export async function listBots(context: BotContext, asked: { fresh?: boolean | undefined; bot?: string | undefined } = {}): Promise<BotListReport> {
   const report = context.agents()
   const now = (context.now ?? Date.now)()
   const bots: BotInfo[] = report.agents.filter(isBot).map((agent) => {
@@ -140,10 +148,16 @@ export async function listBots(context: BotContext): Promise<BotListReport> {
   })
   const problems = [...report.problems]
   const external: ExternalBotInfo[] = []
+  let refreshing = false
   for (const connector of context.connectors()) {
-    try { external.push(...(await connector.list()).map((bot) => withChats(bot, context, now))) } catch (error) { problems.push({ file: `connector:${connector.id}`, message: error instanceof Error ? error.message : String(error) }) }
+    try {
+      external.push(...(await connector.list(asked)).map((bot) => withChats(bot, context, now)))
+      const problem = connector.problem?.()
+      if (problem) problems.push({ file: `connector:${connector.id}`, message: problem })
+      if (connector.pending?.()) refreshing = true
+    } catch (error) { problems.push({ file: `connector:${connector.id}`, message: error instanceof Error ? error.message : String(error) }) }
   }
-  return { bots, external, problems }
+  return { bots, external, problems, ...(refreshing ? { refreshing } : {}) }
 }
 
 /** An agent file larger than the loader reads is skipped, so the bot would vanish from the list: nothing larger is written. */

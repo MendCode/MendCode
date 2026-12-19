@@ -211,6 +211,11 @@ export interface EnginePort {
    * plugins, hooks and settings. `"next"`: ended now; `"later"`: it ends once the running turn or background tasks do; nothing: none kept.
    */
   refresh?(sessionId: SessionId): Promise<"next" | "later" | undefined>
+  /**
+   * The user started to write in an idle session: an engine whose process takes long to start (an external agent, often on another
+   * machine) starts it now, so it is ready when the message arrives. Nothing is sent to the model, and a process no message follows ends soon.
+   */
+  prepare?(sessionId: SessionId): void
   /** The session is idle and no client shows it: an engine may free what it keeps for it (an external agent's process). */
   release?(sessionId: SessionId): void
   /** The session was deleted: an engine drops everything it still keeps for it (unlike `release`, nothing of it is needed again). */

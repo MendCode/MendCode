@@ -52,9 +52,9 @@ describe("the bots section", () => {
     const rows = text()
     const calm = rows.find((row) => row.includes("calm"))!
     // Every bot's row ends in the `+` that starts a chat with it.
-    expect(calm).toMatch(/^ {3}● calm +mendcode +● working \+ │$/)
+    expect(calm).toMatch(/^ {3}▾ ● calm +● working +1 \+ │$/)
     expect(rows.find((row) => row.includes("scout"))).toMatch(/◌ idle \+ │$/)
-    expect(rows.find((row) => row.includes("hermes-1"))).toMatch(/hermes +… waiting \+ │$/)
+    expect(rows.find((row) => row.includes("hermes-1"))).toMatch(/hermes-1 +hermes +… waiting \+ │$/)
     expect(rows.find((row) => row.includes("oops"))).toMatch(/▲ oops +mendcode +! problem \+ │$/)
     for (const row of rows) expect(textWidth(row)).toBe(SIDEBAR_WIDTH)
   })
@@ -65,7 +65,7 @@ describe("the bots section", () => {
     expect(line.find((span) => span.text === "● working")?.fg ?? line.find((span) => span.text.includes("working"))?.fg).toBe("primary")
     const ascii = text({ ascii: true, glyphs: glyphSet("ascii") })
     const row = ascii.find((line) => line.includes("calm"))!
-    expect(row).toMatch(/\(\) calm +mendcode +\* working \+ │$/)
+    expect(row).toMatch(/\(\) calm +\* working +1 \+ │$/)
     expect(ascii.find((line) => line.includes("hermes-1"))).toMatch(/\[\] hermes-1/)
     for (const line of ascii.filter((line) => /calm|scout|hermes|oops/.test(line))) expect(line).toMatch(/^[\x20-\x7e│]*$/)
   })
@@ -73,7 +73,7 @@ describe("the bots section", () => {
   test("a bot without a shape or color still gets one, the same each time", () => {
     const first = text().find((row) => row.includes("scout"))!
     expect(text().find((row) => row.includes("scout"))).toBe(first)
-    expect(first).toMatch(/^ {3}[●■◆▲⬢] scout/)
+    expect(first).toMatch(/^ {5}[●■◆▲⬢] scout/)
   })
 
   test("no bots says how to make one", () => {
@@ -124,19 +124,19 @@ describe("projects", () => {
     expect(named.some((row) => row.includes("Agent named"))).toBe(true)
   })
 
-  test("a bot's chats fold under a row of their own, every folder, newest first, a preview of three and a more row", () => {
+  test("a bot's chats fold under its own row, every folder, newest first, a preview of three and a more row", () => {
     const many: BotListReport = { ...bots, bots: [{ ...bots.bots[0]!, projects: [
       { directory: "/work/app", state: "idle", sessions: [1, 2, 3].map((n) => ({ sessionId: `a${n}` as never, title: `App chat ${n}`, status: "idle", updatedAt: NOW - n * MINUTE })) },
       { directory: "/other/api", state: "idle", sessions: [4, 5].map((n) => ({ sessionId: `b${n}` as never, title: `Api chat ${n}`, status: "idle", updatedAt: NOW - n * MINUTE })) },
     ] }, ...bots.bots.slice(1)] }
     const closed = text({ bots: many, current: "s2", open: new Map([["bot:calm", false]]) })
-    expect(closed.find((row) => row.includes("chats"))).toMatch(/^ {3} {2}▸ chats +5 │$/)
+    expect(closed.find((row) => row.includes("calm"))).toMatch(/^ {3}▸ ● calm +● working +5 \+ │$/)
     expect(closed.some((row) => row.includes("App chat"))).toBe(false)
     // A MendCode bot's chats start open, whichever chat is open.
     const opened = text({ bots: many, current: "s2" })
-    const chats = opened.filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^ +· /, "").replace(/ +\d+m │$/, ""))
+    const chats = opened.filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^ +· /, "").replace(/( +(app|api))? +\d+m │$/, ""))
     expect(chats).toEqual(["App chat 1", "App chat 2", "App chat 3"])
-    expect(opened.find((row) => row.includes("▾ chats"))).toBeDefined()
+    expect(opened.find((row) => row.includes("▾ ● calm"))).toBeDefined()
     expect(opened.find((row) => row.includes("+ 2 more"))).toBeDefined()
     expect(multiStops({ ...base, bots: many, current: "s2", open: new Map([["bot:calm", true]]) })).toContain("botmore:calm")
     const whole = text({ bots: many, current: "s2", open: new Map([["bot:calm", true]]), expanded: new Set(["bot:calm"]) })
@@ -149,17 +149,51 @@ describe("projects", () => {
     const folded = text({ bots: many, current: "a1", open: new Map([["bot:calm", false]]) })
     expect(folded.some((row) => row.includes("App chat 1"))).toBe(false)
     // The folded row carries the open chat's bar instead of opening.
-    expect(folded.find((row) => row.includes("▸ chats"))).toMatch(/^ ▌ /)
+    expect(folded.find((row) => row.includes("▸ ● calm"))).toMatch(/^ ▌ /)
     // An open chat past the preview takes its last place: no row is added for it.
-    const last = text({ bots: many, current: "b5" }).filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^[ ▌]+· /, "").replace(/ +\d+m │$/, ""))
+    const last = text({ bots: many, current: "b5" }).filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^[ ▌]+· /, "").replace(/( +(app|api))? +\d+m │$/, ""))
     expect(last).toEqual(["App chat 1", "App chat 2", "Api chat 5"])
   })
 
-  test("a bot's working chat that has no row of its own is counted in the chats row, folded or past the preview", () => {
-    const busy = { ...bots, bots: [{ ...bots.bots[0]!, projects: [{ directory: "/work/app", state: "working" as const, sessions: [{ sessionId: "s2" as never, title: "Client reconnect", status: "running", updatedAt: NOW }] }] }, ...bots.bots.slice(1)] }
-    expect(text({ bots: busy, current: "s5", open: new Map([["bot:calm", false]]) }).find((row) => row.includes("chats"))).toMatch(/▸ chats +1 active 1 │$/)
-    // Open, the working chat has its row and the header only counts the chats.
-    expect(text({ bots: busy, current: "s5" }).find((row) => row.includes("chats"))).toMatch(/▾ chats +1 │$/)
+  test("bots and projects share one shape: marks, titles and times in the same columns, and a chat's project only where it fits whole", () => {
+    const chats = (title: string): BotListReport => ({ ...bots, bots: [{ ...bots.bots[0]!, projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: "c1" as never, title, status: "idle", updatedAt: NOW - MINUTE }] }] }] })
+    for (const style of ["classic", "quiet"] as const) for (const width of [SIDEBAR_WIDTH, 60]) {
+      const rows = text({ bots: chats("Short"), style, width, sections: ["bots", "projects"], current: "s5" })
+      const chat = rows.find((row) => row.includes("Short"))!
+      const own = rows.find((row) => row.includes("Docs pass"))!
+      expect(chat.indexOf("Short")).toBe(own.indexOf("Docs pass"))
+      expect(rows.find((row) => row.includes("▾ ● calm"))!.indexOf("▾")).toBe(rows.find((row) => row.includes("▾ api"))!.indexOf("▾"))
+      expect(chat).toMatch(/Short +app +1m │$/)
+      expect(own).not.toContain("api")
+      for (const row of rows) expect(textWidth(row)).toBe(width)
+    }
+    const long = text({ bots: chats("A title that takes the row"), current: "s5" }).find((row) => row.includes("A title"))!
+    expect(long).toMatch(/A title that takes the (row|…|r…) +1m │$/)
+    expect(long).not.toContain("app")
+  })
+
+  test("a bot's name is never cut inside a word: the state's word goes first, then whole words", () => {
+    const named = (displayName: string) => text({ bots: { ...bots, bots: [{ ...bots.bots[0]!, identity: { ...bots.bots[0]!.identity, displayName } }] } }).find((row) => row.includes("▾ ●"))!
+    expect(named("Release helper")).toContain("Release helper")
+    expect(named("Release notes helper")).toMatch(/Release notes helper +● +1 \+ │$/)
+    expect(named("Release notes helper for everyone")).toMatch(/● Release notes( helper)?… +● +1 \+ │$/)
+  })
+
+  test("Active lists a bot's active chats under the bot, only the bots that have one, and nothing twice", () => {
+    const idle = session("old", "Old chat", "/work/app", { agent: "scout", updatedAt: NOW - 5 * 60 * MINUTE })
+    const active = { activeOnly: true, sessions: [...sessions, idle] as never, sections: ["bots", "projects"] as MultiInput["sections"], current: "s2" }
+    const rows = text(active).join("\n")
+    expect(rows).toContain("calm")
+    expect(rows).not.toMatch(/scout|oops|Old chat/)
+    const stops = multiStops({ ...base, ...active })
+    expect(new Set(stops).size).toBe(stops.length)
+    expect(stops.indexOf("s1")).toBe(stops.indexOf("bot:calm") + 1)
+  })
+
+  test("a project whose chats are all a bot's is not listed, the opened folder included", () => {
+    const only = text({ sessions: [session("s1", "Chrome", "/work/app"), session("s5", "Marketing", "/work/site")] as never, sections: ["bots", "projects"] })
+    expect(only.some((row) => row.includes("▾ app"))).toBe(false)
+    expect(only.some((row) => row.includes("▾ site"))).toBe(true)
   })
 
   test("sessions without a bot are their own section when projects is not shown", () => {
@@ -346,22 +380,22 @@ describe("the icon and one space", () => {
   const picture = { capability: { images: true } as never, slot: "bot-icon", stateOf: (() => "sleeping") as never, make: (({ row, col }: { row: number; col: number }) => ({ slot: "p", key: `${row}:${col}`, image: {} as never, row, col, cols: 2, rows: 1 })) as never }
   test("a picture is its two cells and exactly one space, the text column the same on every row", () => {
     const rows = text({ faces: picture, bots: { ...bots, bots: [{ ...bots.bots[0]!, projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: "s2" as never, title: "Client reconnect", status: "idle", updatedAt: NOW }] }] }, ...bots.bots.slice(1)] }, current: "s2" })
-    expect(rows.find((row) => row.includes("calm"))).toMatch(/^ {3} {3}calm/)
-    expect(rows.find((row) => row.includes("scout"))).toMatch(/^ {3} {3}scout/)
+    expect(rows.find((row) => row.includes("calm"))).toMatch(/^ {3}▾ {4}calm/)
+    expect(rows.find((row) => row.includes("scout"))).toMatch(/^ {3} {5}scout/)
     const chat = rows.find((row) => row.includes("Client reconnect"))!
-    // lead (3 cells), the 4-space indent, the mark, then the title in the column every chat row uses
-    expect(chat).toMatch(/^ ▌ {5}[·•] Client reconnect/)
+    // lead (3 cells), the 2-space indent, the mark, then the title in the column every chat row uses
+    expect(chat).toMatch(/^ ▌ {3}[·•] Client reconnect/)
   })
   test("a glyph is its cell and one space", () => {
-    expect(text().find((row) => row.includes("calm"))).toMatch(/^ {3}● calm/)
-    expect(text({ ascii: true, glyphs: glyphSet("ascii") }).find((row) => row.includes("calm"))).toMatch(/^ {3}\(\) calm/)
+    expect(text().find((row) => row.includes("calm"))).toMatch(/^ {3}▾ ● calm/)
+    expect(text({ ascii: true, glyphs: glyphSet("ascii") }).find((row) => row.includes("calm"))).toMatch(/^ {3}. \(\) calm/)
   })
 })
 
 describe("keyboard stops and mouse hits agree with what is drawn", () => {
   test("stops run in drawing order: bots, groups and their visible sessions, never a hidden one", () => {
-    expect(multiStops(base)).toEqual(["new:", "active:", "group:/other/api", "s3", "s4", "group:/work/site", "s5", "group:/work/app", "s2", "bot:calm", "botchats:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops"])
-    expect(multiStops({ ...base, sections: ["bots", "projects"], open: new Map([["/other/api", false]]) })).toEqual(["new:", "active:", "bot:calm", "botchats:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops", "group:/other/api", "group:/work/site", "s5", "group:/work/app", "s2"])
+    expect(multiStops(base)).toEqual(["new:", "active:", "group:/other/api", "s3", "s4", "group:/work/site", "s5", "group:/work/app", "s2", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops"])
+    expect(multiStops({ ...base, sections: ["bots", "projects"], open: new Map([["/other/api", false]]) })).toEqual(["new:", "active:", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops", "group:/other/api", "group:/work/site", "s5", "group:/work/app", "s2"])
   })
 
   test("the top row is the New chat button and, on its right, the Active button with the number of sessions that work or wait; no title row over it, and the key hint takes the last row while focused", () => {

@@ -13,19 +13,26 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 - Go to: one window to search and open any chat, bot, project or device, with a tab for each. `ctrl+k` on an empty prompt opens it, and `⌘K` on a Mac once the terminal hands it over (`/terminal-setup` has the setting). `Ctrl+N` on a row starts a new chat there.
 - Bots can have a display name with capitals, spaces and accents, separate from their command identifier.
-- Bot chats in Projects show their bot's icon, color and name. Every bot row has a new-chat `+` and the `n` shortcut.
+- Bot chats list in one place, under their bot in the Bots section, in Active too, and Projects keeps only the chats without a bot. Both sections line up the same way, and a bot's name is no longer cut inside a word.
+- Every bot row has a new-chat `+` and the `n` shortcut.
+- A chat with a Hermes bot through an agent you set up yourself in `acp-agents.json` lists under that bot instead of looking like a plain chat.
 - Slash commands look like commands: the name takes the theme's color, the prompt says what goes after it, and the options show up with a phrase each and the current value marked. It works for built-in, package, skill and MCP commands.
+- `mendcode bot send <name> "text"` talks to a bot and prints its answer, and `mendcode bot read <name>` shows its last chat. A model can use them from any chat to see who works and pass a message.
+- The bots of a Hermes cloud account show what they are really doing there, with their task and recent chats, in a group apart from the ones on this machine. A chat with one runs in the cloud with its own tools.
 - `/goal cancel` removes the goal, like `/goal off`.
 - In the full view, git commands show what they did: files by state, commits, added and removed lines, and where a push went. Open the card for the raw output.
 
 ### Changed
 
+- The first message to a bot of another app answers sooner: its process starts while you write instead of after you send, and ends by itself if nothing is sent. A bot of yours also starts each turn faster when you keep many chats.
 - A goal's card is a line across the chat with its state in the middle, and the objective, time, tokens and `pause`, `edit` and `cancel` buttons centered under it. `goal · continuing` is no longer repeated on every turn.
 - `/new`, `+ New chat` and `N` open that same window on your projects, with the open folder first. `Tab` now changes the section; the hub's folders are under Devices.
 - `/whatsnew` opens with what is worth trying in this version: an example as you would see it, its command ready to try, and every change one key away. It calls a model only if you ask with `p`, after showing the cost.
 
 ### Fixed
 
+- A bot whose app does not answer says `offline` instead of `idle`.
+- Reading a bot's chat in its own app works again from the sidebar and the bot's page.
 - A message you send shows in the chat at once, even while MendCode is busy.
 - A plan that was waiting before you opened its chat shows the full plan page, and its keys do what the page says.
 - Deleting a chat with a lot of tool output no longer freezes every other chat while it is cleaned up.

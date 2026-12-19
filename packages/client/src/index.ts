@@ -29,6 +29,8 @@ export function commandTimeout(command: CommandInput | Command, defaultMs: numbe
   if (command.type === "config.parity" && (command.input.op === "run" || command.input.op === "apply")) return Math.max(defaultMs, 240_000)
   if (command.type === "sync.control" && command.input.action === "now") return Math.max(defaultMs, 240_000)
   if (command.type === "continuity.wait") return Math.max(defaultMs, (command.timeoutMs ?? 10000) + 5000)
+  // The bots of a cloud account are read from a far server.
+  if (command.type === "bot.activity" || command.type === "bot.list" && command.fresh) return Math.max(defaultMs, 60_000)
   if (command.type === "setup.ask") return Math.max(defaultMs, 35_000)
   // From a session's shell, a mode above its own can wait on the user's card (daemon `ELEVATION_WAIT_MS`).
   if (command.type === "session.permission.set" && command.launch) return Math.max(defaultMs, 125_000)

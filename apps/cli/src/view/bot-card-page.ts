@@ -1,7 +1,7 @@
-import type { BotInfo, BotState } from "@mendcode/protocol"
+import type { BotInfo } from "@mendcode/protocol"
 import type { ImagePlacement } from "../ui/image-layer"
-import { marksFor, type ColorName, type Line, type Theme } from "../ui/theme"
-import { botStateMark } from "./bot-state-mark"
+import { marksFor, type Line, type Theme } from "../ui/theme"
+import { botStateMark, STATE_FG, type ShownState } from "./bot-state-mark"
 import { botFace, CARD_COLS, facePlacement, faceStateOf, type FaceCapability } from "./bot-face"
 import { createFaceAnimator } from "./bot-face-anim"
 import { botIcon } from "./bot-icon"
@@ -44,6 +44,8 @@ export type BotCard = {
   /** `placements` receives the face's picture (screen rows and columns) when the terminal draws images. */
   render(input: { width: number; height: number; now: number; ascii?: boolean; theme?: Pick<Theme, "colors">; placements?: ImagePlacement[] }): Line[]
   key(key: string): Promise<void>
+  /** The same bot as its app tells it now: its state, what it does and its chats there; the cursor keeps its row. */
+  update(next: BotCardBot): void
   /** Whether the page is on screen: the face moves only while it is, and no timer exists otherwise. */
   setVisible(visible: boolean): void
   /** The page is closed: the frame clock is gone for good. */
@@ -61,6 +63,8 @@ const PAGE_STEP = 10
 type Row = { kind: "action"; id: "new" | "edit" | "memory" | "delete" | "app"; label: string; hint: string } | { kind: "session"; sessionId: string; title: string; status: string; updatedAt: number } | { kind: "app"; id: string; title: string; at: number; live: boolean }
 /** A session of a bot in its own app, as the list carries it. */
 export type AppChat = { id: string; title?: string | undefined; source?: string | undefined; startedAt?: number | undefined; activeAt?: number | undefined }
+type BotCardExternal = { app?: string | undefined; chats?: readonly AppChat[] | undefined; running?: readonly AppChat[] | undefined; place?: string | undefined; doing?: { title?: string | undefined; since?: number | undefined } | undefined; offline?: boolean | undefined }
+export type BotCardBot = { bot: BotInfo; external?: BotCardExternal | undefined }
 /** `row` is the index in `rows` of a line the cursor can stand on. */
 type Item = { line: Line; row?: number }
 
@@ -71,7 +75,6 @@ const ACTIONS: ReadonlyArray<Extract<Row, { kind: "action" }>> = [
   { kind: "action", id: "delete", label: "Delete", hint: "d" },
 ]
 const OPEN_APP = (app: string): Extract<Row, { kind: "action" }> => ({ kind: "action", id: "app", label: `Open in ${app}`, hint: "o" })
-const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
 const UP = new Set(["\x1b[A", "\x1bOA", "\x10", "k"])
 const DOWN = new Set(["\x1b[B", "\x1bOB", "\x0e", "j"])
 const PAGE_UP = new Set(["\x1b[5~"])
@@ -88,15 +91,35 @@ const newestFirst = (bot: Pick<BotInfo, "projects">): BotInfo["projects"] => bot
   .sort((a, b) => (b.sessions[0]?.updatedAt ?? 0) - (a.sessions[0]?.updatedAt ?? 0))
 
 /** `external`: a bot of another app (a connector's): only a new chat and, when it names its app, opening that app; edit, memory and delete belong to the app. */
-export function createBotCard({ bot, folders, actions, face, external }: { bot: BotInfo; folders: readonly string[]; actions: BotCardActions; face?: BotCardFace | undefined; external?: { app?: string | undefined; chats?: readonly AppChat[] | undefined; running?: readonly AppChat[] | undefined } }): BotCard {
+export function createBotCard({ folders, actions, face, ...given }: BotCardBot & { folders: readonly string[]; actions: BotCardActions; face?: BotCardFace | undefined }): BotCard {
+  let { bot, external } = given
   const actionList: ReadonlyArray<Extract<Row, { kind: "action" }>> = external ? [ACTIONS[0]!, ...(external.app && actions.openApp ? [OPEN_APP(external.app)] : [])] : ACTIONS
   const animator = face ? createFaceAnimator({ onChange: face.onFrame, ...(face.reducedMotion ? { reducedMotion: face.reducedMotion } : {}), ...(face.setTimer ? { setTimer: face.setTimer } : {}), ...(face.clearTimer ? { clearTimer: face.clearTimer } : {}) }) : undefined
-  animator?.setState(faceStateOf(bot.state))
-  const projects = newestFirst(bot)
-  const rows: Row[] = [...actionList, ...projects.flatMap((project) => project.sessions.map((session): Row => ({ kind: "session", sessionId: session.sessionId, title: session.title, status: session.status, updatedAt: session.updatedAt })))]
-  const appRows: Row[] = actions.openAppChat ? [...(external?.running ?? []).map((chat) => ({ chat, live: true })), ...(external?.chats ?? []).map((chat) => ({ chat, live: false }))].map(({ chat, live }): Row => ({ kind: "app", id: chat.id, title: chat.title?.trim() || (chat.source ? `${chat.source} session` : "session"), at: chat.activeAt ?? chat.startedAt ?? 0, live })) : []
-  rows.push(...appRows)
+  let shown: ShownState
+  let origin: string
+  let projects: BotInfo["projects"]
+  let rows: Row[]
+  let appRows: Row[]
+  function fill() {
+    shown = external?.offline ? "offline" : bot.state
+    origin = `${bot.identity.origin}${external?.place ? ` · ${external.place}` : ""}`
+    animator?.setState(faceStateOf(bot.state))
+    projects = newestFirst(bot)
+    rows = [...actionList, ...projects.flatMap((project) => project.sessions.map((session): Row => ({ kind: "session", sessionId: session.sessionId, title: session.title, status: session.status, updatedAt: session.updatedAt })))]
+    appRows = actions.openAppChat ? [...(external?.running ?? []).map((chat) => ({ chat, live: true })), ...(external?.chats ?? []).map((chat) => ({ chat, live: false }))].map(({ chat, live }): Row => ({ kind: "app", id: chat.id, title: chat.title?.trim() || (chat.source ? `${chat.source} session` : "session"), at: chat.activeAt ?? chat.startedAt ?? 0, live })) : []
+    rows.push(...appRows)
+  }
+  fill()
   let selected = 0
+  const keyOf = (row: Row | undefined) => row?.kind === "session" ? row.sessionId : row?.id
+  function update(next: BotCardBot) {
+    const on = keyOf(rows[selected])
+    bot = next.bot
+    external = next.external
+    fill()
+    selected = Math.max(0, rows.findIndex((row) => keyOf(row) === on))
+    actions.redraw()
+  }
   /** The folder list of "New chat", while it is open. */
   let picking: { selected: number } | undefined
 
@@ -178,14 +201,14 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
   }
 
   /** The left panel: the face over the name, state, origin, what it is for, and the model and permission. */
-  function aboutLines({ width, ascii, theme, withFace }: { width: number; ascii: boolean; theme?: Pick<Theme, "colors"> | undefined; withFace: boolean }): { lines: Line[]; picture?: ImagePlacement } {
+  function aboutLines({ width, ascii, theme, withFace, now }: { now: number; width: number; ascii: boolean; theme?: Pick<Theme, "colors"> | undefined; withFace: boolean }): { lines: Line[]; picture?: ImagePlacement } {
     const lines: Line[] = []
     let picture: ImagePlacement | undefined
     const faced = face !== undefined && withFace
     if (face && withFace) {
       const drawn = botFace({
         name: bot.name, shape: bot.identity.shape, color: bot.identity.color, state: faceStateOf(bot.state), size: "card",
-        capability: { ...face.capability(), ascii, ...(theme ? { theme } : {}) }, frame: animator!.frame(), label: bot.state,
+        capability: { ...face.capability(), ascii, ...(theme ? { theme } : {}) }, frame: animator!.frame(), label: shown,
       })
       // Under a picture the glyph rows are blank cells; the state word under it stays text.
       lines.push(...drawn.lines.map((line, at): Line => drawn.image && at < drawn.pictureRows ? [{ text: " ".repeat(CARD_COLS) }] : line), [])
@@ -195,7 +218,8 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
       lines.push([{ text: ascii ? `${icon.text} ` : icon.text, fg: icon.fg }, { text: truncateEnd(bot.identity.displayName ?? bot.name, Math.max(1, width - 3)), fg: "text", bold: true }])
     }
     if (faced) lines.push([{ text: truncateEnd(bot.identity.displayName ?? bot.name, width), fg: "text", bold: true }])
-    lines.push([{ text: `${botStateMark(bot.state, marksFor(ascii))} ${bot.state}`, fg: STATE_FG[bot.state] }, { text: `  ${truncateEnd(bot.identity.origin, Math.max(1, width - bot.state.length - 4))}`, fg: "muted" }])
+    lines.push([{ text: `${botStateMark(shown, marksFor(ascii))} ${shown}`, fg: STATE_FG[shown] }, { text: `  ${truncateEnd(origin, Math.max(1, width - shown.length - 4))}`, fg: "muted" }])
+    if (external?.doing?.title) lines.push([], ...wrap(`${external.doing.title}${external.doing.since !== undefined ? ` · ${relativeTime(now, external.doing.since)}` : ""}`, width).slice(0, 3).map((line): Line => [{ text: line, fg: "text" }]))
     if (bot.description) lines.push([], ...wrap(bot.description, width).slice(0, 4).map((line): Line => [{ text: line, fg: "muted" }]))
     lines.push([], [{ text: "Model ", fg: "muted" }, { text: truncateEnd(bot.model ?? "default", Math.max(1, width - 6)), fg: "text" }], ...(external ? [] : [[{ text: "Permission ", fg: "muted" as const }, { text: bot.permission ?? "default", fg: "text" as const }] as Line]))
     return { lines, ...(picture ? { picture } : {}) }
@@ -203,7 +227,7 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
 
   function render({ width, height, now, ascii, theme, placements }: { width: number; height: number; now: number; ascii?: boolean; theme?: Pick<Theme, "colors"> | undefined; placements?: ImagePlacement[] }): Line[] {
     const plainAscii = ascii === true
-    const summary = `${botStateMark(bot.state, marksFor(plainAscii))} ${bot.state} · ${bot.identity.origin} · ${bot.model ?? "default"}${external ? "" : ` · permission ${bot.permission ?? "default"}`}`
+    const summary = `${botStateMark(shown, marksFor(plainAscii))} ${shown} · ${origin} · ${bot.model ?? "default"}${external ? "" : ` · permission ${bot.permission ?? "default"}`}`
     const hints = picking ? "↑↓ select · enter start here · esc back" : external ? `↑↓ select · enter open · n new${actionList.length > 1 ? " · o open app" : ""} · esc back` : "↑↓ select · enter open · n new · e edit · m memory · d delete · esc back"
     const room = Math.max(0, height - 2)
     const two = width >= TWO_PANELS
@@ -215,7 +239,7 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
     const panels = [{ title: picking ? "Folder for a new chat" : "Actions and chats", active: true, scroll, body: (w: number): Line[] => listItems({ width: w, ascii: plainAscii, now }).map((item) => item.line), weight: 3 }]
     let picture: ImagePlacement | undefined
     if (two) {
-      const about = aboutLines({ width: Math.max(1, Math.floor((width - 1) * 0.4) - 4), ascii: plainAscii, theme, withFace: room >= FACE_MIN_HEIGHT })
+      const about = aboutLines({ width: Math.max(1, Math.floor((width - 1) * 0.4) - 4), ascii: plainAscii, theme, now, withFace: room >= FACE_MIN_HEIGHT })
       picture = about.picture
       panels.unshift({ title: "Bot", active: false, scroll: 0, body: () => about.lines, weight: 2 })
     }
@@ -224,5 +248,5 @@ export function createBotCard({ bot, folders, actions, face, external }: { bot: 
     return frame
   }
 
-  return { render, key, setVisible: (visible) => animator?.setVisible(visible), stop: () => animator?.stop() }
+  return { render, key, update, setVisible: (visible) => animator?.setVisible(visible), stop: () => animator?.stop() }
 }

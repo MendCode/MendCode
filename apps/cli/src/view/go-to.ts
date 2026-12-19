@@ -1,5 +1,6 @@
-import type { BotState, SessionSummary } from "@mendcode/protocol"
+import type { SessionSummary } from "@mendcode/protocol"
 import { glyphs, marksFor, type ColorName, type Line, type Span } from "../ui/theme"
+import type { ShownState } from "./bot-state-mark"
 import { botIcon, type BotColor, type BotShape } from "./bot-icon"
 import { clip, fit, spread } from "./deck"
 import { baseName, type FolderChoice } from "./folder-choices"
@@ -49,7 +50,7 @@ const SHORT: Record<number, number> = { [KIND_SESSION]: 6, [KIND_BOT]: 3, [KIND_
 const TYPED = 20
 const OWN = 200
 
-const BOT_STATE: Record<BotState, Span> = { working: { text: "working", fg: "primary" }, waiting: { text: "needs you", fg: "warning" }, problem: { text: "problem", fg: "error" }, idle: { text: "idle", fg: "muted" } }
+const BOT_STATE: Record<ShownState, Span> = { working: { text: "working", fg: "primary" }, waiting: { text: "needs you", fg: "warning" }, problem: { text: "problem", fg: "error" }, idle: { text: "idle", fg: "muted" }, offline: { text: "offline", fg: "muted" } }
 function chatState(mark: SessionMark): Span | undefined {
   if (mark === "running") return { text: "working", fg: "primary" }
   if (waitsOnYou(mark)) return { text: "needs you", fg: "warning" }
@@ -124,7 +125,7 @@ function rowOf(input: GoSources, item: number): GoRow {
     const icon = botIcon({ name: botNameOf(id) ?? name, shape: look.shape, color: look.color, ascii })
     const chats = input.botChats.get(id) ?? 0
     const origin = index.note[item]
-    const where = [...(origin && origin !== "mendcode" ? [origin] : []), chats ? many(chats, "chat") : "no chat yet"].join(" · ")
+    const where = [...(origin && origin !== "mendcode" ? [origin] : []), chats ? many(chats, "chat") : index.recency[item] ? "no chat here yet" : "no chat yet"].join(" · ")
     return { id, kind: "bot", name, where, icon: { text: icon.text, fg: icon.fg }, state: BOT_STATE[index.botState[item] ?? "idle"], ...(index.recency[item] ? { at: index.recency[item]! } : {}) }
   }
   const place = input.places.get(id)

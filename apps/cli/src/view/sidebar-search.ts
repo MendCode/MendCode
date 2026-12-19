@@ -1,6 +1,6 @@
-import type { BotListReport, BotState, SessionSummary } from "@mendcode/protocol"
+import type { BotListReport, SessionSummary } from "@mendcode/protocol"
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
-import { botStateMark } from "./bot-state-mark"
+import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { botIcon } from "./bot-icon"
 import { fit, spread } from "./deck"
 import { relativeTime } from "./session-list"
@@ -58,7 +58,7 @@ export type SearchIndex = {
   mask: Int32Array
   recency: Float64Array
   session: Array<SearchSession | undefined>
-  botState: Array<BotState | undefined>
+  botState: Array<ShownState | undefined>
   botLook: Array<Partial<BotListReport["bots"][number]["identity"]> | undefined>
   /** Origin of a bot, for the detail line. */
   note: string[]
@@ -110,14 +110,14 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const label: string[] = []
   const path: string[] = []
   const session: Array<SearchSession | undefined> = []
-  const botState: Array<BotState | undefined> = []
+  const botState: Array<ShownState | undefined> = []
   const botLook: SearchIndex["botLook"] = []
   const note: string[] = []
   const recency: number[] = []
   const kind: number[] = []
   const seen = new Set<string>()
   const projects = new Map<string, number>()
-  const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: BotState; look?: SearchIndex["botLook"][number]; note?: string }) => {
+  const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: ShownState; look?: SearchIndex["botLook"][number]; note?: string }) => {
     kind.push(item.kind); id.push(item.id); label.push(item.label); recency.push(item.recency); path.push(item.path ?? "")
     session.push(item.session); botState.push(item.state); botLook.push(item.look); note.push(item.note ?? "")
   }
@@ -141,7 +141,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   }
   for (const external of sources.bots?.external ?? []) {
     if (!external.chat) continue
-    add({ kind: KIND_BOT, id: `${EXTERNAL}${external.origin}:${external.id}`, label: external.name, recency: Math.max(0, ...(external.projects ?? []).flatMap((project) => project.sessions.map((member) => member.updatedAt))), state: external.state, look: external.identity ?? { origin: external.origin }, note: external.origin })
+    add({ kind: KIND_BOT, id: `${EXTERNAL}${external.origin}:${external.id}`, label: external.name, recency: Math.max(0, ...(external.projects ?? []).flatMap((project) => project.sessions.map((member) => member.updatedAt)), ...[...(external.activity ?? []), ...(external.recent ?? [])].map((chat) => chat.activeAt ?? chat.startedAt ?? 0)), state: shownState(external), look: external.identity ?? { origin: external.origin }, note: external.place ? `${external.origin} · ${external.place}` : external.origin })
   }
   const home = sources.home.replace(/\/+$/, "")
   for (const device of sources.devices ?? []) add({ kind: KIND_DEVICE, id: device.id, label: device.label, recency: 0 })
@@ -328,9 +328,6 @@ export function marked(label: string, query: string, room: number, fg: ColorName
   if (kept < label.length) out.push({ text: "…", fg })
   return out
 }
-
-const STATE_WORD: Record<BotState, string> = { working: "working", idle: "idle", waiting: "waiting", problem: "problem" }
-const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
 
 /** One result row: its mark (a session's state, a project's fold glyph, a bot's icon), the marked label and what it is on the right. */
 function resultRow(input: SearchDraw, item: number, inner: number, picked: boolean): Line {

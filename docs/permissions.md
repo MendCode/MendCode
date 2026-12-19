@@ -454,7 +454,8 @@ The [Git page](git.md)'s push, publish and pull request actions are not model to
 ## What a session cannot do from its own shell
 
 A session runs shell commands, and `mendcode` is on the PATH there. From that shell a session can read (`docs`, `status`,
-`models`, `context`, `session list|get|events`, `control-plane … status`).
+`models`, `context`, `session list|get|events`, `bot list|show|read`, `control-plane … status`). `bot send` is session work: it starts
+or continues a chat within the calling session's own mode.
 
 Nothing else that is the user's to decide is allowed:
 it cannot change permission defaults or rules, settings, models, recipes, areas, provider credentials, MCP servers,

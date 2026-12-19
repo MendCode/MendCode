@@ -46,6 +46,7 @@ export function createEngineRouter(input: { primary: EnginePort; claude: () => P
     },
     // Only a Claude Code process is kept per session; the engine is not created just to be told to reload.
     refresh: async (sessionId) => (claude ? (await claude.catch(() => undefined))?.refresh?.(sessionId) : undefined),
+    ...(primary.prepare ? { prepare: primary.prepare.bind(primary) } : {}),
     ...(primary.release ? { release: primary.release.bind(primary) } : {}),
     ...(primary.forget ? { forget: primary.forget.bind(primary) } : {}),
     ...(primary.debugAgent ? { debugAgent: primary.debugAgent.bind(primary) } : {}),

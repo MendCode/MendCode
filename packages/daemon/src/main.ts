@@ -549,7 +549,7 @@ export const daemon = await startDaemon({
   ...(hosting.log ? { log: hosting.log } : {}),
   release: { version: packageJson.version },
   // Experimental bots: the Hermes connector loads with the first `bot.list` that runs with the flag on, never at start.
-  botConnectors: [lazyHermesConnector({ dir })],
+  botConnectors: [lazyHermesConnector({ dir, agents: () => acpAgents.load().agents })],
   trace: argv.includes("--trace") || process.env.MENDCODE_TRACE === "1",
   ...(otlp ? { otlp } : {}),
   ...(arg("mflow-listen") ? { mflowListen: arg("mflow-listen")! } : {}),
@@ -659,7 +659,12 @@ export const daemon = await startDaemon({
     let replyLanguageLine: Promise<ReturnType<typeof import("./reply-language").createReplyLanguage>> | undefined
     const replyLanguage = async (sessionId: import("@mendcode/protocol").SessionId, text: string) => {
       const line = await (replyLanguageLine ??= import("./reply-language").then(({ createReplyLanguage }) => createReplyLanguage()))
-      const language = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      const spoken = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      // Bots of another app, once listed, and a message that names them: how to reach them, on that message only (bot-mention.ts). An ACP
+      // agent has no shell of ours to run it from.
+      const botIds = Object.keys(connectorAgents()).map((agent) => agent.slice(agent.indexOf("-") + 1))
+      const aboutBots = botIds.length > 0 && store.sessionModel(sessionId)?.model.startsWith("acp:") !== true ? await import("./bot-mention").then((module) => module.mentionsBots(text, botIds) ? module.BOTS_NOTE : "") : ""
+      const language = aboutBots ? [spoken, aboutBots].filter(Boolean).join(" ") : spoken
       // `fanout` in the message, or automatic workflows: the model is told to write a workflow script, and it starts without a prompt.
       // Only where the tier offers `workflow_script` (`fanoutOffered`): minimalist is never told to use a tool it lacks.
       const settings = store.settings.get()

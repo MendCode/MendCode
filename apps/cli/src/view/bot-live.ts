@@ -30,9 +30,11 @@ export function botIndex(report: BotListReport | undefined): Map<string, string>
 /**
  * A new report in which a connector failed (`connector:<origin>` in its problems) and listed nothing keeps that connector's bots from the
  * last report, marked stale: one failed refresh never empties the Bots section. A connector that answers, even with no bots, replaces them.
+ * An app still asking where its bots live (`refreshing`) with none listed yet keeps them too, as they are.
  */
 export function keepKnownExternal(previous: BotListReport | undefined, next: BotListReport): BotListReport {
   if (!previous?.external.length) return next
+  if (next.refreshing && !next.external.length) return { ...next, external: previous.external }
   const failed = new Set(next.problems.filter((problem) => problem.file.startsWith("connector:")).map((problem) => problem.file.slice("connector:".length)))
   const answered = new Set(next.external.map((bot) => bot.origin))
   const kept = previous.external.filter((bot) => failed.has(bot.origin) && !answered.has(bot.origin)).map((bot) => ({ ...bot, stale: true }))

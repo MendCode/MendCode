@@ -1,4 +1,5 @@
-import type { BotInfo, BotListReport } from "@mendcode/protocol"
+import type { BotListReport } from "@mendcode/protocol"
+import { shownState, type ShownState } from "./bot-state-mark"
 
 /** Experimental bots (docs/agents.md): the words of `/bot` and the text its pages show. Pure, so the daemon-free parts are tested alone. */
 export const BOT_USAGE = "usage: /bot [list] · new [name] · new <name> <description> · new -d <description> · open [name] · edit <name> · delete <name> · duplicate <name> <new> · memory <name> [add|clear] [--project] [text]"
@@ -62,7 +63,7 @@ export function parseBotWords(args: string): BotWords {
   return bad(`unknown bot word: ${verb}`)
 }
 
-const STATE_MARK: Record<BotInfo["state"], string> = { working: "working", waiting: "waiting for you", idle: "idle", problem: "problem" }
+const STATE_MARK: Record<ShownState, string> = { working: "working", waiting: "waiting for you", idle: "idle", problem: "problem", offline: "offline" }
 
 /** One line per bot, then its projects. State is always a word, never only a color. */
 export function botListText(report: BotListReport): string[] {
@@ -72,6 +73,6 @@ export function botListText(report: BotListReport): string[] {
     lines.push(`- ${bot.identity.displayName ?? bot.name} · ${STATE_MARK[bot.state]}${look ? ` · ${look}` : ""}${bot.identity.origin === "mendcode" ? "" : ` · from ${bot.identity.origin}`} · ${bot.description}`)
     for (const project of bot.projects) lines.push(`    ${project.directory} · ${STATE_MARK[project.state]} · ${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`)
   }
-  for (const bot of report.external) lines.push(`- ${bot.name} · ${STATE_MARK[bot.state]} · from ${bot.origin}${bot.description ? ` · ${bot.description}` : ""}`)
+  for (const bot of report.external) lines.push(`- ${bot.name} · ${STATE_MARK[shownState(bot)]}${bot.doing?.title ? ` · ${bot.doing.title}` : ""} · from ${bot.origin}${bot.place ? ` (${bot.place})` : ""}${bot.description ? ` · ${bot.description}` : ""}`)
   return lines
 }

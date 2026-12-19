@@ -541,7 +541,7 @@ const processMode = launchProfile
   : "daemon"
 let soloPending = startsSolo({ mode: processMode, interactive: startup?.kind === "tui", remote: remoteAttach, explicitSocket: Boolean(transportFlags.socketPath), printLogs: globalOptions.printLogs })
 /** A one-shot client that waits on a turn (`run`, `session send --wait`, `session wait`): it ends with its parent and never starts a daemon after losing its own (headless-guard.ts). */
-const headlessWait = !remoteAttach && (startup?.kind === "run" || (automation.ok === true && automation.command.kind.startsWith("session.")))
+const headlessWait = !remoteAttach && (startup?.kind === "run" || (automation.ok === true && (automation.command.kind.startsWith("session.") || automation.command.kind === "agent.bot-send")))
 /** The exit of a headless wait whose parent died: a hang-up's code, as a closed terminal gives. */
 const EXIT_ORPHANED = 129
 /** The JIT options this terminal started with, dropped from its environment: `/restart` passes them on so the new process needs no restart of its own. */

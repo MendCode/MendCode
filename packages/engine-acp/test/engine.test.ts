@@ -22,7 +22,7 @@ function temp() {
   return dir
 }
 
-function setup({ env = {}, agentName = "fake", idleMs, releasedIdleMs, bindings, trace, hostServers, modelFor, onModels, effortFor, onEfforts, appendSystem }: { env?: Record<string, string>; agentName?: string; idleMs?: number; releasedIdleMs?: number; bindings?: Map<string, string>; trace?: (direction: "in" | "out", line: string) => void; hostServers?: Parameters<typeof createAcpEngine>[0]["hostServers"]; modelFor?: () => string | undefined; onModels?: Parameters<typeof createAcpEngine>[0]["onModels"]; effortFor?: () => string | undefined; onEfforts?: Parameters<typeof createAcpEngine>[0]["onEfforts"]; appendSystem?: (cwd: string, sessionId: string) => string | undefined } = {}) {
+function setup({ env = {}, agentName = "fake", idleMs, processIdleMs, releasedIdleMs, bindings, trace, hostServers, modelFor, onModels, effortFor, onEfforts, appendSystem }: { env?: Record<string, string>; agentName?: string; idleMs?: number; processIdleMs?: number; releasedIdleMs?: number; bindings?: Map<string, string>; trace?: (direction: "in" | "out", line: string) => void; hostServers?: Parameters<typeof createAcpEngine>[0]["hostServers"]; modelFor?: () => string | undefined; onModels?: Parameters<typeof createAcpEngine>[0]["onModels"]; effortFor?: () => string | undefined; onEfforts?: Parameters<typeof createAcpEngine>[0]["onEfforts"]; appendSystem?: (cwd: string, sessionId: string) => string | undefined } = {}) {
   const dir = temp()
   const log = join(dir, "log.jsonl")
   const config: AcpAgentConfig = { command: process.execPath, args: [FAKE], env: { FAKE_ACP_LOG: log, ...env } }
@@ -32,6 +32,7 @@ function setup({ env = {}, agentName = "fake", idleMs, releasedIdleMs, bindings,
     agentFor: () => agentName,
     cwdFor: () => dir,
     ...(idleMs ? { idleMs } : {}),
+    ...(processIdleMs ? { processIdleMs } : {}),
     ...(releasedIdleMs ? { releasedIdleMs } : {}),
     bindings: { get: (sessionId, agent) => store.get(`${sessionId}/${agent}`), set: (sessionId, agent, id) => void store.set(`${sessionId}/${agent}`, id) },
     readBlob: async () => new Uint8Array([1, 2, 3]),
@@ -109,6 +110,33 @@ describe("a normal turn", () => {
     expect(received().filter((message) => message.method === "initialize")).toHaveLength(1)
     expect(received().filter((message) => message.method === "session/new")).toHaveLength(1)
     expect(received().filter((message) => message.method === "session/prompt").map((message) => message.params.sessionId)).toEqual(["sess-1", "sess-1"])
+  })
+
+  test("prepare starts the process and its session with no prompt; the message that follows uses them, with the context a first prompt carries", async () => {
+    const { engine, received, store } = setup({ appendSystem: () => "CONTEXT" })
+    const { input } = turnInput({})
+    engine.prepare!(input.sessionId)
+    engine.prepare!(input.sessionId)
+    for (let wait = 0; wait < 200 && !received().some((line) => line.method === "session/new"); wait++) await Bun.sleep(10)
+    expect(received().filter((line) => line.method === "initialize")).toHaveLength(1)
+    expect(received().some((line) => line.method === "session/prompt")).toBe(false)
+    // Nothing was written to it yet: were it to end now, the next message must start a new one and carry the context.
+    expect(store.size).toBe(0)
+    expect((await engine.runTurn(input)).status).toBe("ok")
+    expect(received().filter((line) => line.method === "initialize")).toHaveLength(1)
+    expect(received().filter((line) => line.method === "session/new")).toHaveLength(1)
+    expect(JSON.stringify(received().find((line) => line.method === "session/prompt"))).toContain("CONTEXT")
+    expect(store.size).toBe(1)
+  })
+
+  test("a prepared process no message follows ends on its own, and the next message starts another", async () => {
+    const { engine, received } = setup({ processIdleMs: 300 })
+    const { input } = turnInput({})
+    engine.prepare!(input.sessionId)
+    for (let wait = 0; wait < 200 && !received().some((line) => line.method === "session/new"); wait++) await Bun.sleep(5)
+    await Bun.sleep(450)
+    expect((await engine.runTurn(input)).status).toBe("ok")
+    expect(received().filter((line) => line.method === "initialize")).toHaveLength(2)
   })
 
   test("a session no client shows any more stops its agent process soon; the next turn starts one and resumes the agent's session", async () => {

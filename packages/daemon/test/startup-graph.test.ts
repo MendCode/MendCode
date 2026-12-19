@@ -55,7 +55,7 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
     // Configuration parity with a hub loads with the first `config.parity` command or the first round of a device that follows.
     "parity", "config-bundle/export", "config-bundle/plan", "config-bundle/apply",
     // The Hermes bot connector loads with the first `bot.list` that runs with the flag on; main.ts holds only its lazy stub (bot-connector-agents).
-    "bot-hermes", "bot-hermes-disk",
+    "bot-hermes", "bot-hermes-cloud", "bot-mention", "bot-hermes-disk",
     // Chunked attachment reads keep their blob between chunks; the holder loads with the first `attachment.read`.
     "blob-reads",
     // The goal plan loads with the first goal (set, or a message or turn while one is unfinished).
