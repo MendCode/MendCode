@@ -1,9 +1,10 @@
 import { MemoryModelInput } from "@mendcode/protocol"
 import type { MemoryModelInput as ModelInput } from "@mendcode/protocol"
-import { checkMemoryCategory, memoryCategoryId, type MemoryEntry, type MemoryId, type MemoryLink, type MemoryLinkKind, type MemoryGraphReport, type SessionId } from "@mendcode/protocol"
+import { checkMemoryCategory, memoryCategoryId, type MemoryEntry, type MemoryId, type MemoryLink, type MemoryLinkKind, type MemoryGraphReport, type MemoryProfile, type SessionId } from "@mendcode/protocol"
 import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
 import { memoryNoticeMeta, memoryNoticeText, type MemoryNoticeAction } from "./memory-notice"
+import { MEMORY_BLOCK_HEAD } from "./system-split"
 
 export const MEMORY_BLOCK_CHARS = 6_000
 
@@ -14,16 +15,40 @@ function escape(text: string) {
 /** One entry as the block shows it. */
 const memoryLine = (entry: MemoryEntry) => `- [${entry.scope}${entry.category ? `/${entry.category}` : ""}] ${escape(entry.text.replace(/\s+/g, " ").trim())}`
 
+/** Characters (about 400 tokens) the user profile may take at the head of the block; rules past it are left out. */
+export const PROFILE_BLOCK_CHARS = 1_600
+/**
+ * With a profile the whole block (profile and memories) keeps to this many characters (about 900 tokens) instead of
+ * MEMORY_BLOCK_CHARS: the profile already carries the standing rules, so what follows is only what the prompt matched.
+ */
+export const PROFILED_BLOCK_CHARS = 3_600
+
+const profileLine = (text: string) => `- [user/profile] ${escape(text.replace(/\s+/g, " ").trim())}`
+
+/** The profile with the rules that fit, whole ones only, in PROFILE_BLOCK_CHARS and `maxChars`; undefined when none does. */
+function fittingProfile(profile: MemoryProfile | undefined, maxChars: number): MemoryProfile | undefined {
+  let left = Math.min(PROFILE_BLOCK_CHARS, maxChars)
+  const rules = (profile?.rules ?? []).filter((rule) => {
+    const size = profileLine(rule.text).length + 1
+    if (size > left) return false
+    left -= size
+    return true
+  })
+  return rules.length ? { ...profile!, rules } : undefined
+}
+
 /**
  * Memories as a bounded `<mendcode_memory>` block for the system prompt, cut at `maxChars` whole entries. Empty when
  * there is nothing. By default: session entries first, then project, then user, newest first (the caller's order within
  * each). With `ordered` the caller's order is kept as given (relevance order) and `total` says how many were saved,
  * so the block can tell how many it left out.
  */
-export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHARS, options: { ordered?: boolean; total?: number } = {}) {
+export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHARS, options: { ordered?: boolean; total?: number; profile?: MemoryProfile | undefined } = {}) {
   const ordered = options.ordered ? entries : [...entries.filter((e) => e.scope === "session"), ...entries.filter((e) => e.scope === "project"), ...entries.filter((e) => e.scope === "user")]
-  const lines: string[] = []
-  let used = 0
+  // The user's consolidated profile comes first, within its own cap; the entries follow in what is left.
+  const lines = (fittingProfile(options.profile, maxChars)?.rules ?? []).map((rule) => profileLine(rule.text))
+  const profileCount = lines.length
+  let used = lines.reduce((total, line) => total + line.length + 1, 0)
   for (const entry of ordered) {
     const line = memoryLine(entry)
     if (used + line.length + 1 > maxChars) break
@@ -31,15 +56,18 @@ export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHAR
     used += line.length + 1
   }
   if (lines.length === 0) return ""
-  const omitted = (options.total ?? ordered.length) - lines.length
+  const omitted = (options.total ?? ordered.length) - (lines.length - profileCount)
   return [
-    "<mendcode_memory>",
-    "Facts and preferences the user saved for you. Follow them unless the user says otherwise now.",
+    // The Responses adapter cuts the system prompt at this head (system-split.ts): keep them one constant.
+    MEMORY_BLOCK_HEAD,
     ...lines,
     ...(omitted > 0 ? [options.ordered ? `(${omitted} more saved memories not shown; search them with memory_graph)` : `(${omitted} older entries not shown)`] : []),
     "</mendcode_memory>",
   ].join("\n")
 }
+
+/** What the block's entries may take of a budget of `tokens`: the rest is its head and its last lines. */
+const blockChars = (tokens: number) => Math.max(0, tokens * 4 - 256)
 
 /** What relevance retrieval reads: the saved memories a session may see, and which of them match its prompt. */
 export type MemoryRetrievalPort = {
@@ -48,6 +76,8 @@ export type MemoryRetrievalPort = {
   /** Those matching any distinctive word of `prompt`, best first (`rank` is bm25: lower is better). */
   related(input: { directory: string; sessionId?: SessionId; prompt: string; limit: number }): Array<{ memory: MemoryEntry; rank: number }>
   links(memoryIds: MemoryId[]): MemoryLink[]
+  /** The consolidated user profile of the session's area, if Dream wrote one: it goes first and the memories it folds stay out. */
+  profile?(input: { directory: string }): MemoryProfile | undefined
 }
 
 /** Categories that state standing rules: they get a small lift so they are not crowded out by recency alone. */
@@ -55,6 +85,10 @@ const STANDING_CATEGORIES = new Set(["preferences", "constraints", "security"])
 const DAY_MS = 86_400_000
 /** Entries of a session that were already in its prompt stay there unless clearly outranked, so the prompt prefix (and its cache) stays stable. */
 const STICKY_BOOST = 0.6
+/** A remembered entry stays sticky for this many turns after the prompt last matched it; then it must match again to stay. */
+const STICKY_TURNS = 3
+/** Characters (about 300 tokens) the user's global constraints may add beyond what the prompt matched. */
+const STANDING_CHARS = 1_200
 const MAX_HITS = 50
 const SESSIONS_REMEMBERED = 200
 
@@ -62,9 +96,9 @@ type Scored = { memory: MemoryEntry; score: number; relevant: boolean }
 
 /**
  * Orders saved memories for one prompt. Pinned ones come first and are always in (up to 3× the budget in all). Then the
- * ones the prompt matches or that link to a match (or were shown earlier in the session), best score first, within
- * `maxChars`. Last, at most a quarter of the budget (1 500 characters) of unmatched memories by score, so standing rules and
- * fresh notes still surface. Score = full-text relevance + recency (30-day half-life) + links to matches
+ * ones the prompt matches or that link to a match (or are still sticky from earlier in the session), best score first, within
+ * `maxChars`. Unmatched memories are not added, except the user's global constraints (a fixed ~300 tokens, newest first), and the rest unless `ambient` is set (there is no prompt to match against): then at most a
+ * quarter of the budget (1 500 characters) of them by score. Score = full-text relevance + recency (30-day half-life) + links to matches
  * + a lift for standing categories and for the session's own memories − a penalty when another memory supersedes it.
  */
 export function selectMemories(input: {
@@ -74,6 +108,8 @@ export function selectMemories(input: {
   now: number
   previous?: ReadonlySet<string>
   maxChars?: number
+  /** Fill with unmatched memories by score. Only for callers that have no prompt to match. */
+  ambient?: boolean
 }): MemoryEntry[] {
   const maxChars = input.maxChars ?? MEMORY_BLOCK_CHARS
   const position = new Map(input.hits.map((hit, index) => [hit.memory.memoryId as string, index]))
@@ -104,6 +140,7 @@ export function selectMemories(input: {
   const chosen: MemoryEntry[] = []
   let used = 0
   const take = (memory: MemoryEntry, limit: number) => {
+    if (chosen.includes(memory)) return false
     const size = memoryLine(memory).length + 1
     if (used + size > limit) return false
     chosen.push(memory)
@@ -112,8 +149,13 @@ export function selectMemories(input: {
   }
   for (const item of scored.filter((entry) => entry.memory.pinned).sort((a, b) => b.memory.updatedAt - a.memory.updatedAt)) take(item.memory, maxChars * 3)
   for (const item of scored) if (!item.memory.pinned && item.relevant) take(item.memory, maxChars)
-  const ambientEnd = Math.min(maxChars, used + Math.min(1_500, Math.floor(maxChars / 4)))
-  for (const item of scored) if (!item.memory.pinned && !item.relevant) take(item.memory, ambientEnd)
+  // The owner's global rules (user scope, constraints) apply whatever the prompt says: newest first, in a small fixed share.
+  const standingEnd = Math.min(maxChars, used + STANDING_CHARS)
+  for (const item of scored.filter((entry) => !entry.memory.pinned && !entry.relevant && entry.memory.scope === "user" && memoryCategoryId(entry.memory.category) === "constraints").sort((a, b) => b.memory.updatedAt - a.memory.updatedAt)) take(item.memory, standingEnd)
+  if (input.ambient) {
+    const ambientEnd = Math.min(maxChars, used + Math.min(1_500, Math.floor(maxChars / 4)))
+    for (const item of scored) if (!item.memory.pinned && !item.relevant) take(item.memory, ambientEnd)
+  }
   return chosen
 }
 
@@ -123,43 +165,60 @@ export function selectMemories(input: {
  */
 export function createMemorySelector(port: MemoryRetrievalPort, options: { now?: () => number; maxChars?: number; settings?: (directory?: string) => { memoryEnabled?: boolean | undefined; memoryUse?: boolean | undefined; memoryMaxPromptTokens?: number | undefined; memoryMaxEntries?: number | undefined; memoryProjectMaxEntries?: number | undefined } } = {}) {
   const now = options.now ?? Date.now
-  const shown = new Map<string, Set<string>>()
+  /** Per session: the turn count and, for every memory shown, the last turn the prompt matched it (or it came in). */
+  const shown = new Map<string, { turn: number; seen: Map<string, number> }>()
   const selector = {
     /** The `<mendcode_memory>` block for the prompt (empty when nothing is visible). Pinned entries may use up to 3× the budget, so the block's own cut is 3× too. */
     block(input: { directory: string; sessionId?: SessionId; prompt: string }): string {
-      const { memories, total } = selector.select(input)
+      const { memories, total, profile } = selector.select(input)
       const cap = options.settings?.(input.directory).memoryMaxPromptTokens ?? 10_000
-      const block = memoryBlock(memories, Math.min((options.maxChars ?? MEMORY_BLOCK_CHARS) * 3, cap === undefined ? Infinity : Math.max(0, cap * 4 - 256)), { ordered: true, total })
-      return cap !== undefined && block.length > cap * 4 ? "" : block
+      const block = memoryBlock(memories, Math.min((options.maxChars ?? MEMORY_BLOCK_CHARS) * 3, blockChars(cap)), { ordered: true, total, profile })
+      return block.length > cap * 4 ? "" : block
     },
-    select(input: { directory: string; sessionId?: SessionId; prompt: string }): { memories: MemoryEntry[]; total: number } {
+    select(input: { directory: string; sessionId?: SessionId; prompt: string }): { memories: MemoryEntry[]; total: number; profile?: MemoryProfile } {
       const settings = options.settings?.(input.directory) ?? {}
       if (settings.memoryEnabled === false || (options.settings ? settings.memoryUse !== true : settings.memoryUse === false)) return { memories: [], total: 0 }
+      // The profile's rules stand for the memories they fold: those are not offered again on their own (pinned ones always are). The
+      // memories of a rule the budget has no room for are.
+      const profile = fittingProfile(port.profile?.({ directory: input.directory }), blockChars(settings.memoryMaxPromptTokens ?? 10_000))
+      const folded = new Set(profile?.rules.flatMap((rule) => rule.sources))
+      const profileChars = (profile?.rules ?? []).reduce((total, rule) => total + profileLine(rule.text).length + 1, 0)
+      const withProfile = <T extends { memories: MemoryEntry[]; total: number }>(result: T) => (profileChars ? { ...result, profile: profile! } : result)
       let projectCount = 0
-      const entries = port.visible({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }).filter((memory) => memory.scope !== "project" || ++projectCount <= (settings.memoryProjectMaxEntries ?? 3)).slice(0, settings.memoryMaxEntries ?? 50)
-      if (entries.length === 0) return { memories: [], total: 0 }
+      const entries = port.visible({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }).filter((memory) => memory.pinned || !folded.has(memory.memoryId)).filter((memory) => memory.scope !== "project" || ++projectCount <= (settings.memoryProjectMaxEntries ?? 3)).slice(0, settings.memoryMaxEntries ?? 50)
+      if (entries.length === 0) return withProfile({ memories: [], total: 0 })
       const hits = input.prompt.trim() ? port.related({ directory: input.directory, ...(input.sessionId ? { sessionId: input.sessionId } : {}), prompt: input.prompt, limit: MAX_HITS }) : []
       const ids = new Set(entries.map((entry) => entry.memoryId as string))
-      const previous = input.sessionId ? shown.get(input.sessionId) : undefined
+      const state = input.sessionId ? shown.get(input.sessionId) : undefined
+      const turn = (state?.turn ?? 0) + 1
+      const previous = state ? new Set([...state.seen].filter(([, last]) => turn - last <= STICKY_TURNS).map(([id]) => id)) : undefined
       const ranked = selectMemories({
         entries,
         hits: hits.filter((hit) => ids.has(hit.memory.memoryId)),
         links: entries.length > 1 ? port.links(entries.map((entry) => entry.memoryId)) : [],
         now: now(),
         ...(previous ? { previous } : {}),
-        maxChars: Math.min(options.maxChars ?? MEMORY_BLOCK_CHARS, (settings.memoryMaxPromptTokens ?? 32_000) * 4),
+        ambient: !input.prompt.trim(),
+        maxChars: Math.max(0, Math.min(options.maxChars ?? MEMORY_BLOCK_CHARS, profileChars ? PROFILED_BLOCK_CHARS : Infinity, (settings.memoryMaxPromptTokens ?? 32_000) * 4) - profileChars),
       })
       // The block sits in the system prompt, ahead of the whole conversation: a different text re-reads every message after it
       // from scratch. Ranking decides which memories are in; the order stays the one they first appeared in, so a prompt that
       // only reshuffles scores leaves the text, and the provider's cached prefix, as it was. New memories join at the end.
-      const memories = previous ? [...[...previous].flatMap((id) => ranked.filter((memory) => memory.memoryId === id)), ...ranked.filter((memory) => !previous.has(memory.memoryId as string))] : ranked
+      const order = state ? [...state.seen.keys()] : []
+      const memories = state ? [...order.flatMap((id) => ranked.filter((memory) => memory.memoryId === id)), ...ranked.filter((memory) => !state.seen.has(memory.memoryId as string))] : ranked
       if (input.sessionId) {
         // Least recently used sessions are forgotten; a forgotten session simply ranks from scratch.
+        const matched = new Set(hits.map((hit) => hit.memory.memoryId as string))
+        const seen = new Map<string, number>()
+        for (const memory of memories) {
+          const id = memory.memoryId as string
+          seen.set(id, matched.has(id) || !state?.seen.has(id) ? turn : state.seen.get(id)!)
+        }
         shown.delete(input.sessionId)
-        shown.set(input.sessionId, new Set(memories.map((memory) => memory.memoryId as string)))
+        shown.set(input.sessionId, { turn, seen })
         if (shown.size > SESSIONS_REMEMBERED) shown.delete(shown.keys().next().value!)
       }
-      return { memories, total: entries.length }
+      return withProfile({ memories, total: entries.length })
     },
   }
   return selector
@@ -209,10 +268,10 @@ function memoryResult(result: Record<string, unknown>, title: string) {
 export function createMemoryTool(port: MemoryModelPort) {
   return defineTool({
     name: "memory",
-    description: "Inspect and manage persistent memory: status, categories, list, search, context, add, update, delete, propose. Save only durable facts and standing preferences (remember, always, from now on), corrections for later work or project facts the repo lacks; never secrets, this request's content or format, or task status; when unsure, don't. Search/list before updating or deleting an id. global is user scope; workspace/group-view use this project. Writes require approval; propose follows the category policy.",
+    description: "Inspect and manage persistent memory: status, preview (what the next prompt would carry for a query), categories, list, search, context, add, update, delete, propose. Save only durable facts and standing preferences (remember, always, from now on), corrections for later work or project facts the repo lacks; never secrets, this request's content or format, or task status; when unsure, don't. Search/list before updating or deleting an id. global is user scope; workspace/group-view use this project. Writes require approval; propose follows the category policy.",
     permission: "write",
     permissionFor: (args) => ["add", "update", "delete", "propose"].includes(args.action) ? "write" : "read",
-    args: MemoryModelInput.extend({ action: z.enum(["status", "categories", "list", "search", "context", "add", "update", "delete", "propose"]) }),
+    args: MemoryModelInput.extend({ action: z.enum(["status", "preview", "categories", "list", "search", "context", "add", "update", "delete", "propose"]) }),
     async execute(args, context) {
       try {
         const result = port.request(context.cwd, args.action === "propose" ? { ...args, action: "add" } : args, context.sessionId)

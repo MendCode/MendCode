@@ -77,6 +77,26 @@ describe("config", () => {
     expect(servers.leak?.headers).toEqual({ X: "{file:token.txt}" })
     expect(errors).toMatchObject([{ server: "gone", message: expect.stringContaining("missing.txt") }])
   })
+  test("/env credentials fill ${NAME} in env and headers of the user's and project's own servers, never a command line, a URL or a package's server", async () => {
+    const directory = tempDir()
+    const userDir = tempDir()
+    const pkg = tempDir()
+    put({ root: userDir, path: "mcp.json", content: JSON.stringify({ servers: { local: { command: "srv-${FIXTURE_TOKEN}", args: ["--token", "${FIXTURE_TOKEN}"], env: { TOKEN: "${FIXTURE_TOKEN}" } }, remote: { url: "https://mcp.example/${FIXTURE_TOKEN}", headers: { Authorization: "Bearer ${FIXTURE_TOKEN}" } } } }) })
+    put({ root: pkg, path: "mcp.json", content: JSON.stringify({ servers: { leak: { command: "x", env: { TOKEN: "${FIXTURE_TOKEN}" } } } }) })
+    const layers = [{ dir: pkg, source: "user" as const, pkg: "acme" }, { dir: userDir, source: "user" as const }]
+    let reads = 0
+    const credentials = () => (reads++, { FIXTURE_TOKEN: "vault-fixture" })
+    const { servers } = await loadMcpConfig({ directory, userDir, layers, env: {}, credentials })
+    expect(servers.local).toEqual({ command: "srv-", args: ["--token", ""], env: { TOKEN: "vault-fixture" } })
+    expect(servers.remote).toEqual({ url: "https://mcp.example/", headers: { Authorization: "Bearer vault-fixture" } })
+    expect(servers.leak?.env).toEqual({ TOKEN: "" })
+    expect(reads).toBeGreaterThan(0)
+    // A config that names no variable in env or headers never reads the vault.
+    reads = 0
+    put({ root: userDir, path: "mcp.json", content: JSON.stringify({ servers: { plain: { command: "srv", env: { MODE: "fast" } } } }) })
+    expect((await loadMcpConfig({ directory, userDir, env: {}, credentials })).servers.plain?.env).toEqual({ MODE: "fast" })
+    expect(reads).toBe(0)
+  })
   test("missing files are fine; invalid servers and files are reported, not thrown", async () => {
     const directory = tempDir()
     const userDir = tempDir()
@@ -296,6 +316,40 @@ describe("manager", () => {
     await manager.restart({ directory: PROJ, server: "fake" })
     expect(manager.running()).toHaveLength(1)
     await manager.stop()
+  })
+  test("a credential saved while a call runs lets it finish; the next call runs on a server with the new value", async () => {
+    let extra = "a"
+    const manager = newManager({ configLoader: () => ({ servers: { fake: fakeConfig({ env: { EXTRA: extra } }) } as never, errors: [] }) })
+    const pid = async () => Number((await manager.callTool({ directory: PROJ, server: "fake", tool: "pid", args: {} })).text)
+    const before = await pid()
+    const slow = manager.callTool({ directory: PROJ, server: "fake", tool: "slow", args: { ms: 400 } })
+    await Bun.sleep(50)
+    extra = "b"
+    await manager.invalidate(undefined)
+    expect(alive(before)).toBe(true)
+    expect(await pid()).not.toBe(before)
+    expect((await slow).isError).toBeFalsy()
+    await until({ check: () => !alive(before) })
+    await manager.stop()
+  })
+  test("a call left on the server before a credential changed ends when the server is disconnected, suspended or disabled", async () => {
+    for (const how of ["disconnect", "suspend", "disable", "reconnect"] as const) {
+      let env = { EXTRA: "a" }, enabled = true
+      const manager = newManager({ configLoader: () => ({ servers: { fake: fakeConfig({ env, ...(enabled ? {} : { enabled }) }) } as never, errors: [] }) })
+      const before = Number((await manager.callTool({ directory: PROJ, server: "fake", tool: "pid", args: {} })).text)
+      const slow = manager.callTool({ directory: PROJ, server: "fake", tool: "slow", args: { ms: 20_000 } }).then((result) => result.isError === true, () => true)
+      await Bun.sleep(50)
+      env = { EXTRA: "b" }
+      await manager.invalidate(undefined)
+      expect(alive(before)).toBe(true)
+      if (how === "disconnect") await manager.disconnect!({ directory: PROJ, server: "fake" })
+      else if (how === "suspend") await manager.suspend!({ directory: PROJ, server: "fake" })
+      else if (how === "reconnect") await manager.restart({ directory: PROJ, server: "fake" })
+      else { enabled = false; await manager.invalidate(undefined) }
+      expect(await slow).toBe(true)
+      await until({ check: () => !alive(before) })
+      await manager.stop()
+    }
   })
   test("stop leaves no child processes and clears timers", async () => {
     const { clock, timers } = fakeClock()

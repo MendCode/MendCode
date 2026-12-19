@@ -17,7 +17,7 @@ const usage = (input: number, output = 10): ModelEvent => ({ type: "usage", usag
 function fixture(steps: Parameters<typeof scriptedProvider>[0], options: Options = {}) {
   const scripted = scriptedProvider(steps)
   const history = options.history ?? memoryHistory()
-  const engine = createNativeEngine({ provider: scripted.provider, tools: [echoTool], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "Summarize", ...options })
+  const engine = createNativeEngine({ provider: scripted.provider, tools: [echoTool], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "Summarize", compaction: () => ({ mode: "classic" }), ...options })
   const sessionId = ids("session")
   const say = (text: string) => engine.runTurn(turn({ text, sessionId, mode: () => "full" }).input)
   const compact = async (extra: { instructions?: string; idle?: true; selection?: { model: { model: string; effort?: "low" | "high" } } } = {}) => {
@@ -130,9 +130,8 @@ describe("when a manual or automatic compaction repeats the last main request", 
     await say("read the six files")
     await say("and now")
     await say("and then")
-    const PRUNED = "[Old tool output pruned; read the file or rerun the tool if needed.]"
-    const outputs = (messages: readonly ModelMessage[]) => messages.flatMap((message) => message.role === "tool" ? [message.output === PRUNED ? "pruned" : "whole"] : [])
-    // The third turn started at 90 % of the compaction point: it pruned the three oldest outputs in memory; the store still has them whole.
+    const outputs = (messages: readonly ModelMessage[]) => messages.flatMap((message) => message.role === "tool" ? [message.output.startsWith("[Old tool output pruned") ? "pruned" : "whole"] : [])
+    // The third turn started at 90 % of the compaction point: its request pruned the three oldest outputs; the store still has them whole.
     expect(outputs(requests[3]!.messages)).toEqual(["pruned", "pruned", "pruned", "whole", "whole", "whole"])
     expect(outputs((await history.load(sessionId))!)).toEqual(["whole", "whole", "whole", "whole", "whole", "whole"])
     const { cards } = await compact()

@@ -2,7 +2,7 @@ import type { GlobalEventDraft } from "@mendcode/kernel"
 
 type QuotaDraft = Extract<GlobalEventDraft, { type: "quota.snapshot" }>
 
-function windowLabel(minutes: number) {
+export function windowLabel(minutes: number) {
   if (minutes % 1_440 === 0) return `${minutes / 1_440}d`
   if (minutes % 60 === 0) return `${minutes / 60}h`
   return `${minutes}m`

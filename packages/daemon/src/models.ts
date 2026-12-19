@@ -2,13 +2,19 @@ import type { ModelChoice, ModelInfo, ModelRole, ModelRoles, ModelsReport, Setti
 import { findModel, modelRef } from "@mendcode/protocol/wire"
 
 /** What the engine can run and its fallback choice. `selectable` is false for engines that pick their own model. */
+/** `refresh(true)` could not ask the subscription for its list; `message` is for the user. */
+export class CatalogRefreshError extends Error {}
+
 export type ModelCatalog = {
   selectable: boolean
   list(readOnly?: boolean): ModelInfo[]
   defaults: ModelChoice
   allows?(model: string): boolean
-  /** Settles what `list()` depends on that is learned asynchronously (is Claude Code installed); awaited before a models report is built. */
-  refresh?(): Promise<void>
+  /**
+   * Settles what `list()` depends on that is learned asynchronously (is Claude Code installed); awaited before a models report is built.
+   * `fresh`: the user asked for new lists now (`mendcode models --refresh`): every provider that can list its models is asked first.
+   */
+  refresh?(fresh?: boolean): Promise<void>
   /** Asks the providers that can list their models for a fresh list now; awaited once before a model the list lacks is refused. */
   discover?(): Promise<void>
 }

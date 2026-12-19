@@ -85,18 +85,19 @@ describe("lean tool catalogue (features lean_tools and plan_tools)", () => {
     }
   })
 
-  test("first request per tier, with the real built-in tools: every tier lists the seven coding tools and tool_search, and nothing auxiliary", async () => {
+  test("first request per tier, with the real built-in tools: every tier lists the seven coding tools, tool_search and the shell's two companions, and nothing else auxiliary", async () => {
     const first = async (settings: Settings) => {
       const { provider, requests } = scriptedProvider([stop("a")])
       const engine = createNativeEngine({ provider, history: memoryHistory(), tools: [...BUILTIN_TOOLS], cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize", permissionPolicy: () => settings })
       await engine.runTurn(turn({ text: "go" }).input)
       return namesOf(requests[0]!)
     }
-    expect((await first({ tier: "minimalist" })).sort()).toEqual(["apply_patch", "edit", "glob", "grep", "read", "shell", "tool_search", "write"].sort())
+    // `shell_output` and `shell_kill` come with `shell` from the first call: listed only once a background command started, they ended the cached prefix.
+    expect((await first({ tier: "minimalist" })).sort()).toEqual(["apply_patch", "edit", "glob", "grep", "read", "shell", "shell_kill", "shell_output", "tool_search", "write"].sort())
     for (const tier of ["balanced", "full"] as const) {
       const names = await first({ tier })
-      expect(names).toEqual(expect.arrayContaining(["read", "write", "edit", "apply_patch", "shell", "glob", "grep", "tool_search"]))
-      for (const deferred of ["ls", ...AUX_TOOLS, "todo"]) expect(names).not.toContain(deferred)
+      expect(names).toEqual(expect.arrayContaining(["read", "write", "edit", "apply_patch", "shell", "shell_output", "shell_kill", "glob", "grep", "tool_search"]))
+      for (const deferred of ["ls", ...[...AUX_TOOLS].filter((name) => !name.startsWith("shell_")), "todo"]) expect(names).not.toContain(deferred)
     }
     expect(await first({ tier: "balanced", features: { aux_tools: true } })).toEqual(expect.arrayContaining(["shell_output", "shell_kill", "webfetch"]))
     const withoutFind = await first({ tier: "minimalist", features: { find_tools: false } })

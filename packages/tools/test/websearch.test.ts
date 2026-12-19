@@ -65,6 +65,17 @@ describe("websearch on the ChatGPT subscription", () => {
     expect(result.output).not.toContain("iana.org")
   })
 
+  test("a login no longer allowed since the tool was made is never asked for", async () => {
+    let allowed = true, asked = 0
+    const { fetch, calls } = fakeFetch(() => json(reply))
+    const tool = createWebSearchTool({ env: {}, fetch, subscription: { ...subscription(true, async () => { asked++; return { authorization: "Bearer sekret" } }), available: () => allowed } })
+    allowed = false
+    const result = await run(tool, { query: "x" })
+    expect(result.isError).toBe(true)
+    expect(result.output).toContain("/connect chatgpt")
+    expect([asked, calls.length]).toEqual([0, 0])
+  })
+
   test("a missing login and a server error fail with a plain message that never carries the token", async () => {
     const none = await run(createWebSearchTool({ env: {}, subscription: subscription(true, async () => { throw new Error("[AUTH]: no Codex login found; run `codex login`") }) }), { query: "x" })
     expect(none.isError).toBe(true)

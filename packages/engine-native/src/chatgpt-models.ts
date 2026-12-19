@@ -15,9 +15,11 @@ import { NATIVE_DEFAULTS } from "./defaults"
 export const CHATGPT_CLIENT_VERSION = "0.171.0"
 /**
  * The backend lists a new model only to clients of a version that knows it, so the version asked with follows Codex's latest
- * release (`latestClientVersion`), checked once a day; CHATGPT_CLIENT_VERSION is the floor when that check has not answered.
+ * release (`latestClientVersion`), checked once an hour; CHATGPT_CLIENT_VERSION is the floor when that check has not answered.
+ * A day was too long: a model OpenAI released with a new Codex stayed hidden until the next day's check. A failed check is not
+ * counted as a check: the next refresh asks again.
  */
-export const CODEX_RELEASE_CHECK_MS = 86_400_000
+export const CODEX_RELEASE_CHECK_MS = 3_600_000
 /** Where the latest Codex release is read: the npm registry's `latest` tag of the Codex CLI. */
 export const CODEX_RELEASE_URL = "https://registry.npmjs.org/@openai/codex/latest"
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/
@@ -40,8 +42,9 @@ export async function latestCodexRelease(fetcher: Fetch = fetch): Promise<string
 }
 /** Codex's own lifetime for its list (codex-rs/models-manager, DEFAULT_MODEL_CACHE_TTL); with the ETag a refresh is a 304. */
 export const CHATGPT_MODELS_TTL_MS = 300_000
-/** After a failed refresh the saved list is kept and the next try waits this long. */
+/** After a failed refresh the saved list is kept and the next try waits this long, doubling with each failure in a row up to CHATGPT_MODELS_RETRY_CAP_MS. */
 export const CHATGPT_MODELS_RETRY_MS = 60_000
+export const CHATGPT_MODELS_RETRY_CAP_MS = 30 * 60_000
 const FETCH_TIMEOUT_MS = 10_000
 /** How long a first listing waits for a catalog that was never fetched before it shows the engine default alone. */
 const FIRST_WAIT_MS = 5_000
@@ -81,6 +84,7 @@ export function createChatgptModelCatalog(options: {
   let loaded: { signature: string; saved: Saved | undefined } | undefined
   let refreshing: Promise<void> | undefined
   let failedAt = 0
+  let failures = 0
   let error: string | undefined
 
   function read(): Saved | undefined {
@@ -112,7 +116,8 @@ export function createChatgptModelCatalog(options: {
     const known = { ...(saved?.codexVersion ? { codexVersion: saved.codexVersion } : {}), ...(saved?.codexCheckedAt ? { codexCheckedAt: saved.codexCheckedAt } : {}) }
     if (!options.latestClientVersion || saved?.codexCheckedAt !== undefined && now() - saved.codexCheckedAt < CODEX_RELEASE_CHECK_MS) return known
     const latest = await options.latestClientVersion().catch(() => undefined)
-    return { ...(latest ? { codexVersion: latest } : known.codexVersion ? { codexVersion: known.codexVersion } : {}), codexCheckedAt: now() }
+    // No answer is not a check: the last known stays and the next refresh asks again.
+    return latest ? { codexVersion: latest, codexCheckedAt: now() } : known
   }
 
   async function download() {
@@ -141,14 +146,17 @@ export function createChatgptModelCatalog(options: {
 
   /** Asks the backend now (one request at a time); a failure is recorded and keeps the saved list. */
   function refresh(): Promise<void> {
-    return refreshing ??= download().then(() => { error = undefined; failedAt = 0 }, (cause: unknown) => {
+    return refreshing ??= download().then(() => { error = undefined; failedAt = 0; failures = 0 }, (cause: unknown) => {
       error = cause instanceof Error ? cause.message : String(cause)
       failedAt = now()
+      failures += 1
       options.log?.(`ChatGPT model list not refreshed: ${error}`)
     }).finally(() => { refreshing = undefined })
   }
 
-  const due = () => options.signedIn() && stale(read()) && now() - failedAt >= CHATGPT_MODELS_RETRY_MS
+  /** How long after the last failure the next try waits: one minute, doubling with each failure in a row, at most half an hour. */
+  const retryWait = () => Math.min(CHATGPT_MODELS_RETRY_CAP_MS, CHATGPT_MODELS_RETRY_MS * 2 ** Math.max(0, failures - 1))
+  const due = () => options.signedIn() && stale(read()) && now() - failedAt >= retryWait()
 
   return {
     /** The saved list, or the engine default alone when none was ever fetched; a stale list is refreshed in the background. */

@@ -12,7 +12,7 @@ export const MAX_SEARCH_BYTES = 24 * 1024
  * They are in the catalogue only with the feature `codegraph`, and are then always listed: a model that cannot see them greps and reads
  * whole files, which costs far more than their three short schemas. The map, the impact note and `code_search` stay behind `tool_search`.
  */
-const GRAPH_CORE = ["graph_find", "graph_callers", "graph_file_api"] as const
+export const GRAPH_CORE = ["graph_find", "graph_callers", "graph_file_api"] as const
 
 /** v1 primary capabilities, using the native engine's names. MCP, custom and extension tools are secondary. */
 const PRIMARY_TOOLS = new Set([
@@ -69,6 +69,13 @@ export const PLAN_TOOLS: ReadonlySet<string> = new Set(["todo", "get_goal", "cre
  * not listed in every request: `impliedTools` lists each one as soon as its situation arises, and `tool_search` finds any of them before that.
  */
 export const AUX_TOOLS: ReadonlySet<string> = new Set(["shell_output", "shell_kill", "task_status", "webfetch", "question", "plan_submit", "plan_review", "plan_exit"])
+
+/**
+ * The auxiliary tools a listed tool can call for, listed with it from a chat's first call. The tool list opens every provider's cached
+ * prefix, so listing one only once its situation arose (a background command started, a sub-agent launched, a project search ran) made
+ * that call read the whole conversation uncached (test/tool-list-fixed.test.ts).
+ */
+export const COMPANION_TOOLS: Readonly<Record<string, readonly string[]>> = { shell: ["shell_output", "shell_kill"], task: ["task_status"], session_search: ["session_open"] }
 
 /** The user's visible plan (feature `visible_plan`): listed in every request of balanced and full whatever `plan_tools` says. */
 export const VISIBLE_PLAN_TOOL = "todo"
@@ -205,7 +212,7 @@ export function capabilityIndex(catalog: ToolCatalog): string {
 }
 
 /** The host supplies the permission-filtered catalog again at execution time; lookup never invokes a tool. */
-export function createToolSearch(catalog: () => readonly ToolSpec[], active: ReadonlySet<string>, primary: (name: string) => boolean = isPrimaryTool): Tool {
+export function createToolSearch(catalog: () => readonly ToolSpec[], active: ReadonlySet<string>, primary: (name: string) => boolean = isPrimaryTool, hint?: (query: string) => string | undefined): Tool {
   const discovered = new Set(active)
   return defineTool({
     name: TOOL_SEARCH_NAME,
@@ -216,7 +223,9 @@ export function createToolSearch(catalog: () => readonly ToolSpec[], active: Rea
       signal.throwIfAborted()
       const result = searchTools(catalog(), query, limit, discovered, primary)
       for (const tool of result.tools) if (!primary(tool.name)) discovered.add(tool.name)
-      return { output: JSON.stringify(result), title: "Tool discovery", truncated: false, isError: false, discoveredTools: result.tools.map((tool) => tool.name) }
+      // A tool missing for want of a login or key says so, instead of an empty list the model reads as "not offered here".
+      const missing = hint?.(query)
+      return { output: JSON.stringify(missing ? { ...result, hint: missing } : result), title: "Tool discovery", truncated: false, isError: false, discoveredTools: result.tools.map((tool) => tool.name) }
     },
   })
 }

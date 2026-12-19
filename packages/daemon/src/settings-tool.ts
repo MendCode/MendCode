@@ -10,6 +10,7 @@ export const SETTINGS_PROPOSAL_LOCAL = "Change MendCode settings? (answer on thi
 export const SETTINGS_APPLY = "Apply"
 export const SETTINGS_KEEP = "Don't apply"
 /** Appended to an applied change of `models`: what a new default changes and what it leaves alone (docs/sessions.md). */
+export const TOOLS_NEXT_TURN_NOTE = "Image generation changes take effect on the next turn: the tools of the turn that is running stay as they were."
 export const MODEL_ROLES_NOTE = "New sessions start on the new main model. A session that already ran keeps its engine (this one included): a main model on another engine (Claude Code, an ACP agent) does not move it; /model switches it."
 const MAX_LINES = 24
 const MAX_VALUE = 160
@@ -71,6 +72,8 @@ export function createSettingsTool(input: {
   check(patch: Record<string, unknown>): Settings
   /** Why the patch's model roles cannot run (a model no catalog lists, a Claude Code model for a role other than main), or undefined. */
   models?(patch: Record<string, unknown>): Promise<string | undefined>
+  /** What would make an enabled `image_generation` fail on every call (no adapter, no ChatGPT login or key), or undefined. */
+  imageProblem?(cfg: NonNullable<Settings["image_generation"]>): string | undefined
   write(patch: Record<string, unknown>): Promise<Settings>
 }) {
   return defineTool({
@@ -92,6 +95,10 @@ export function createSettingsTool(input: {
       try { after = input.check(patch) } catch (error) { return fail({ title, message: `Not proposed: invalid settings. Nothing was asked or changed.\n${invalid(error).slice(0, 1500)}` }) }
       const unusable = await input.models?.(patch)
       if (unusable) return fail({ title, message: `Not proposed: ${unusable.slice(0, 1500)}. Nothing was asked or changed.` })
+      // Enabling image generation that could not make one image would only hand the model a tool that fails on every call.
+      const image = after.image_generation
+      const missing = "image_generation" in patch && image?.enabled === true ? input.imageProblem?.(image) : undefined
+      if (missing) return fail({ title, message: `Not proposed: ${missing}. Nothing was asked or changed. Tell the user what is missing; do not enable it until it exists.` })
       const before = input.settings() as Record<string, unknown>
       // `acpAgents` merges per agent and lives in its own file: the patch itself is what changes.
       const result: Record<string, unknown> = { ...after, ...("acpAgents" in patch ? { acpAgents: patch.acpAgents === null ? undefined : { ...(before.acpAgents as object | undefined), ...(patch.acpAgents as object) } } : {}) }
@@ -114,7 +121,9 @@ export function createSettingsTool(input: {
       try { await input.write(patch) } catch (error) { return fail({ title, message: `Not applied: ${invalid(error).slice(0, 1500)}. Nothing changed.` }) }
       // So the assistant can say where a new default takes effect: the session it runs in stays where it is.
       const roles = "models" in patch ? `\n${MODEL_ROLES_NOTE}` : ""
-      return { title, output: `Applied; every terminal has the new settings.\n${lines.join("\n")}${roles}`, truncated: false, isError: false }
+      // A turn's tool list is fixed when the turn starts: image_gen switched on here is offered from the next turn.
+      const tools = "image_generation" in patch ? `\n${TOOLS_NEXT_TURN_NOTE}` : ""
+      return { title, output: `Applied; every terminal has the new settings.\n${lines.join("\n")}${roles}${tools}`, truncated: false, isError: false }
     },
   })
 }

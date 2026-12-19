@@ -265,6 +265,40 @@ describe("native engine loop", () => {
     }
   })
 
+  test("syntax check: a clean edit adds nothing, a broken edit or write is named with line:col, off adds nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-syntax-"))
+    try {
+      writeFileSync(join(dir, "a.ts"), "export const one = 1\n")
+      writeFileSync(join(dir, "b.ts"), "export const one = 1\n")
+      writeFileSync(join(dir, "c.json"), "{\"a\": 1}\n")
+      const run = async (enabled: boolean) => {
+        const { provider, requests } = scriptedProvider([
+          callTool("edit", { path: "a.ts", oldString: "one = 1", newString: "two = 2" }),
+          callTool("edit", { path: "b.ts", oldString: "= 1", newString: "= (1" }),
+          callTool("write", { path: "c.json", content: "{\n  \"a\": 1,\n  \"b\": }\n" }),
+          callTool("write", { path: "notes.py", content: "def broken(:\n" }),
+          callTool("apply_patch", { patch: ["*** Begin Patch", "*** Add File: d.tsx", "+export const D = () => <div>", "*** End Patch"].join("\n") }),
+          stop("done"),
+        ])
+        const engine = createNativeEngine({ provider, tools: [edit, writeFileTool, applyPatch], history: memoryHistory(), cwdFor: () => dir, system: () => "sys", compactionPrompt: "summarize", syntaxCheck: () => enabled })
+        await engine.runTurn(turn({ text: "go", mode: () => "full" }).input)
+        rmSync(join(dir, "d.tsx"), { force: true })
+        return requests[5]!.messages.filter((m) => m.role === "tool").map((m) => (m as { output: string }).output)
+      }
+      const [clean, brokenTs, brokenJson, unknown, patched] = await run(true)
+      expect(patched).toContain("\n\nSyntax errors (the change was written; fix them):\nd.tsx:")
+      expect(clean).toBe("@@ -1,1 +1,1 @@\n-export const one = 1\n+export const two = 2")
+      expect(brokenTs).toEndWith("\n\nSyntax errors (the change was written; fix them):\nb.ts:1:22 Expected \")\" but found end of file")
+      expect(brokenJson).toEndWith("\n\nSyntax errors (the change was written; fix them):\nc.json:3:8 Unexpected }")
+      expect(unknown).not.toContain("Syntax")
+      writeFileSync(join(dir, "a.ts"), "export const one = 1\n")
+      writeFileSync(join(dir, "b.ts"), "export const one = 1\n")
+      for (const output of await run(false)) expect(output).not.toContain("Syntax")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("a failing or absent afterWrite never changes the tool result", async () => {
     const dir = mkdtempSync(join(tmpdir(), "native-after-"))
     try {
@@ -770,7 +804,7 @@ describe("native engine loop", () => {
     const usage = (input: number): ModelEvent => ({ type: "usage", usage: { input, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0 } })
     const { provider, requests } = scriptedProvider([[usage(500), ...stop("small")], [usage(995), ...stop("big")], [...stop("SUMMARY: fixed add()")], stop("next")])
     const history = memoryHistory()
-    const engine = createNativeEngine({ provider, tools: [], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize now", compactAtTokens: 1_000, compaction: () => ({ tail_turns: 0 }) })
+    const engine = createNativeEngine({ provider, tools: [], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize now", compactAtTokens: 1_000, compaction: () => ({ tail_turns: 0, mode: "classic" }) })
     const sessionId = ids("session")
     await engine.runTurn(turn({ text: "one", sessionId }).input)
     expect(engine.needsCompaction(sessionId)).toBe(false)

@@ -127,6 +127,21 @@ test("user shell argument rewrites bind the rewritten call to the captured envir
   expect(h.ran[0]?.command).toBe("echo rewritten")
 })
 
+test("an extension check that throws refuses that one call and the turn goes on", async () => {
+  const dir = temp()
+  const failing = Object.assign(new Error("ENOTDIR: not a directory, stat '/dev/null/12'"), { code: "ENOTDIR" })
+  const h = fakeEngine(dir, ["cd - >/dev/null; curl --max-time 12 https://h.test/x"], { hooks: { has: (event) => event === "tool.before", toolBefore: async () => { throw failing } } })
+  const events: Array<{ type: string; status?: string; text?: string }> = []
+  const turn = input()
+  turn.permissionMode = () => "full"
+  turn.emit = (event) => { events.push(event as { type: string; status?: string; text?: string }) }
+  const outcome = await h.engine.runTurn(turn)
+  expect(outcome.status).toBe("ok")
+  expect(h.ran).toHaveLength(0)
+  const refused = events.find((event) => event.type === "item.completed" && event.status === "error")
+  expect(refused?.text).toContain("ENOTDIR")
+})
+
 test("granular smart approvals record the waiting phase and the user's refusal reason", async () => {
   const dir = temp(), records: PermissionReview[] = []
   const grants = createGrantStore(Date.now, { grant() {}, revoke() {}, grants: () => [], reviews: () => [], review: (record) => { records.push(record) } })

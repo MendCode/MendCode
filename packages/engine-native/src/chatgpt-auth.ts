@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import type { ProviderAuthorization, ProviderAuthStatus } from "@mendcode/protocol"
 import type { Fetch } from "./provider-http"
+import { RetryableProviderError } from "./provider"
 
 export const CHATGPT_AUTH_FILE = "chatgpt-auth.json"
 /** This installation's agent host id and the client OpenAI issued it at the first sign-in; neither is a credential. */
@@ -13,6 +14,27 @@ export const CHATGPT_HOST_FILE = "chatgpt-host.json"
  * against the user's ChatGPT plan. No client id is shipped or configured.
  */
 export const CHATGPT_PLAN_BASE_URL = "https://api.openai.com/v1"
+/**
+ * Fields Sign in with ChatGPT refuses on `api.openai.com/v1` (developers.openai.com/siwc/token-sharing-open-source/preview-limitations);
+ * `service_tier` too, an override the route names as unsupported.
+ */
+export const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id", "service_tier"] as const
+/**
+ * How the Responses adapter talks to a Sign in with ChatGPT login: no hosted image generation, no native compaction, no client tool search.
+ * The `session_id` routing header stays on, as on the subscription backend: without it this route reads nothing from the prompt cache,
+ * not even for a request identical to the one before (measured 2026-12-12, gpt-6.3-astra: 0 of 6,099 tokens without the header,
+ * 5,888 with it), so every call of a long chat was billed almost entirely uncached.
+ */
+export const CHATGPT_PLAN_ROUTE = {
+  baseUrl: CHATGPT_PLAN_BASE_URL,
+  hostedTools: ["web_search"] as const,
+  nativeCompaction: false,
+  // Refused with 400 subscription_sharing_unsupported_capability: only web_search, function and custom tools (measured 2026-12-12).
+  clientToolSearch: false,
+  routingHeader: true,
+  unsupportedFields: CHATGPT_PLAN_UNSUPPORTED,
+  systemAsDeveloper: true,
+} as const
 const REGISTRATION_CLIENT = "dynamic_agent_client"
 const AGENT_NAME = "MendCode"
 const PLAN_SCOPE = "chatgpt.tokens.use.direct"
@@ -22,6 +44,8 @@ const LOGIN_WINDOW_MS = 900_000
 const PLAN_DECLINED ="ChatGPT plan use was not allowed; sign in again and allow it, or connect OpenAI with an API key"
 /** Refresh codes that mean the token set is dead (siwc errors-and-recovery#refresh-errors); anything else keeps it for a later try. */
 const DEAD_REFRESH = new Set(["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"])
+const UNREACHABLE = "[AUTH]: could not reach ChatGPT's sign-in server (no network)"
+const PLAN_EXPIRED = "ChatGPT sign-in expired; sign in again with /connect chatgpt"
 /** `plan`: Sign in with ChatGPT, requests go to api.openai.com. `codex`: a configured Codex-style client, requests go to the subscription backend. */
 export type ChatgptRoute = "plan" | "codex"
 type Credential = { access: string; refresh: string; account: string; expiresAt: number; route?: "plan"; clientId?: string; idToken?: string; scopes?: string[] }
@@ -177,7 +201,11 @@ export function createChatgptAuth(options: {
     let response: Response
     try {
       response = await request(`${issuer}${endpoint}`, { method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), headers: { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", accept: "application/json" }, body: form ? body.toString() : JSON.stringify(body) })
-    } catch { throw new Error("[AUTH]: OAuth request failed or cancelled") }
+    } catch {
+      if (signal.aborted) throw new Error("[AUTH]: OAuth request cancelled")
+      // No answer at all (no route, DNS, reset, the 15 s deadline): the network, never the login. Callers that run a turn wait for it.
+      throw new RetryableProviderError(UNREACHABLE, undefined, "network")
+    }
     return response
   }
   async function tokensOf(response: Response): Promise<Tokens> {
@@ -367,18 +395,26 @@ export function createChatgptAuth(options: {
       throw new Error(cause instanceof Error && cause.message.startsWith("[AUTH]:") ? cause.message : "[AUTH]: OAuth authorization could not start")
     }
   }
-  /** Plan credentials: a dead refresh token clears the set (sign in again); a network or server failure keeps it for the next try. */
-  async function refreshPlan(credential: Credential) {
-    const response = await post("/api/accounts/oauth/token", new URLSearchParams({ grant_type: "refresh_token", client_id: credential.clientId!, refresh_token: credential.refresh, resource: CHATGPT_PLAN_BASE_URL }), new AbortController().signal)
-    if (!response.ok) {
-      const code = await errorCode(response)
-      if (response.status === 401 || (code && DEAD_REFRESH.has(code))) {
-        save(undefined); state = "failed"; error = "ChatGPT sign-in expired; sign in again with /connect chatgpt"
-        throw new Error("[AUTH]: ChatGPT sign-in expired; sign in again with /connect chatgpt")
-      }
-      throw new Error(`[AUTH]: ChatGPT refresh failed (${response.status}); retrying later`)
+  /**
+   * One refresh at the token endpoint. Only the endpoint's own refusal ends the login: a dead refresh token (401 or a DEAD_REFRESH
+   * code) or a 403. No answer (offline) and 408/429/5xx keep the credential and throw a RetryableProviderError, so a turn waits
+   * and tries again instead of failing.
+   */
+  async function refreshedTokens(credential: Credential): Promise<Tokens> {
+    const plan = credential.route === "plan"
+    const body = plan
+      ? { grant_type: "refresh_token", client_id: credential.clientId!, refresh_token: credential.refresh, resource: CHATGPT_PLAN_BASE_URL }
+      : { client_id: clientId(), grant_type: "refresh_token", refresh_token: credential.refresh }
+    const response = await post(plan ? "/api/accounts/oauth/token" : "/oauth/token", new URLSearchParams(body), new AbortController().signal)
+    if (response.ok) return tokensOf(response)
+    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+      await response.body?.cancel()
+      throw new RetryableProviderError(`[AUTH]: ChatGPT refresh failed (${response.status}); retrying later`)
     }
-    return planCredentialOf(await tokensOf(response), { clientId: credential.clientId!, subject: credential.account, ...(credential.idToken ? { idToken: credential.idToken } : {}), ...(credential.scopes ? { scopes: credential.scopes } : {}) })
+    const code = await errorCode(response)
+    // A plan login whose refresh token is dead is cleared: it can never work again.
+    if (plan && (response.status === 401 || (code && DEAD_REFRESH.has(code)))) { save(undefined); state = "failed"; error = PLAN_EXPIRED }
+    throw new Error(`[AUTH]: ${plan ? PLAN_EXPIRED : "ChatGPT refresh failed; log in again"}`)
   }
   async function refresh() {
     if (refreshing) return refreshing
@@ -387,10 +423,14 @@ export function createChatgptAuth(options: {
     if (!credential) throw new Error("[AUTH]: no v2 ChatGPT login; use /connect chatgpt")
     refreshing = (async () => {
       try {
-        const next = credential.route === "plan" ? await refreshPlan(credential) : credentialOf(await exchange({ grant_type: "refresh_token", refresh_token: credential.refresh }, new AbortController().signal), credential)
+        const tokens = await refreshedTokens(credential)
+        const next = credential.route === "plan" ? planCredentialOf(tokens, { clientId: credential.clientId!, subject: credential.account, ...(credential.idToken ? { idToken: credential.idToken } : {}), ...(credential.scopes ? { scopes: credential.scopes } : {}) }) : credentialOf(tokens, credential)
         if (serial !== generation) throw new Error("[AUTH]: login changed during refresh")
         save(next); state = "authorized"; error = undefined
-      } catch (cause) { throw new Error(credential.route === "plan" ? `[AUTH]: ${reason(cause, "ChatGPT refresh failed; retrying later")}` : "[AUTH]: ChatGPT refresh failed; log in again") }
+      } catch (cause) {
+        if (cause instanceof RetryableProviderError) throw cause
+        throw new Error(credential.route === "plan" ? `[AUTH]: ${reason(cause, PLAN_EXPIRED)}` : "[AUTH]: ChatGPT refresh failed; log in again")
+      }
       finally { refreshing = undefined }
     })()
     return refreshing

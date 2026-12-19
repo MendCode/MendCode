@@ -49,8 +49,10 @@ function encode(adapter: Adapter, step: Step, index: number): Response {
   ])
 }
 
-function providerFor(adapter: Adapter, url: string, clientToolSearch = false): ModelProvider {
-  if (adapter === "responses") return createResponsesProvider({ id: "openai", model: "gpt-test", baseUrl: `${url}/v1`, headers: async () => ({ authorization: "Bearer t" }), authHint: "set OPENAI_API_KEY", clientToolSearch })
+type ResponsesOptions = Parameters<typeof createResponsesProvider>[0]
+
+function providerFor(adapter: Adapter, url: string, clientToolSearch = false, responses?: Partial<ResponsesOptions>): ModelProvider {
+  if (adapter === "responses") return createResponsesProvider({ id: "openai", model: "gpt-test", headers: async () => ({ authorization: "Bearer t" }), authHint: "set OPENAI_API_KEY", clientToolSearch, ...responses, baseUrl: `${url}/v1` })
   if (adapter === "anthropic") return createAnthropicProvider({ id: "anthropic", model: "claude-test", apiKey: () => KEY, baseUrl: `${url}/v1` })
   return createChatCompletionsProvider({ id: "deepseek", model: "deepseek-chat", baseUrl: `${url}/v1`, apiKey: () => KEY, requireKey: true })
 }
@@ -78,6 +80,8 @@ export async function recordLineage(input: {
   engineOptions?: Partial<Parameters<typeof createNativeEngine>[0]>
   /** Responses only: `tool_search` as the API's client-executed tool search (the ChatGPT backend's default). */
   clientToolSearch?: boolean
+  /** Responses only: the adapter options of a real route (its host stays the local fake). */
+  responses?: Partial<ResponsesOptions>
   /** Text a turn lets join it after its model step number `[turn, step]` (a prompt the user queued, or a background notice): the way `takeQueued` hands it over. */
   joins?: Record<string, string>
   /** Runs after the turns on the same engine and session (a compaction); its model calls answer with `steps`, recorded as one more turn. */
@@ -87,7 +91,7 @@ export async function recordLineage(input: {
   const server = fakeServer((_request, index) => encode(input.adapter, script[index]!.step, index))
   try {
     const engine = createNativeEngine({
-      provider: providerFor(input.adapter, server.url, input.clientToolSearch),
+      provider: providerFor(input.adapter, server.url, input.clientToolSearch, input.responses),
       tools: input.tools ?? [fileTool("read"), fileTool("grep")],
       history: input.history ?? memoryHistory(),
       cwdFor: () => input.cwd ?? "/repo",
