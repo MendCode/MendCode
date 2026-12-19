@@ -503,6 +503,8 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   agents: z.number().int().nonnegative().max(99).optional(),
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
+  /** True while a shell or edit call of the session runs at the same time as another one in its repository (overlap notes); omitted otherwise. */
+  sharing: z.boolean().optional(),
   /** Null explicitly clears the archive timestamp; omitted by older daemons. */
   archivedAt: z.number().int().nonnegative().nullable().optional(),
   /** The session's unsent draft, so other terminals can label an untitled session; null says it was cleared; omitted by older daemons and for peers. */

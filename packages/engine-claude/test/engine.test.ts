@@ -224,6 +224,28 @@ test("One tree hears Bash output and file writes through a PostToolUse hook, and
   h.engine.stop()
 })
 
+test("overlap notes: a Bash or edit call starts on PreToolUse and ends on PostToolUse, whose line goes back as context; a refused edit is denied", async () => {
+  const hook = (id: string, callback: string, input: Record<string, unknown>) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: callback, input: { cwd: "/repo", ...input } } })
+  const fake = fakeClaude({ onUser(api) {
+    api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+    api.push(hook("pre-1", "mendcode-overlap", { hook_event_name: "PreToolUse", tool_use_id: "tu-1", tool_name: "Bash", tool_input: { command: "git diff" } }))
+    api.push(hook("pre-2", "mendcode-overlap", { hook_event_name: "PreToolUse", tool_use_id: "tu-2", agent_id: "astra-4", tool_name: "Edit", tool_input: { file_path: "/repo/a.ts" } }))
+    setTimeout(() => api.push(hook("post-1", "mendcode-one-tree", { hook_event_name: "PostToolUse", tool_use_id: "tu-1", tool_name: "Bash", tool_input: { command: "git diff" }, tool_response: { stdout: "diff --git a/a.ts b/a.ts", stderr: "" } })), 2)
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const begun: unknown[] = []
+  const ended: string[] = []
+  const h = engineWith([fake], { overlap: { begin: async (call: { tool: string; agent?: string }) => (begun.push(call), call.agent ? { refuse: "[overlap] Not applied: a.ts is being edited", end: async () => undefined } : { end: async (output?: string) => (ended.push(output ?? ""), { line: "[overlap] a.ts changed meanwhile", detail: [] }) }) } })
+  expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+  expect(fake.written[0].request.hooks.PreToolUse).toContainEqual({ matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hookCallbackIds: ["mendcode-overlap"] })
+  expect(begun).toMatchObject([{ cwd: "/repo", tool: "shell", command: "git diff" }, { cwd: "/repo", tool: "edit", agent: "astra-4", files: ["/repo/a.ts"] }])
+  expect(ended).toEqual(["diff --git a/a.ts b/a.ts\n"])
+  const answers = fake.written.filter((message) => message.type === "control_response")
+  expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "pre-2", response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "[overlap] Not applied: a.ts is being edited" } } } })
+  expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "post-1", response: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "[overlap] a.ts changed meanwhile" } } } })
+  h.engine.stop()
+})
+
 test("a Grep or a Bash grep gets the code graph's answer through a PostToolUse hook, a sub-agent's too, and the search's own result is not touched", async () => {
   const search = (id: string, tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: "mendcode-graph-search", input: { hook_event_name: "PostToolUse", cwd: "/repo", tool_name: tool, tool_input: input, tool_response: { stdout: "src/b.ts:1:export function helper() {", stderr: "" }, ...extra } } })
   const fake = fakeClaude({ onUser(api) {

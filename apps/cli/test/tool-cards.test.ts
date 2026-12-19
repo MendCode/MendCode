@@ -522,3 +522,21 @@ describe("every kind in every view", () => {
     expect(readme.text.split("\n")).toHaveLength(123)
   })
 })
+
+describe("overlap notes", () => {
+  const meta = { overlap: "[overlap] session «Docs» ran `bun test` at the same time; a.ts changed meanwhile, and a change made by either may show in this result.", overlapDetail: "session «Docs»: `bun test`\nchanged meanwhile: a.ts" }
+
+  test("one dim row under the card, without the model's tag; an opened card lists who ran what and the files", () => {
+    const closed = card({ title: "shell: git diff", text: "diff --git a/a.ts b/a.ts", level: "summary", meta })
+    const note = closed.at(-1)!
+    expect(plain(note)).toStartWith("   │ session «Docs» ran `bun test` at the same time;")
+    expect(note.at(-1)?.dim).toBe(true)
+    const opened = rows({ title: "shell: git diff", text: "diff --git a/a.ts b/a.ts", level: "full", meta, width: 200 })
+    expect(opened.slice(-2)).toEqual(["   │   session «Docs»: `bun test`", "   │   changed meanwhile: a.ts"])
+  })
+
+  test("a running call, or one with no overlap, has no such row", () => {
+    expect(rows({ title: "shell: git diff", text: "x", status: "running", meta }).join("\n")).not.toContain("«Docs»")
+    expect(rows({ title: "shell: git diff", text: "x", level: "summary" }).join("\n")).not.toContain("at the same time")
+  })
+})
