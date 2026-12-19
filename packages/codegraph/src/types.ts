@@ -72,6 +72,10 @@ export type CacheFile = {
   partial: boolean
   files: Record<string, FileRec>
   packages?: WorkspacePackage[] | undefined
+  /** Source files found when the cap cut the walk (`Graph.found`), and the folder `/graph scope` could take whole (`Graph.suggest`). */
+  found?: number | undefined
+  foundMore?: boolean | undefined
+  suggest?: string | undefined
 }
 
 export const EXTENSION_LANGUAGE: Readonly<Record<string, Language>> = {

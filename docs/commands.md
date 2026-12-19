@@ -28,6 +28,7 @@ The latest full text stays one key away after the notice has gone. The same rule
   dictation without recording; missing credentials, recorder or OS permissions remain visible with recovery guidance.
 - `/graph setup` (balanced): one confirmation enables indexing for this project and builds or refreshes its local code graph.
   Global defaults, autopilot and model settings stay unchanged; protected folders remain excluded.
+  `/graph scope <dir>…` limits this project's graph to those folders; `/graph scope all` indexes the whole folder again.
 
 Setup uses the existing scrollable page and keyboard controls; Escape cancels before applying. Existing feature subcommands
 continue to work. No setup silently changes tiers or installs dependencies.

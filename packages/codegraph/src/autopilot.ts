@@ -25,7 +25,7 @@ export const AUTOPILOT = {
 } as const
 
 /** Why the autopilot leaves a folder alone, beyond the index gate's own reasons. */
-export type AutopilotSkip = "system folder" | "dependency folder" | "off" | "home folder" | "no git repo" | "several repos" | "large folder"
+export type AutopilotSkip = "system folder" | "dependency folder" | "off" | "home folder" | "no git repo" | "several repos"
 
 /** Folders of the operating system: a project is never there, whatever a stray `.git` or manifest says. */
 const SYSTEM_ROOTS = ["/bin", "/sbin", "/etc", "/dev", "/proc", "/sys", "/boot", "/lib", "/lib32", "/lib64", "/usr", "/System", "/Library", "/Applications", "/private/etc", "/private/var/db", "/opt/homebrew", "/usr/local/Cellar"] as const

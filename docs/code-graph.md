@@ -70,7 +70,7 @@ The binary's channel is determined by `channelOfVersion` in `packages/upgrade/sr
 | --- | --- |
 | Build | A session opens, a terminal connects in a folder, or a turn begins (`turn.started`) in an eligible project with no graph (in memory or as a cache file): `packages/codegraph/src/autopilot.ts` starts one background build through the shared indexer. One at a time per project (the indexer serialises per folder), cancellable (turning the feature off, `/graph off` or a folder that stops qualifying aborts it; shutdown aborts all), no turn waits for it. A failed build is not retried by turns for ten minutes. |
 | Refresh | At a turn, at most once per two minutes per project (`CHECK_GAP_MS`), one walk and no scan compares every file's mtime, ctime and size with the cache. The walk adds up the **amount of code changed since the last index**, with no extra file read: for a new file its size, for a deleted file the size it had when indexed, for a modified file the larger of its size change (`|new size - indexed size|`) and `TOUCH_BYTES` = 200 bytes (about three lines), the latter never more than the file's own size. A same-size edit shows no size change, yet a file the disk says was written is not free, so it counts a small fixed amount instead of nothing or its whole size. When the sum reaches `REFRESH_BYTES` = 36 KiB, an incremental refresh scans only the changed files. The number comes from this repository: its non-test TypeScript is 15.3 MB in 248,000 lines, 61 bytes a line, so 36 KiB is about 600 lines (or nine files of the median 4.1 KB; 185 same-size touches). Because a file contributes at most what it holds (or the size it changed by), a few strings edited in a small file, however many times, never reach it; a new or rewritten large file, a deleted one or a broad change does. Below the budget nothing runs. A graph lookup still rescans whatever changed, so its answers are fresh between refreshes; the refresh only keeps the cached orientation (`graph_impact`, cache only) current and moves the scan out of the model's turn. |
-| Eligible | The index gate's own verdict for the project's mode (`auto`: a folder inside a git repository below the home folder, or one with a project marker, under 10,000 files after the usual ignores; `/graph on` any folder; `/graph off` none), and never the filesystem root, an operating system folder (`/usr`, `/etc`, `/System`, `/Library`…) or a path through `node_modules`, `.git` or `.cache`. Never the home folder or a folder above it. Each decision is written once to the daemon log as `[GRAPH]: autopilot …`. |
+| Eligible | The index gate's own verdict for the project's mode (`auto`: a folder inside a git repository below the home folder, or one with a project marker, whatever its size (a large one is built in part, [Cap](#cap)); `/graph on` any folder; `/graph off` none), and never the filesystem root, an operating system folder (`/usr`, `/etc`, `/System`, `/Library`…) or a path through `node_modules`, `.git` or `.cache`. Never the home folder or a folder above it. Each decision is written once to the daemon log as `[GRAPH]: autopilot …`. |
 | A lookup with no graph | `graph_find`, `graph_callers`, `graph_file_api`, `graph_map` and `code_search` (graph fallback) in an eligible project with no graph start the build and wait up to four seconds (`WAIT_MS`); a small project answers normally. A longer build answers at once, not as an error: `This project had no code graph; MendCode started building it in the background (42%, 310 of 740 files scanned). It is not ready yet: use grep, glob and read for now, and call this graph tool again in a minute or so.` The next call says `still building`. `graph_impact` (cache only) says the same instead of `no cached orientation`. A failed build says why and to use grep. |
 | Status | The footer's GRAPH segment reads `indexing… 40%` while the first build scans (the daemon pushes every tenth, never per file) and `indexed` after it. |
 | Prompt | One static line in the system prompt of focus, guide and full modes while `graph_find` is listed (`packages/daemon/prompts/graph-autopilot.md`, about 70 estimated tokens): the graph is built and kept fresh, locate code with `graph_find` (`source: true`), `graph_callers` or `graph_file_api` first and read only the spans they return, `grep` is for literal text, and a "still building" answer means grep meanwhile and retry. It never changes inside a turn, so it costs no cache. The tool descriptions of `read` and `grep` are not touched, for the same reason. |
@@ -85,6 +85,7 @@ A folder is indexed only when its gate allows it. Set the `codegraph_index` mode
 |---|---|
 | Every project | `/graph default on|off|auto`, or `Code graph index` in `/customize` (Capabilities). |
 | One project | `/graph on|off|auto`, stored as `projectConfig[<dir>].codegraph_index`; `auto` removes the override. |
+| One project's folders | `/graph scope <dir>…` or `/graph scope all` ([Choose the folders](#choose-the-folders)). |
 | Current status | Bare `/graph` says what applies here. |
 
 Nothing asks: no modal, no notification.
@@ -93,8 +94,8 @@ The gate is `createIndexGate` in `packages/codegraph/src/index-gate.ts`. The dae
 
 | Mode | Indexes |
 | --- | --- |
-| `auto` | A folder inside a git repository (a `.git` at it or above it, below the home folder), or a project folder without one (unpacked or never committed source: an `AGENTS.md`, `CLAUDE.md` or build manifest such as `package.json`, `go.mod`, `Cargo.toml` or `pyproject.toml` at its top), whose walk, after the usual ignores, stays under 10,000 files (`AUTO_INDEX_MAX_FILES`). The size is measured once and kept for ten minutes. |
-| `on` | Any folder but the home folder and the directories above it. |
+| `auto` | A folder inside a git repository (a `.git` at it or above it, below the home folder), or a project folder without one (unpacked or never committed source: an `AGENTS.md`, `CLAUDE.md` or build manifest such as `package.json`, `go.mod`, `Cargo.toml` or `pyproject.toml` at its top). Up to 10,000 source files; a larger one is indexed in part (see [Cap](#cap)). The gate never walks the folder. |
+| `on` | Any folder but the home folder and the directories above it, up to 20,000 source files. |
 | `off` | Nothing. |
 
 ### Skipped folders
@@ -105,9 +106,10 @@ A skipped folder gives a reason:
 - `home folder`
 - `no git repo`
 - `several repos`: not a repository itself, but holds two or more.
-- `large folder`
 
-The daemon publishes `codegraph.status {state: "skipped", reason}` when a session opens there and when the setting changes. The footer's GRAPH row shows one muted phrase: `graph off · large folder`, or `graph off` for your own off.
+Size is never a reason: a large folder is indexed in part.
+
+The daemon publishes `codegraph.status {state: "skipped", reason}` when a session opens there and when the setting changes. The footer's GRAPH row shows one muted phrase with the command that indexes it: `graph off · no git repo · /graph on`, or `graph off` for your own off. The Galaxy panel's code mode says the same.
 
 In a skipped folder, the native engine omits `graph_*` and `code_search`, so the model goes straight to `grep`/`glob`/`read`. A call still arriving from another engine or a stale list is refused with the reason and advice to use those tools.
 
@@ -322,7 +324,23 @@ Calls are attributed to their containing declarations. TS/JS named/default impor
 
 Relative script imports support extension substitution (`.js` → `.ts`, `.mjs` → `.mts`, `.cjs` → `.cts`). Workspace packages are discovered from project `package.json` files, without installing dependencies: `exports` conditions and wildcard subpaths, or `source`/`types`/`module`/`main` entrypoints, resolve only to indexed project files. Private/blocked subpaths and targets escaping a profile are not followed. Conditions are a source-first navigation heuristic, not a runtime module loader.
 
-Skipped: `node_modules`, `.git`, `dist`, `build`, `graft`, `__pycache__`, `coverage`, hidden directories, `target` next to a `Cargo.toml`, `*.min.*`, files over 512 KB, files with NUL bytes, symlinks, and `.gitignore` matches. Root and nested ignore files support ordered `!` negations, directory-relative anchors, globs and escaped leading `#`/`!`. Like Git, negating a child cannot reinclude it while its parent directory remains ignored. Hard-skipped directories cannot be re-enabled. This is a bounded source walker, not a full Git implementation (no global excludes or tracked-file overrides).
+Skipped: `node_modules`, `.git`, `dist`, `build`, `graft`, `__pycache__`, `coverage`, `bower_components`, hidden directories (so `.claude/worktrees` and `.mend/worktrees` too), `target` next to a `Cargo.toml`, `vendor` next to a `go.mod`, `composer.json` or `Gemfile`, `Pods` next to a `Podfile`, `*.min.*`, files over 512 KB, files with NUL bytes, symlinks, and matches of `.gitignore`, `.graphignore` and a repository's `.git/info/exclude`. Root and nested ignore files support ordered `!` negations, directory-relative anchors, globs and escaped leading `#`/`!`. Like Git, negating a child cannot reinclude it while its parent directory remains ignored. Hard-skipped directories cannot be re-enabled. This is a bounded source walker, not a full Git implementation (no global excludes or tracked-file overrides).
+
+`.graphignore` takes the `.gitignore` syntax and applies to the graph alone: put one at the top of the project, or in any folder, to leave out generated or vendored code that git still tracks.
+
+### Nested repositories and worktrees
+
+A folder inside the project with its own `.git` is a repository of its own:
+
+| What it is | Indexed |
+|---|---|
+| A nested repository (the outer one ignores it, such as `app/` in a workspace) | Yes, under its own ignore files, as git reads it. |
+| A linked worktree (`.git` file pointing at `<repo>/.git/worktrees/<name>`, such as `app-wt/fix-a/`) of a repository inside the project, or of the project's own repository | No: it is a copy of source already indexed. |
+| A linked worktree of a repository outside the project | The first one by name; its siblings of the same repository are skipped. |
+| A second clone with the same `origin` as a repository already walked | No; the first by name is indexed. |
+| A submodule (`.git` file pointing at `.git/modules/`) | Yes. |
+
+A session opened inside one worktree indexes that worktree.
 
 ### Pruning
 
@@ -362,7 +380,17 @@ A cache is useful only while its folder exists and the project asks for it, so t
 
 ### Cap
 
-At most 20 000 files are indexed by default (in directory order). Reaching the configured cap, oversized source files, unreadable directories/files, or scan failures mark coverage `partial`. Other directories are still visited after an oversized/unreadable entry. Results carry `meta.partial = true` and report the actual indexed-file count rather than always claiming a 20 000-file cap.
+The cap follows the folder's mode: 10,000 source files under `auto` (`AUTO_INDEX_MAX_FILES`), 20,000 under `/graph on` (`MAX_INDEXED_FILES`). A larger project is never refused: the graph keeps the most recently changed files up to the cap (by the later of mtime and ctime, listed in directory order) and is `partial`. The walk keeps counting up to twice the cap, so it can say how many there are (`20,000+` past that).
+
+The footer then reads `GRAPH 10,000/23,529 files · partial · /graph scope app`: the cap, the files found, and the largest top folder that fits the cap. Lookups end with `[partial: 10000 of 23529 source files indexed, the most recently changed; …]`, so the model greps for a symbol it does not find.
+
+Oversized source files, unreadable directories/files or scan failures also mark coverage `partial`. Other directories are still visited after an oversized/unreadable entry. Results carry `meta.partial = true` and the actual indexed-file count.
+
+### Choose the folders
+
+`/graph scope <dir>…` limits this project's graph to those folders (relative to the session folder, up to 32; stored as `projectConfig[<dir>].codegraph_scope`). The next lookup reindexes: files outside them leave the index. `/graph scope all` indexes the whole folder again; bare `/graph scope` says what holds.
+
+Measured on a synthetic 20,000-file TypeScript repository (copies of this repository's sources), one first build with the scan host, `/graph on`: 35 to 75 s, about 290 to 345 MB of JS heap holding the graph, a 57 MB cache file, the same as before this change; a 10,000-file `auto` graph holds about 176 MB and a 28 MB cache file. On a workspace shaped like a monorepo with six worktrees of its app (26,000 source files on disk, 3,745 real), `auto` used to refuse it and `/graph on` indexed 20,000 duplicated files (290 MB heap, 57 MB cache); now `auto` indexes the 3,745 (62 MB heap, 10.6 MB cache, 8 s).
 
 ## code_search
 
