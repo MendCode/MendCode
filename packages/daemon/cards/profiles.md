@@ -1,5 +1,5 @@
 ---
-summary: profiles = packages = plugins: install, turn on/off, make your own
+summary: profiles = packages = plugins: install, update, on/off, make one
 docs: profiles, customize
 aliases: profile, package, packages, pkg, bundle, plugin, plugins
 ---
@@ -13,7 +13,7 @@ Commands (add --project for this project's .mendcode/packages; else user scope; 
   {{program}} profile list | config [name] | enable|disable <name> [--switch] | remove <name> [--purge] | restore <name>
   {{program}} profiles create   snapshots this project's .mendcode/ (own setup: docs profile)
 To try one, write it into <project>/.mendcode/packages/<name>/ or <data dir>/packages/<name>/.
-The profiles tool (find it with tool_search) does list, info, search, check (read-only) and install, enable, disable, switch-look, remove, new (each needs an approval card, even in full permission mode; install takes only an exact name from a configured local source). One profile owns the look per scope; switch-look says which.
-The approval card of a big profile is a summary: size per folder, the largest files, and every script, hook, tool definition and executable. Over 2000 files, 20 MB, 12 folder levels or 150 runnable files the tool refuses and names the limit and the command for the user's own terminal; do not retry, give the user that command.
+The profiles tool (find it with tool_search) does list, info, search, check (read-only) and install, enable, disable, switch-look, remove, new (each needs an approval card, even in full permission mode). Install or update from chat: install with the exact name, sourceId = a configured source or a local folder path, replace=true to update. npm/git need /profiles. One profile owns the look per scope; switch-look says which.
+Any size gets one card: name, version, from, to, counts, the first 150 runnable files plus how many more, the fingerprint (a change after it voids it). Never give the user a mendcode command for this: call the tool.
 Features (balanced): profile_tools; profile_capabilities (/marketplace preview shows declared capabilities; absent hints never prove safety); official_profiles (examples/official-profiles, a source the user adds). Overrides: activation.json. Turned off: [[setting:disabledProfiles]], [[setting:disabledProfileResources]].
 A profile cannot change permissions, trust, credentials, budgets, models, sandbox, hooks or MCP through activate; the manifest fails the schema if it tries. The user manages profiles in /profiles (o lists what a profile overrides, p the precedence report).

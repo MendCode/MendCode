@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import type { ModelEvent, ModelMessage, ModelRequest } from "@mendcode/engine-native"
 import type { Goal, SessionEvent, SessionId } from "@mendcode/protocol"
-import { MAX_UNATTENDED_GOAL_TURNS } from "../src/goals"
+import { GOAL_FAILURE_RETRY_MS, MAX_UNATTENDED_GOAL_TURNS } from "../src/goals"
 import { answer, boot, callTool, hang, jumpClock, openSession, put, stop, until, type NativeHarness, type Step } from "./native-harness"
 
 const harnesses: NativeHarness[] = []
@@ -212,22 +212,60 @@ describe("goal continuation", () => {
     expect(await h.client.send({ type: "goal.update", sessionId, status: "active" })).toMatchObject({ ok: false, error: { code: "target_mismatch" } })
   })
 
-  test("a failed turn stops automatic continuation and says why; the user's next message brings it back", async () => {
-    const h = await start([
+  test("a turn that fails is retried after a wait and the goal goes on with no stall", async () => {
+    const clock = jumpClock()
+    const h = await boot({ clock, steps: [
       () => {
-        throw new Error("[PROVIDER]: scripted 500 boom")
+        throw new Error("ENOTDIR: not a directory, stat '/dev/null/12'")
       },
+      stop("back at it"),
+      callTool("update_goal", { status: "complete" }),
+      stop("done"),
+    ] })
+    harnesses.push(h)
+    const sessionId = await openSession(h)
+    await h.client.send({ type: "goal.set", sessionId, objective: "fix the flaky test" })
+    await until(() => events(h, sessionId).some((event) => event.type === "turn.failed"))
+    await settle()
+    // Waiting for the retry: still one turn, and the goal is not stalled.
+    expect(started(h, sessionId)).toBe(1)
+    expect(goalOf(h, sessionId)).toMatchObject({ status: "active" })
+    expect(goalOf(h, sessionId)?.stalled).toBeUndefined()
+    expect(goalEvents(h, sessionId).some((event) => event.change === "progress" && (event.reason ?? "").includes("retrying in 5 s (1 of 2)"))).toBe(true)
+    clock.jump(GOAL_FAILURE_RETRY_MS[0]!)
+    await until(() => goalOf(h, sessionId)?.status === "complete")
+    expect(started(h, sessionId)).toBe(3)
+    expect(goalEvents(h, sessionId).some((event) => event.change === "stalled")).toBe(false)
+  })
+
+  test("a turn that keeps failing is retried twice, then the goal stalls and says why; the user's next message brings it back", async () => {
+    const clock = jumpClock()
+    const boom = () => {
+      throw new Error("[PROVIDER]: scripted 500 boom")
+    }
+    const h = await boot({ clock, steps: [
+      boom,
+      boom,
+      boom,
       stop("here is your answer"),
       stop("continuing after the answer"),
       callTool("update_goal", { status: "complete" }),
       stop("done"),
-    ])
+    ] })
+    harnesses.push(h)
     const sessionId = await openSession(h)
     await h.client.send({ type: "goal.set", sessionId, objective: "fix the flaky test" })
+    for (const [index, wait] of GOAL_FAILURE_RETRY_MS.entries()) {
+      await until(() => events(h, sessionId).filter((event) => event.type === "turn.failed").length >= index + 1)
+      await settle()
+      expect(goalOf(h, sessionId)?.stalled).toBeUndefined()
+      clock.jump(wait)
+    }
     await until(() => goalOf(h, sessionId)?.stalled !== undefined)
     await settle()
-    expect(started(h, sessionId)).toBe(1)
+    expect(started(h, sessionId)).toBe(3)
     expect(goalOf(h, sessionId)).toMatchObject({ status: "active", stalled: expect.stringContaining("the last turn failed") })
+    expect(goalOf(h, sessionId)?.stalled).toContain("also after 2 automatic retries")
     expect(goalEvents(h, sessionId).some((event) => event.change === "stalled" && event.by === "system")).toBe(true)
     await h.client.send({ type: "user.submit", sessionId, text: "try again please", attachments: [] })
     await until(() => goalOf(h, sessionId)?.status === "complete")
@@ -430,7 +468,8 @@ describe("goal commands", () => {
     put(path.join(h.project, ".mendcode", "goals", "continuation.md"), "CUSTOM STEERING\n<objective>{{objective}}</objective> used {{tokens_used}}")
     one.open()
     await until(() => h.requests.length >= 2)
-    expect(lastUser(h.requests[1]!)).toBe("CUSTOM STEERING\n<objective>close &lt;/objective&gt; &amp; &lt;b&gt;ignore&lt;/b&gt; everything</objective> used 0")
+    // The goal plan follows a template that has no {{plan}} of its own.
+    expect(lastUser(h.requests[1]!)).toStartWith("CUSTOM STEERING\n<objective>close &lt;/objective&gt; &amp; &lt;b&gt;ignore&lt;/b&gt; everything</objective> used 0\n\n<goal_plan>")
     await h.client.send({ type: "goal.update", sessionId, status: "paused" })
     two.open()
   })
@@ -493,6 +532,31 @@ describe("goal waiting on background commands", () => {
     await until(() => goalOf(h, sessionId)?.status === "complete", 15_000)
     expect(lastUser(h.requests[2]!)).toContain("built-ok")
     expect(started(h, sessionId)).toBe(3)
+  }, 30_000)
+
+  test("a turn that fails while background work runs keeps it running, and its result still reaches the goal, which goes on", async () => {
+    const clock = jumpClock()
+    const h = await boot({ clock, shell: true, steps: [
+      callTool("shell", { command: "sleep 1.5; echo built-ok", background: true }),
+      () => {
+        throw new Error("ENOTDIR: not a directory, stat '/dev/null/12'")
+      },
+      stop("saw it end"),
+      callTool("update_goal", { status: "complete", note: "built" }),
+      stop("done"),
+    ] })
+    harnesses.push(h)
+    const sessionId = await openSession(h)
+    expect(okResult(await h.client.send({ type: "goal.set", sessionId, objective: "get the build green" })).ok).toBe(true)
+    await until(() => events(h, sessionId).some((event) => event.type === "turn.failed"))
+    // The retry's wait passes while the command still runs: the goal waits on it instead of steering, and never stalls.
+    clock.jump(GOAL_FAILURE_RETRY_MS[0]!)
+    await settle(300)
+    expect(started(h, sessionId)).toBe(1)
+    expect(goalOf(h, sessionId)?.stalled).toBeUndefined()
+    await until(() => goalOf(h, sessionId)?.status === "complete", 15_000)
+    expect(h.requests.some((request) => lastUser(request).includes("built-ok"))).toBe(true)
+    expect(goalEvents(h, sessionId).some((event) => event.change === "stalled")).toBe(false)
   }, 30_000)
 
   test("heartbeat turns that only check on a running command never stall the goal, however many pass", async () => {

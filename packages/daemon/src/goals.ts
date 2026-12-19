@@ -20,10 +20,15 @@ import {
   type createIdFactory,
 } from "@mendcode/protocol"
 import type { Store, StoredGoal } from "@mendcode/store"
+import type { GoalPlan } from "./goal-plan"
 import type { GoalPromptKind, GoalPrompts } from "./goal-prompts"
 import { isUsageLimitFailure, parseGoalMarker } from "./goals-signals"
 
 type IdFactory = ReturnType<typeof createIdFactory>
+type PlanModule = typeof import("./goal-plan")
+
+/** A todo call of any engine (`todo`, `todo <title>`): its list is the goal plan while a goal is active. */
+const TODO_LABEL = /^todo(?:\s|$)/
 
 export type GoalCommand = Extract<Command, { type: "goal.get" | "goal.set" | "goal.update" | "goal.clear" }>
 export type GoalReply = { ok: true; result: Record<string, unknown> } | { ok: false; code: ErrorCode; message: string }
@@ -60,6 +65,12 @@ export const MAX_STALE_GOAL_TURNS = 3
  * a loop that changes its calls a little every time, so each one looks new. A long run continues with `/goal resume`.
  */
 export const MAX_UNATTENDED_GOAL_TURNS = 100
+/**
+ * The waits before each automatic retry of a goal whose turn failed (an engine exception, a provider error the engine's own
+ * retries did not cure): one failure must not leave the goal "active, not continuing" until the user acts. After the last one
+ * the goal stalls with the reason and waits for `/goal resume`. A usage limit is never retried here (it has its own resume).
+ */
+export const GOAL_FAILURE_RETRY_MS: readonly number[] = [5_000, 20_000]
 /** How long a goal that waits on background commands sleeps with no event before one turn checks on them. */
 export const DEFAULT_GOAL_WAIT_MS = 30 * 60_000
 /** The longest delay one timer takes (a signed 32-bit count of milliseconds); a longer wait is set in segments. */
@@ -88,6 +99,12 @@ type TurnWatch = {
   tools: Map<ItemId, string>
   /** A tool call succeeded with a call and result the goal had not seen. */
   fresh: boolean
+  /** The user's own messages in this turn (the one that started it, or one sent while it ran): they join the goal plan. */
+  userItems: Set<ItemId>
+  /** A todo call of this turn moved a step that was already in the goal plan. */
+  advanced: boolean
+  /** The user wrote during this turn: it is theirs, not drift. */
+  heardUser: boolean
 }
 
 type Runtime = {
@@ -104,6 +121,10 @@ type Runtime = {
   resumeOnOpen: boolean
   /** The safety heartbeat of a goal that waits on background commands: one timer, no polling. */
   waitTimer?: TimerHandle | undefined
+  /** Failed turns in a row: each one below the retry bound starts the goal again after its wait. */
+  failedStreak: number
+  /** The wait before the next retry of a failed turn; any turn that starts meanwhile replaces it. */
+  retryTimer?: TimerHandle | undefined
 }
 
 type End = { kind: "completed" } | { kind: "cancelled"; by: "user" | "promotion" } | { kind: "interrupted"; reason: string } | { kind: "failed"; code: string; message: string }
@@ -126,23 +147,64 @@ export function createGoals(options: GoalsOptions) {
   const runtimes = new Map<SessionId, Runtime>()
   let disposed = false
 
+  // The goal plan's code loads with the first goal (never at start-up); its changes queue on the load in order.
+  let planModule: PlanModule | undefined
+  let planLoading: Promise<PlanModule> | undefined
+  const loadPlan = () => (planLoading ??= import("./goal-plan").then((module) => (planModule = module)))
+
+  /** Changes a goal's plan, now or once the plan code is loaded (in the order asked). */
+  function changePlan(goalId: GoalId, change: (module: PlanModule, plan: GoalPlan) => GoalPlan) {
+    const apply = (module: PlanModule) => {
+      const stored = store.goals.get(goalId)
+      if (!stored || disposed) return
+      store.goals.update(goalId, { plan: module.writePlan(change(module, module.readPlan(stored.plan))) })
+    }
+    if (planModule) return apply(planModule)
+    loadPlan()
+      .then(apply)
+      .catch((error: unknown) => options.log("error", `[GOALS]: the goal plan: ${error instanceof Error ? error.message : String(error)}`))
+  }
+
   const runtime = (sessionId: SessionId): Runtime => {
     let entry = runtimes.get(sessionId)
-    if (!entry) runtimes.set(sessionId, (entry = { emptyStreak: 0, staleStreak: 0, unattended: 0, steering: false, resumeOnOpen: false }))
+    if (!entry) runtimes.set(sessionId, (entry = { emptyStreak: 0, staleStreak: 0, unattended: 0, steering: false, resumeOnOpen: false, failedStreak: 0 }))
     return entry
   }
 
-  /** The user (or a fresh goal) restarts the counts of turns that did nothing and of turns run without them. */
+  /** The user (or a fresh goal) restarts the counts of turns that did nothing, failed, or ran without them. */
   const resetStreaks = (sessionId: SessionId) => {
     const state = runtime(sessionId)
     state.emptyStreak = 0
     state.staleStreak = 0
     state.unattended = 0
+    state.failedStreak = 0
   }
 
   function stopWaiting(state: Runtime) {
     state.waitTimer?.cancel()
     state.waitTimer = undefined
+    state.retryTimer?.cancel()
+    state.retryTimer = undefined
+  }
+
+  /**
+   * A failed turn within the retry bound: after its wait the goal goes on as after any turn (or keeps waiting on background
+   * commands). The goal is never stalled meanwhile, so its sub-agents' results still start the next turn when they land.
+   */
+  function retryAfterFailure(sessionId: SessionId, stored: StoredGoal, message: string) {
+    const state = runtime(sessionId)
+    const attempt = state.failedStreak
+    const delay = GOAL_FAILURE_RETRY_MS[attempt - 1] ?? 0
+    options.log("warn", `[GOALS]: ${sessionId}: the last turn failed (${message}); retrying in ${Math.round(delay / 1000)} s (${attempt} of ${GOAL_FAILURE_RETRY_MS.length})`)
+    publish(stored.goal, "progress", "system", `the last turn failed: ${message}; retrying in ${Math.round(delay / 1000)} s (${attempt} of ${GOAL_FAILURE_RETRY_MS.length})`)
+    stopWaiting(state)
+    const timer: TimerHandle = clock.setTimer(Math.max(1, delay), () => {
+      if (state.retryTimer !== timer) return
+      state.retryTimer = undefined
+      continueOrWait(sessionId)
+    })
+    timer.unref?.()
+    state.retryTimer = timer
   }
 
   /**
@@ -216,6 +278,10 @@ export function createGoals(options: GoalsOptions) {
   async function next(sessionId: SessionId, { force }: { force: boolean }): Promise<boolean> {
     const state = runtime(sessionId)
     if (disposed || state.steering) return false
+    if (!store.goals.current(sessionId)) return false
+    // The plan's pending changes (this turn's todo list, its end) are applied before the plan is read.
+    const plans = planModule ?? (await loadPlan().catch(() => undefined))
+    if (disposed || state.steering) return false
     const stored = store.goals.current(sessionId)
     if (!stored) return false
     const { goal } = stored
@@ -227,7 +293,7 @@ export function createGoals(options: GoalsOptions) {
     if (!directory) return false
     let text: string
     try {
-      text = prompts.render(kind, { directory, goal })
+      text = prompts.render(kind, { directory, goal, ...(plans ? { plan: plans.renderPlan(plans.readPlan(stored.plan)) } : {}) })
     } catch (error) {
       options.log("error", error instanceof Error ? error.message : String(error))
       stall(stored, "the goal steering template is unavailable")
@@ -265,7 +331,7 @@ export function createGoals(options: GoalsOptions) {
 
   function onTurnStarted(sessionId: SessionId, event: Extract<SessionEvent, { type: "turn.started" }>) {
     stopWaiting(runtime(sessionId))
-    runtime(sessionId).turn = { turnId: event.turnId, startedAt: event.at, agentItems: new Set(), output: false, tools: new Map(), fresh: false }
+    runtime(sessionId).turn = { turnId: event.turnId, startedAt: event.at, agentItems: new Set(), output: false, tools: new Map(), fresh: false, userItems: new Set(), advanced: false, heardUser: false }
   }
 
   function onItemStarted(sessionId: SessionId, event: Extract<SessionEvent, { type: "item.started" }>) {
@@ -287,6 +353,12 @@ export function createGoals(options: GoalsOptions) {
       // The user is back: whatever stopped continuation is over with.
       resetStreaks(sessionId)
       stored = clearStall(stored)
+      turn.heardUser = true
+      // What they say while the goal is unfinished joins its plan (the text comes with the item's completion).
+      if (!isFinished(stored.goal.status)) {
+        turn.userItems.add(event.itemId)
+        void loadPlan().catch(() => undefined)
+      }
     }
     const { goal } = stored
     if (goal.status === "active" || (goal.status === "budget_limited" && steering === "budget_limit")) {
@@ -300,8 +372,14 @@ export function createGoals(options: GoalsOptions) {
     const state = runtime(sessionId)
     const turn = state.turn
     if (!turn) return
+    if (turn.userItems.delete(event.itemId)) {
+      const stored = store.goals.current(sessionId)
+      if (stored && !isFinished(stored.goal.status) && event.text?.trim()) changePlan(stored.goal.goalId, (plans, plan) => plans.addAsk(plan, event.text!))
+      return
+    }
     const label = turn.tools.get(event.itemId)
     if (label !== undefined) {
+      if (turn.goalId && event.status === "ok" && event.text && TODO_LABEL.test(label)) followTodo(sessionId, turn, event.text)
       if (event.status !== "ok" || !turn.goalId) return
       // Some engines report a call with only its title (Codex's file edits and MCP calls): nothing tells a repeat from
       // new work, so it counts as new and only the unattended bound applies.
@@ -313,6 +391,17 @@ export function createGoals(options: GoalsOptions) {
     if (!turn.agentItems.has(event.itemId) || !event.text?.trim()) return
     turn.lastText = event.text
     turn.output = true
+  }
+
+  /** A todo list written while the goal is active is the goal plan's new state, merged so no open step is lost. */
+  function followTodo(sessionId: SessionId, turn: TurnWatch, text: string) {
+    const stored = store.goals.current(sessionId)
+    if (stored?.goal.status !== "active") return
+    changePlan(stored.goal.goalId, (plans, plan) => {
+      const merged = plans.mergeTodo(plan, text)
+      if (merged.advanced) turn.advanced = true
+      return merged.plan
+    })
   }
 
   function onUsage(sessionId: SessionId, event: Extract<SessionEvent, { type: "usage.recorded" }>) {
@@ -356,6 +445,8 @@ export function createGoals(options: GoalsOptions) {
     // A message the user sent with "send now" is next: it will end a turn of its own and decide then.
     if (end.kind === "cancelled" && end.by === "promotion") return
     const goalTurn = turn?.steering !== undefined
+    // The plan learns how this turn ended and whether a goal turn advanced it (a user's turn is never drift).
+    if (turn?.goalId === stored.goal.goalId) changePlan(turn.goalId, (plans, plan) => plans.endTurn(plan, { lastText: turn.lastText, advanced: turn.advanced, goalTurn: goalTurn && !turn.heardUser }))
     if (end.kind === "completed" && stored.goal.status === "active") {
       const marker = parseGoalMarker(turn?.lastText)
       if (marker) {
@@ -378,10 +469,13 @@ export function createGoals(options: GoalsOptions) {
       return
     }
     if (end.kind === "failed") {
-      if (isUsageLimitFailure(end.code, end.message)) setStatus(stored, "usage_limited", { by: "system", reason: "the provider's usage limit was reached; resume with /goal resume once it resets" })
-      else stall(stored, `the last turn failed: ${clip(end.message.replace(/^\[[A-Z]+\]:\s*/, ""), 200)}`)
-      return
+      if (isUsageLimitFailure(end.code, end.message)) return void setStatus(stored, "usage_limited", { by: "system", reason: "the provider's usage limit was reached; resume with /goal resume once it resets" })
+      const message = clip(end.message.replace(/^\[[A-Z]+\]:\s*/, ""), 200)
+      state.failedStreak += 1
+      if (state.failedStreak <= GOAL_FAILURE_RETRY_MS.length) return retryAfterFailure(sessionId, stored, message)
+      return stall(stored, `the last turn failed: ${message} (also after ${GOAL_FAILURE_RETRY_MS.length} automatic retries); /goal resume goes on`)
     }
+    if (end.kind === "completed") state.failedStreak = 0
     if (end.kind === "cancelled") return stall(stored, "the last turn was cancelled")
     if (end.kind === "interrupted") return stall(stored, `the last turn was interrupted (${end.reason})`)
     if (state.emptyStreak >= MAX_EMPTY_GOAL_TURNS) return stall(stored, `the agent produced no output in ${MAX_EMPTY_GOAL_TURNS} goal turns in a row`)
@@ -440,6 +534,7 @@ export function createGoals(options: GoalsOptions) {
     const saved = storeObjective(goalId, objective)
     const { created, replaced } = store.goals.insert({ goalId, sessionId: input.sessionId, ...saved, ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}) })
     resetStreaks(input.sessionId)
+    void loadPlan().catch(() => undefined)
     publish(created.goal, "created", input.by, replaced ? "replaced the previous goal" : undefined)
     return { ok: true, goal: created.goal, ...(replaced ? { replaced: replaced.goal } : {}) }
   }

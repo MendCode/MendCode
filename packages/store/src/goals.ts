@@ -8,6 +8,8 @@ export type StoredGoal = {
   budgetNoticeSent: boolean
   /** A steering the next goal turn starts with (the objective was edited while a turn ran). */
   pendingSteer?: "objective_updated"
+  /** The goal's plan as the daemon keeps it (JSON, `goal-plan.ts`); absent until the goal has one. */
+  plan?: string
 }
 
 type GoalRow = {
@@ -24,11 +26,12 @@ type GoalRow = {
   note: string | null
   budget_notice_sent: number
   pending_steer: string | null
+  plan: string | null
   created_at: number
   updated_at: number
 }
 
-const COLUMNS = "id, session_id, objective, objective_file, status, token_budget, tokens_used, time_used_ms, active_since, stalled, note, budget_notice_sent, pending_steer, created_at, updated_at"
+const COLUMNS = "id, session_id, objective, objective_file, status, token_budget, tokens_used, time_used_ms, active_since, stalled, note, budget_notice_sent, pending_steer, plan, created_at, updated_at"
 
 function toStored(row: GoalRow): StoredGoal {
   return {
@@ -49,6 +52,7 @@ function toStored(row: GoalRow): StoredGoal {
     },
     budgetNoticeSent: row.budget_notice_sent === 1,
     ...(row.pending_steer === "objective_updated" ? { pendingSteer: "objective_updated" as const } : {}),
+    ...(row.plan ? { plan: row.plan } : {}),
   }
 }
 
@@ -63,6 +67,7 @@ export type GoalPatch = {
   note?: string | null
   budgetNoticeSent?: boolean
   pendingSteer?: "objective_updated" | null
+  plan?: string | null
 }
 
 /** Goals kept per session (the current one and its history); older ones are dropped when a new one is added. */
@@ -133,6 +138,7 @@ export function createGoals(input: { db: Database; now: () => number }) {
       if (patch.note !== undefined) set("note", patch.note)
       if (patch.budgetNoticeSent !== undefined) set("budget_notice_sent", patch.budgetNoticeSent ? 1 : 0)
       if (patch.pendingSteer !== undefined) set("pending_steer", patch.pendingSteer)
+      if (patch.plan !== undefined) set("plan", patch.plan)
       set("updated_at", now())
       db.query(`UPDATE goals SET ${sets.join(", ")} WHERE id = ?`).run(...values, goalId)
       return read(goalId)

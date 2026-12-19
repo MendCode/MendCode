@@ -2,6 +2,7 @@ import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } fro
 import { homedir } from "node:os"
 import path from "node:path"
 import { fileSignature } from "@mendcode/protocol/wire"
+import { statQuietly } from "./util"
 
 /**
  * The one instruction loader. The system prompt (`createInstructionLoader`: session directory up to the project root) and the
@@ -92,7 +93,7 @@ export function readInstructionFile(file: string, maxChars = MAX_INSTRUCTION_CHA
 export function instructionFileIn(dir: string, options: Pick<InstructionOptions, "fallbacks"> = {}): string | undefined {
   for (const name of [...INSTRUCTION_FILES, ...(options.fallbacks?.() ?? [])]) {
     const file = path.join(dir, name)
-    if (statSync(file, { throwIfNoEntry: false })?.isFile()) return file
+    if (statQuietly(file)?.isFile()) return file
   }
   return undefined
 }
@@ -109,7 +110,7 @@ export function instructionChain(cwd: string, options: Pick<InstructionOptions, 
   const home = real(options.home ?? homedir())
   const resolvedStart = real(start) ?? start
   const bounded = home !== undefined && inside(home, resolvedStart)
-  const device = (dir: string) => statSync(dir, { throwIfNoEntry: false })?.dev
+  const device = (dir: string) => statQuietly(dir)?.dev
   const dirs: string[] = []
   let dir = start
   while (true) {
@@ -168,11 +169,11 @@ export function createInstructionLoader(options: InstructionOptions & { globalFi
     const add = (file: string) => {
       if (found.size >= MAX_INSTRUCTION_FILES) return
       const resolved = real(file)
-      if (resolved && statSync(resolved, { throwIfNoEntry: false })?.isFile() && !found.has(resolved)) found.set(resolved, file)
+      if (resolved && statQuietly(resolved)?.isFile() && !found.has(resolved)) found.set(resolved, file)
     }
     if (options.globalFile) {
       const override = globalOverride()
-      add(override && statSync(override, { throwIfNoEntry: false })?.isFile() ? override : options.globalFile)
+      add(override && statQuietly(override)?.isFile() ? override : options.globalFile)
     }
     const chain = instructionChain(cwd, options)
     for (const dir of chain) {

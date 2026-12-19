@@ -115,6 +115,13 @@ describe("instructionRootRead", () => {
     expect(instructionRootRead({ tool: "grep", args: { path: repo, pattern: "x" }, cwd: project, roots })).toBe(false)
   })
 
+  test("a grep under a file (ENOTDIR) or with a name too long (ENAMETOOLONG) in a skill folder is just covered or not, never an exception", () => {
+    const { project, roots, skill } = layout()
+    for (const target of [path.join(skill, "SKILL.md", "12"), path.join(skill, "x".repeat(300))]) {
+      expect(() => instructionRootRead({ tool: "grep", args: { path: target, pattern: "x" }, cwd: project, roots })).not.toThrow()
+    }
+  })
+
   test("a filesystem root is never a skill folder", () => {
     const { project, repo } = layout()
     expect(instructionRootRead({ tool: "read", args: { path: path.join(repo, "README.md") }, cwd: project, roots: { dirs: ["/"], files: [] } })).toBe(false)

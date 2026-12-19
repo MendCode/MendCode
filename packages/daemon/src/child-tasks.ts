@@ -250,8 +250,14 @@ export function createChildTasks(options: {
       return change(task, { background: true })
     },
     observe(event: SessionEvent) {
-      const task = get(event.sessionId)
-      if (!task || !ACTIVE.has(task.state)) return
+      const found = get(event.sessionId)
+      if (!found) return
+      // A turn on a settled child (the user wrote in its own view, or resumed it) is its next generation, in the background:
+      // it works again for its parent's list and waits, and its new answer wakes the parent under its own id.
+      const task = !ACTIVE.has(found.state) && event.type === "turn.started"
+        ? change(found, { state: "running", generation: found.generation + 1, background: true, result: "", startedAt: now() })
+        : found
+      if (!ACTIVE.has(task.state)) return
       if (event.type === "turn.started" || event.type === "server.request.resolved") change(task, { state: "running" })
       if (event.type === "server.request") change(task, { state: "needs_input" })
       // The child's answers are known from their start: a streamed answer is hundreds of events long, so its start is not looked up among the latest ones.

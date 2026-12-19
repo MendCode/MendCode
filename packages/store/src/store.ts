@@ -450,6 +450,7 @@ function migrate(db: Database) {
   if (!columns("turn_files").has("after_skip_reason")) db.run("ALTER TABLE turn_files ADD COLUMN after_skip_reason TEXT")
   if (!columns("prompt_history").has("kind")) db.run("ALTER TABLE prompt_history ADD COLUMN kind TEXT NOT NULL DEFAULT 'sent'")
   if (!columns("undo_stack").has("partial")) db.run("ALTER TABLE undo_stack ADD COLUMN partial TEXT")
+  if (!columns("goals").has("plan")) db.run("ALTER TABLE goals ADD COLUMN plan TEXT")
   clearRecipeCompactionRole(db)
   restoreSessionAges(db)
 }
