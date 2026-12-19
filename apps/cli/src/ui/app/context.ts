@@ -554,6 +554,8 @@ export type AppState = {
   rightScroll: number
   rightFocus: boolean
   rightChatArea: { top: number; height: number } | undefined
+  /** Where the side chat is drawn under the transcript of a narrow terminal, for its buttons. */
+  sideSheet?: { top: number; left: number; height: number; width: number } | undefined
   rightTick: ReturnType<typeof setInterval> | undefined
   sidebarEdit: { selected: number; adding: boolean; type: number; draft?: string | undefined }
   paletteSessions: SessionSummary[]

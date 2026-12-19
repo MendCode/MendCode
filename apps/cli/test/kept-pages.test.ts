@@ -136,6 +136,45 @@ test("a page still on its way when the chat is left again is there the next time
   expect(inChat("alpha")).toBe(true)
 })
 
+test("a page still reading when its chat is left never opens over the next chat", async () => {
+  let wait = 0
+  const { a, b, switchTo, command, inChat, screen } = await terminal((sent) => sent.type === "git.status" ? Bun.sleep(wait).then(() => ({ ok: true, result: { branch: "main", dirty: 0 } }) as never) : undefined)
+  await command("/git commit")
+  expect(inChat("alpha")).toBe(false)
+  await switchTo(b)
+  wait = 80
+  await switchTo(a, 5)
+  await switchTo(b, 200)
+  expect(inChat("beta")).toBe(true)
+  // It still waits with its own chat, and a page opened by hand opens as always.
+  await switchTo(a, 200)
+  expect(inChat("alpha")).toBe(false)
+  await switchTo(b)
+  await command("/git commit")
+  await Bun.sleep(120)
+  expect(inChat("beta")).toBe(false)
+  expect(screen()).toContain("ommit")
+})
+
+test("the memory page comes back with the memories of the place chosen on it", async () => {
+  const asked: string[] = []
+  const entry = (text: string) => ({ memoryId: ids("memory"), scope: "user", text, category: "", status: "saved", source: "user", createdAt: NOW, updatedAt: NOW })
+  const { a, b, screen, switchTo, press, command } = await terminal((sent) => {
+    if (sent.type === "memory.list" || sent.type === "memory.browse") asked.push(sent.type)
+    if (sent.type === "memory.list") return { ok: true, result: { memories: [entry("of this project")] } } as never
+    if (sent.type === "memory.browse") return { ok: true, result: { memories: [entry("of the place chosen")] } } as never
+    return undefined
+  })
+  await command("/memory")
+  await press("w", "\x1b[B", "\r", "2")
+  expect(screen()).toContain("of the place chosen")
+  await switchTo(b)
+  await switchTo(a, 120)
+  expect(asked.at(-1)).toBe("memory.browse")
+  expect(screen()).toContain("of the place chosen")
+  expect(screen()).not.toContain("of this project")
+})
+
 test("what was typed in the prompt is still there behind the page", async () => {
   const { a, b, screen, switchTo, press, command } = await terminal()
   await command("/help")

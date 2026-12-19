@@ -1,3 +1,4 @@
+import type { AsyncLocalStorage } from "node:async_hooks"
 import type { SessionId } from "@mendcode/protocol"
 import type { AppContext, Page } from "./context"
 
@@ -92,6 +93,8 @@ function settled(value: unknown) {
   return "confirmDelete" in rest ? { ...rest, confirmDelete: false } : rest
 }
 
+/** A page on its way back; `left` once its chat was left again. */
+type Reopening = { sessionId: SessionId; entry: KeptPage; left?: true }
 type KeptPage = { page: Page; command?: string; values: Array<[Key, unknown]>; links: State["pageLinks"]; source: State["changesSource"] }
 
 /** The page open over a chat waits with that chat: switching to another and back finds it as it was. */
@@ -106,7 +109,18 @@ export function createKeptPages(ctx: AppContext, deps: {
   const { state, requestFrame } = ctx
   const kept = new Map<SessionId, KeptPage>()
   /** The page on its way back: a chat left again before it opened still has it. */
-  let opening: { sessionId: SessionId; entry: KeptPage } | undefined
+  let opening: Reopening | undefined
+  let within: AsyncLocalStorage<Reopening> | undefined
+  /** Runs a page's command so that, once its chat was left, what the command still does can open no page over the next chat. */
+  function runFor(mine: Reopening, command: string) {
+    if (!within) {
+      const { AsyncLocalStorage } = require("node:async_hooks") as typeof import("node:async_hooks")
+      const store = within = new AsyncLocalStorage<Reopening>()
+      let page = state.page
+      Object.defineProperty(state, "page", { configurable: true, enumerable: true, get: () => page, set: (next: Page) => { if (!store.getStore()?.left) page = next } })
+    }
+    return within.run(mine, () => deps.reopen(command))
+  }
 
   function keep(sessionId: SessionId, entry: KeptPage) {
     kept.delete(sessionId)
@@ -120,6 +134,7 @@ export function createKeptPages(ctx: AppContext, deps: {
     const entry = opening?.sessionId === sessionId ? opening.entry : undefined
     // Still on its way: not drawn yet, or drawn and reading. Closed by a key, it is gone (the key moved `pageSeen`).
     const pending = entry && (state.page === entry.page || state.page === "chat" && state.pageSeen === entry.page) ? entry : undefined
+    if (opening) opening.left = true
     opening = undefined
     if (pending) return keep(sessionId, pending)
     const way = WAYS[state.page]
@@ -155,11 +170,11 @@ export function createKeptPages(ctx: AppContext, deps: {
   }
 
   async function reopen(sessionId: SessionId, entry: KeptPage) {
-    const mine = { sessionId, entry }
+    const mine: Reopening = { sessionId, entry }
     opening = mine
     state.pageSeen = entry.page
     try {
-      await deps.reopen(entry.command!)
+      await runFor(mine, entry.command!)
     } catch (error) {
       if (opening === mine) ctx.fail(error instanceof Error ? error.message : String(error))
     }

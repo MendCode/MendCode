@@ -91,7 +91,7 @@ export function createInput(ctx: AppContext, actions: {
       if (entry.inChat) {
         // Answered without a turn (an `@agent` handed on): no item of its own follows, so the message leaves; otherwise it stays as sent until it arrives.
         if (reply.ok && (reply.result?.handled === true || reply.result?.task)) entry.inChat.transcript.sending.drop(entry.inChat.key)
-        else entry.inChat.transcript.sending.sent(entry.inChat.key)
+        else entry.inChat.transcript.sending.sent(entry.inChat.key, reply.ok ? reply.result?.queueId : undefined)
       } else if (state.sessionId === entry.sessionId) say("sent", "info")
       requestFrame()
     },
@@ -442,7 +442,7 @@ export function createInput(ctx: AppContext, actions: {
       clearTimeout(lateTimer)
     }
     // Not sent, or answered without a turn: it leaves the chat (the prompt, the outbox or the notice has it). Taken: its own item replaces it.
-    if (late && reply.ok && reply.result?.handled !== true && !reply.result?.task) late.transcript.sending.sent(late.key)
+    if (late && reply.ok && reply.result?.handled !== true && !reply.result?.task) late.transcript.sending.sent(late.key, reply.result?.queueId)
     else late?.transcript.sending.drop(late.key)
     // The link was down (no reply, a closed connection): the daemon may or may not have the message. It is kept once, with its
     // request id, and sent again when the connection is back; the daemon answers a repeated id with the first answer.
@@ -465,7 +465,7 @@ export function createInput(ctx: AppContext, actions: {
     // Refused (the hub said no, or could not be reached): the message shown as sent says it was not, and why.
     if (inChat && !reply.ok) inChat.transcript.sending.failed(inChat.key, notSent(reply.error.message))
     // Answered without a turn (an `@agent` handed on, a hook that stopped it): no item of its own follows, so the message leaves.
-    if (inChat && reply.ok) { if (reply.result?.handled === true || reply.result?.task) inChat.transcript.sending.drop(inChat.key); else inChat.transcript.sending.sent(inChat.key) }
+    if (inChat && reply.ok) { if (reply.result?.handled === true || reply.result?.task) inChat.transcript.sending.drop(inChat.key); else inChat.transcript.sending.sent(inChat.key, reply.result?.queueId) }
     // A message that could not go comes back to the prompt it left, unless something newer is there now (another session,
     // text typed while it was sent): that stays, and the message is one ↑ away in the prompt history.
     const restorable = state.sessionId === submissionSession && editor.isEmpty() && state.attachments.length === 0

@@ -22,7 +22,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 - A goal's card is a line across the chat with its state in the middle, and the objective, time, tokens and `pause`, `edit` and `cancel` buttons centered under it. `goal · continuing` is no longer repeated on every turn.
 - `/new`, `+ New chat` and `N` open that same window on your projects, with the open folder first. `Tab` now changes the section; the hub's folders are under Devices.
-- The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
 - `/whatsnew` opens with what is worth trying in this version: an example as you would see it, its command ready to try, and every change one key away. It calls a model only if you ask with `p`, after showing the cost.
 
 ### Fixed
@@ -34,7 +33,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `/changes` shows your edited files first in a folder with thousands of untracked files, and opens faster there.
 - Chats on Claude Code wait less at a compaction: the summary written ahead is kept between turns, and one still being written is no longer thrown away.
 - A bot's chat shows the model you picked in it when you come back, and the default effort of a model whose bot names none instead of nothing.
-- An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
 
 ## v0.0.22 - 2026-12-18
 
@@ -48,6 +46,8 @@ Sync, chats on another machine, long conversations and the extension platform ge
 
 Long conversations and chats that run on another machine get most of this release. Compaction summaries are written in the background, so long chats go on without a wait, and prompts reuse the provider's cache far more. Goals keep one plan and retry a failed turn, memory follows the prompt, every edit's syntax is checked, and sub-agents report back in their parent's chat. Messages, `/compact`, permissions and the settings of a chat on another machine act there, wait while it is away and say so, and `/ports` forwards its ports to this one. `/restart` into a new build is faster and cleaner, an open terminal only switches when you ask, and the left session list is calmer to read.
 
+- The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
+- An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
 - The approval for changes to your browser tabs names every tab and where it goes, and a plan too long to show whole is refused. Undoing one reopens the windows that closed with it, and works once.
 - With the sandbox on, your login shell's profile runs inside it too. Variables your profile removes stay removed, and a profile with very large functions keeps them.
 - A command that starts a sub-agent from a paired device keeps that device's tool limits, and a device that changes a hub's model roles is answered with those only.
@@ -149,7 +149,7 @@ Long conversations and chats that run on another machine get most of this releas
 - The left list marks only the chats that run on a hub with the remote mark; a project's header no longer shows it, so a local project with a few remote chats no longer reads as remote.
 - The daemon removes the empty chats left from earlier runs faster when it starts on a large data directory, and the same chats are removed as before.
 - When the daemon cannot start, the terminal and the daemon's log now say why, instead of an unrelated internal error from its shutdown, and the data directory is released so the next start can take it.
-- A session paused on a usage limit no longer keeps waiting after the provider resets the window early: once a fresh reading shows the limit gone, an armed resume continues at once, and a paused one becomes ready to continue. Another provider's reset never resumes it.
+- A session paused on a usage limit no longer keeps waiting after the provider resets the window early: once a fresh reading shows the limit gone, an armed resume continues at once, and a paused one becomes ready to continue. Another provider's reset never resumes it, and neither does a reading that leaves out the limit that stopped it.
 - The daemon starts as fast on a data directory with years of chats and attachments as on a new one, so `/restart` into a new build and `mendcode daemon restart` switch over without a wait of several seconds. A restart also no longer waits while sync retries a hub it cannot reach.
 - A daemon stop or restart that comes while the daily storage clean-up runs now ends that clean-up first, instead of letting it fail against the closed database.
 - Computer use gives the model more time to think: an action can use an observation up to two minutes old, and a session stays open for three minutes without a call. A different app or window, or a minimized one, is still refused.

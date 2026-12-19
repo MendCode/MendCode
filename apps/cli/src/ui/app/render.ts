@@ -224,6 +224,7 @@ export function createRender(ctx: AppContext, actions: {
       } : undefined
       const laid = chatRows(chatCols, height, undefined, bottomPanel, current && !cornerInChat ? toastView(true, chatCols)[0] : undefined)
       const { rows, cursor, placements, panel } = laid
+      state.sideSheet = panel && chat.open && !right.right ? { ...panel, left: chatOffset, width: chatCols } : undefined
       const bottom = Math.max(0, Math.min(cursor.row, laid.promptFirst ?? cursor.row) - 1)
       const asideCard = state.palette ? undefined : state.fetchFacts ? card("Fetch", renderFetchCard({ facts: state.fetchFacts, width: chatCols, bottom })) : undefined
       const withAside = asideCard ? overlayLines(rows, asideCard.rows, { row: asideCard.top, col: asideCard.left }, chatCols) : rows

@@ -810,8 +810,10 @@ export function createApp(input: AppInput) {
       loops: () => loadLoops(),
       workflows: () => loadWorkflows(),
       changes: () => { if (appState.changesSource) return loadChanges() },
-      memory: () => {
-        const { tab } = appState.memoryState
+      memory: async () => {
+        const { tab, workspace } = appState.memoryState
+        // The command read this project's memories; another place chosen on the page has its own.
+        if (workspace.view !== "project" || workspace.root !== undefined) { appState.memories = []; await loadMemories() }
         return tab === "sharing" ? loadSharing() : tab === "graph" ? loadMemoryGraph() : tab === "dream" ? loadDreamRuns() : tab === "policies" ? loadMemoryCategories() : tab === "evolution" ? loadEvolution() : undefined
       },
     },

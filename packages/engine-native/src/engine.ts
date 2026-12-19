@@ -879,12 +879,13 @@ export function createNativeEngine(options: {
    * Deferred tools a session already listed stay listed, in the order they first were, until its next compaction. The tool list comes
    * before the system prompt and the conversation in every provider's cached prefix, so a tool that left the list (a background command
    * ended, so `shell_kill` was no longer implied) or came back made the next call read the whole conversation uncached. New tools are
-   * appended after the kept ones. Plan-mode tools still leave with plan mode: outside it they could not run.
+   * appended after the kept ones, up to the discovery limit; those the moment needs (`needed`: plan mode, a background command, a goal)
+   * always. Plan-mode tools still leave with plan mode: outside it they could not run.
    */
-  function keepListed(sessionId: SessionId, generation: number, active: Set<string>, plan: boolean) {
+  function keepListed(sessionId: SessionId, generation: number, active: Set<string>, plan: boolean, needed: ReadonlySet<string>) {
     const kept = listedTools.get(sessionId)
     const names = kept && kept.generation === generation ? kept.names.filter((name) => plan || !PLAN_ONLY_TOOLS.has(name)) : []
-    for (const name of active) if (!names.includes(name) && names.length < MAX_DISCOVERED_TOOLS) names.push(name)
+    for (const name of active) if (!names.includes(name) && (needed.has(name) || names.length < MAX_DISCOVERED_TOOLS)) names.push(name)
     listedTools.delete(sessionId)
     listedTools.set(sessionId, { generation, names })
     if (listedTools.size > LISTED_SESSIONS) listedTools.delete(listedTools.keys().next().value!)
@@ -908,13 +909,14 @@ export function createNativeEngine(options: {
     const primary = catalogPrimary()
     const active = activeToolNames(messages.slice(discoveryStart), primary)
     // Auxiliary tools the conversation calls for are listed without a search (`impliedTools`), after the ones already found.
-    for (const name of impliedTools(messages.slice(discoveryStart), plan, sessionId !== undefined && (options.background?.(sessionId).list().length ?? 0) > 0)) if (!primary(name)) active.add(name)
+    const needed = new Set(impliedTools(messages.slice(discoveryStart), plan, sessionId !== undefined && (options.background?.(sessionId).list().length ?? 0) > 0))
     // A session with an unfinished goal ends it with `update_goal`, which the continuation text names: the goal tools are listed for as long as it has one
     // (no search first), and cost nothing in a session without a goal, whatever `plan_tools` says.
     const goal = sessionId !== undefined && options.goals ? options.goals(sessionId).get() : undefined
-    if (goal && goal.status !== "complete" && goal.status !== "budget_limited") for (const name of GOAL_TOOL_NAMES) if (!primary(name)) active.add(name)
+    if (goal && goal.status !== "complete" && goal.status !== "budget_limited") for (const name of GOAL_TOOL_NAMES) needed.add(name)
+    for (const name of needed) if (!primary(name)) active.add(name)
     // The main conversation's list only: an inline child shares the session id but has its own catalogue.
-    if (sessionId !== undefined && base.main) keepListed(sessionId, checkpoint?.generation ?? 0, active, plan)
+    if (sessionId !== undefined && base.main) keepListed(sessionId, checkpoint?.generation ?? 0, active, plan, needed)
     const codeAllowed = policy().experimental?.code_mode === true && (!base.agent || agentAllows(base.agent, CODE_TOOL.name))
     const eligible = withPolicy(codeAllowed ? { ...base, specs: [...base.specs.filter((spec) => spec.name !== CODE_TOOL.name), toSpec(CODE_TOOL)], codeCatalog: base, codeActive: active } : base)
     const discovery = discoveryOn()
