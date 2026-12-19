@@ -6,7 +6,7 @@ export { compileArgsSchema, SchemaError } from "./json-schema"
 export { runManaged } from "./process"
 export { captureOutput, type CaptureOptions, type Captured } from "./capture-output"
 export { defaultShell, isSignalablePid, killProcessTree, shellArgv, shellFamily, shellSpawnOptions, type ShellFamily } from "./platform-shell"
-export { agentDataDir, agentLimitPrefix, agentProcesses, agentShellEnvironment, agentShellLaunch, ownerCommandRefusal } from "./agent-origin"
+export { agentDataDir, agentLimitPrefix, agentProcesses, agentShellEnvironment, agentShellLaunch, ownerCommandRefusal, privilegeRefusal } from "./agent-origin"
 export { applyShellEnvironment, withShellPrefix, type ShellEnvironmentPolicy, type ShellPolicy } from "./shell-policy"
 export { domainAllowed, domainRules, type WebPolicy } from "./web-policy"
 export type { ManagedResult } from "./process"
@@ -21,6 +21,7 @@ import read from "./tools/read"
 import review from "./tools/review"
 import screenshot, { createScreenshotTool } from "./tools/screenshot"
 import shell from "./tools/shell"
+import shellAdmin, { ADMIN_SHELL_TOOL } from "./tools/shell_admin"
 import shellKill from "./tools/shell_kill"
 import shellOutput, { describeTask } from "./tools/shell_output"
 import shellMonitor from "./tools/shell_monitor"
@@ -31,7 +32,8 @@ import taskStatus from "./tools/task_status"
 import webfetch from "./tools/webfetch"
 import write from "./tools/write"
 
-export { applyPatch, edit, glob, grep, ls, notebookEdit, read, review, screenshot, shell, shellKill, shellMonitor, shellOutput, shellSession, sleep, taskStatus, webfetch, write }
+export { ADMIN_SHELL_TOOL }
+export { applyPatch, edit, glob, grep, ls, notebookEdit, read, review, screenshot, shell, shellAdmin, shellKill, shellMonitor, shellOutput, shellSession, sleep, taskStatus, webfetch, write }
 export { describeTask, describeSession, isBareShell }
 export * from "./background"
 export * from "./interactive"
@@ -58,7 +60,7 @@ export { createInstructionLoader, instructionChain, instructionFileIn, collectIn
 export type { InstructionOptions, InstructionSection, InstructionState } from "./instructions"
 
 /** `shellSession` is not here: the daemon adds it only where a pseudo-terminal exists (see `interactive` in the daemon). */
-export const BUILTIN_TOOLS: Tool[] = [read, write, edit, applyPatch, notebookEdit, glob, grep, ls, review, shell, shellOutput, shellKill, shellMonitor, taskStatus, sleep, webfetch, screenshot]
+export const BUILTIN_TOOLS: Tool[] = [read, write, edit, applyPatch, notebookEdit, glob, grep, ls, review, shell, shellOutput, shellKill, shellMonitor, taskStatus, sleep, webfetch, screenshot, shellAdmin]
 
 /** Validate raw model arguments against the tool's schema, then execute; validation failures become isError results. */
 export async function runTool(tool: Tool, rawArgs: unknown, context: ToolContext): Promise<ToolResult> {
@@ -74,7 +76,7 @@ export async function runTool(tool: Tool, rawArgs: unknown, context: ToolContext
 
 export type { ReviewPort } from "./tool"
 export { aiConfigTool } from "./tools/ai_config"
-export { imageModelRef } from "./tools/image_api"
+export { imageModelRef, imageSetupProblem, resolveImageAdapter } from "./tools/image_api"
 export type { ImageApiCredentials } from "./tools/image_api"
 export { createComputerTools } from "./tools/computer"
 export { computerOutput } from "./tools/computer-output"

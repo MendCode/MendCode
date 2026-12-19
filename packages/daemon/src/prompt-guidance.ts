@@ -56,7 +56,8 @@ export const PROMPT_BUDGETS = {
   full: { operatorGuide: 1_750 },
   // full 7,400 -> 7,800: the base prompt's terminal rendering block (+389 characters, sent to every engine) put codex full at 7,619.
   // full 8,050 -> 8,100: the language rule on the docs pointer (+161 characters) put codex full at 8,081.
-  composed: { guide: 6_500, full: 8_100 },
+  // guide 6,500 -> 6,560 and full 8,100 -> 8,300: the base prompt's one line on shell commands before Python (+241 characters, sent to every engine).
+  composed: { guide: 6_560, full: 8_300 },
 } as const
 
 export type ModelNote = { label: string; match: RegExp; text: string }

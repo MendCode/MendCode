@@ -1,6 +1,7 @@
-import { readdirSync, statSync } from "node:fs"
+import { readdirSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import { statQuietly } from "@mendcode/tools"
 import { expandPermissionPath, toolPaths } from "./permission-rules"
 import { asShellCall, insideProject, isSecretPath, projectRoot, realOf } from "./smart-permissions"
 
@@ -73,6 +74,6 @@ export function instructionRootRead(input: { tool: string; args: unknown; cwd: s
     const named = dirs.filter((dir) => contains(dir, absolute) || contains(dir, real))
     const root = (named.length ? realRoot(named, real) : undefined) ?? (named.length === dirs.length ? undefined : realRoot(dirs, real))
     if (!root || secretName(path.relative(root, real)) || secretName(path.basename(absolute))) return false
-    return tool !== "grep" || !statSync(real, { throwIfNoEntry: false })?.isDirectory() || !holdsSecrets(real)
+    return tool !== "grep" || !statQuietly(real)?.isDirectory() || !holdsSecrets(real)
   })
 }

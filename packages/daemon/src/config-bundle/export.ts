@@ -1,6 +1,6 @@
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from "node:fs"
 import path from "node:path"
-import { EXECUTABLE_PACKAGE_PATHS, findSecrets, PACKAGE_KINDS, redactSecrets } from "@mendcode/protocol/wire"
+import { EXECUTABLE_PACKAGE_PATHS, findSecrets, PACKAGE_KINDS, redactSecrets, secretChunks } from "@mendcode/protocol/wire"
 import { auditPackageTree, PACKAGE_NAME, readManifest, INSTALL_RECORD_FILE } from "@mendcode/packages"
 import { redactSettings } from "../settings-tool"
 import { BUNDLE_FORMAT, BUNDLE_VERSION, BundleManifest, ConfigBundleError, MAX_REASON, MAX_WARNING, manifestHash, MAX_BUNDLE_BYTES, MAX_BUNDLE_ENTRIES, sha256, type Bundle, type BundleEntry, type BundleExclusion, type BundlePackage, type BundleSettings } from "./bundle"
@@ -80,7 +80,7 @@ function readHead(full: string) {
 }
 
 /** Reads one file and decides what it is: refused (secret, native binary, credential-like text, too big to scan) or listed with its hash. */
-function analyzeFile(input: { full: string; relative: string; action: BundleEntry["action"]; home: string; into: Collected }, info: { mode: number }): FileOutcome {
+function* analyzeFile(input: { full: string; relative: string; action: BundleEntry["action"]; home: string; into: Collected }, info: { mode: number }): Generator<void, FileOutcome, void> {
   if (SECRET_NAME.test(path.basename(input.relative))) return { exclusion: { path: input.relative, column: "approval", reason: "looks like a credential file" } }
   const { bytes, head } = readHead(input.full)
   const binary = nativeBinary(head)
@@ -89,7 +89,10 @@ function analyzeFile(input: { full: string; relative: string; action: BundleEntr
   if (bytes.byteLength > MAX_TEXT_SCAN && !allowed(input.relative, input.into.allowFlagged)) return { exclusion: { path: input.relative, column: "approval", reason: `over ${MAX_TEXT_SCAN / 1024 / 1024} MB, not scanned for credentials: review it and export with --allow-flagged ${input.relative}` } }
   const text = bytes.byteLength <= MAX_TEXT_SCAN ? bytes.toString("utf8") : ""
   let flagged: string | undefined
-  if (text && redactSecrets(text).count > 0) {
+  // A large file is scanned a piece at a time, giving the thread back between pieces (a piece redacts to what the whole would).
+  let holdsSecret = false
+  if (text) for (const piece of secretChunks(text)) { if (redactSecrets(piece).count > 0) { holdsSecret = true; break }; yield }
+  if (holdsSecret) {
     const where = flaggedLines(text).join(", ")
     if (!allowed(input.relative, input.into.allowFlagged)) return { exclusion: { path: input.relative, column: "approval", reason: `possible credential (${where}): use a secret reference, or review it and export with --allow-flagged ${input.relative}` } }
     flagged = `${input.relative}: flagged as a possible credential (${where}); included because --allow-flagged named it`
@@ -104,13 +107,13 @@ function analyzeFile(input: { full: string; relative: string; action: BundleEntr
 }
 
 /** One file of an exported entry: refused when it is a secret, a native binary or holds credential-like text; otherwise listed with its hash. */
-function addFile(input: { full: string; relative: string; action: BundleEntry["action"]; home: string; into: Collected; excluded: BundleExclusion[] }): boolean {
+function* addFile(input: { full: string; relative: string; action: BundleEntry["action"]; home: string; into: Collected; excluded: BundleExclusion[] }): Generator<void, boolean, void> {
   const info = lstatSync(input.full)
   const { hashOnly, cache } = input.into
   const allow = allowed(input.relative, input.into.allowFlagged)
   const hit = hashOnly ? cache?.get(input.full) : undefined
   const fresh = hit !== undefined && hit.size === info.size && hit.mtimeMs === info.mtimeMs && hit.mode === info.mode && hit.ino === info.ino && hit.relative === input.relative && hit.action === input.action && hit.allow === allow
-  const outcome = fresh ? hit.outcome : analyzeFile(input, info)
+  const outcome = fresh ? hit.outcome : yield* analyzeFile(input, info)
   if (!fresh && hashOnly && cache && Date.now() - info.mtimeMs > CACHE_SETTLE_MS) cache.set(input.full, { size: info.size, mtimeMs: info.mtimeMs, mode: info.mode, ino: info.ino, relative: input.relative, action: input.action, allow, outcome })
   if (outcome.exclusion) { input.excluded.push({ ...outcome.exclusion }); return false }
   if (outcome.flagged) input.into.flaggedIncluded.push(outcome.flagged)
@@ -123,7 +126,7 @@ function addFile(input: { full: string; relative: string; action: BundleEntry["a
 }
 
 /** Walks a folder without following links; a link is listed as excluded, never read through. Pauses after each file so a caller may yield the thread. */
-function* walk(input: { root: string; relative: string; visit: (full: string, relative: string) => void; excluded: BundleExclusion[] }): Generator<void, void, void> {
+function* walk(input: { root: string; relative: string; visit: (full: string, relative: string) => Generator<void, void, void> | void; excluded: BundleExclusion[] }): Generator<void, void, void> {
   const full = path.join(input.root, input.relative)
   for (const name of readdirSync(full).sort()) {
     const childRelative = `${input.relative}/${name}`
@@ -133,7 +136,7 @@ function* walk(input: { root: string; relative: string; visit: (full: string, re
     else if (info.isDirectory()) {
       if (name === ".git" || name === "node_modules") input.excluded.push({ path: childRelative, column: "omitted", reason: "repository or dependency folder" })
       else yield* walk({ ...input, relative: childRelative })
-    } else if (info.isFile()) { input.visit(child, childRelative); yield }
+    } else if (info.isFile()) { const visited = input.visit(child, childRelative); if (visited) yield* visited; yield }
   }
 }
 
@@ -215,7 +218,7 @@ function* exportSteps(input: ExportInput): Generator<void, { bundle: Bundle; inv
         const childInfo = lstatSync(childFull)
         const rule = classifyEntry(relative, childInfo.isFile() ? () => probe(childFull, childInfo.mode) : undefined)
         const kind = childInfo.isDirectory() ? "folder" : childInfo.isSymbolicLink() ? "link" : "file"
-        const exported = rule.exported && childInfo.isFile() && addFile({ full: childFull, relative, action: rule.action === "tui-profile" ? "tui-profile" : rule.action === "quarantine" ? "quarantine" : "write", home: input.home, into: collected, excluded })
+        const exported = rule.exported && childInfo.isFile() && (yield* addFile({ full: childFull, relative, action: rule.action === "tui-profile" ? "tui-profile" : rule.action === "quarantine" ? "quarantine" : "write", home: input.home, into: collected, excluded }))
         if (exported) inventory.push({ item: relative, kind, column: rule.column, exported, action: rule.action, reason: rule.reason })
         else {
           // addFile already listed why a file it refused stays out; anything else is out by its rule.
@@ -250,9 +253,9 @@ function* exportSteps(input: ExportInput): Generator<void, { bundle: Bundle; inv
         if (audit.length) { refuse(`refused by the profile audit: ${audit.slice(0, 3).join("; ")}`, "approval"); continue }
         const before = collected.entries.length
         const pkgExcluded: BundleExclusion[] = []
-        yield* walk({ root: dataDir, relative: item, excluded: pkgExcluded, visit: (fileFull, relative) => {
+        yield* walk({ root: dataDir, relative: item, excluded: pkgExcluded, visit: function* (fileFull, relative) {
           if (relative === `${item}/${INSTALL_RECORD_FILE}`) return
-          addFile({ full: fileFull, relative, action: "package", home: input.home, into: collected, excluded: pkgExcluded })
+          yield* addFile({ full: fileFull, relative, action: "package", home: input.home, into: collected, excluded: pkgExcluded })
         } })
         if (pkgExcluded.length) {
           // A profile travels whole or not at all: a missing file would install a different profile under the same name.
@@ -278,8 +281,8 @@ function* exportSteps(input: ExportInput): Generator<void, { bundle: Bundle; inv
     const before = collected.entries.length
     const beforeExcluded = excluded.length
     const action = rule.action === "activation" ? "activation" : rule.action === "mcp-pending" ? "mcp-pending" : rule.action === "quarantine" ? "quarantine" : "write"
-    if (info.isDirectory()) yield* walk({ root: dataDir, relative: name, excluded, visit: (fileFull, relative) => void addFile({ full: fileFull, relative, action, home: input.home, into: collected, excluded }) })
-    else if (info.isFile()) addFile({ full, relative: name, action, home: input.home, into: collected, excluded })
+    if (info.isDirectory()) yield* walk({ root: dataDir, relative: name, excluded, visit: function* (fileFull, relative) { yield* addFile({ full: fileFull, relative, action, home: input.home, into: collected, excluded }) } })
+    else if (info.isFile()) yield* addFile({ full, relative: name, action, home: input.home, into: collected, excluded })
     const added = collected.entries.slice(before)
     const dropped = excluded.slice(beforeExcluded)
     inventory.push({ item: name, kind: info.isDirectory() ? "folder" : "file", column: added.length ? rule.column : dropped[0]?.column ?? rule.column, exported: added.length > 0, action: added.length ? rule.action : "none", reason: added.length ? `${rule.reason}${dropped.length ? ` (${dropped.length} left out)` : ""}` : dropped[0]?.reason ?? "empty", files: added.length, bytes: added.reduce((sum, entry) => sum + entry.bytes, 0) })

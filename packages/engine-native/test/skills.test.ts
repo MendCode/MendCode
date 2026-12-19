@@ -36,6 +36,18 @@ describe("skills", () => {
     expect(loader.block(tmp())).toContain("notes")
   })
 
+  test("skills past the description budget are still named in the prompt block", () => {
+    const user = tmp()
+    const long = "x".repeat(280)
+    for (let i = 0; i < 30; i++) skill(path.join(user, "skills"), `s${String(i).padStart(2, "0")}`, `---\ndescription: ${long}\n---\nbody`)
+    skill(path.join(user, "skills"), "web-data", "---\ndescription: free web data\n---\nbody")
+    const block = createSkillLoader({ userDir: user }).block(tmp())
+    expect(block).toContain("- s00: ")
+    expect(block).not.toContain("- web-data: ")
+    expect(block).toMatch(/More skills \(call `skill` with no name for their descriptions\): .*web-data/)
+    expect(block).not.toContain("more\n")
+  })
+
   test("profile layers add skills tagged with their profile; the user's own skill of the same name wins", () => {
     const user = tmp()
     const project = tmp()

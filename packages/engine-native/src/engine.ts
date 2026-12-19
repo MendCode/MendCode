@@ -1,6 +1,6 @@
 import { estimateTokens, IMAGE_TOKENS, redactSecretsSliced, usageContext } from "@mendcode/protocol/wire"
 import { explicitMemoryConsent, memoryWrite, restatesRequest } from "./memory-consent"
-import { condenseCommandOutput, limitToolOutput, pruneToolOutputs as pruneHistoryToolOutputs, redactedToolStream } from "./tool-output"
+import { condenseCommandOutput, limitToolOutput, redactedToolStream } from "./tool-output"
 import { recentImageReferences } from "./image-references"
 import { CONTINUITY_TOOLS, continuityResult } from "./continuity"
 import { declaredRoots, expandedShellPatterns, externalPatterns, matchingRule, nestedShellPatterns, permissionMatch, permissionName, permissionPatterns, policyRules, projectRulesOf, splitDeclared, toolDisabled, withoutBlindAllow } from "./permission-rules"
@@ -8,7 +8,7 @@ import { workflowToolAsks, workflowToolDenied } from "./workflow-policy"
 import { createHash } from "node:crypto"
 import { resolve as resolveDirectory } from "node:path"
 import { createPromptTrace } from "./prompt-trace"
-import { compactionThreshold, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
+import { compactionThreshold, growPrune, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
 import { AUTO_RECALL_CHARS, AUTO_RECALL_PREFIX, AUTO_RECALL_TURNS, notInHistory, packedAway, recalledText } from "./auto-recall"
 import { contextFiles, readPaths } from "./context-files"
 import { toolOwner } from "./context-rent"
@@ -21,7 +21,7 @@ import { ReasoningError, type ReasoningPort } from "./reasoning"
 import { requestEstimates } from "./request-profile"
 import type { EngineEvent, EnginePort, EngineResolution, TurnInput, TurnOutcome, TaskPort } from "@mendcode/kernel"
 import { PLAN_APPLY_DEFAULT, PLAN_APPLY_LABELS, attachmentOrder, inlineTexts, layoutAttachments, pastedText, DEFAULT_COMPACT_AT_TOKENS, EARLY_TOOL_CHARS, INPUT_PROGRESS_CHARS, partialToolArgs, toolInputProgress, normalizeRenderSpec, parseRenderSpec, redactSecrets, type BlobRef, type ContextMessage, type ContextReport, type ContextSection, type ItemId, type ModelChoice, type ModelRole, type PermissionMode, type Settings, type PromptCacheMode, type SessionId } from "@mendcode/protocol"
-import { applyShellEnvironment, defaultShell, type ShellEnvironmentPolicy, type ShellPolicy, type WebPolicy } from "@mendcode/tools"
+import { ADMIN_SHELL_TOOL, applyShellEnvironment, defaultShell, type ShellEnvironmentPolicy, type ShellPolicy, type WebPolicy } from "@mendcode/tools"
 import type { BackgroundPort, InteractivePort, LoopPort, PeerPort, ThreadPort, ReviewPort, RecalledTurn, SessionRecallPort, QuestionPrompt, Tool, ToolResult, WorkflowPort, WorktreePort, ComputerPort } from "@mendcode/tools"
 import { cacheHash, cacheProject, passiveCache, selectCache } from "./cache-policy"
 import { z } from "zod"
@@ -47,11 +47,13 @@ import { maskResult, resolveToolArgs, SECRETS_TOOL, secretsNote, secretsResult, 
 import { SESSION_RECALL_TOOLS, SESSION_RECALL_TOOL_NAMES, sessionRecallPermission } from "./session-recall-tools"
 import { runSnip, SNIP_TOOL } from "./snip"
 import type { CompoundCall } from "./compound-budget"
-import { hostable } from "./host-tools"
-import { activeToolNames, createToolSearch, impliedTools, isPrimaryIn, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
+import { hostable, hostAlwaysLoaded } from "./host-tools"
+import { batchEnd, orderedAsk, runsConcurrently } from "./parallel-calls"
+import { activeToolNames, COMPANION_TOOLS, createToolSearch, impliedTools, isPrimaryIn, MAX_DISCOVERED_TOOLS, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
 import { compactToolSchema } from "./tool-schema"
 import { CODE_TOOL } from "./code-mode"
-import { createIdFactory, tierIncludes, featureOn } from "@mendcode/protocol/wire"
+import { createIdFactory, tierIncludes, featureOn, aheadPolicy, autoCompactionOn, type AheadDiscardReason } from "@mendcode/protocol/wire"
+import type { AheadCompactions, AheadSummary } from "./compaction-ahead"
 import { bindComputerAuthority } from "./computer-authority"
 import { DEFAULT_STRUCTURED_RETRIES, STRUCTURED_NOTE, STRUCTURED_NUDGE, STRUCTURED_TOOL, structuredTool } from "./structured-output"
 
@@ -96,6 +98,10 @@ function lastPrompt(messages: readonly ModelMessage[]) {
 }
 
 const CONTEXT_PREVIEW_CHARS = 60
+/** Sessions whose listed deferred tools are remembered (`keepListed`); the least recently used is forgotten past this many. */
+const LISTED_SESSIONS = 256
+/** Tools only plan mode implies; they leave the list with plan mode. */
+const PLAN_ONLY_TOOLS: ReadonlySet<string> = new Set(["plan_submit", "plan_review", "plan_exit"])
 /** Longest wait for one command that moved to the background before the turn answers: above the longest `shell` timeout, which stops it first. */
 const YIELD_WAIT_MS = 31 * 60_000
 /** Output of such a command given to the model when it ends (head and tail kept). */
@@ -134,10 +140,10 @@ type SharedPrefix = {
 type ForkPrefix = Pick<SharedPrefix, "system" | "tools" | "hostedTools" | "choice" | "effort" | "parameters" | "cache">
 type ForkStart = { prefix: ForkPrefix; messages: ModelMessage[] }
 /**
- * A turn's start: the history length once its user message was appended, whether old tool outputs were pruned in place then, and that message's text
+ * A turn's start: the history length once its user message was appended, and that message's text
  * (`prompt`: what the system prompt is built for during the whole turn, however many prompts and notices join it).
  */
-type TurnStart = { start: number; pruned: boolean; prompt: string }
+type TurnStart = { start: number; prompt: string }
 const historyDigest = (messages: readonly ModelMessage[]) => {
   const hash = createHash("sha256")
   for (const message of messages) hash.update(JSON.stringify(message)).update("\n")
@@ -145,20 +151,18 @@ const historyDigest = (messages: readonly ModelMessage[]) => {
 }
 /**
  * A stored history as the last main call had it in memory, or undefined when it no longer starts with what that call sent (a message
- * was edited, snipped or removed since). Two edits made at a turn's start never reach an append-only store, so they are repeated here
- * on copies: the signed reasoning dropped from earlier assistant messages (`appendUser`) and the old tool outputs pruned in place (`runTurn`).
+ * was edited, snipped or removed since). An edit made at a turn's start never reaches an append-only store, so it is repeated here on
+ * a copy: the signed reasoning dropped from earlier assistant messages (`appendUser`).
  */
 function asLastSent(messages: ModelMessage[], last: SharedPrefix): ModelMessage[] | undefined {
   if (messages.length < last.sent) return undefined
   const turn = last.turn
   const replayed = !turn ? messages : messages.map((message, index): ModelMessage => {
     if (index >= turn.start) return message
-    if (message.role === "tool") return turn.pruned ? { ...message } : message
     if (message.role !== "assistant" || message.reasoning === undefined) return message
     const { reasoning: _reasoning, ...rest } = message
     return rest
   })
-  if (turn?.pruned) pruneHistoryToolOutputs(replayed.slice(0, turn.start))
   return historyDigest(replayed.slice(0, last.sent)) === last.digest ? replayed : undefined
 }
 type CallInput = Pick<TurnInput, "sessionId" | "signal" | "newItemId" | "emit" | "selection" | "workflow" | "turnOptions" | "readOnlyRun"> & Partial<Pick<TurnInput, "ask" | "turnId" | "text">> & { /** The call's tools, listed and deferred, for the system prompt. */ catalog?: ToolCatalog }
@@ -275,6 +279,9 @@ const TITLE_ARG_KEYS = ["command", "path", "pattern", "url", "query", "descripti
 /** An image call's card names what is being drawn, as v1's did. */
 const TITLE_ARG_OVERRIDES: Readonly<Record<string, string>> = { tool_define: "name", image_gen: "prompt" }
 
+/** The main agent working on messages the user typed in their own local terminal: the only turn `shell_admin` serves (no sub-agent, notice or remote prompt). */
+const attendedTurn = (input: TurnInput, toolset: Toolset) => toolset.main && input.authority?.attended === true && input.authority.synthetic !== true
+
 /** `read()`, or `fallback` when it throws: a broken optional source never stops a turn. */
 function settle<T>(read: () => T, fallback: T): T {
   try {
@@ -350,6 +357,34 @@ function writtenPaths(tool: string, args: unknown): string[] {
   return [...new Set(found)]
 }
 
+/** Every file an edit call changes, for overlap notes: what it writes, a notebook, and the files a patch deletes or moves away. */
+function overlapFiles(tool: string, args: unknown): string[] {
+  const record = (args ?? {}) as Record<string, unknown>
+  if (tool === "notebook_edit" && typeof record.path === "string") return [record.path]
+  if (tool !== "apply_patch" || typeof record.patch !== "string") return writtenPaths(tool, args)
+  return [...new Set([...record.patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((match) => match[1]!.trim()))]
+}
+
+let syntaxChecker: Promise<typeof import("@mendcode/tools/syntax-check")> | undefined
+/**
+ * Syntax errors the call's write left (docs/syntax-check.md), or undefined: off, a failed call, no file written, every file clean.
+ * The checker module loads on the first write while the feature is on; a broken check never fails or delays the call beyond its budget.
+ */
+async function syntaxNote({ enabled, tool, args, cwd, signal, failed, reported }: { enabled: (() => boolean) | undefined; tool: string; args: unknown; cwd: string; signal: AbortSignal; failed: boolean; reported: string | undefined }): Promise<string | undefined> {
+  if (failed || signal.aborted || !enabled) return undefined
+  try {
+    if (!enabled()) return undefined
+    const paths = writtenPaths(tool, args)
+    if (!paths.length) return undefined
+    const { syntaxNotes } = await (syntaxChecker ??= import("@mendcode/tools/syntax-check"))
+    // A language server's `file:line:col` lines already name the file's errors; a formatter's warning alone does not.
+    const located = reported?.split("\n") ?? []
+    return await syntaxNotes({ cwd, paths, signal, skip: (shown: string) => located.some((line) => line.startsWith(`${shown}:`) && /^\d/.test(line.slice(shown.length + 1))) })
+  } catch {
+    return undefined
+  }
+}
+
 function approvalTitle(tool: Tool, args?: unknown) {
   if (["memory", "memory_graph", "remember"].includes(tool.name)) return "Save to memory?"
   const mcp = mcpParts(tool.name)
@@ -358,6 +393,7 @@ function approvalTitle(tool: Tool, args?: unknown) {
   if (tool.name === "loop") return "Manage loops"
   if (tool.name === "worktree") return "Use a git worktree"
   if (tool.name === "shell_session") return "Run interactive command"
+  if (tool.name === ADMIN_SHELL_TOOL) return "Run as administrator (root)?"
   if (tool.name === "browser") return "Use browser"
   if (tool.name === "user_browser") return "Use your browser"
   if (tool.name === "tell") return "Message another session"
@@ -386,6 +422,9 @@ function userBrowserDetail(args: Record<string, unknown>) {
   if (args.action === "allow_site") return `allow MendCode to open and use ${clip(args.origin, 200)} in your browser's MendCode tab group`
   if (args.action === "open") return `your browser: open ${clip(args.url, 300)} in the MendCode tab group (background)`
   if (args.action === "type") return `your browser: type ${JSON.stringify(clip(args.text, 120))} into ${clip(args.selector, 120)}${args.submit ? " and press Enter" : ""}`
+  if (args.action === "organize_tabs") return "your browser: reorganize your own tabs (groups, order, pins, closing) after saving a snapshot you can undo"
+  if (args.action === "undo_tabs") return "your browser: restore your tabs to the snapshot saved before the last change"
+  if (args.action === "bookmark_tabs") return `your browser: move tabs into the bookmarks folder ${clip(args.folder, 200)}${args.close ? " and close them" : ""}`
   if (args.action === "click") return `your browser: click ${clip(args.selector, 120)} in a MendCode tab`
   return `your browser ${String(args.action)}`
 }
@@ -409,6 +448,7 @@ function approvalDetail(call: ToolCall, preview?: string) {
   if (call.name === "loop" && typeof args.action === "string") return `loop ${args.action}`
   if (call.name === "worktree" && typeof args.action === "string") return `worktree ${args.action}${typeof args.name === "string" ? ` ${args.name.slice(0, 60)}` : ""}${args.remove === true ? " (remove)" : ""}`
   if (call.name === "shell_session" && typeof args.command === "string") return `interactive (PTY, stays open for input): ${args.command}`
+  if (call.name === ADMIN_SHELL_TOOL && Array.isArray(args.argv)) return `as administrator (root): ${JSON.stringify(args.argv).slice(0, 1000)}`
   if (call.name === "browser" && typeof args.action === "string") return browserDetail(args)
   if (call.name === "user_browser" && typeof args.action === "string") return userBrowserDetail(args)
   if (call.name === "notebook_edit" && typeof args.path === "string") return `${args.action ?? "edit"} cell in ${args.path}`
@@ -461,7 +501,6 @@ export function createNativeEngine(options: {
   sandbox?(input: { sessionId: SessionId; cwd: string }): import("@mendcode/tools").SandboxPolicy | undefined
   toolOutput?(): Settings["tool_output"]
   saveToolOutput?(text: string, complete: boolean): Promise<{ path: string; complete: boolean }>
-  pruneToolOutputs?(): boolean
   maxSteps?: number
   /** Scripted-run limits of a session (`--tools`, `--offline`, `--max-turns`); they only narrow what the loop may do. */
   runLimits?(sessionId: SessionId): RunLimits | undefined
@@ -484,6 +523,8 @@ export function createNativeEngine(options: {
   /** Compact after a turn whose last model call used at least this many context tokens; a function is asked per session and model (a per-model setting). */
   compactAtTokens?: number | ((sessionId: SessionId, model: string | undefined) => number | undefined)
   compaction?(): CompactionConfig | undefined
+  /** Told when a session's summary written ahead starts, is ready, or is gone (docs/compaction.md, "Compaction ahead"): the host shows it and may apply a ready one in an idle session. */
+  compactionAhead?(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: AheadDiscardReason): void
   /** Debug (`MENDCODE_DEBUG_PROMPT_PREFIX=1`): receives one line per provider request with hashes of its instructions, tools, cache route and input items, and where it first differs from the session's previous request. Absent = no cost. */
   promptPrefixTrace?(line: string): void
   /** Saves a session's full transcript (the engine redacts secrets first) before a portable compaction and returns the local path the summary points to; absent or undefined = no transcript reference. */
@@ -607,6 +648,8 @@ export function createNativeEngine(options: {
    * `override` replaces the built-in tool of the same name for this turn (extension tools); without it a built-in wins.
    * `scope.host`: the tools lent to another harness (`hostTools`, `hostCall`), which lacks what a native request gets from its provider.
    */
+  /** Said by `tool_search` when a query matches nothing that explains why a tool the user would expect is missing (no login, no key). */
+  toolSearchHint?(query: string): string | undefined
   projectTools?(cwd: string, sessionId: SessionId, scope?: { host: true }): Promise<Array<Tool & { jsonSchema?: Record<string, unknown>; override?: boolean }>>
   maxTaskSteps?: number
   /**
@@ -620,10 +663,24 @@ export function createNativeEngine(options: {
    */
   lateWriteNotes?(sessionId: SessionId): string | undefined
   /**
+   * Feature `syntax_check` (docs/syntax-check.md), read per call: after a successful edit, write, apply_patch or notebook_edit,
+   * the written files are parsed and only errors are appended. The checker loads with the first write while it is on.
+   */
+  syntaxCheck?(): boolean
+  /**
    * One tree (docs/one-tree.md): told what each call wrote, and given its output; returns a line to append when the result
    * names files another session is changing in the same checkout. Synchronous and in memory.
    */
   oneTree?(input: { sessionId: SessionId; cwd: string; written: string[]; output: string }): string | undefined
+  /**
+   * Overlap notes (docs/overlap.md): told when a shell or edit call starts and ends. A call another one overlapped in the same
+   * repository gets a line on its result; an edit racing another edit of the same file, or of a file changed since this session
+   * read it, is refused. Synchronous at the start, in memory; it runs `git status` only when calls overlap.
+   */
+  overlap?: {
+    begin(input: { sessionId: SessionId; cwd: string; tool: string; command?: string; files?: readonly string[]; user?: boolean; /** Every file this engine reads is reported (`read`). */ reads?: boolean }): Promise<{ refuse?: string; end(output?: string, ok?: boolean): Promise<{ line: string; detail: string[] } | undefined> } | undefined>
+    read(input: { sessionId: SessionId; cwd: string; files: readonly string[] }): void
+  }
   /**
    * The code graph's answer for a text search (docs/code-graph.md, "Graph answers in a text search"): asked after each `shell` and
    * `grep` call of the model with the command or the pattern, it returns a short block put above the call's output, or nothing.
@@ -794,7 +851,7 @@ export function createNativeEngine(options: {
   function withPolicy(base: Toolset): Toolset {
     const rules = rulesFor(base)
     const primaryOnly = policy().experimental?.primary_tools ?? []
-    const allowed = (name: string) => (name !== ADVISOR_TOOL.name || featureOn(policy(), "advisor")) && (name !== "session_meta" || !!options.sessionMeta && featureOn(policy(), "session_meta")) && (name !== SNIP_TOOL.name || policy().experimental?.snip === true) && (name !== "worktree" || policy().experimental?.worktree_tool === true) && (name !== "pr_watch" || !!options.prWatch && policy().experimental?.pr_watch === true) && (name !== "threads" || !!options.threads && (policy().experimental?.thread_tools === true || base.agent?.botTurn === true)) && (!name.startsWith("bot_") || !!options.bot && base.agent?.botTurn === true) && (name !== "today" || !!options.today && base.agent?.todayTurn === true) && (!SESSION_RECALL_TOOL_NAMES.has(name) || !!options.recall && policy().experimental?.session_recall === true) && (!name.startsWith("tool_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_tools === true) && (!name.startsWith("question_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_questions === true) && !toolDisabled(name, rules) && (base.main || !primaryOnly.some((pattern) => permissionMatch(name, pattern)))
+    const allowed = (name: string) => (name !== ADVISOR_TOOL.name || featureOn(policy(), "advisor")) && (name !== "session_meta" || !!options.sessionMeta && featureOn(policy(), "session_meta")) && (name !== SNIP_TOOL.name || policy().experimental?.snip === true) && (name !== "worktree" || policy().experimental?.worktree_tool === true) && (name !== "pr_watch" || !!options.prWatch && policy().experimental?.pr_watch === true) && (name !== "threads" || !!options.threads && (policy().experimental?.thread_tools === true || base.agent?.botTurn === true)) && (!name.startsWith("bot_") || !!options.bot && base.agent?.botTurn === true) && (name !== "today" || !!options.today && base.agent?.todayTurn === true) && (!SESSION_RECALL_TOOL_NAMES.has(name) || !!options.recall && policy().experimental?.session_recall === true) && (!name.startsWith("tool_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_tools === true) && (!name.startsWith("question_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_questions === true) && !toolDisabled(name, rules) && (base.main || !primaryOnly.some((pattern) => permissionMatch(name, pattern))) && (name !== ADMIN_SHELL_TOOL || base.main)
     // A tool that declares a tier (`Tool.tier`, docs/tiers.md) is offered only when the user's tier includes it.
     const tier = policy().tier
     const inTier = (name: string) => name === "session_meta" ? featureOn(policy(), "session_meta") : (name === "threads" || name.startsWith("bot_")) && base.agent?.botTurn === true || name === "today" && base.agent?.todayTurn === true || tier === undefined || tierIncludes(tier, base.tools.get(name)?.tier ?? "minimalist")
@@ -818,6 +875,24 @@ export function createNativeEngine(options: {
     ]
   }
 
+  /**
+   * Deferred tools a session already listed stay listed, in the order they first were, until its next compaction. The tool list comes
+   * before the system prompt and the conversation in every provider's cached prefix, so a tool that left the list (a background command
+   * ended, so `shell_kill` was no longer implied) or came back made the next call read the whole conversation uncached. New tools are
+   * appended after the kept ones, up to the discovery limit; those the moment needs (`needed`: plan mode, a background command, a goal)
+   * always. Plan-mode tools still leave with plan mode: outside it they could not run.
+   */
+  function keepListed(sessionId: SessionId, generation: number, active: Set<string>, plan: boolean, needed: ReadonlySet<string>) {
+    const kept = listedTools.get(sessionId)
+    const names = kept && kept.generation === generation ? kept.names.filter((name) => plan || !PLAN_ONLY_TOOLS.has(name)) : []
+    for (const name of active) if (!names.includes(name) && (needed.has(name) || names.length < MAX_DISCOVERED_TOOLS)) names.push(name)
+    listedTools.delete(sessionId)
+    listedTools.set(sessionId, { generation, names })
+    if (listedTools.size > LISTED_SESSIONS) listedTools.delete(listedTools.keys().next().value!)
+    active.clear()
+    for (const name of names) active.add(name)
+  }
+
   function withDiscovery(base: Toolset, messages: readonly ModelMessage[], plan = false, sessionId?: SessionId): Toolset {
     // Retain recent conversation during compaction, but renew discovery after its retained turns.
     const checkpoint = checkpointOf(messages)
@@ -834,22 +909,30 @@ export function createNativeEngine(options: {
     const primary = catalogPrimary()
     const active = activeToolNames(messages.slice(discoveryStart), primary)
     // Auxiliary tools the conversation calls for are listed without a search (`impliedTools`), after the ones already found.
-    for (const name of impliedTools(messages.slice(discoveryStart), plan, sessionId !== undefined && (options.background?.(sessionId).list().length ?? 0) > 0)) if (!primary(name)) active.add(name)
+    const needed = new Set(impliedTools(messages.slice(discoveryStart), plan, sessionId !== undefined && (options.background?.(sessionId).list().length ?? 0) > 0))
     // A session with an unfinished goal ends it with `update_goal`, which the continuation text names: the goal tools are listed for as long as it has one
     // (no search first), and cost nothing in a session without a goal, whatever `plan_tools` says.
     const goal = sessionId !== undefined && options.goals ? options.goals(sessionId).get() : undefined
-    if (goal && goal.status !== "complete" && goal.status !== "budget_limited") for (const name of GOAL_TOOL_NAMES) if (!primary(name)) active.add(name)
+    if (goal && goal.status !== "complete" && goal.status !== "budget_limited") for (const name of GOAL_TOOL_NAMES) needed.add(name)
+    for (const name of needed) if (!primary(name)) active.add(name)
+    // The main conversation's list only: an inline child shares the session id but has its own catalogue.
+    if (sessionId !== undefined && base.main) keepListed(sessionId, checkpoint?.generation ?? 0, active, plan, needed)
     const codeAllowed = policy().experimental?.code_mode === true && (!base.agent || agentAllows(base.agent, CODE_TOOL.name))
     const eligible = withPolicy(codeAllowed ? { ...base, specs: [...base.specs.filter((spec) => spec.name !== CODE_TOOL.name), toSpec(CODE_TOOL)], codeCatalog: base, codeActive: active } : base)
     const discovery = discoveryOn()
     const planDeferred = planToolsDeferred()
-    const deferred = (name: string) => name === "profiles" || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
+    // `profiles` and `shell_admin` are always behind the search: no request carries them until a session looks for them.
+    const behindSearch = (name: string) => name === "profiles" || name === ADMIN_SHELL_TOOL || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
+    // A listed tool's companions are listed with it from the first call, so the list never grows when their situation arises.
+    const companions = new Set(eligible.specs.flatMap((spec) => behindSearch(spec.name) ? [] : COMPANION_TOOLS[spec.name] ?? []))
+    const deferred = (name: string) => !companions.has(name) && behindSearch(name)
     const allListed = (specs: ToolSpec[]): Toolset => ({ ...eligible, specs, catalog: { listed: specs.map((spec) => spec.name), deferred: [], ...(eligible.taskLimited ? { noTask: true as const } : {}) } })
-    if (!eligible.specs.some((spec) => deferred(spec.name))) return allListed(eligible.specs)
+    // `shell_admin` alone never brings `tool_search` in: a catalogue without discovery leaves it out instead.
+    if (!eligible.specs.some((spec) => spec.name !== ADMIN_SHELL_TOOL && deferred(spec.name))) return allListed(eligible.specs.filter((spec) => spec.name !== ADMIN_SHELL_TOOL))
     // Without permission to search, keep the allowed catalog usable directly.
     if (toolDisabled(TOOL_SEARCH_NAME, rulesFor(base)) || base.agent && !agentAllows(base.agent, TOOL_SEARCH_NAME)
-      || !base.main && policy().experimental?.primary_tools?.some((pattern) => permissionMatch(TOOL_SEARCH_NAME, pattern))) return allListed(eligible.specs.filter((spec) => spec.name !== "packages"))
-    const search = createToolSearch(() => withPolicy(base).specs, active, primary)
+      || !base.main && policy().experimental?.primary_tools?.some((pattern) => permissionMatch(TOOL_SEARCH_NAME, pattern))) return allListed(eligible.specs.filter((spec) => spec.name !== "packages" && spec.name !== ADMIN_SHELL_TOOL))
+    const search = createToolSearch(() => withPolicy(base).specs, active, primary, options.toolSearchHint)
     // Append-only: the always-listed tools keep the order of the catalogue, then `tool_search`, then the discovered tools in the order they were
     // discovered, so finding a tool leaves every earlier byte of the tool list as it was. It is still not free: providers put the tool list before
     // the system prompt and the conversation, so the call after a find re-reads all of those once (test/cache-discovery.test.ts). The Responses
@@ -913,6 +996,8 @@ export function createNativeEngine(options: {
   const lastSpecs = new Map<SessionId, ToolSpec[]>()
   /** The catalogue (listed and deferred) of each session's last main call, for `/context` and the calls that send no tools of their own. */
   const lastCatalog = new Map<SessionId, ToolCatalog>()
+  /** The deferred tools each session listed since its last compaction, in first-listed order (`keepListed`). */
+  const listedTools = new Map<SessionId, { generation: number; names: string[] }>()
   /** The custom agent each session's last turn ran as, for `/context`. */
   const lastAgent = new Map<SessionId, AgentProfile | undefined>()
   const lastSubagents = new Map<SessionId, AgentProfile[]>()
@@ -1002,20 +1087,166 @@ export function createNativeEngine(options: {
     return limits.contextWindow || !fallback ? limits : { ...limits, contextWindow: fallback }
   }
   const compactAt = (sessionId: SessionId) => compactionThreshold(compactionConfig(), limitsFor(sessionId), typeof options.compactAtTokens === "function" ? options.compactAtTokens(sessionId, choiceFor(modelFor(sessionId, "main"), lastAgent.get(sessionId))?.model) : options.compactAtTokens)
-  /** Tokens of old tool output each session's last request left out, so the size `pruneNow` compares does not fall because of the prune itself. */
-  const prunedTokens = new Map<SessionId, number>()
+  /**
+   * Compaction ahead (`compaction-ahead.ts`, docs/compaction.md): from the start point a summary is written in the background, on the
+   * session's last request (the cached prefix) plus the summary prompt, while the session goes on; the compaction at the point installs
+   * it with no wait. Loaded the first time a session's context passes the start point, never before.
+   */
+  let ahead: AheadCompactions | undefined
+  let aheadLoading: Promise<AheadCompactions> | undefined
+  const loadAhead = () => (aheadLoading ??= import("./compaction-ahead").then((module) => (ahead = module.createAheadCompactions({ now: () => Date.now(), changed: (sessionId, state, reason) => options.compactionAhead?.(sessionId, state, reason) }))))
+  const aheadIds = createIdFactory()
+  /** The compaction prompt a summary was written with, as a short hash: a changed prompt (`COMPACTION.md`) drops a summary written ahead. */
+  const promptKey = (cwd: string) => createHash("sha256").update(compactionPromptFor(cwd)).digest("hex").slice(0, 16)
+  const modelKey = (choice: ModelChoice | undefined) => choice?.model ?? options.provider.model
+
+  /**
+   * Whether the summariser is not the main call's: the user gave the `compaction` role a model or an effort of its own, or picked a
+   * model for this `/compact`. Its request is its own then, never the main call's again.
+   */
+  const ownSummariser = (sessionId: SessionId, sent: SharedPrefix, picked?: ModelChoice) => {
+    const summariser = picked ?? modelFor(sessionId, "compaction")
+    return modelKey(summariser) !== modelKey(sent.choice) || !picked && fingerprint(summariser) !== fingerprint(modelFor(sessionId, "main"))
+  }
+
+  /** After a main call: starts the summary ahead once the context is past the start point (cheap below it: a few comparisons). */
+  function considerAhead(sessionId: SessionId, last: SharedPrefix, messages: readonly ModelMessage[]) {
+    if (ahead?.has(sessionId) || options.compound?.(sessionId) || options.tasks?.isChild(sessionId)) return
+    const tokens = contextTokens.get(sessionId)
+    if (tokens === undefined || messages.length < last.sent) return
+    const policy = aheadPolicy(compactionConfig(), compactAt(sessionId))
+    if (!policy || tokens < policy.startAt || ownSummariser(sessionId, last)) return
+    // The messages the call sent, as it sent them: a request that ends where that one did (no tool call without its result).
+    const snapshot = messages.slice(0, last.sent)
+    const generation = (checkpointOf(snapshot)?.generation ?? 0) + 1
+    const cwd = options.cwdFor(sessionId)
+    const key = { generation, model: modelKey(last.choice), prompt: promptKey(cwd) }
+    void loadAhead().then((compactions) => compactions.start(sessionId, key, (signal, record) => writeAhead({ sessionId, cwd, last, snapshot, generation, signal, record })))
+  }
+
+  /**
+   * The summary request of a portable compaction over `messages`: the evidence blocks, the transcript reference and the prompt, for
+   * the request of its own (`prompt`) and the shared one that repeats the session's last request (`sharedPrompt`).
+   */
+  async function summaryRequest(input: { sessionId: SessionId; cwd: string; messages: ModelMessage[]; portable: ModelMessage[]; selected: { head: ModelMessage[]; tail: ModelMessage[] }; reason: "auto" | "manual"; instructions?: string | undefined; generation: number; previous: CompactionCheckpoint | undefined; config: CompactionConfig; pause: () => Promise<void> }) {
+    const { sessionId, cwd, messages, portable, selected, config, pause } = input
+    const method = config.portable_mode ?? "legacy"
+    const source = pruneToolOutputs(portableHistory(method === "incremental" && selected.head.length ? selected.head : messages), config.prune !== false).messages
+    const priorSummary = !input.previous?.native && messages[0]?.role === "user" && messages[0].content.startsWith(SUMMARY_PREFIX) ? summaryBody(messages[0].content) : undefined
+    await pause()
+    // The whole history as markdown, redacted a piece at a time: in one piece this was most of a long compaction's stall.
+    const transcriptPath = options.transcript ? await redactSecretsSliced(renderTranscript(portable, { sessionId, generation: input.generation }), pause)
+      .then((redacted) => options.transcript!({ sessionId, generation: input.generation, markdown: redacted.text })).catch(() => undefined) : undefined
+    await pause()
+    const context = [
+      ...latestUserRequestContext(portable),
+      ...languageContinuityContext(portable),
+      ...imageAttachmentContext(portable),
+      ...assistantPhaseContext(portable),
+      ...preservedTailSnapshotContext(selected.tail),
+      ...transcriptReferenceContext(transcriptPath),
+      ...compactionTriggerContext({ reason: input.reason, messages: portable }),
+      ...todoContext(portable),
+      ...recentOperationalContext(portable),
+      ...subagentTaskContext(portable),
+    ]
+    let prompt = buildCompactionPrompt({ base: compactionPromptFor(cwd), hasPreviousSummary: priorSummary !== undefined, instructions: input.instructions, context })
+    const summaryTokens = config.max_summary_tokens ?? DEFAULT_SUMMARY_TOKENS
+    if (method === "incremental") prompt += `\n\nUpdate the previous accepted summary with newly uncovered turns. Preserve user intent, corrections, constraints, unfinished work, tool outcomes and transcript references. Keep the summary within ${summaryTokens} tokens.`
+    if (hooks?.has("compact.prompt", cwd)) prompt = (await hooks.compactPrompt?.({ sessionId, cwd, prompt })) ?? prompt
+    return { source, priorSummary, context, prompt, sharedPrompt: `${prompt}\n\n${SHARED_COMPACTION_NOTE}`, summaryTokens }
+  }
+
+  /**
+   * The summary written ahead: the shared request (the call `last` again, its messages as it sent them, plus the summary prompt), outside
+   * any turn. Its card is never shown while it is written; its usage is reported with the session's next turn or compaction.
+   */
+  async function writeAhead(input: { sessionId: SessionId; cwd: string; last: SharedPrefix; snapshot: ModelMessage[]; generation: number; signal: AbortSignal; record(event: EngineEvent): void }): Promise<AheadSummary | AheadDiscardReason> {
+    const { sessionId, last, snapshot, signal } = input
+    const pause = options.pause ?? breathe
+    await pause()
+    const { prefixFingerprint } = await import("./compaction-ahead")
+    const prefix = await prefixFingerprint(snapshot, pause)
+    const config = compactionConfig()
+    const limits = limitsFor(sessionId)
+    const selected = splitCompaction(snapshot, config, limits)
+    await pause()
+    const method = config.portable_mode ?? "legacy"
+    const request = await summaryRequest({ sessionId, cwd: input.cwd, messages: snapshot, portable: portableHistory(snapshot), selected, reason: "auto", generation: input.generation, previous: checkpointOf(snapshot), config, pause })
+    const ceiling = limits.inputLimit ?? limits.contextWindow
+    const repeated = last.contextTokens ?? requestEstimates(last.system, [], snapshot, [...last.tools, ...last.hostedTools]).total
+    if (ceiling && repeated + estimateTokens(request.sharedPrompt.length) + (limits.inputLimit ? 0 : request.summaryTokens) > ceiling) return "too_large"
+    if (signal.aborted) return "forgotten"
+    const meta = { compactionMethod: method as string, tailTurns: selected.tailTurns, tailTokens: historyTokens(selected.tail), cachedPrefix: true, ahead: true }
+    const callInput = { sessionId, newItemId: () => aheadIds("item"), emit: (event: EngineEvent) => { if (event.type === "usage") input.record(event) } } as Omit<CallInput, "signal">
+    const reply = await compactionDeadline(signal, config.timeout_ms ?? DEFAULT_COMPACTION_TIMEOUT_MS, (deadline) =>
+      callModel({ ...callInput, signal: deadline }, snapshot, "compaction", last.tools, "compaction", undefined, { meta, cacheMessages: snapshot, background: true, ...(method === "incremental" || config.max_summary_tokens ? { maxOutputTokens: request.summaryTokens } : {}), share: { prompt: request.sharedPrompt, last } }))
+    if (reply.toolCalls.length) return "failed"
+    const accepted = acceptSummary(reply.text)
+    if ("rejected" in accepted) return "failed"
+    return { summary: accepted.text, length: snapshot.length, fingerprint: prefix, boundary: selected.boundary, generation: input.generation, meta }
+  }
+
+  /**
+   * The summary written ahead for a compaction that starts now, when it still applies: the same compaction mode, model and prompt, and a
+   * history that still starts with the messages it covers. Waits for one still being written. The tail is the snapshot's verbatim tail
+   * and every message since, as they are.
+   */
+  async function takeAhead(input: { sessionId: SessionId; signal: AbortSignal; emit(event: EngineEvent): void }, messages: ModelMessage[], pause: () => Promise<void>) {
+    const compactions = ahead
+    if (!compactions?.has(input.sessionId)) return undefined
+    if (!aheadPolicy(compactionConfig(), compactAt(input.sessionId))) {
+      compactions.discard(input.sessionId, "mode_changed")
+      return undefined
+    }
+    const last = lastMain.get(input.sessionId)
+    if (last && ownSummariser(input.sessionId, last)) {
+      compactions.discard(input.sessionId, "model_changed")
+      return undefined
+    }
+    const current = choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId))
+    const taken = await compactions.take(input.sessionId, { generation: (checkpointOf(messages)?.generation ?? 0) + 1, model: modelKey(current), prompt: promptKey(options.cwdFor(input.sessionId)) }, input.signal)
+    for (const event of compactions.takeUsage(input.sessionId)) input.emit(event)
+    if (!taken || typeof taken === "string") return undefined
+    const { prefixFingerprint } = await import("./compaction-ahead")
+    if (messages.length < taken.length || await prefixFingerprint(messages.slice(0, taken.length), pause) !== taken.fingerprint) {
+      compactions.discard(input.sessionId, "prefix_changed")
+      return undefined
+    }
+    const tail = pairToolCalls(messages.slice(taken.boundary))
+    const tailTurns = tail.filter((message) => message.role === "user" && !message.content.startsWith(SUMMARY_PREFIX)).length
+    return { summary: taken.summary, selected: { head: messages.slice(0, taken.boundary), tail, tailTurns, boundary: taken.boundary }, meta: { ...taken.meta, tailTurns, tailTokens: historyTokens(tail) } }
+  }
+
   const promptTrace = options.promptPrefixTrace ? createPromptTrace(options.promptPrefixTrace) : undefined
   /**
-   * The tool results each session's current turn prunes, fixed by its first request: a request that changes a result an earlier one sent
-   * makes the provider re-read everything after it uncached. A later turn (or an urgent prune, see `callModel`) decides again.
+   * The tool results each session prunes until its next compaction (`generation`), and the turn that last decided: a request that changes
+   * a result an earlier one sent makes the provider re-read everything after it uncached, so the set only grows (`growPrune`), at a turn's
+   * first request when the context it sends is past the prune point, or later in the turn only when it is about to reach the compaction point.
    */
-  const turnPrunes = new Map<SessionId, { turn: TurnStart; ids: ReadonlySet<string> }>()
+  const sessionPrunes = new Map<SessionId, { generation: number; turn: TurnStart | undefined; ids: ReadonlySet<string> }>()
+  /**
+   * What a session's request prunes (`sessionPrunes`). The size judged is the context the last request sent, already pruned: counting what
+   * a prune took out kept a pruned session "about to compact" for good, and each request re-chose the results, so a notice or an image
+   * joining the turn moved them and the provider re-read the conversation uncached.
+   */
+  function sessionPrune(sessionId: SessionId, turn: TurnStart, messages: ModelMessage[]): ReadonlySet<string> {
+    const generation = checkpointOf(messages)?.generation ?? 0
+    const held = sessionPrunes.get(sessionId)
+    const kept = held && held.generation === generation ? held.ids : new Set<string>()
+    const first = held?.turn !== turn
+    const sent = contextTokens.get(sessionId) ?? historyTokens(pruneToolOutputs(messages, kept).messages)
+    const due = compactionConfig().prune !== false && prunable(messages) && (first ? pruneDue : pruneUrgent)(sent, compactAt(sessionId))
+    const ids = due ? growPrune(messages, kept) : kept
+    sessionPrunes.set(sessionId, { generation, turn, ids })
+    return ids
+  }
   /**
    * Whether old tool outputs are pruned now (`pruneDue`, compaction-policy.ts): the `prune` setting allows it and the context is close to
    * the compaction threshold. Far from it a prune only costs: the provider re-reads, uncached, everything after the first pruned result.
    */
   const pruneNow = (sessionId: SessionId, messages: readonly ModelMessage[]) =>
-    compactionConfig().prune !== false && prunable(messages) && pruneDue((contextTokens.get(sessionId) ?? historyTokens(messages)) + (prunedTokens.get(sessionId) ?? 0), compactAt(sessionId))
+    compactionConfig().prune !== false && prunable(messages) && pruneDue(contextTokens.get(sessionId) ?? historyTokens(messages), compactAt(sessionId))
 
   /** Resolves attachment refs to bytes for the request only; a missing blob degrades to a text note. */
   async function withImages(messages: ModelMessage[]): Promise<ModelMessage[]> {
@@ -1077,9 +1308,9 @@ export function createNativeEngine(options: {
    * answers again cuts the wait short. An answer cut after some text is continued in the same item (the partial goes
    * back as history with the continuation prompt, and whatever the model repeats of it is trimmed).
    */
-  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix }, final = false) {
+  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix; /** A summary written ahead, beside the session's own work: it is not the session's context. */ background?: true }, final = false) {
     // A sub-agent's context is its own; the session's context size comes from its main calls only.
-    const trackContext = role !== "subagent"
+    const trackContext = role !== "subagent" && !compact?.background
     const share = compact?.share
     const fork = compact?.fork
     // The final, text-only step of a fork sends no tools, like any other.
@@ -1173,14 +1404,8 @@ export function createNativeEngine(options: {
         const projection = await checkpointContext(options.provider, { system, messages: resumed, tools: callTools, model: choice?.model, parameters: choice?.parameters, effort: choice?.effort })
         // A fork's inherited messages were pruned as the parent sent them (`forkStart`); a prune counted from the child's end would change them.
         const ownTurn = turnStarts.get(input.sessionId)
-        const held = !share && !fork && ownTurn ? turnPrunes.get(input.sessionId) : undefined
-        // Inside a turn the first request fixes what is pruned. The one exception is a context about to hit the compaction point, where
-        // another prune is worth one cache miss (a compaction costs more).
-        const keep = held !== undefined && held.turn === ownTurn && !(prunable(projection.messages) && pruneUrgent((contextTokens.get(input.sessionId) ?? 0) + (prunedTokens.get(input.sessionId) ?? 0), compactAt(input.sessionId)))
-        const pruneEnabled: boolean | ReadonlySet<string> = share ? share.last.pruned : fork ? false : keep ? held!.ids : pruneNow(input.sessionId, projection.messages)
+        const pruneEnabled: boolean | ReadonlySet<string> = share ? share.last.pruned : fork ? false : ownTurn ? sessionPrune(input.sessionId, ownTurn, projection.messages) : pruneNow(input.sessionId, projection.messages)
         const pruned = pruneToolOutputs(projection.messages, pruneEnabled)
-        if (!share && !fork && ownTurn && !keep) turnPrunes.set(input.sessionId, { turn: ownTurn, ids: pruned.ids })
-        if (trackContext) prunedTokens.set(input.sessionId, pruned.tokens)
         let outgoing = pruned.messages
         // Hooks see a copy of the messages (history stays the engine's) and only cost an await when a handler exists.
         if (!compound && !bareHooks && hooks?.has("context", cwd)) outgoing = (await hooks.context?.({ sessionId: input.sessionId, cwd, role: hookRole, messages: structuredClone(outgoing) })) ?? outgoing
@@ -1333,6 +1558,7 @@ export function createNativeEngine(options: {
         if (woke && !input.signal.aborted) throw new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network")
         if (continuation && !input.signal.aborted) showText(continuation.flush())
         if (step.textItem && !input.signal.aborted && hooks?.has("text.complete", cwd)) step.text = (await hooks.textComplete?.({ sessionId: input.sessionId, cwd, itemId: step.textItem, text: step.text })) ?? step.text
+        if (recorded && usageReported && !input.signal.aborted && !input.workflow) considerAhead(input.sessionId, recorded, messages)
         handedOver = true
         return step
       } catch (error) {
@@ -1418,8 +1644,8 @@ export function createNativeEngine(options: {
     const pending = matches.filter(({ pattern, rule }) => (rule?.action === "ask" || (!rule && fallbackAsk)) && !granted(pattern))
     if ((obeyMode && modeOf(input, toolset) === "full") || (pending.length === 0 && matches.every(({ rule }) => rule?.action === "allow"))) return { kind: "approve", scope: "once" }
     if (!pending.length) return matches.some(({ rule }) => rule?.action === "ask") ? { kind: "approve", scope: "session", permissionSource: "grant" } : undefined
-    // Full mode never waits on the user (a sub-agent's prompt can sit unseen for hours): the repeated call is refused and the model adapts.
-    if (!obeyMode && modeOf(input, toolset) === "full") return { kind: "deny", by: "rule", reason: `${call.name} ran 3 times in a row with the same arguments; if you are waiting on something, wait longer or check another way, otherwise change approach` }
+    // Full mode and workflow tasks never wait on the user for a repeat (a sub-agent's or a task's prompt can sit unseen for hours): the repeated call is refused and the model adapts.
+    if (!obeyMode && (modeOf(input, toolset) === "full" || input.workflow)) return { kind: "deny", by: "rule", reason: `${call.name} ran 3 times in a row with the same arguments; if you are waiting on something, wait longer or check another way, otherwise change approach` }
     onAsk?.()
     const hookRefusal = await askRefusal(input, tool, call, approvalDetail(call))
     if (hookRefusal) return hookRefusal
@@ -1436,7 +1662,7 @@ export function createNativeEngine(options: {
    */
   async function permit(input: TurnInput, tool: Tool, call: ToolCall, itemId: ItemId, toolset: Toolset, frozen: ReturnType<typeof freezeAction>, explicitApproval = false): Promise<PermitResult> {
     const parsedPermission = tool.args.safeParse(call.args)
-    const permissionContext = { sessionId: input.sessionId, threads: options.threads?.(input.sessionId), peers: options.peers?.(input.sessionId), ...botFor(input.sessionId, tool.name) }
+    const permissionContext = { sessionId: input.sessionId, threads: options.threads?.(input.sessionId), peers: options.peers?.(input.sessionId), ...botFor(input.sessionId, tool.name), ...(tool.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}) }
     if (parsedPermission.success && tool.permissionFor) tool = { ...tool, permission: tool.permissionFor(parsedPermission.data, permissionContext) }
     tool = sessionRecallPermission(tool, call.args)
     const mode = modeOf(input, toolset)
@@ -1465,7 +1691,7 @@ export function createNativeEngine(options: {
     if (mode === "plan" && tool.permission !== "read" && !(tool.readOnlyHint && input.workflow?.execution.readOnly)) return { kind: "deny", by: "rule", reason: input.readOnlyRun === true || options.loopRun?.reportOnly(input.sessionId) ? READ_ONLY_RUN_REFUSAL : "plan mode is read-only; investigate, then propose the plan with plan_submit" }
     const pluginPermission = hooks?.has("permission.ask", cwd) ? await hooks.permission?.({ sessionId: input.sessionId, cwd, tool: tool.name, args: structuredClone(call.args as Record<string, unknown>) }) : undefined
     if (pluginPermission?.status === "deny") return { kind: "deny", by: "rule", reason: "plugin permission hook denied the action" }
-    const previewOf = (data: unknown) => tool.preview!(data as never, { cwd, signal: input.signal, ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...botFor(input.sessionId, tool.name) }).catch(() => undefined)
+    const previewOf = (data: unknown) => tool.preview!(data as never, { cwd, callId: itemId, signal: input.signal, ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...botFor(input.sessionId, tool.name) }).catch(() => undefined)
     // `approval: "always"`: the user sees exactly what will run, in every mode and whatever the allow rules or grants say (a tool that runs code the model wrote).
     const always = tool.approval === "always" || parsedPermission.success && tool.approvalFor?.(parsedPermission.data, { ...permissionContext, mode }) === true
     // Reading another session asks once per call, except in full access (the user chose to run unattended) or when the user's own
@@ -1508,12 +1734,14 @@ export function createNativeEngine(options: {
     // What nobody should approve by reflex (`rm -rf ~`, `mkfs`) is refused before any prompt, including the external-directory one.
     if (smart?.decision === "deny" && !explicitApproval) return settle({ kind: "deny", by: "rule", reason: `smart mode never runs this: ${smart.reason}` }, "deterministic", smart.reason)
     const split = splitDeclared(externalPatterns(tool.name, call.args, cwd), extraRoots)
-    // A loop run reads what its creator could read without asking (never writes); an explicit external_directory deny still applies to those paths.
-    const inherit = tool.permission === "read" ? options.loopRun?.inheritedReads(input.sessionId) : undefined
+    // A loop run, and a workflow task, reads what its starter could read without asking (never writes): a task of a run in full
+    // access reads anywhere, like its run. An explicit external_directory deny still applies to those paths.
+    const runMode = input.workflow?.execution.permission
+    const inherit = tool.permission === "read" ? (runMode === "full" ? { all: true, roots: [] } : options.loopRun?.inheritedReads(input.sessionId)) : undefined
     const inherited = inherit && !inherit.all ? splitDeclared(split.external, inherit.roots) : undefined
     const beyond = inherit?.all ? [] : inherited ? inherited.external : split.external
-    // Smart mode reads the skills and instruction files MendCode itself loaded for this session without asking (reads only; secrets still ask).
-    const ownInstructions = mode === "smart" && beyond.length > 0 && options.instructionRoots !== undefined && instructionRootRead({ tool: tool.name, args: call.args, cwd, roots: options.instructionRoots(input.sessionId, cwd) })
+    // Smart mode (or a task of a smart run) reads the skills and instruction files MendCode itself loaded for this session without asking (reads only; secrets still ask).
+    const ownInstructions = (mode === "smart" || runMode === "smart") && beyond.length > 0 && options.instructionRoots !== undefined && instructionRootRead({ tool: tool.name, args: call.args, cwd, roots: options.instructionRoots(input.sessionId, cwd) })
     const outside = ownInstructions ? [] : beyond
     const declared = [...split.declared, ...(inherit?.all ? split.external : inherited?.declared ?? []), ...(ownInstructions ? beyond : [])]
     const declaredDenied = declared.find((pattern) => matchingRule("external_directory", pattern, rulesFor(toolset, input.sessionId))?.action === "deny")
@@ -1551,6 +1779,8 @@ export function createNativeEngine(options: {
     if (explicitApproval) return settle({ kind: "approve", scope: "once" }, "manual", "Explicit debug tool command")
     if (pluginPermission?.status === "allow") return { kind: "approve", scope: "once" }
     if (tool.permission === "read") return settle({ kind: "approve", scope: "once" }, "deterministic", "Read tool")
+    // A read-only task keeps a tool that says it changes nothing (an MCP `readOnlyHint`); in a run with full access it runs as it would for the run.
+    if (tool.readOnlyHint && input.workflow?.execution.readOnly && runMode === "full") return settle({ kind: "approve", scope: "once" }, "deterministic", "Read-only tool in a full-access workflow")
     if (mode === "full" || (mode === "edits" && tool.permission === "write")) return { kind: "approve", scope: "once" }
     if (smart?.decision === "allow") return settle({ kind: "approve", scope: "once" }, "deterministic", smart.reason)
     const granted = smart ? authority.complete && frozen.action.complete && grants.hasExact(input.sessionId, tool.name, provenance) : grants.has(input.sessionId, tool.name)
@@ -1868,7 +2098,11 @@ export function createNativeEngine(options: {
       frozen = freezeAction(call.name, boundArgs, cwd, frozen.environment, executionShell)
     }
     if (!options.compound?.(input.sessionId) && hooks?.has("tool.before", cwd) && hooks.toolBefore) {
-      const verdict = await hooks.toolBefore({ ...hookRef, args: structuredClone((args ?? {}) as Record<string, unknown>) })
+      // A check that fails refuses this call (its rules could not be asked), never the whole turn.
+      let verdict: Awaited<ReturnType<typeof hooks.toolBefore>>
+      try { verdict = await hooks.toolBefore({ ...hookRef, args: structuredClone((args ?? {}) as Record<string, unknown>) }) } catch (error) {
+        return finish({ output: `not run: an extension's check of this call failed (${error instanceof Error ? error.message : String(error)})`, truncated: false, title: call.name, isError: true })
+      }
       if (verdict?.block !== undefined) return finish({ output: verdict.block || "blocked by an extension", truncated: false, title: call.name, isError: true })
       if (verdict?.args) {
         const rewritten = tool.args.safeParse(verdict.args)
@@ -1898,7 +2132,7 @@ export function createNativeEngine(options: {
       try {
         const record = options.continuity(input.sessionId).start({ ...asyncJob, turnId: input.turnId }, input.signal, async (signal) => {
           if (signal.aborted || !frozen.unchanged()) throw new Error("Execution cancelled or identity changed after approval")
-          let result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
+          let result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
           if (secrets) result = maskResult(result, maskText)
           if (hooks?.has("tool.after", cwd) && hooks.toolAfter && !signal.aborted) {
             const changed = await hooks.toolAfter({ ...hookRef, args: structuredClone((shownArgs ?? {}) as Record<string, unknown>), output: result.output, isError: result.isError })
@@ -1909,15 +2143,24 @@ export function createNativeEngine(options: {
         return finish(continuityResult({ job_id: record.id, status: record.status }))
       } catch (error) { return finish({ output: error instanceof Error ? error.message : "Async job failed", truncated: false, title: call.name, isError: true }) }
     }
+    // Overlap notes (docs/overlap.md): every other shell or edit call in this repository knows of this one while it runs.
+    const overlap = await options.overlap?.begin({ sessionId: input.sessionId, cwd, tool: call.name, ...(typeof (shownArgs as { command?: unknown } | undefined)?.command === "string" ? { command: (shownArgs as { command: string }).command } : {}), files: overlapFiles(call.name, shownArgs), reads: true, ...(userInitiated ? { user: true } : {}) }).catch(() => undefined)
+    if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
     let result: ToolResult
     try {
-      result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
+      result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
     } catch (error) {
+      void overlap?.end("", false)
       if (!parentItemId) throw error
       return finish({ output: input.signal.aborted ? "cancelled" : error instanceof Error ? error.message : String(error), title: call.name, isError: true, truncated: false }, input.signal.aborted)
     }
+    const overlapped = overlap ? await overlap.end(result.output, !result.isError).catch(() => undefined) : undefined
+    if (call.name === "read" && !result.isError) options.overlap?.read({ sessionId: input.sessionId, cwd, files: readPaths((shownArgs ?? {}) as { path?: unknown; paths?: unknown }) })
     const paths = !result.isError && options.afterWrite && !input.signal.aborted ? writtenPaths(call.name, shownArgs) : []
-    const extra = paths.length ? await options.afterWrite!({ cwd, paths, signal: input.signal, sessionId: input.sessionId }).catch(() => undefined) : undefined
+    const formatted = paths.length ? await options.afterWrite!({ cwd, paths, signal: input.signal, sessionId: input.sessionId }).catch(() => undefined) : undefined
+    // After formatting, so the file checked is the file left on disk; a file the language server already reported is not repeated.
+    const syntax = await syntaxNote({ enabled: options.syntaxCheck, tool: call.name, args: shownArgs, cwd, signal: input.signal, failed: result.isError, reported: formatted })
+    const extra = formatted || syntax ? (formatted ?? "") + (syntax ?? "") : undefined
     // Errors a language server reported after an earlier write's result reach the model with the next result, whatever the tool.
     let late: string | undefined
     try { late = input.signal.aborted ? undefined : options.lateWriteNotes?.(input.sessionId) } catch { late = undefined }
@@ -1937,7 +2180,10 @@ export function createNativeEngine(options: {
       const changed = await hooks.toolAfter({ ...hookRef, args: structuredClone((shownArgs ?? {}) as Record<string, unknown>), output: result.output, isError: result.isError, title: result.title, ...(result.meta ? { meta: result.meta } : {}) })
       if (changed) result = { ...result, ...(changed.output !== undefined ? { output: changed.output } : {}), ...(changed.isError !== undefined ? { isError: changed.isError } : {}), ...(changed.title !== undefined ? { title: changed.title } : {}), ...(changed.meta ? { meta: changed.meta } : {}) }
     }
-    return finish(result, questionDeclined && policy().experimental?.continue_loop_on_deny !== true)
+    // The terminal draws the line dim under the card (`meta.overlap`); the model reads it at the end of the result.
+    if (overlapped) result = { ...result, meta: { ...result.meta, overlap: overlapped.line.slice(0, 200), overlapDetail: overlapped.detail.join("\n").slice(0, 200) } }
+    const done = await finish(result, questionDeclined && policy().experimental?.continue_loop_on_deny !== true)
+    return overlapped ? { ...done, result: { ...done.result, output: `${done.result.output}\n${overlapped.line}` } } : done
   }
 
   /**
@@ -2240,8 +2486,32 @@ export function createNativeEngine(options: {
       }
       let structuredCall: "ok" | "failed" | undefined
       const editedPaths = new Set<string>()
-      // The calls of one response run one at a time, in the order the model emitted them.
+      // The calls of one response run in the order the model emitted them, except that a run of read-only calls (their tools declare `concurrent`) runs side by side; everything else is a barrier.
       let failedWrite: string | undefined
+      const started = new Map<string, Promise<{ result: ToolResult; stop: boolean }>>()
+      /** Aborted when a call of a batch ends the turn (the user denied it): the calls started beside it stop and ask nothing more. */
+      const batchEnded = new AbortController()
+      const startBatch = (from: number) => {
+        const concurrent = (candidate: ToolCall) => !PLAN_TOOL_NAMES.has(candidate.name) && runsConcurrently(available.tools.get(candidate.name), candidate.args) && withPolicy(available).specs.some((spec) => spec.name === candidate.name)
+        const end = batchEnd(reply.toolCalls, from, concurrent)
+        if (end - from < 2) return
+        const promises: Promise<unknown>[] = []
+        let last = previous
+        let run = repeats
+        const signal = AbortSignal.any([input.signal, batchEnded.signal])
+        for (let index = from; index < end; index++) {
+          const batched = reply.toolCalls[index]!
+          const sig = JSON.stringify([batched.name, batched.args])
+          // The loop has counted the first call of the batch already.
+          if (index > from) run = sig === last ? run + 1 : 1
+          last = sig
+          const batchInput = { ...input, signal, ask: orderedAsk(input.ask, promises.slice(), signal) }
+          const promise = runCall(batchInput, batched, available, false, loadedInstructions, run >= 3, false, undefined, messages)
+          promise.catch(() => undefined)
+          promises.push(promise)
+          started.set(batched.callId, promise)
+        }
+      }
       for (const call of reply.toolCalls) {
         if (failedWrite && !input.signal.aborted) {
           // The model wrote the rest of this response for files as that edit would have left them: running it would only mislead.
@@ -2257,9 +2527,10 @@ export function createNativeEngine(options: {
         repeats = signature === previous ? repeats + 1 : 1
         previous = signature
         // Every call gets a result so the history stays valid for the next model request.
+        if (!final && !input.signal.aborted && !failedWrite && !started.has(call.callId)) startBatch(reply.toolCalls.indexOf(call))
         const { result, stop } = input.signal.aborted
           ? { result: { output: "cancelled", truncated: false, title: call.name, isError: true }, stop: true }
-          : final ? { result: { output: "agent step limit reached; tools are disabled", truncated: false, title: call.name, isError: true }, stop: false } : await runCall(input, call, PLAN_TOOL_NAMES.has(call.name) ? toolset : available, false, loadedInstructions, repeats >= 3, false, undefined, messages)
+          : final ? { result: { output: "agent step limit reached; tools are disabled", truncated: false, title: call.name, isError: true }, stop: false } : await (started.get(call.callId) ?? runCall(input, call, PLAN_TOOL_NAMES.has(call.name) ? toolset : available, false, loadedInstructions, repeats >= 3, false, undefined, messages))
         closeEarly(call, input.signal.aborted ? "cancelled" : "error", result.output)
         if (PLAN_TOOL_NAMES.has(call.name)) planSettled = !result.isError
         if (!final && result.isError && FILE_WRITE_TOOLS.has(call.name)) failedWrite = call.name
@@ -2283,6 +2554,9 @@ export function createNativeEngine(options: {
         // Restoring a missing capture blob also restores its existing context ref.
         if (refs.length && !refs.some((ref) => ref.sha256 === priorCapture?.sha256)) toolImages.push({ tool: call.name, refs })
         if (stop) {
+          // Calls started beside this one end before the turn does.
+          batchEnded.abort()
+          await Promise.allSettled(started.values())
           for (const rest of reply.toolCalls.slice(reply.toolCalls.indexOf(call) + 1))
             messages.push({ role: "tool", callId: rest.callId, name: rest.name, output: "cancelled", isError: true })
           await loop.persist?.()
@@ -2442,12 +2716,13 @@ export function createNativeEngine(options: {
   return {
     forget(sessionId) {
       // A deleted session's prompts, schemas and profiles go with it; a fork of it keeps its own copy (`forkPrefixes` of the fork).
-      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, prunedTokens, turnPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
+      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
       for (const key of [...earlyCards.keys()]) if (key.startsWith(`${sessionId}\n`)) earlyCards.delete(key)
+      ahead?.forget(sessionId)
     },
     async hostTools({ directory, sessionId }) {
       const toolset = await hostToolset(sessionId, directory)
-      return toolset.specs.filter((spec) => hostable(spec.name)).map((spec) => ({ name: spec.name, description: spec.description, parameters: spec.parameters }))
+      return toolset.specs.filter((spec) => hostable(spec.name)).map((spec) => ({ name: spec.name, description: spec.description, parameters: spec.parameters, ...(hostAlwaysLoaded(spec.name) ? { alwaysLoad: true } : {}) }))
     },
     async hostCall({ turn, name, args }) {
       const toolset = await hostToolset(turn.sessionId, options.cwdFor(turn.sessionId), turn.workflow !== undefined)
@@ -2491,6 +2766,8 @@ export function createNativeEngine(options: {
       const compound = options.compound?.(input.sessionId)
       if (compound) input = { ...input, signal: AbortSignal.any([input.signal, compound.budget.signal]) }
       autoCompaction.delete(input.sessionId)
+      // A summary written ahead ran outside any turn: its usage is reported with this one.
+      for (const event of ahead?.takeUsage(input.sessionId) ?? []) input.emit(event)
       if (!compound) await hooks?.prepare?.({ sessionId: input.sessionId, cwd: options.cwdFor(input.sessionId) })
       const messages = (await options.history.load(input.sessionId)) ?? []
       // A custom command's inline shell runs here, as tool calls of this turn, before the message exists.
@@ -2510,9 +2787,9 @@ export function createNativeEngine(options: {
       await appendUser(input, messages)
       if (inherited.length) messages.unshift(...inherited)
       if (!compound && !input.turnOptions?.noReply && options.tasks?.isChild(input.sessionId) !== true) recallPackedTurns(input, messages)
-      const prunedInPlace = !inherited.length && options.pruneToolOutputs?.() !== false && pruneNow(input.sessionId, messages)
-      if (prunedInPlace) pruneHistoryToolOutputs(messages)
-      turnStarts.set(input.sessionId, { start: messages.length, pruned: prunedInPlace, prompt: lastPrompt(messages) })
+      // Old tool output is pruned on each request's copy only (`sessionPrune`): the store keeps what is appended, so a prune made on this
+      // loaded copy came undone at the next turn, which then sent every old result again.
+      turnStarts.set(input.sessionId, { start: messages.length, prompt: lastPrompt(messages) })
       await options.history.save(input.sessionId, messages)
       // `noReply`: the message is in the transcript and the history; the model is not called.
       if (input.turnOptions?.noReply) return { status: "ok" }
@@ -2689,7 +2966,23 @@ export function createNativeEngine(options: {
     },
     needsCompaction: (sessionId) => {
       if (options.compound?.(sessionId)) return false
-      const needed = compactionConfig().auto !== false && (contextTokens.get(sessionId) ?? 0) >= compactAt(sessionId)
+      const config = compactionConfig()
+      if (!autoCompactionOn(config)) {
+        ahead?.discard(sessionId, "mode_changed")
+        return false
+      }
+      const tokens = contextTokens.get(sessionId) ?? 0
+      const point = compactAt(sessionId)
+      let needed = tokens >= point
+      // A summary written ahead replaces the history from its own point (`compaction.ahead_swap`), once it is ready.
+      if (ahead?.has(sessionId)) {
+        const policy = aheadPolicy(config, point)
+        if (!policy) ahead.discard(sessionId, "mode_changed")
+        else {
+          ahead.turnEnded(sessionId, policy.maxTurns)
+          if (tokens >= policy.swapAt && ahead.ready(sessionId)) needed = true
+        }
+      }
       if (needed) autoCompaction.add(sessionId)
       return needed
     },
@@ -2705,7 +2998,13 @@ export function createNativeEngine(options: {
       // A compaction while idle pays only then: when it cannot (no such call on record after a daemon restart, a compound session, ...) it is
       // skipped, never run at the full input price. A manual or automatic one keeps its own smaller request instead (`sharedOff` says why).
       const last = options.compound?.(input.sessionId) ? undefined : lastMain.get(input.sessionId)
-      if (input.idle && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
+      for (const event of ahead?.takeUsage(input.sessionId) ?? []) input.emit(event)
+      // Automatic compaction may have been turned off after this one was asked for.
+      if (input.idle && !autoCompactionOn(compactionConfig())) {
+        ahead?.discard(input.sessionId, "mode_changed")
+        return { status: "ok" }
+      }
+      if (input.idle && !ahead?.has(input.sessionId) && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
       const cwd = options.cwdFor(input.sessionId)
       await hooks?.prepare?.({ sessionId: input.sessionId, cwd })
       // Every pass over the whole history below is its own slice, with a turn of the event loop between them: a terminal that hosts
@@ -2714,24 +3013,25 @@ export function createNativeEngine(options: {
       const messages = (await options.history.load(input.sessionId)) ?? []
       if (messages.length === 0) return { status: "ok", empty: true, note: "Nothing to compact: this model has not run a turn of this session yet." }
       await pause()
+      // A `/compact` with instructions or another model asks for a summary of its own.
+      const tailored = reason === "manual" && (!!input.instructions || !!input.selection?.model)
+      // Compaction ahead: the summary written in the background, when it still applies, is installed as it is (waiting for it while it is written).
+      const early = tailored ? undefined : await takeAhead(input, messages, pause)
+      if (input.idle && !early && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
       const config = compactionConfig()
       // The summariser is the main call's model unless the user gave the `compaction` role its own (or picked a model for this `/compact`):
       // that is a choice of another summariser, and its request stays as it was. A compaction while idle always runs on the main call's model.
-      const ownModel = (sent: SharedPrefix) => {
-        const summariser = input.selection?.model ?? modelFor(input.sessionId, "compaction")
-        return (summariser?.model ?? options.provider.model) !== (sent.choice?.model ?? options.provider.model) || !input.selection?.model && fingerprint(summariser) !== fingerprint(modelFor(input.sessionId, "main"))
-      }
       const sentHistory = last && asLastSent(messages, last)
       if (last) await pause()
-      let sharedOff: "no-call" | "native-strategy" | "other-model" | "history-changed" | "too-large" | "tool-call" | "empty" | "tool-call-cosplay" | "error" | undefined = !last ? "no-call" : config.strategy === "native" ? "native-strategy" : !input.idle && ownModel(last) ? "other-model" : !sentHistory ? "history-changed" : undefined
-      if (input.idle && sharedOff) return { status: "ok" }
+      let sharedOff: "no-call" | "native-strategy" | "other-model" | "history-changed" | "too-large" | "tool-call" | "empty" | "tool-call-cosplay" | "error" | undefined = !last ? "no-call" : config.strategy === "native" ? "native-strategy" : !input.idle && ownSummariser(input.sessionId, last, input.selection?.model) ? "other-model" : !sentHistory ? "history-changed" : undefined
+      if (input.idle && sharedOff && !early) return { status: "ok" }
       const original = await historyFingerprint(messages, pause)
       const previous = checkpointOf(messages)
       const limits = limitsFor(input.sessionId)
-      let selected = splitCompaction(messages, config, limits)
+      let selected = early?.selected ?? splitCompaction(messages, config, limits)
       await pause()
       const method = config.portable_mode ?? "legacy"
-      const meta = { compactionMethod: method as string, tailTurns: selected.tailTurns, tailTokens: historyTokens(selected.tail) }
+      const meta: { compactionMethod: string; tailTurns: number; tailTokens: number } & Record<string, string | number | boolean> = { compactionMethod: method, tailTurns: selected.tailTurns, tailTokens: historyTokens(selected.tail), ...early?.meta }
       let summary = ""
       if (hooks?.has("compact.before", cwd) && hooks.compactBefore) {
         const tokens = contextTokens.get(input.sessionId) ?? estimateTokens(messages.reduce((sum, message) => sum + messageChars(message), 0))
@@ -2745,10 +3045,16 @@ export function createNativeEngine(options: {
           input.emit({ type: "item.completed", itemId, status: "ok", text: clip(summary) })
         }
       }
+      if (!summary && early) {
+        // Written ahead: shown as the compaction's card, as a supplied summary is.
+        summary = early.summary
+        const itemId = input.newItemId()
+        input.emit({ type: "item.started", itemId, kind: "compaction", meta })
+        input.emit({ type: "item.completed", itemId, status: "ok", text: clip(summary) })
+      }
       let checkpoint: CompactionCheckpoint = { version: 1, generation: (previous?.generation ?? 0) + 1, method, tailTurns: selected.tailTurns }
       let nativeItemId: ItemId | undefined
       try {
-        const tailored = reason === "manual" && (!!input.instructions || !!input.selection?.model)
         // Whether the native compaction endpoint reads the prompt cache is not known, so a compaction while idle always writes a portable summary (and is not run at all under `strategy: native`).
         const wantsNative = !summary && !tailored && !input.idle && (config.strategy === "native" || config.strategy === "auto")
         const active = wantsNative ? choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId)) : undefined
@@ -2785,7 +3091,7 @@ export function createNativeEngine(options: {
             if (binding !== currentBinding) throw new NativeCompactionError("stale", "Native binding changed")
             // If the entire history fitted in the tail, it was compacted in full: never replay it twice.
             if (!selected.head.length) {
-              selected = { head: messages, tail: [], tailTurns: 0 }
+              selected = { head: messages, tail: [], tailTurns: 0, boundary: messages.length }
               Object.assign(meta, { tailTurns: 0, tailTokens: 0 })
             }
             checkpoint = { ...checkpoint, method: "native", native: { binding, fingerprint: contract, output: result.output, source: portableHistory(head), ...(result.requestId ? { requestId: result.requestId } : {}) }, ...(previous?.native ? { previous: { binding: previous.native.binding, fingerprint: previous.native.fingerprint, output: previous.native.output } } : {}) }
@@ -2806,32 +3112,9 @@ export function createNativeEngine(options: {
         const portable = portableHistory(messages)
         if (!summary) {
           // The retained tail supplies intent/evidence but remains verbatim after installation.
-          const source = pruneToolOutputs(portableHistory(method === "incremental" && selected.head.length ? selected.head : messages), config.prune !== false).messages
-          const priorSummary = !previous?.native && messages[0]?.role === "user" && messages[0].content.startsWith(SUMMARY_PREFIX) ? summaryBody(messages[0].content) : undefined
-          await pause()
-          // The whole history as markdown, redacted a piece at a time: in one piece this was most of a long compaction's stall.
-          const transcriptPath = options.transcript ? await redactSecretsSliced(renderTranscript(portable, { sessionId: input.sessionId, generation: checkpoint.generation }), pause)
-            .then((redacted) => options.transcript!({ sessionId: input.sessionId, generation: checkpoint.generation, markdown: redacted.text })).catch(() => undefined) : undefined
-          await pause()
-          const context = [
-            ...latestUserRequestContext(portable),
-            ...languageContinuityContext(portable),
-            ...imageAttachmentContext(portable),
-            ...assistantPhaseContext(portable),
-            ...preservedTailSnapshotContext(selected.tail),
-            ...transcriptReferenceContext(transcriptPath),
-            ...compactionTriggerContext({ reason, messages: portable }),
-            ...todoContext(portable),
-            ...recentOperationalContext(portable),
-            ...subagentTaskContext(portable),
-          ]
-          let prompt = buildCompactionPrompt({ base: compactionPromptFor(cwd), hasPreviousSummary: priorSummary !== undefined, instructions: input.instructions, context })
-          const summaryTokens = config.max_summary_tokens ?? DEFAULT_SUMMARY_TOKENS
-          if (method === "incremental") prompt += `\n\nUpdate the previous accepted summary with newly uncovered turns. Preserve user intent, corrections, constraints, unfinished work, tool outcomes and transcript references. Keep the summary within ${summaryTokens} tokens.`
-          if (hooks?.has("compact.prompt", cwd)) prompt = (await hooks.compactPrompt?.({ sessionId: input.sessionId, cwd, prompt })) ?? prompt
+          const { source, priorSummary, context, prompt, sharedPrompt, summaryTokens } = await summaryRequest({ sessionId: input.sessionId, cwd, messages, portable, selected, reason, instructions: input.instructions, generation: checkpoint.generation, previous, config, pause })
           const ceiling = limits.inputLimit ?? limits.contextWindow
           const rescue = (why: string) => localRescueSummary({ previousSummary: priorSummary, context, reason: why })
-          const sharedPrompt = `${prompt}\n\n${SHARED_COMPACTION_NOTE}`
           if (!sharedOff && ceiling) {
             // The shared request is the last call's whole request and reply (the provider's own count when it gave one), whatever the history
             // gained since, and the prompt; a window that also holds the output needs room for the summary. Near the window it cannot be sent.
@@ -2929,10 +3212,13 @@ export function createNativeEngine(options: {
         return { status: "error", code: "compaction_failed", message: `[ENGINE]: ${error instanceof Error ? error.message : String(error)}` }
       }
       contextTokens.delete(input.sessionId)
-      prunedTokens.delete(input.sessionId)
+      sessionPrunes.delete(input.sessionId)
       // The history is another one now: the request on record cannot be repeated on it, and a fork's inherited prefix is gone.
       lastMain.delete(input.sessionId)
       forkPrefixes.delete(input.sessionId)
+      // A summary written ahead is used, or covers a history that is gone.
+      if (early) ahead?.used(input.sessionId)
+      else ahead?.discard(input.sessionId, "compacted")
       if (hooks?.has("compact.after", cwd)) await hooks.compactAfter?.({ sessionId: input.sessionId, cwd, summary, reason })
       const continueAfterCompact = hooks?.has("compact.continue", cwd) ? await hooks.compactContinue?.({ sessionId: input.sessionId, cwd }) : undefined
       return { status: "ok", compacted: true, ...(continueAfterCompact === false ? { continueAfterCompact: false } : {}) }

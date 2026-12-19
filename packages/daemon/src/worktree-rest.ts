@@ -54,8 +54,8 @@ export function createRestWorktrees(input: {
       const record = preview.target
       mkdirSync(path.dirname(record.path), { recursive: true, mode: 0o700 })
       // Checkout is synchronous: clients never receive a directory with an empty index.
-      const result = await projectGit(directory, ["worktree", "add", "-b", record.branch!, record.path, ...(values.base ? [values.base] : [])], signal)
-      if (!result.ok) throw new ProjectRestError("invalid_command", "Git worktree creation failed")
+      const result = await (await import("./light-worktree")).addWorktree({ repo: directory, target: record.path, base: values.base ?? "HEAD", branch: record.branch!, signal })
+      if (!result.ok) throw new ProjectRestError("invalid_command", result.message.startsWith("[WORKTREE]") ? result.message : "Git worktree creation failed")
       project.sandboxes = [...project.sandboxes, realpathSync(record.path)]
       input.save(project)
       await input.manager.change(directory, { operation: "adopt", target: record.path })

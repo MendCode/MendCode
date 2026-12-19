@@ -334,9 +334,9 @@ describe("runTool", () => {
     // `path` is optional now (a call gives `path` or `paths`): leaving both out is refused by the tool itself.
     expect((await runTool(read, {}, makeContext({ cwd: tmp() }))).output).toContain("path")
   })
-  test("BUILTIN_TOOLS lists all seventeen uniquely (shell_session is added by the daemon where a PTY exists)", () => {
+  test("BUILTIN_TOOLS lists all eighteen uniquely (shell_session is added by the daemon where a PTY exists)", () => {
     expect(BUILTIN_TOOLS.map((t) => t.name).sort()).toEqual(
-      ["apply_patch", "edit", "glob", "grep", "ls", "notebook_edit", "read", "review", "screenshot", "shell", "shell_kill", "shell_monitor", "shell_output", "sleep", "task_status", "webfetch", "write"],
+      ["apply_patch", "edit", "glob", "grep", "ls", "notebook_edit", "read", "review", "screenshot", "shell", "shell_admin", "shell_kill", "shell_monitor", "shell_output", "sleep", "task_status", "webfetch", "write"],
     )
   })
 })

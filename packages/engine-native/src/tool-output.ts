@@ -75,19 +75,3 @@ export async function condenseCommandOutput(input: { result: ToolResult; tool: s
   const header = `[filtered ${filtered.filter}: ${filtered.before} → ${filtered.after} lines${savedTokens > 0 ? `, ~${savedTokens} tokens saved` : ""}. ${saved.complete ? "Full output" : "Output excerpt"}: ${saved.path}]`
   return { ...result, output: `${header}\n${filtered.output}`, meta: { ...result.meta, outputPath: saved.path, outputComplete: saved.complete, ...(savedTokens > 0 ? { savedTokens, filter: filtered.filter } : { filter: filtered.filter }) } }
 }
-
-/** Old tool results are replaceable context, while the last two user turns remain verbatim. */
-export function pruneToolOutputs(messages: import("./provider").ModelMessage[]): void {
-  let turns = 0, kept = 0
-  let reclaimed = 0
-  const candidates: Array<Extract<import("./provider").ModelMessage, { role: "tool" }>> = []
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]!
-    if (message.role === "user" && !message.content.startsWith("[image from ")) turns++
-    if (message.role !== "tool" || turns < 2 || message.name === "skill") continue
-    if (message.output.startsWith("[Old tool output pruned;")) break
-    kept += estimateTokens(message.output.length)
-    if (kept > 40000) { candidates.push(message); reclaimed += estimateTokens(message.output.length) }
-  }
-  if (reclaimed > 20000) for (const message of candidates) message.output = "[Old tool output pruned; read the file or rerun the tool if needed.]"
-}

@@ -10,7 +10,7 @@ import { createWorktreeManager } from "./worktrees"
 import { readGitBranch } from "./git-branch"
 import { defaultBranch, fastGitMain, projectGit, projectGitRoot, ProjectRestError } from "./project-git"
 import { createRestWorktrees } from "./worktree-rest"
-import { createWorktreeGc, type WorktreeScope } from "./worktree-gc"
+import { createWorktreeGc, runningDirectories, type WorktreeScope } from "./worktree-gc"
 import { normalizeReplay } from "./sync-replay"
 import { createBlobStaging } from "./sync-blobs"
 
@@ -31,6 +31,10 @@ export function createProjectRest(input: {
   /** Like `busy` for the session whose own running turn asks to move: everything except that turn. */
   busyAside(sessionId: SessionId): boolean
   occupied(directory: string): boolean
+  /** Directories workflows ran in, whose `.mend/worktrees` the worktree cleanup also covers. */
+  repositories?(): string[]
+  /** Something runs in `directory` now; worktrees only a past session names may lose their installs and builds when idle. */
+  active?(directory: string): boolean
   release(sessionId: SessionId): void
   /** What a move during a turn drops: the session's approvals (they were given for the old directory), never its running turn. */
   settle(sessionId: SessionId): void
@@ -357,6 +361,9 @@ export function createProjectRest(input: {
     dir: input.dir,
     projects: () => catalog.projects.filter((project) => project.vcs),
     occupied: input.occupied,
+    ...(input.repositories ? { repositories: input.repositories } : {}),
+    ...(input.active ? { active: input.active } : {}),
+    processDirectories: runningDirectories,
     lastSession: (directory) => input.store.listSessions({ directory, roots: false, archived: true, limit: 1 })[0]?.updatedAt ?? 0,
     now: () => Date.now(),
     forget(project, directory) {

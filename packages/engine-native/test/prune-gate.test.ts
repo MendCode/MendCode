@@ -18,7 +18,7 @@ const pruned = (request: ModelRequest) => outputs(request).filter((output) => ou
  * The shape of the session that lost its cache: a first turn with 100k tokens of tool results (ten of 10k), a second turn, and a third
  * whose first request used to carry the oldest results pruned. `reported` is the context each call reports, in call order.
  */
-async function threeTurns(input: { window: number; reported: number[]; compaction?: CompactionConfig; historyPruning?: boolean }) {
+async function threeTurns(input: { window: number; reported: number[]; compaction?: CompactionConfig }) {
   const steps = [calls("big", 10), stop("read"), stop("second"), calls("echo", 1, () => ({ text: "hi" })), stop("third")]
   const { provider, requests } = scriptedProvider(steps.map((step, index) => [usage(input.reported[index]!), ...step]))
   const history = memoryHistory()
@@ -26,7 +26,6 @@ async function threeTurns(input: { window: number; reported: number[]; compactio
     provider, history, tools: [bigTool, echoTool], cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize",
     contextWindowFor: () => input.window,
     ...(input.compaction ? { compaction: () => input.compaction! } : {}),
-    ...(input.historyPruning === false ? { pruneToolOutputs: () => false } : {}),
   })
   const sessionId = ids("session")
   for (const text of ["one", "two", "three"]) expect(await engine.runTurn(turn({ text, sessionId, mode: () => "full" }).input)).toEqual({ status: "ok" })
@@ -52,18 +51,18 @@ describe("old tool outputs are pruned only close to the compaction threshold", (
     expect(JSON.stringify(stored)).not.toContain("Old tool output pruned")
   })
 
-  test("close to the threshold the old results are pruned, in the request and in the stored history", async () => {
+  test("close to the threshold the old results are pruned in the request, never in the stored history", async () => {
     // 95 % of 130k is 123.5k; 80 % of that is 98.8k.
     const { requests, stored } = await threeTurns({ window: 130_000, reported: [1_000, 100_000, 100_000, 100_000, 100_000] })
     expect(pruned(requests[2]!)).toBe(0)
     expect(pruned(requests[3]!)).toBeGreaterThan(0)
     expect(pruned(requests[4]!)).toBe(pruned(requests[3]!))
-    expect(JSON.stringify(stored)).toContain("Old tool output pruned")
+    expect(JSON.stringify(stored)).not.toContain("Old tool output pruned")
   })
 
   test("a prune does not undo itself when the next call reports the smaller, pruned context", async () => {
-    // Only the per-request prune (nothing stored): the call after the prune reports 40k, far below the 98.8k it takes to prune.
-    const { requests, stored } = await threeTurns({ window: 130_000, reported: [1_000, 100_000, 100_000, 40_000, 40_000], historyPruning: false })
+    // The call after the prune reports 40k, far below the 98.8k it takes to prune.
+    const { requests, stored } = await threeTurns({ window: 130_000, reported: [1_000, 100_000, 100_000, 40_000, 40_000] })
     expect(pruned(requests[3]!)).toBeGreaterThan(0)
     expect(outputs(requests[4]!)).toEqual(outputs(requests[3]!))
     expect(JSON.stringify(stored)).not.toContain("Old tool output pruned")

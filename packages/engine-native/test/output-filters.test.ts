@@ -73,6 +73,23 @@ test("compiler diagnostics and search hits group under their file", () => {
   expect(search!.output.length).toBeLessThan(hits.length)
 })
 
+test("install and build progress folds to a count while errors, warnings and the summary stay", () => {
+  const cargo = [...Array.from({ length: 80 }, (_, i) => `   Compiling crate-${i} v0.${i}.0`), "warning: unused variable: `x`", "error[E0308]: mismatched types", "    Finished dev [unoptimized] target(s) in 4.2s"].join("\n")
+  const built = shell("cargo build", cargo)!
+  expect(built.output).not.toContain("Compiling crate-3 ")
+  expect(built.output).toContain("· 80 progress lines omitted")
+  expect(built.output).toContain("warning: unused variable")
+  expect(built.output).toContain("error[E0308]: mismatched types")
+  expect(built.output).toContain("Finished dev")
+  const pnpm = [...Array.from({ length: 60 }, (_, i) => `Progress: resolved ${i}, reused ${i}, downloaded 0, added ${i}`), "npm warn deprecated left-pad@1.0.0", "ERR_PNPM_FETCH_404 not found", "added 40 packages in 3s"].join("\n")
+  const installed = shell("pnpm install", pnpm)!
+  expect(installed.output).not.toContain("Progress: resolved 5,")
+  expect(installed.output).toContain("npm warn deprecated left-pad")
+  expect(installed.output).toContain("ERR_PNPM_FETCH_404")
+  expect(installed.output).toContain("added 40 packages in 3s")
+  expect(shell("ls", cargo)).toBeUndefined()
+})
+
 test("nothing is filtered for other tools, small results or when the saving would not pay for the header", () => {
   const big = Array.from({ length: 300 }, (_, i) => `(pass) case ${i}`).join("\n")
   expect(filterToolOutput({ tool: "read", command: "bun test", isError: false, output: big })).toBeUndefined()
