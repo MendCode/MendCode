@@ -1,0 +1,115 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+
+/**
+ * The compaction-ahead hooks module (`assets/compaction-ahead/register.mjs`) as Claude Code runs it, with a fake `$` around it: a
+ * transcript that grows one request at a time, forks whose replies the caller settles, and Claude Code's own compaction counted
+ * when the hooks pass it on. A fresh module per call, since its state is the module's own. Used by the tests and the replay benchmark.
+ */
+
+export type AheadMessage = {
+  role: "user" | "assistant"
+  text: string
+  toolUses: Array<{ tool_use_id: string; tool: string; input: Record<string, unknown> }>
+  toolResults?: Array<{ tool_use_id: string; text: string; isError: boolean }>
+  handle?: string
+}
+export type ForkReply = { isAnswered: boolean; text?: string; reason?: string }
+type Deferred<T> = { promise: Promise<T>; resolve(value: T): void }
+const deferred = <T>(): Deferred<T> => {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+const MODULE = path.join(import.meta.dir, "../assets/compaction-ahead/register.mjs")
+let folder: string | undefined
+let loaded = 0
+
+type Hook = (...args: any[]) => any
+
+/** Removes the copies of the module the harnesses loaded. */
+export function disposeAheadHarnesses() {
+  if (folder) rmSync(folder, { recursive: true, force: true })
+  folder = undefined
+}
+
+/**
+ * `refuseNewest`: how many of the newest user rows Claude Code does not hold yet in the last request it sent (a `from.upTo` naming
+ * one is refused, as Claude Code refuses a row its snapshot lacks).
+ */
+export async function aheadHarness(input: { at?: number; point?: number; maxTurns?: number; prompt?: string; language?: string; refuseNewest?: number } = {}) {
+  folder ??= mkdtempSync(path.join(tmpdir(), "mendcode-claude-ahead-module-"))
+  const file = path.join(folder, `register-${++loaded}.mjs`)
+  await Bun.write(file, await Bun.file(MODULE).text())
+  const hooks = new Map<string, Hook>()
+  ;(await import(file)).register((name: string, handler: Hook) => void hooks.set(name, handler))
+  const transcript: AheadMessage[] = []
+  const forks: Array<{ prompt: string; upTo: string | undefined; reply: Deferred<ForkReply> }> = []
+  const refused: string[] = []
+  const files: Record<string, string> = { "/ahead/prompt.md": input.prompt ?? "## Goal\nSummarize.", ...(input.language ? { "/ahead/language.txt": input.language } : {}) }
+  const env: Record<string, string> = {
+    MENDCODE_AHEAD_AT: String(input.at ?? 800),
+    MENDCODE_AHEAD_POINT: String(input.point ?? 1000),
+    MENDCODE_AHEAD_MAX_TURNS: String(input.maxTurns ?? 20),
+    MENDCODE_AHEAD_PROMPT_FILE: "/ahead/prompt.md",
+    ...(input.language ? { MENDCODE_AHEAD_LANGUAGE_FILE: "/ahead/language.txt" } : {}),
+  }
+  const $ = {
+    env: { get: async (name: string) => env[name] },
+    fs: { read: async (name: string) => { if (!(name in files)) throw new Error("ENOENT"); return files[name] } },
+    // Rows carry their id only on a read that names `last`, as Claude Code's do.
+    session: { messages: async (args?: { last?: number }) => transcript.slice(args?.last ? -args.last : 0).map((message, index, rows) => ({ ...message, ...(args?.last ? { uuid: `row-${transcript.length - rows.length + index}` } : {}) })) },
+    model: {
+      complete: (request: { prompt: string; from?: { upTo?: string } }) => {
+        const upTo = request.from?.upTo
+        const users = transcript.map((message, index) => (message.role === "user" ? `row-${index}` : undefined)).filter(Boolean)
+        const newest = input.refuseNewest ?? 0
+        if (upTo && newest > 0 && users.slice(-newest).includes(upTo)) {
+          refused.push(upTo)
+          return Promise.reject(new Error("model.complete: nothing to read: no such row in its last request, or none to keep (host check)"))
+        }
+        const reply = deferred<ForkReply>()
+        forks.push({ prompt: request.prompt, upTo, reply })
+        return reply.promise
+      },
+    },
+  }
+  let turn = 0
+  let core = 0
+  return {
+    transcript,
+    forks,
+    refused,
+    core: () => core,
+    /** One main-thread request (or a sub-agent's, with `agentId`): the user message it sent, then its answer, over `tokens`. */
+    async step(tokens: number, agentId?: string) {
+      const id = `toolu_${transcript.length}`
+      transcript.push(transcript.length === 0
+        ? { role: "user", text: `request ${turn}`, toolUses: [] }
+        : { role: "user", text: "", toolUses: [], toolResults: [{ tool_use_id: `toolu_${transcript.length - 1}`, text: "x".repeat(40), isError: false }] })
+      transcript.push({ role: "assistant", text: `step at ${tokens}`, toolUses: [{ tool_use_id: id, tool: "Read", input: { file_path: `src/file-${transcript.length}.ts` } }] })
+      const generator = hooks.get("turn.step")!($, { turnId: "t", index: 0, model: "opus", messageCount: transcript.length, ...(agentId ? { agentId } : {}) }, async function* () {
+        yield { text: "chunk" }
+        return { usage: { input_tokens: 10, cache_read_input_tokens: tokens - 20, cache_creation_input_tokens: 5, output_tokens: 5 } }
+      })
+      let next = await generator.next()
+      while (!next.done) next = await generator.next()
+      return next.value
+    },
+    /** Claude Code compacting: what the hooks answer, or its own compaction (counted in `core`) when they pass it on. */
+    async compact(trigger: "auto" | "manual" | "precompute" = "auto", extra: { instructions?: string; agentId?: string } = {}) {
+      const messages = transcript.map((message, index) => ({ ...message, handle: `h${index}` }))
+      return hooks.get("session.compact")!($, { trigger, messages, ...extra }, async () => {
+        core++
+        return { messages: [{ role: "user", text: "core summary", toolUses: [] }] }
+      })
+    },
+    endTurn() {
+      turn++
+      return hooks.get("turn.complete")!($, { turnId: "t" }, async () => ({ text: "" }))
+    },
+    load: () => hooks.get("session.load")!($, {}, async () => ({ id: "x" })),
+  }
+}

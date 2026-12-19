@@ -1,0 +1,189 @@
+// MendCode's compaction ahead for Claude Code (docs/compaction.md, "Compaction ahead"). MendCode writes this hooks module to its data
+// folder and hands it to the `claude` processes it starts with `--plugin-dir`: Claude Code's own background summary ("precompute")
+// does not run in `claude -p`, so without this every automatic compaction stops the turn while the summary is written.
+//
+// Past MENDCODE_AHEAD_AT tokens, a main-thread request is followed by `$.model.complete({ from: { upTo } })`: the conversation as
+// its last request sent it, up to a known row and read from the prompt cache, with the compaction prompt after it, written in the
+// background while the turn goes on. When Claude
+// Code then compacts (`session.compact`, at its point or on `/compact`), a ready summary answers at once: the summary in place of the
+// messages it covers, and every later message kept as it is. A summary still being written is awaited (it started earlier than a new
+// one would). Anything that no longer fits (the conversation changed under it, a subagent's loop, `/compact` with instructions of its
+// own, a tail too long, a failed fork) leaves the compaction to Claude Code. Nothing is stored: a new process starts with none.
+
+const SUMMARY_PREFIX = "Summary of the conversation so far (earlier messages were compacted):"
+const CONTINUED = "This session is being continued from a previous conversation"
+const RESUME = "The newest messages after this summary are kept verbatim. Continue the latest user request from where it stopped, without asking for confirmation, and reply in the language of the latest real user message."
+const LANGUAGE_LINE = "Write the summary in the user's language."
+const TOOL_CALL_TEXT = /<tool_call\b|"recipient_name"\s*:|\bmulti_tool_use\.parallel\b|^\s*to=[\w.-]+/im
+/** Background summaries one compaction may start: a dropped one may be written again, a bounded number of times. */
+const STARTS_PER_GENERATION = 3
+/** A tail longer than this share of the compaction point would leave the next compaction close: Claude Code writes its own then. */
+const MAX_TAIL_SHARE = 0.5
+
+let config
+let entry
+let starts = 0
+
+async function settings($) {
+  if (config) return config
+  const [at, point, promptFile, languageFile, maxTurns] = await Promise.all([
+    $.env.get("MENDCODE_AHEAD_AT"),
+    $.env.get("MENDCODE_AHEAD_POINT"),
+    $.env.get("MENDCODE_AHEAD_PROMPT_FILE"),
+    $.env.get("MENDCODE_AHEAD_LANGUAGE_FILE"),
+    $.env.get("MENDCODE_AHEAD_MAX_TURNS"),
+  ])
+  config = { at: Number(at), point: Number(point), promptFile, languageFile, maxTurns: Number(maxTurns) > 0 ? Number(maxTurns) : 20 }
+  return config
+}
+
+async function readText($, file) {
+  if (!file) return ""
+  try { return (await $.fs.read(file)).trim() } catch { return "" }
+}
+
+/** What identifies a message across reads: its role, the start and length of its text and its tool call ids. */
+export function fingerprint(message) {
+  if (!message) return ""
+  return JSON.stringify([
+    message.role,
+    message.text.length,
+    message.text.slice(0, 200),
+    (message.toolUses ?? []).map((use) => use.tool_use_id),
+    (message.toolResults ?? []).map((result) => result.tool_use_id),
+  ])
+}
+
+/** A rough token count of messages (4 characters a token), enough to tell a short tail from a long one. */
+export function estimateTokens(messages) {
+  let characters = 0
+  for (const message of messages) {
+    characters += message.text.length
+    for (const use of message.toolUses ?? []) characters += JSON.stringify(use.input ?? {}).length + (use.text?.length ?? 0)
+    for (const result of message.toolResults ?? []) characters += result.text?.length ?? 0
+  }
+  return Math.ceil(characters / 4)
+}
+
+/** Tokens the request was answered over, its answer included: what the next request starts from. */
+export function contextTokens(usage) {
+  if (!usage) return 0
+  return (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.output_tokens ?? 0)
+}
+
+/** A `/compact` MendCode sent with no instructions of the user's: empty, or only the language line it adds. */
+export function plainCompact(instructions) {
+  const text = (instructions ?? "").trim()
+  return !text || (text.startsWith(LANGUAGE_LINE) && !text.includes("\n\n"))
+}
+
+const hasSummary = (message) => message?.role === "user" && (message.text.startsWith(SUMMARY_PREFIX) || message.text.startsWith(CONTINUED))
+
+export function summaryRequest(prompt, language, updating) {
+  const anchor = updating
+    ? "Update the anchored summary at the start of the conversation above (the message that begins with the earlier-summary notice) using the newer history after it. Preserve still-true details, remove stale details and merge in the new facts."
+    : "Create a new anchored summary from the conversation history above."
+  return [anchor, prompt, language, "Compaction has no tools: answer with the summary text only."].filter(Boolean).join("\n\n")
+}
+
+function reset() {
+  entry = undefined
+  starts = 0
+}
+
+function drop(mine) {
+  if (entry === mine) entry = undefined
+}
+
+/** Rows `$.model.complete({ from: { upTo } })` may end at, newest first: user messages (a prompt or tool results). */
+const UP_TO_CANDIDATES = 3
+const REFUSED_ROW = /nothing to read/i
+
+async function maybeStart($, usage) {
+  const { at, promptFile, languageFile } = await settings($)
+  if (entry || starts >= STARTS_PER_GENERATION || !(at > 0) || contextTokens(usage) < at) return
+  // Rows with their ids (a read that names `last`); the summary covers the conversation up to one of them, exactly.
+  const rows = await $.session.messages({ last: 4096 })
+  const candidates = []
+  for (let index = rows.length - 1; index >= 0 && candidates.length < UP_TO_CANDIDATES; index--) {
+    if (rows[index].role === "user" && rows[index].uuid) candidates.push(index)
+  }
+  if (!candidates.length) return
+  const [prompt, language] = await Promise.all([readText($, promptFile), readText($, languageFile)])
+  if (!prompt) return
+  starts++
+  const mine = { state: "writing", first: fingerprint(rows[0]), turns: 0 }
+  entry = mine
+  const request = summaryRequest(prompt, language, hasSummary(rows[0]))
+  mine.done = (async () => {
+    // The conversation as its last request sent it, read from the prompt cache, up to the newest row that request holds: the row
+    // just sent may not be in it yet, and Claude Code refuses a row it does not hold.
+    for (const index of candidates) {
+      let reply
+      try {
+        reply = await $.model.complete({ from: { upTo: rows[index].uuid }, prompt: request })
+      } catch (error) {
+        if (REFUSED_ROW.test(String(error?.message ?? error))) continue
+        return drop(mine)
+      }
+      const text = reply?.isAnswered ? reply.text.trim() : ""
+      if (!text || TOOL_CALL_TEXT.test(text)) return drop(mine)
+      mine.covered = index + 1
+      mine.last = fingerprint(rows[index])
+      mine.text = text
+      mine.state = "ready"
+      return
+    }
+    drop(mine)
+  })()
+}
+
+/** The conversation after an ahead compaction, or undefined when the summary no longer fits it. */
+export function aheadMessages(mine, messages, point) {
+  if (mine.state !== "ready" || messages.length < mine.covered) return undefined
+  if (fingerprint(messages[0]) !== mine.first || fingerprint(messages[mine.covered - 1]) !== mine.last) return undefined
+  const tail = messages.slice(mine.covered)
+  if (point > 0 && estimateTokens(tail) > point * MAX_TAIL_SHARE) return undefined
+  return [{ role: "user", text: `${SUMMARY_PREFIX}\n\n${mine.text}\n\n${RESUME}`, toolUses: [] }, ...tail]
+}
+
+export function register(on) {
+  on("turn.step", async function* ($, e, next) {
+    const result = yield* next(e)
+    if (e.agentId === undefined) {
+      try { await maybeStart($, result?.usage) } catch { /* the compaction stays Claude Code's own */ }
+    }
+    return result
+  })
+
+  on("turn.complete", async ($, e, next) => {
+    if (e.agentId === undefined && entry) {
+      const { maxTurns } = await settings($)
+      if (++entry.turns > maxTurns) drop(entry)
+    }
+    return next(e)
+  })
+
+  on("session.load", async ($, e, next) => {
+    reset()
+    return next(e)
+  })
+
+  on("session.compact", async ($, e, next) => {
+    const own = e.agentId === undefined && (e.trigger === "auto" || (e.trigger === "manual" && plainCompact(e.instructions)))
+    const mine = entry
+    if (own && mine) {
+      if (mine.state === "writing") await mine.done
+      const { point } = await settings($)
+      const messages = entry === mine ? aheadMessages(mine, e.messages, point) : undefined
+      if (messages) {
+        reset()
+        return { messages }
+      }
+      drop(mine)
+    }
+    const result = await next(e)
+    if (e.agentId === undefined && e.trigger !== "precompute" && !result?.skip) reset()
+    return result
+  })
+}
