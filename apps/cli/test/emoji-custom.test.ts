@@ -103,6 +103,8 @@ describe("downloads", () => {
     const to = (...addresses: string[]) => async () => addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }))
     await expect(publicAddresses("cdn.example.com", to("93.184.216.34", "10.0.0.5"))).rejects.toThrow("private network")
     await expect(publicAddresses("cdn.example.com", to("::ffff:127.0.0.1"))).rejects.toThrow("private network")
+    // A resolver that never answers does not outlast the download's own time limit.
+    await expect(publicAddresses("cdn.example.com", () => new Promise(() => undefined), AbortSignal.timeout(20))).rejects.toThrow("timed out")
     expect(await publicAddresses("cdn.example.com", to("2606:2800:220:1::1", "93.184.216.34"))).toEqual(["93.184.216.34", "2606:2800:220:1::1"])
   })
 

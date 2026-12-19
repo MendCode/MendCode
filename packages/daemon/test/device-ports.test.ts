@@ -131,3 +131,21 @@ test("a server that speaks first is heard even when its greeting comes before th
   control.late = 200
   expect(await answer(net.connect({ host: "127.0.0.1", port: localPort }))).toBe("220 ready")
 }, 20_000)
+
+test("a server that floods before the answer to the open is cut at the queue limit instead of kept in memory", async () => {
+  let sent = 0, gone = false
+  const port = await tcp((socket) => {
+    const timer = setInterval(() => { sent += 512 * 1024; socket.write(Buffer.alloc(512 * 1024)) }, 10)
+    const stop = () => { gone = true; clearInterval(timer) }
+    socket.on("error", stop).on("close", stop)
+  })
+  const { device, control } = pair(port)
+  const { localPort } = await device.open({ sessionId: chat, port: await free() })
+  control.late = 3_000
+  let received = 0
+  const client = net.connect({ host: "127.0.0.1", port: localPort }).on("data", (chunk) => { received += chunk.length }).on("error", () => {})
+  await new Promise<void>((resolve) => client.on("close", () => resolve()))
+  expect(received).toBe(0)
+  expect(gone).toBe(true)
+  expect(sent).toBeLessThan(40 * 1024 * 1024)
+}, 20_000)

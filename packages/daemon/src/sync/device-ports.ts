@@ -39,7 +39,8 @@ export function createDevicePorts(options: {
   type Incoming = { stream: string; data?: string; closed?: true }
   /** Streams being opened, and what the hub sent on streams not known here yet: its bytes may come before its answer to the open. */
   let openings = 0
-  const early = new Map<string, Incoming[]>()
+  const early = new Map<string, { items: Incoming[]; cut: boolean }>()
+  let earlyBytes = 0
   const keyOf = (sessionId: SessionId, hubPort: number) => `${sessionId}:${hubPort}`
 
   /** A connection that ended is let go, so the next request opens another: these clients never reconnect by themselves. */
@@ -109,9 +110,12 @@ export function createDevicePorts(options: {
         socket.destroy()
         return
       }
-      streams.set(id, { socket, forward, closing: false })
-      for (const item of early.get(id) ?? []) deliver(item)
-      early.delete(id)
+      const live: Live = { socket, forward, closing: false }
+      streams.set(id, live)
+      const held = early.get(id)
+      if (held?.cut) endStream(id, live)
+      else for (const item of held?.items ?? []) deliver(item)
+      forgetEarly(id)
       startLoop()
     })().finally(settleEarly)
     socket.on("data", (chunk: Buffer) => {
@@ -152,11 +156,27 @@ export function createDevicePorts(options: {
     if (item.data) live.socket.write(Buffer.from(item.data, "base64"))
     if (item.closed) { live.closing = true; live.socket.end(); setTimeout(() => endStream(item.stream, live), 2_000).unref?.() }
   }
+  /** Kept until the open is answered, all streams together within the queue limit: the one that passes it is closed on the hub, and here once it opens. */
+  function keepEarly(item: Incoming) {
+    const held = early.get(item.stream) ?? { items: [], cut: false }
+    early.set(item.stream, held)
+    if (held.cut) return
+    const size = item.data?.length ?? 0
+    if (earlyBytes + size <= SYNC_PORT_QUEUE_BYTES) { held.items.push(item); earlyBytes += size; return }
+    forgetEarly(item.stream)
+    early.set(item.stream, { items: [], cut: true })
+    void upClient().then((client) => call(client, { op: "port-close", stream: item.stream })).catch(() => {})
+  }
+  function forgetEarly(stream: string) {
+    for (const item of early.get(stream)?.items ?? []) earlyBytes -= item.data?.length ?? 0
+    early.delete(stream)
+  }
   /** An open was answered: with none left, the streams still unknown are nobody's. */
   function settleEarly() {
     if (--openings > 0) return
-    const left = [...early.values()].flat()
+    const left = [...early.values()].flatMap((held) => held.items)
     early.clear()
+    earlyBytes = 0
     for (const item of left) deliver(item)
   }
 
@@ -172,7 +192,7 @@ export function createDevicePorts(options: {
           lostSince = 0
           for (const item of reply.streams ?? []) {
             if (streams.has(item.stream) || !openings) deliver(item)
-            else early.set(item.stream, [...early.get(item.stream) ?? [], item])
+            else keepEarly(item)
           }
         } catch (error) {
           try { down?.close() } catch {}
