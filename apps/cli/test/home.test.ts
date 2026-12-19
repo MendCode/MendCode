@@ -225,3 +225,19 @@ describe("homeVisibleSessions", () => {
     expect(homeVisibleSessions(flood).map((s) => s.title)).toEqual(["c0", "c1", "c2"])
   })
 })
+
+describe("home identity reuse", () => {
+  test("a frame that changes nothing the logo reads reuses its rows; another width builds them again with the same result", () => {
+    const first = renderHome({ ...base, width: 120, height: 40, screenHeight: 40 })
+    const again = renderHome({ ...base, width: 120, height: 40, screenHeight: 40 })
+    expect(again).toEqual(first)
+    const logo = first.filter((row) => text(row).includes("▀") || text(row).includes("█"))
+    expect(logo.length).toBeGreaterThan(0)
+    for (const row of logo) expect(again).toContain(row)
+    expect(again.filter((row) => first.includes(row)).length).toBeGreaterThanOrEqual(logo.length)
+    const narrow = renderHome({ ...base, width: 90, height: 40, screenHeight: 40 })
+    expect(narrow.some((row) => first.includes(row) && text(row).trim().length > 0 && logo.includes(row))).toBe(false)
+    const back = renderHome({ ...base, width: 120, height: 40, screenHeight: 40 })
+    expect(back).toEqual(first)
+  })
+})
