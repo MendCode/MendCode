@@ -87,7 +87,7 @@ import { packagesTool } from "./packages-tool"
 import { sessionMetaTool } from "./session-meta-tool"
 import { todayTool } from "./today-tool"
 import { createLazyCodegraph } from "./lazy-codegraph"
-import { GRAPH_TOOL_PATTERNS, graphIndexMode } from "./graph-gate"
+import { GRAPH_TOOL_PATTERNS, graphIndexMode, graphScope } from "./graph-gate"
 import { filteredCatalog, modelAllowed, oncePerTurn } from "./models"
 import { createToolOutputs, toolOutputSettings } from "./tool-output"
 import { createOneTree } from "./one-tree"
@@ -203,7 +203,7 @@ validateRemoteListener(remoteOptions)
 // Code graph tools index lazily on first use; `MENDCODE_CODEGRAPH=0` leaves them out entirely.
 const codegraphStatus = createCodegraphStatus()
 // One indexer for the tools and for the Galaxy panel's code mode (`codegraph.overview`), so both read the same graph of a project.
-const graph = process.env.MENDCODE_CODEGRAPH === "0" ? undefined : createLazyCodegraph({ cacheDir: path.join(dir, "codegraph"), publish: codegraphStatus.publish, mode: (cwd) => graphIndexMode(extractionSettings(), cwd), enabled: () => featureOn(extractionSettings(), "graph_autopilot", { safeMode }) && featureOn(extractionSettings(), "codegraph", { safeMode }), searchOn: () => featureOn(extractionSettings(), "codegraph", { safeMode }), overviewHost: true, log: logLine })
+const graph = process.env.MENDCODE_CODEGRAPH === "0" ? undefined : createLazyCodegraph({ cacheDir: path.join(dir, "codegraph"), publish: codegraphStatus.publish, mode: (cwd) => graphIndexMode(extractionSettings(), cwd), scope: (cwd) => graphScope(extractionSettings(), cwd), enabled: () => featureOn(extractionSettings(), "graph_autopilot", { safeMode }) && featureOn(extractionSettings(), "codegraph", { safeMode }), searchOn: () => featureOn(extractionSettings(), "codegraph", { safeMode }), overviewHost: true, log: logLine })
 /** The graph's answer for a text search (docs/code-graph.md, "Graph answers in a text search"); absent with `MENDCODE_CODEGRAPH=0`. */
 const searchHint = graph?.searchHint
 // Which folders are indexed (docs/code-graph.md): `auto` a git repository under the size limit, or the project's `/graph on|off`.
@@ -211,7 +211,7 @@ const codeGate = graph?.gate
 // Builds the graph of a real project by itself and keeps it fresh (feature `graph_autopilot`, nightly/dev/local by default); the same gate decides where.
 const graphAutopilot = graph?.autopilot
 const codeGraphTools = graph?.tools ?? []
-/** The graph tools leave the model's list in a folder the gate skips; the footer is told once. Unknown yet (a size not measured): listed. */
+/** The graph tools leave the model's list in a folder the gate skips; the footer is told once. A large folder is not skipped: it is indexed in part. */
 const hiddenGraphTools = (directory: string): readonly string[] => {
   if (!codeGate || !featureOn(extractionSettings(), "codegraph", { safeMode })) return []
   const verdict = codeGate.peek({ cwd: directory, mode: graphIndexMode(extractionSettings(), directory) })

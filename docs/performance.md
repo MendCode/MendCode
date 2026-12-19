@@ -595,6 +595,8 @@ Footprint at the prompt 72 → 65 MB, after a turn 77 → 68. Three alternating 
 
 the DFG tier. A terminal that hosts the daemon now restarts with the terminal's own JIT profile (no DFG, no FTL; `leanClientEnv`, apps/cli/src/launcher.ts). The one hot loop of the daemon that needed DFG is scanning files for the code graph (this repository, 3,288 files: 1.7 s with it, 2.3 s without).
 
+Large repositories (2026-12-11): the code graph's walk skips worktrees and second clones and keeps the newest files past its cap instead of refusing the folder ([code graph](code-graph.md#cap)). A/B on a synthetic 20,000-file repository, one build each, base then candidate: JS heap 346 / 341 MB, cache 57.02 / 57.02 MB, first build 39 / 35 s, refresh 0.67 / 0.47 s; RSS is the same (891 / 892 MB) and moves by hundreds of MB between runs with macOS reclaim. The index gate no longer walks a folder when a session opens there.
+
 A refresh with at least 256 files to scan now scans them in a process of its own, the binary with `__codegraph-scan` under the user's environment, every tier on (`packages/codegraph/src/scan-host.ts`); its records come back one line per file, in order, and a host that cannot start or dies leaves the files left to the daemon.
 
 Indexing this repository from a process without DFG: 2.6 s scanning in it, 1.8 s with the host (1.9 s before, with DFG), and the indexing process ends about 50 MB lower. Logged in, balanced, three alternating launches: 135 → 130 MB RSS at the prompt, 145 → 138 after the reply (pi: 133 and 141), footprint and turn CPU the same.
