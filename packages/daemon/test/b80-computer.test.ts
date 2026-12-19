@@ -150,7 +150,7 @@ test("B29 focus-change capture still withholds both keyboard and session bootstr
 })
 
 test("off-by-default tools and unsupported platforms fail without invoking Accessibility", async () => {
-  for (const options of [{ enabled: false }, { platform: "linux" }]) {
+  for (const options of [{ enabled: false }, { platform: "freebsd" }]) {
     const f = fixture(options)
     const result = await runTool(createComputerTools().find((tool) => tool.name === "computer_session")!, { action: "start", mode: "observe", bootstrapCaptureID: crypto.randomUUID() }, { cwd: f.dir, signal: signal(), computer: f.port })
     expect(result.isError).toBe(true)

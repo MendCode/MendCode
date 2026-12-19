@@ -7,9 +7,13 @@ export type BatchOutcome = { index: number; outcome: "dispatched" | "failed" | "
 /**
  * How an action reached the app, least disruptive first. `accessibility`: the element's own action (AXPress, AXSetValue), nothing
  * moves and no focus changes. `posted_event`: a key, text, click or scroll event addressed to the app's process; the user's pointer
- * and the app in front stay where they are. No rung moves the user's pointer or types into whatever is in front.
+ * and the app in front stay where they are. No rung moves the user's pointer or types into whatever is in front. `system_input` (Linux
+ * and Windows only): the system's own keyboard or pointer input, sent only while the bound app is in front; a pointer that moved for it
+ * goes back where it was.
  */
-export type Rung = "accessibility" | "posted_event"
+export type Rung = "accessibility" | "posted_event" | "system_input"
+/** A screenshot written by the helper itself (Linux and Windows): at most `max` pixels on its longest edge. */
+export type HelperCapture = { path: string; region?: { x: number; y: number; width: number; height: number } | null | undefined; windowID?: number | null | undefined; max: number }
 /** The rung an action takes when a backend does not say (a click may still become an AXPress, which only the helper knows). */
 export const defaultRung = (action: SemanticAction["action"]): Rung => action === "press" || action === "setValue" ? "accessibility" : "posted_event"
 
@@ -31,7 +35,8 @@ export type ComputerAccessibility = {
   batch?(target: ComputerTarget, steps: SemanticAction[], signal: AbortSignal): Promise<BatchOutcome[]>
   indicator(signal: AbortSignal, action: () => Promise<void>): Promise<void>
   program?<T>(target: ComputerTarget, signal: AbortSignal, execute: () => Promise<T>): Promise<T>
-  navigation?(pid: number, key: string, signal: AbortSignal): Promise<void>
+  navigation?(pid: number, key: string, signal: AbortSignal): Promise<{ method?: Rung | undefined } | void>
+  capture?(input: HelperCapture, signal: AbortSignal): Promise<{ width: number; height: number; resized?: boolean | undefined }>
   apps?(signal: AbortSignal): Promise<ComputerApp[]>
   resolve?(bundleID: string, signal: AbortSignal): Promise<ComputerTarget>
   /** Identifies a running target, or launches a missing one in the background; never brings it to the front. */
