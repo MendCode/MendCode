@@ -57,6 +57,9 @@ Long conversations and chats that run on another machine get most of this releas
 - A headless run follows a turn that resumed after a usage limit even when the connection dropped meanwhile.
 - The agents card follows sub-agents that started before you opened the terminal, and an older list never replaces a newer one.
 - The image size set in the settings is used with a ChatGPT login too.
+- Custom emoji: a GIF too large to decode is refused, downloads only reach public addresses, selecting text beside an emoji copies what is drawn, and one replaced under its name shows at once.
+- `:name:` stays as typed inside code with several backticks and inside nested fences.
+- `mendcode upgrade --check` names the npm command of your channel, so a beta is not replaced by the stable build.
 - Reading usage stays free when a limit is reached or Claude Code is old, and a model list that could not refresh says why.
 - The syntax check after an edit accepts every valid TOML date and time, and names the line of a JSON or TOML error again.
 - After an edit, MendCode checks the syntax of the changed TypeScript, JavaScript, JSON, YAML or TOML file. A clean file adds nothing; a broken one adds the file, line and column of the error to the tool result so the agent fixes it right away. `/tier syntax_check off` turns it off.

@@ -27,6 +27,14 @@ describe("packageManagerOf", () => {
     for (const [file, id] of cases) expect({ file, id: packageManagerOf(file)?.id }).toEqual({ file, id })
   })
 
+  test("npm's command follows the channel, so a beta is not replaced by the stable build", () => {
+    const file = "/usr/local/lib/node_modules/mendcode/bin/mendcode"
+    expect(packageManagerOf(file)?.update).toContain("mendcode@latest")
+    expect(packageManagerOf(file, "stable")?.update).toContain("mendcode@latest")
+    expect(packageManagerOf(file, "beta")?.update).toContain("mendcode@beta")
+    expect(packageManagerOf(file, "nightly")?.update).toContain("npm has no nightly builds")
+  })
+
   test("the installer's places and a run from source belong to no package manager", () => {
     for (const file of ["/home/u/.local/bin/mendcode", "/usr/local/bin/mendcode", "/Users/u/.mendcode/bin/mendcode", "C:\\Users\\u\\AppData\\Local\\Programs\\mendcode\\mendcode.exe"]) expect(packageManagerOf(file)).toBeUndefined()
     expect(packageManagerOf(undefined)).toBeUndefined()

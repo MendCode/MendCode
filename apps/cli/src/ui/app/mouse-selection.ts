@@ -7,7 +7,7 @@ import { offsetForThumb } from "../../view/scroll-chrome"
 import { scrollWindow } from "../../view/prompt-window"
 import { sideChat } from "./aside"
 import { findLinks } from "../../view/links"
-import { areaAt,belowPrompt, bodyPoint, bodyText, dragEdge, footerRow, footerText, lineSpan, mouseEvent, promptEdge, promptIndex, promptOffsetAt, promptRange, rowText, wordSpan, wrappedRows, wrappedTextAt, type Point, type Selection, type SelectionMap } from "../selection"
+import { areaAt,belowPrompt, bodyPoint, bodyText, dragEdge, footerRow, footerText, lineSpan, mouseEvent, promptEdge, promptIndex, promptOffsetAt, promptRange, rowPictures, rowText, wordSpan, wrappedRows, wrappedTextAt, type Point, type Selection, type SelectionMap } from "../selection"
 
 /** A second press this close (in time) to the last one, on the same cell, is a double click; a third is a triple click. */
 export const DOUBLE_CLICK_MS = 450
@@ -43,11 +43,11 @@ export function createMouseSelection(ctx: AppContext, scroll: { by: (rows: numbe
     if (area === "body") {
       const at = bodyPoint(map, point)
       if (count === 2) {
-        const span = wordSpan(rowText(map, at.row), at.col)
+        const span = wordSpan(rowText(map, at.row), at.col, rowPictures(map, at.row))
         return span ? { anchor: { row: at.row, col: span[0] }, focus: { row: at.row, col: span[1] - 1 }, area, moved: true } : undefined
       }
       const [top, bottom] = wrappedRows(map, at.row)
-      const end = lineSpan(rowText(map, bottom))
+      const end = lineSpan(rowText(map, bottom), rowPictures(map, bottom))
       return end && rowText(map, top).trim() ? { anchor: { row: top, col: 0 }, focus: { row: bottom, col: end[1] - 1 }, area, moved: true } : undefined
     }
     const row = promptIndex(map, point.row)
