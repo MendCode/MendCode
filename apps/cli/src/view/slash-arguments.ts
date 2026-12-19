@@ -26,6 +26,13 @@ export function noteCustomPanels(presets: readonly string[]) {
 }
 
 const ARGUMENTS: Readonly<Record<string, () => readonly SlashArgument[]>> = {
+  profiles: () => [
+    { word: "install", summary: "Install a profile: a folder, npm:, github: or git: source", more: true },
+    { word: "update", summary: "Install the newer version from the profile's own source: [name]", more: true },
+    { word: "remove", summary: "Move profiles to the Trash for 30 days, after one confirmation: <name...>", more: true },
+    { word: "restore", summary: "Bring a removed profile back from the Trash: [name]", more: true },
+    { word: "trash", summary: "List the removed profiles and the days left to restore them" },
+  ],
   compaction: () => [{ word: "mode", summary: "How a full context is packed: ahead, classic or off", more: true }],
   "compaction mode": () => [
     { word: "ahead", summary: "Write the summary in the background and swap it in with no wait (default)" },
