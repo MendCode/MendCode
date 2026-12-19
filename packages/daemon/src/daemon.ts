@@ -1,4 +1,4 @@
-import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, claudeFastModel, estimateTokens, usageContext } from "@mendcode/protocol/wire"
+import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, claudeFastModel, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
 import { AGENT_CALLER_CAPABILITY } from "@mendcode/protocol"
 import { claudeAlias, claudeCompactEnv } from "./claude-models"
 import { recoverUsage } from "./usage-recovery"
@@ -30,7 +30,7 @@ import { attachPrReference } from "./pr-reference"
 import { createSessionLifecycle, lifecycleOf } from "./session-lifecycle"
 import { createContinuity } from "./continuity"
 import { createBudgets, type BudgetPort, type BudgetUsage } from "./budgets"
-import { createAuxiliaryUsage, type AuxiliaryComplete, type AuxiliaryUsagePort } from "./usage-auxiliary"
+import { ATTRIBUTION_ROLES, createAuxiliaryUsage, type AuxiliaryComplete, type AuxiliaryUsagePort } from "./usage-auxiliary"
 import { createSetupService } from "./setup"
 import { createReasoningService } from "./reasoning"
 import { createActivityAudio, type AudioPlayer } from "./activity-audio"
@@ -1402,7 +1402,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const setup = createSetupService({ dir: options.dir, store, catalog, engine: options.info?.engine ?? "unknown", complete: Boolean(options.complete || options.setupComplete), budgets, prompt: (directory) => promptModes.status(directory), ...(options.info?.login ? { login: options.info.login } : {}), ...(options.providers?.inventory ? { inventory: () => options.providers!.inventory!() } : {}) })
   const setupCalls = new Set<AbortController>()
   /** Calls outside turns go to `/usage`'s Auxiliary section (docs/usage.md); the ledger keeps counting them as before. */
-  const auxiliaryUsage = createAuxiliaryUsage({ store, now: () => clock.now(), price: (usage) => budgets.price(usage), log: (message) => logLine("warn", message) })
+  // A call outside turns adds to the footer's today too (`usageToday` exists before any such call runs).
+  const auxiliaryUsage = createAuxiliaryUsage({ store, now: () => clock.now(), price: (usage) => budgets.price(usage), log: (message) => logLine("warn", message), recorded: (call) => usageToday.record(call) })
   /** One tool-less completion outside a turn: guarded by the budget, counted by the ledger and recorded under `auxiliary`'s role. */
   const completeBudgeted: AuxiliaryComplete | undefined = options.complete ? async ({ auxiliary, onUsage, ...request }) => {
     const model = request.model ?? catalog.defaults
@@ -2229,8 +2230,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     clock,
     seed: (() => {
       const day = localDay(clock.now())
-      return store.usageDaily({ from: day, to: day }).reduce(
-        (sum, entry) => ({ tokens: sum.tokens + entry.input + entry.output + entry.reasoning + entry.cacheRead + entry.cacheWrite, calls: sum.calls + entry.calls, costMicros: sum.costMicros + entry.costMicros }),
+      // The turns' daily sums and the calls outside turns (not those whose turns the sums already hold), as `mendcode usage` counts today.
+      return [...store.usageDaily({ from: day, to: day }), ...store.usageAuxiliary.days({ from: day, to: day }, ATTRIBUTION_ROLES)].reduce(
+        (sum, entry) => ({ tokens: sum.tokens + usageTokens(entry), calls: sum.calls + entry.calls, costMicros: sum.costMicros + entry.costMicros }),
         { tokens: 0, calls: 0, costMicros: 0 },
       )
     })(),

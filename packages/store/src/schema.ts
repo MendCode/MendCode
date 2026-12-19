@@ -307,7 +307,7 @@ CREATE TABLE IF NOT EXISTS usage_tools (
 
 -- Usage insights (usage-insights.ts). Efforts: turns per reasoning effort ("default" when the session has
 -- none), counted at turn.started; not backfilled (effort is not in older events). Skills: skill loads per day,
--- from tool_call items titled "skill: <name>". Session stats: turns, tokens (input + output) and active_ms
+-- from tool_call items titled "skill: <name>". Session stats: turns, tokens (input + output + cache read + write) and active_ms
 -- (sum of turn durations) per session. Skills and session stats are backfilled once from the event log.
 CREATE TABLE IF NOT EXISTS usage_efforts (
   day TEXT NOT NULL,

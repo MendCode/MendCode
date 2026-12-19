@@ -49,7 +49,7 @@ import { runSnip, SNIP_TOOL } from "./snip"
 import type { CompoundCall } from "./compound-budget"
 import { hostable, hostAlwaysLoaded } from "./host-tools"
 import { batchEnd, orderedAsk, runsConcurrently } from "./parallel-calls"
-import { activeToolNames, createToolSearch, impliedTools, isPrimaryIn, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
+import { activeToolNames, createToolSearch, impliedTools, isPrimaryIn, MAX_DISCOVERED_TOOLS, PLAN_TOOLS, searchTools, TOOL_SEARCH_NAME, withoutDiscovered, type CatalogMode, type ToolCatalog } from "./tool-discovery"
 import { compactToolSchema } from "./tool-schema"
 import { CODE_TOOL } from "./code-mode"
 import { createIdFactory, tierIncludes, featureOn } from "@mendcode/protocol/wire"
@@ -97,6 +97,10 @@ function lastPrompt(messages: readonly ModelMessage[]) {
 }
 
 const CONTEXT_PREVIEW_CHARS = 60
+/** Sessions whose listed deferred tools are remembered (`keepListed`); the least recently used is forgotten past this many. */
+const LISTED_SESSIONS = 256
+/** Tools only plan mode implies; they leave the list with plan mode. */
+const PLAN_ONLY_TOOLS: ReadonlySet<string> = new Set(["plan_submit", "plan_review", "plan_exit"])
 /** Longest wait for one command that moved to the background before the turn answers: above the longest `shell` timeout, which stops it first. */
 const YIELD_WAIT_MS = 31 * 60_000
 /** Output of such a command given to the model when it ends (head and tail kept). */
@@ -839,6 +843,23 @@ export function createNativeEngine(options: {
     ]
   }
 
+  /**
+   * Deferred tools a session already listed stay listed, in the order they first were, until its next compaction. The tool list comes
+   * before the system prompt and the conversation in every provider's cached prefix, so a tool that left the list (a background command
+   * ended, so `shell_kill` was no longer implied) or came back made the next call read the whole conversation uncached. New tools are
+   * appended after the kept ones. Plan-mode tools still leave with plan mode: outside it they could not run.
+   */
+  function keepListed(sessionId: SessionId, generation: number, active: Set<string>, plan: boolean) {
+    const kept = listedTools.get(sessionId)
+    const names = kept && kept.generation === generation ? kept.names.filter((name) => plan || !PLAN_ONLY_TOOLS.has(name)) : []
+    for (const name of active) if (!names.includes(name) && names.length < MAX_DISCOVERED_TOOLS) names.push(name)
+    listedTools.delete(sessionId)
+    listedTools.set(sessionId, { generation, names })
+    if (listedTools.size > LISTED_SESSIONS) listedTools.delete(listedTools.keys().next().value!)
+    active.clear()
+    for (const name of names) active.add(name)
+  }
+
   function withDiscovery(base: Toolset, messages: readonly ModelMessage[], plan = false, sessionId?: SessionId): Toolset {
     // Retain recent conversation during compaction, but renew discovery after its retained turns.
     const checkpoint = checkpointOf(messages)
@@ -860,6 +881,8 @@ export function createNativeEngine(options: {
     // (no search first), and cost nothing in a session without a goal, whatever `plan_tools` says.
     const goal = sessionId !== undefined && options.goals ? options.goals(sessionId).get() : undefined
     if (goal && goal.status !== "complete" && goal.status !== "budget_limited") for (const name of GOAL_TOOL_NAMES) if (!primary(name)) active.add(name)
+    // The main conversation's list only: an inline child shares the session id but has its own catalogue.
+    if (sessionId !== undefined && base.main) keepListed(sessionId, checkpoint?.generation ?? 0, active, plan)
     const codeAllowed = policy().experimental?.code_mode === true && (!base.agent || agentAllows(base.agent, CODE_TOOL.name))
     const eligible = withPolicy(codeAllowed ? { ...base, specs: [...base.specs.filter((spec) => spec.name !== CODE_TOOL.name), toSpec(CODE_TOOL)], codeCatalog: base, codeActive: active } : base)
     const discovery = discoveryOn()
@@ -934,6 +957,8 @@ export function createNativeEngine(options: {
   const lastSpecs = new Map<SessionId, ToolSpec[]>()
   /** The catalogue (listed and deferred) of each session's last main call, for `/context` and the calls that send no tools of their own. */
   const lastCatalog = new Map<SessionId, ToolCatalog>()
+  /** The deferred tools each session listed since its last compaction, in first-listed order (`keepListed`). */
+  const listedTools = new Map<SessionId, { generation: number; names: string[] }>()
   /** The custom agent each session's last turn ran as, for `/context`. */
   const lastAgent = new Map<SessionId, AgentProfile | undefined>()
   const lastSubagents = new Map<SessionId, AgentProfile[]>()

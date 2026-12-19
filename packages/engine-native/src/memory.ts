@@ -4,6 +4,7 @@ import { checkMemoryCategory, memoryCategoryId, type MemoryEntry, type MemoryId,
 import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
 import { memoryNoticeMeta, memoryNoticeText, type MemoryNoticeAction } from "./memory-notice"
+import { MEMORY_BLOCK_HEAD } from "./system-split"
 
 export const MEMORY_BLOCK_CHARS = 6_000
 
@@ -33,8 +34,8 @@ export function memoryBlock(entries: MemoryEntry[], maxChars = MEMORY_BLOCK_CHAR
   if (lines.length === 0) return ""
   const omitted = (options.total ?? ordered.length) - lines.length
   return [
-    "<mendcode_memory>",
-    "Facts and preferences the user saved for you. Follow them unless the user says otherwise now.",
+    // The Responses adapter cuts the system prompt at this head (system-split.ts): keep them one constant.
+    MEMORY_BLOCK_HEAD,
     ...lines,
     ...(omitted > 0 ? [options.ordered ? `(${omitted} more saved memories not shown; search them with memory_graph)` : `(${omitted} older entries not shown)`] : []),
     "</mendcode_memory>",

@@ -1565,8 +1565,8 @@ describe("claude compaction spend", () => {
     const resumed = { ...compactResult, usage: { input_tokens: 2_745, output_tokens: 16_543, cache_read_input_tokens: 2_228_317, cache_creation_input_tokens: 110_428 }, modelUsage: { "claude-opus-5-5": { inputTokens: 481_309, outputTokens: 3_141_144, cacheReadInputTokens: 751_689_027, cacheCreationInputTokens: 11_895_150 } } }
     const mark: { spend?: unknown } = {}
     expect(turnUsage(mark, [{ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto" } }, resumed])).toMatchObject({ input: 2_745, output: 16_543, cacheRead: 2_228_317, cacheWrite: 110_428 })
-    // The mark is set from that result, so the process's next compaction is counted from there.
-    expect(mark.spend).toEqual({ input: 481_309, output: 3_141_144, cacheRead: 751_689_027, cacheWrite: 11_895_150 })
+    // The mark is set from that result, so the process's next turn is counted from there.
+    expect(mark.spend).toEqual({ "claude-opus-5-5": { input: 481_309, output: 3_141_144, reasoning: 0, cacheRead: 751_689_027, cacheWrite: 11_895_150 } })
   })
 
   test("a turn that compacts records the session's whole spend only for a new conversation's process, never a resumed one's", async () => {
@@ -1634,12 +1634,13 @@ describe("claude compaction spend", () => {
     h.engine.stop()
   })
 
-  test("a turn without compaction keeps Claude Code's own figures, and a first result has no gap to add", () => {
+  test("a resumed process's first result has no mark to count from; the next one counts the running total's whole growth", () => {
     expect(turnUsage({}, [{ type: "system", subtype: "compact_boundary" }, hello])).toMatchObject({ input: 2, output: 23, cacheWrite: 37_283 })
     const mark = {}
     turnUsage(mark, [hello])
+    // The main thread spent 10 and 5; the rest of the growth is calls `result.usage` leaves out (sub-agents), counted all the same.
     const later = { ...compactResult, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }
-    expect(turnUsage(mark, [later])).toMatchObject({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0 })
+    expect(turnUsage(mark, [later])).toMatchObject({ input: 1_998, output: 835, cacheRead: 24_863, cacheWrite: 12_442 })
   })
 })
 

@@ -23,7 +23,7 @@ import { homedir } from "node:os"
 import path from "node:path"
 import {
   CHATGPT_CODEX_BASE_URL,
-  CHATGPT_PLAN_BASE_URL,
+  CHATGPT_PLAN_ROUTE,
   chatgptQuota,
   codexSubscriptionHeaders,
   importedChatgptLogin,
@@ -404,17 +404,12 @@ let stopAcp: (() => void) | undefined
 const CHATGPT_HEADER_TIMEOUT_MS = 10_000
 /** After the headers the backend sends `response.created` in the same second; a body with no byte for this long is retried at once. Later silence keeps the stream's own 120 s limit. */
 const CHATGPT_FIRST_EVENT_TIMEOUT_MS = 20_000
-/**
- * Fields Sign in with ChatGPT refuses on `api.openai.com/v1` (developers.openai.com/siwc/token-sharing-open-source/preview-limitations);
- * `service_tier` too, an override the route names as unsupported.
- */
-const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id", "service_tier"] as const
 /** The ChatGPT login's provider: a Sign in with ChatGPT login is spent on api.openai.com, a Codex-style one on the subscription backend; chosen per call. */
 function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void }): import("@mendcode/engine-native").ModelProvider {
   const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
-  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, serviceTier: () => extractionSettings().serviceTier === "fast" ? "priority" : undefined })
-  // No hosted image generation, no native compaction, no client tool search on this route; the conversation id header is the backend's, not the API's.
-  const plan = createResponsesProvider({ ...common, baseUrl: CHATGPT_PLAN_BASE_URL, hostedTools: ["web_search"], nativeCompaction: false, clientToolSearch: false, routingHeader: false, unsupportedFields: CHATGPT_PLAN_UNSUPPORTED })
+  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, serviceTier: () => extractionSettings().serviceTier === "fast" ? "priority" : undefined })
+  // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
+  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE })
   const pick = () => providerAuth.chatgpt.route() === "plan" ? plan : codex
   return {
     id: common.id,

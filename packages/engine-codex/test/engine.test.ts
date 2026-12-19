@@ -319,6 +319,8 @@ describe("codex engine (fake app-server)", () => {
         api.notify("turn/started", { threadId: "thr1", turn: { id: "turn1" } })
         api.notify(...update({ inputTokens: 50_000, cachedInputTokens: 40_000, outputTokens: 500, reasoningOutputTokens: 100 }, { inputTokens: 50_000, cachedInputTokens: 40_000, outputTokens: 500, reasoningOutputTokens: 100 }, 258_000))
         api.notify(...update({ inputTokens: 52_000, cachedInputTokens: 50_000, outputTokens: 700, reasoningOutputTokens: 200 }, { inputTokens: 102_000, cachedInputTokens: 90_000, outputTokens: 1_200, reasoningOutputTokens: 300 }, 258_000))
+        // The same update again (its running total did not move): one call, counted once.
+        api.notify(...update({ inputTokens: 52_000, cachedInputTokens: 50_000, outputTokens: 700, reasoningOutputTokens: 200 }, { inputTokens: 102_000, cachedInputTokens: 90_000, outputTokens: 1_200, reasoningOutputTokens: 300 }, 258_000))
         api.notify(...update({ inputTokens: 300_000, cachedInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 0 }, { inputTokens: 402_000, cachedInputTokens: 90_000, outputTokens: 1_210, reasoningOutputTokens: 300 }, 258_000))
         api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } })
       }),
