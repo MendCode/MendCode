@@ -474,7 +474,7 @@ export function createApp(input: AppInput) {
     return { shells, agents }
   }
   /** A transcript with every option the app gives it; a chat switch makes its own through this, so views and model names keep applying. */
-  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
+  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, commandOf: (text) => slashMenu.command(text)?.end, frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
   appState.transcript = newTranscript()
   // Page states are created when the page first opens (its module loads lazily, see lazy-pages.ts).
   appState.contextState = {}
@@ -747,7 +747,7 @@ export function createApp(input: AppInput) {
   const { openSkills, skillsKey } = createSkills(ctx, { loadPage: () => loadPage("skills") })
   const { ensureScratch, editScratch, endScratchEdit, saveScratch, scratchKey, scratchPaste } = createScratch(ctx, { loadAgentShells })
   const compactionLive = createCompactionLive(ctx, { editScratch, endScratchEdit, ensureScratch })
-  const { endGoalEdit, saveGoalEdit, goalCommand, confirmGoalPrompt } = createGoal(ctx)
+  const { endGoalEdit, saveGoalEdit, goalCommand, confirmGoalPrompt, goalAction, goalCardKey } = createGoal(ctx)
   const { limitCommand, limitKey, limitClick, limitEscape } = createUsageLimit(ctx)
   const { daemonCommand, whenIdle, noteTurnEnded, cancelWait, reconcile: reconcileDaemon } = createDaemon(ctx, { reloadTerminal: async () => refreshThemes() })
   const { prCommand, reposKey } = createPrWatchCommand(ctx, { setFlags })
@@ -1155,6 +1155,8 @@ export function createApp(input: AppInput) {
     tuiActions,
     rewind,
     confirmGoalPrompt,
+    goalAction,
+    goalCardKey,
     limitKey,
     limitClick,
     limitEscape,

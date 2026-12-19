@@ -8,7 +8,7 @@ import { DEFAULT_FOOTER } from "@mendcode/protocol/wire"
 import { glyphs } from "../src/ui/theme"
 import { parseSlash } from "../src/view/commands"
 import { renderFooter, type FooterInput } from "../src/view/footer"
-import { goalCardRows, goalElapsedMs, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
+import { goalActions, goalCardRows, goalElapsedMs, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
 import { createTranscript } from "../src/view/transcript"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, conversation, ids, NOW, plain, type HarnessOptions } from "./session-ui-harness"
@@ -29,6 +29,8 @@ describe("/goal arguments", () => {
     for (const word of ["edit", "pause", "resume", "clear"] as const) expect(parseGoalCommand(` ${word.toUpperCase()} `)).toEqual({ ok: true, command: { kind: word } })
     // `off` is the obvious way to turn a goal off: the same as clear.
     expect(parseGoalCommand("off")).toEqual({ ok: true, command: { kind: "clear" } })
+    expect(parseGoalCommand("cancel")).toEqual({ ok: true, command: { kind: "clear" } })
+    expect(parseGoalCommand("cancel the old exports")).toMatchObject({ ok: true, command: { kind: "set" } })
     expect(parseGoalCommand("off the record notes")).toMatchObject({ ok: true, command: { kind: "set" } })
   })
 
@@ -118,25 +120,31 @@ describe("goal indicator", () => {
     expect(goalPromptAfter({ type: "goal.changed", change: "progress", goal: failed })).toBeUndefined()
     expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: goalOf() })).toBeUndefined()
     expect(goalPromptAfter({ type: "turn.failed" })).toBeUndefined()
-    expect(goalSummaryHint(failed)).toStartWith("/goal resume")
-    expect(goalSummaryHint(goalOf())).toStartWith("/goal pause")
+    expect(goalActions(failed)).toEqual(["resume", "edit", "cancel"])
+    expect(goalActions(goalOf())).toEqual(["pause", "edit", "cancel"])
+    expect(goalActions(goalOf({ status: "complete" }))).toEqual([])
+    expect(goalSummaryHint(goalOf())).toBe("tab and enter choose · esc closes")
   })
 })
 
 describe("goal cards", () => {
-  const card = (change: GoalChange, patch: Partial<Goal>, width = 80) => goalCardRows({ change, goal: goalOf(patch), at: NOW }, width).map(plain)
+  const card = (change: GoalChange, patch: Partial<Goal>, width = 80, live = true) => goalCardRows({ change, goal: goalOf(patch), at: NOW, ...(live ? { live } : {}) }, width, g).map(plain)
 
   test("created, complete, blocked and limited goals get a card; pause, resume and usage do not", () => {
-    expect(card("created", {})[0]).toContain("Goal set")
-    // The chat says how to turn the goal off where it starts.
-    expect(card("created", {}).join("\n")).toContain("/goal pause holds it · /goal off removes it")
-    expect(card("status", { status: "complete" }).join("\n")).not.toContain("/goal off")
-    expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("Goal complete")
-    expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("all green")
-    expect(card("status", { status: "blocked", note: "needs the API key" }).join("\n")).toContain("needs the API key")
-    expect(card("status", { status: "budget_limited", tokenBudget: 12_000 })[0]).toContain("Goal budget reached")
-    expect(card("status", { status: "usage_limited" })[0]).toContain("Goal stopped · usage limit")
+    expect(card("created", {})).toEqual(["  ◎ make the tests pass", "    active · 3m · 12k tokens", "     pause   edit   cancel "])
+    const ended = card("status", { status: "complete", note: "all green" }).join("\n")
+    expect(ended).toContain("✓ make the tests pass")
+    expect(ended).toContain("complete · 3m")
+    expect(ended).toContain("all green")
+    expect(ended).not.toContain("cancel")
+    const blocked = card("status", { status: "blocked", note: "needs the API key" }).join("\n")
+    expect(blocked).toContain("needs the API key")
+    expect(blocked).toContain(" resume   edit   cancel ")
+    expect(card("status", { status: "budget_limited", tokenBudget: 12_000 }).join("\n")).toContain("budget reached")
+    expect(card("status", { status: "usage_limited" }).join("\n")).toContain("usage limit")
     expect(card("stalled", { stalled: "the last turn failed" }).join("\n")).toContain("the last turn failed")
+    // A card the goal has moved on from says what happened and has nothing to press.
+    expect(card("created", { tokenBudget: 50_000 }, 80, false)).toEqual(["  ◎ make the tests pass", "    goal set · budget 50k"])
     expect(card("status", { status: "paused" })).toEqual([])
     expect(card("progress", {})).toEqual([])
     expect(card("edited", {})).toEqual([])
@@ -147,9 +155,8 @@ describe("goal cards", () => {
     const rows = card("created", { objective: "line of the objective ".repeat(40), tokenBudget: 50_000 }, 40)
     expect(rows.every((row) => row.length <= 40)).toBe(true)
     expect(rows.join("\n")).toContain("more lines")
-    expect(rows).toContain("  active · 12k of 50k tokens · 3m")
-    // The new goal's card ends with how to stop it, wrapped inside the width.
-    expect(rows.slice(-2).map((row) => row.trim()).join(" ")).toBe("/goal pause holds it · /goal off removes it")
+    expect(rows).toContain("    active · 3m · 12k of 50k tokens")
+    expect(rows.at(-1)).toBe("     pause   edit   cancel ")
   })
 })
 
@@ -173,12 +180,42 @@ describe("goal in the transcript", () => {
     expect(transcript.goal?.tokensUsed).toBe(500)
     emitGoal(chat, "status", { ...goal, status: "complete", note: "done" }, "agent")
     const rows = transcript.viewport(80, 30).map((line) => line.text)
-    expect(rows.some((row) => row.includes("Goal set"))).toBe(true)
+    expect(rows.some((row) => row.includes("goal set"))).toBe(true)
     expect(rows.some((row) => row.includes("goal · continuing"))).toBe(true)
-    expect(rows.some((row) => row.includes("Goal complete"))).toBe(true)
+    expect(rows.some((row) => row.includes("complete · 3m"))).toBe(true)
     expect(transcript.goal?.status).toBe("complete")
     emitGoal(chat, "cleared", { ...goal, status: "complete" })
     expect(transcript.goal).toBeUndefined()
+  })
+
+  test("only the last card of the goal in force has buttons, it follows the goal, and the goal's own turns say so once", () => {
+    const transcript = createTranscript({ glyphs: g, mode: "balanced", now: () => NOW })
+    const sessionId = ids("session")
+    const chat = conversation(sessionId, (event) => transcript.apply(event))
+    const turn = (meta?: Record<string, unknown>, said = "goal · continuing") => {
+      const turnId = ids("turn"), itemId = ids("item")
+      chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+      chat.emit({ type: "item.started", turnId, itemId, kind: "user_message", ...(meta ? { meta } : {}) })
+      chat.emit({ type: "item.completed", itemId, status: "ok", text: said })
+    }
+    const lines = () => transcript.viewport(80, 60).map((line) => line.text)
+    const count = (word: string) => lines().filter((row) => row.includes(word)).length
+    const buttons = () => transcript.viewport(80, 60).flatMap((line) => line.copy ?? []).filter((region) => region.open === "goal").map((region) => region.text)
+    const first = goalOf({ objective: "old goal" }, sessionId)
+    emitGoal(chat, "created", first)
+    expect(buttons()).toEqual(["pause", "edit", "cancel"])
+    emitGoal(chat, "status", { ...first, status: "paused" })
+    expect(buttons()).toEqual(["resume", "edit", "cancel"])
+    expect(lines().join("\n")).toContain("paused · 3m")
+    emitGoal(chat, "cleared", first)
+    expect(buttons()).toEqual([])
+    emitGoal(chat, "created", goalOf({ objective: "new goal" }, sessionId))
+    expect(buttons()).toEqual(["pause", "edit", "cancel"])
+    for (let i = 0; i < 3; i++) turn({ notice: true, goal: "continuation" })
+    expect(count("goal · continuing")).toBe(1)
+    turn(undefined, "how is it going?")
+    turn({ notice: true, goal: "continuation" })
+    expect(count("goal · continuing")).toBe(2)
   })
 
   test("a progress event adds no card", () => {
@@ -197,7 +234,7 @@ describe("goal in the transcript", () => {
     const { turnId } = chat.exchange("question", "answer")
     chat.undo(turnId)
     const rows = transcript.viewport(80, 30).map((line) => line.text).join("\n")
-    expect(rows).toContain("Goal set")
+    expect(rows).toContain("◎ make the tests pass")
     expect(rows).not.toContain("answer")
   })
 })
@@ -258,8 +295,12 @@ describe("/goal in the app", () => {
     const rows = h.text().join("\n")
     expect(rows).toMatch(/objective\s+ship the release/)
     expect(rows).toMatch(/tokens\s+12k of 50k tokens/)
-    expect(rows).toContain("/goal pause")
+    expect(rows).toContain(" pause   edit   cancel ")
     expect(h.sent.filter((command) => command.type.startsWith("goal."))).toEqual([])
+    // Tab walks over the buttons and Enter runs the one it stands on.
+    await h.type("\t")
+    await h.type("\r")
+    expect(h.sentOf("goal.update")).toEqual([{ type: "goal.update", sessionId: h.sessionId, status: "paused" }])
   })
 
   test.each(["minimal", "balanced", "full"] as const)("the %s view shows the indicator once while the session has a goal, and not without one", (mode) => {

@@ -13,9 +13,12 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 - Bots can have a display name with capitals, spaces and accents, separate from their command identifier.
 - Bot chats in Projects show their bot's icon, color and name. Every bot row has a new-chat `+` and the `n` shortcut.
+- Slash commands look like commands: the name takes the theme's color, the prompt says what goes after it, and the options show up with a phrase each and the current value marked. It works for built-in, package, skill and MCP commands.
+- `/goal cancel` removes the goal, like `/goal off`.
 
 ### Changed
 
+- A goal's card shows the objective, state, time and tokens in two lines, with `pause`, `edit` and `cancel` buttons. `goal · continuing` is no longer repeated on every turn.
 - The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
 - `/whatsnew` opens with what is worth trying in this version: an example as you would see it, its command ready to try, and every change one key away. It calls a model only if you ask with `p`, after showing the cost.
 

@@ -438,6 +438,8 @@ export type AppState = {
   scratchFor: string | undefined
   /** `/goal`'s card: the summary, or a question (replace the goal, resume it) that `y` answers; esc closes it. */
   goalPrompt: GoalPrompt | undefined
+  /** The screen cells of the `/goal` card's buttons while it is open. */
+  goalButtons?: import("../../view/rewind-card").RewindCardView["buttons"]
   /** Set while the prompt edits the goal's objective: Enter saves it, Esc drops the edit. `draft` is what the prompt held before. */
   editingGoal: { draft: string } | undefined
   /** v1's `!` shell mode: the prompt runs its text as a command instead of sending it to the model. */

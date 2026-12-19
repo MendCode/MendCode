@@ -95,6 +95,8 @@ export function createKeys(ctx: AppContext, actions: {
   tuiActions: TuiActions
   rewind: ReturnType<typeof createSession>["rewind"]
   confirmGoalPrompt: ReturnType<typeof createGoal>["confirmGoalPrompt"]
+  goalAction: ReturnType<typeof createGoal>["goalAction"]
+  goalCardKey: ReturnType<typeof createGoal>["goalCardKey"]
   /** ctrl+s with the usage-limit bar open (false when it is not) and a click on one of its chips. */
   limitKey: () => Promise<boolean>
   limitClick: (row: number, col: number) => Promise<boolean>
@@ -154,7 +156,7 @@ export function createKeys(ctx: AppContext, actions: {
     // A loopback address in a chat the hub runs is the hub's own: forward its port first (docs/sync.md, "Ports of a hub chat").
     if (loopbackPort(url) !== undefined && [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)) { void portsFor(ctx).then((ports) => ports.click(url)); return }
     void input.send({ type: "url.open", url }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message}`) })
-  }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }), openChild: (taskId) => void actions.openAgent(taskId).then(() => ctx.requestFrame()) })
+  }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }), goalAction: (action) => void actions.goalAction(action), openChild: (taskId) => void actions.openAgent(taskId).then(() => ctx.requestFrame()) })
   const vim = ctx.vim
   const optionKeys = createOptionKeys(ctx)
   /** A session row of the list opens its chat; a workflow's run opens on /workflows, where its tasks are. */
@@ -636,6 +638,8 @@ export function createKeys(ctx: AppContext, actions: {
       if (state.requestArea && hit) return state.requestArea.kind === "approval" ? pickApproval(hit.index) : pickQuestion(hit.index)
       const chip = state.sendChipArea
       if (chip && click.row === chip.row && click.col >= chip.from && click.col < chip.to) return promoteQueued()
+      const goalButton = state.goalPrompt && state.goalButtons?.row === click.row ? state.goalButtons.regions.find((region) => click.col >= region.from && click.col < region.to) : undefined
+      if (goalButton) return actions.goalAction(goalButton.action)
       if (await actions.limitClick(click.row, click.col)) return
       if (state.noticeArea && click.row === state.noticeArea.row && state.noticeAction) {
         const run = state.noticeAction.run
@@ -732,6 +736,7 @@ export function createKeys(ctx: AppContext, actions: {
       state.goalPrompt = undefined
       return requestFrame()
     }
+    if (state.goalPrompt && await actions.goalCardKey(key)) return
     if (state.goalPrompt && state.goalPrompt.kind !== "summary" && key === "y" && editor.isEmpty()) {
       await confirmGoalPrompt()
       return requestFrame()
@@ -768,8 +773,8 @@ export function createKeys(ctx: AppContext, actions: {
     // Enter on a half-typed argument word (`/pr rev`) takes the highlighted one, like a half-typed command; a word that only contains what was typed
     // (`/sandbox on`, read-only) is never taken for it, and on a blank word Enter runs the command as typed.
     const typedArgument = editor.text.trim().toLowerCase()
-    const halfArgument = chosen?.argument && !chosen.argument.path && /\S$/.test(editor.text) && typedArgument !== `/${chosen.name}` && `/${chosen.name}`.startsWith(typedArgument)
-    if (chosen && (key === "\t" || key === "\r" && ((!parseSlash(editor.text) && editor.text !== `/${chosen.name}`) || halfArgument || state.suggestion > 0))) return complete(Math.min(state.suggestion, suggestions.length - 1), key === "\t")
+    const halfArgument = chosen?.argument && !chosen.argument.path && !chosen.argument.prose && /\S$/.test(editor.text) && typedArgument !== `/${chosen.name}` && `/${chosen.name}`.startsWith(typedArgument)
+    if (chosen && (key === "\t" || key === "\r" && ((!parseSlash(editor.text) && editor.text !== `/${chosen.name}`) || halfArgument || state.suggestion > 0 || chosen.argument && actions.slashMenu.picked()))) return complete(Math.min(state.suggestion, suggestions.length - 1), key === "\t")
     if (mentionActive && (key === "\t" || key === "\r")) return completeMention(Math.min(state.mentionSuggestion, state.mentionResults.length - 1))
     if (mentionActive && key === "\x1b") return closeMentions()
     if (mentionActive && (key === "\x1b[A" || key === "\x1b[B")) {

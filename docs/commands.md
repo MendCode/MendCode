@@ -264,11 +264,18 @@ B74 provides `/org`, `/console`, `/share [create|sync]`, `/unshare`, and headles
 
 ## Arguments
 
-After a command's name and a space, the `/` menu lists its fixed words (`view/slash-arguments.ts`). Matches appear in order: exact word, words that start with what you typed, then words that only contain it.
+A command that exists is written in the theme's color as you type it, and in the message you sent. An unknown name or a path such as `/Users/me` is not.
+
+After the space, the prompt's top line names what goes there (`goal · objective`) and a muted guide says what to write; it leaves with the first character. Command files, skills, packages and MCP prompts show their `argument-hint`, and one that is a plain choice (`[staging|production]`) is offered as words. Commands that take nothing show nothing. Where the prompt has no top line, the guide starts with the name.
+
+What a built-in command expects is declared in `view/slash-fields.ts`.
+
+After a command's name and a space, the `/` menu also lists its fixed words (`view/slash-arguments.ts`), with `✓ now` on the value in force. Matches appear in order: exact word, words that start with what you typed, then words that only contain it.
 
 | Prompt | Suggestions |
 |---|---|
 | `/pr ` | `on`, `off`, `review`, `comments`, `watch`, `watch-repo`, `publish`… |
+| `/goal ` | what the goal allows now: `pause` or `resume`, `edit`, `budget`, `cancel`; nothing without a goal |
 | `/experimental ` | flags; after a flag, `on`, `off`, `toggle` |
 | `/tier `, `/graph `, `/sandbox `, `/git `, `/stash ` | the command's fixed words, the same way |
 
@@ -280,10 +287,11 @@ After a command's name and a space, the `/` menu lists its fixed words (`view/sl
 | Enter on a half-typed word | runs the highlighted word |
 | Enter on a word another word must follow (`publish`) | only writes it |
 | Enter on a blank word (`/experimental `) | runs the command as typed |
+| Enter after choosing a word with the arrows | runs that word |
 
 For example: `/pr pub` Tab `/pr publish ` Tab `/pr publish on `.
 
-Numbers and free text are never guessed: no row is shown. A command the tier leaves out lists no words; a word of a feature that is off (`/panel galaxy`) is left out.
+Numbers and free text are never guessed: no row is shown. A command of free text (`/goal`, `/btw`, `/review`) offers its words only while the first word could be one, and Enter sends what you typed unless you chose a word with the arrows. A command the tier leaves out lists no words; a word of a feature that is off (`/panel galaxy`) is left out.
 
 ### Complete paths
 

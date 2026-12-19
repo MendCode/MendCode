@@ -547,7 +547,7 @@ Press `d` on `/extensions` to turn the selected extension off by name: terminal 
 
 ## Commands, pages, actions
 
-`api.command(name, description, (args, actions) => void)`: `/name args` runs in the terminal with no daemon round trip. It appears in the slash suggestions (marked `:ext`) and the palette; picking it inserts `/name ` so arguments can follow. A name that is a built-in command or alias is refused. Extension commands run before `.mendcode/commands` of the same name.
+`api.command(name, description, (args, actions) => void)`: `/name args` runs in the terminal with no daemon round trip. A last argument `{ argumentHint: "<version>" }` tells the prompt what to say after the name ([arguments](commands.md#arguments)). It appears in the slash suggestions (marked `:ext`) and the palette; picking it inserts `/name ` so arguments can follow. A name that is a built-in command or alias is refused. Extension commands run before `.mendcode/commands` of the same name.
 
 ### Open a full-screen page
 

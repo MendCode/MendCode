@@ -1,5 +1,6 @@
 import type { PermissionMode, StatusSegment } from "@mendcode/protocol"
 import type { ColorName, Glyphs, Line, Span } from "../ui/theme"
+import { paintCommand } from "./command-paint"
 import { fit } from "./deck"
 import type { TokenLook } from "./attachments"
 import { truncateEnd } from "./session-list"
@@ -134,7 +135,7 @@ function textSpans(line: string): Span[] {
 }
 
 /** One editor row. The first carries the lead glyph (or the placeholder while the prompt is empty). */
-export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead: leadText = "❭", selection, tokens = [], body }: { text: string; first: boolean; rich: boolean; glyphs: Glyphs; placeholder?: string; shell?: boolean; lead?: string; selection?: { start: number; end: number }; tokens?: readonly TokenLook[]; /** A `prompt.body` view's styled spans for this row (the same text); used when nothing is selected. */ body?: Line }): Line {
+export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead: leadText = "❭", selection, tokens = [], body, command }: { /** The text starts with a command that exists: where its word ends, whether a field follows it, and the field's guide. */ command?: { end: number; field?: boolean; hint?: string }; text: string; first: boolean; rich: boolean; glyphs: Glyphs; placeholder?: string; shell?: boolean; lead?: string; selection?: { start: number; end: number }; tokens?: readonly TokenLook[]; /** A `prompt.body` view's styled spans for this row (the same text); used when nothing is selected. */ body?: Line }): Line {
   const margin: Span[] = rich ? [{ text: " ".repeat(PROMPT_MARGIN) }] : []
   // Minimal has no row that says `Shell`, so its lead becomes `!` in shell mode.
   const lead: Span = first ? (rich ? { text: `${leadText} `, fg: "muted" } : { text: `${shell ? "!" : glyphs.user} `, fg: "primary", bold: true }) : { text: " ".repeat(rich ? textWidth(leadText) + 1 : 2) }
@@ -142,7 +143,19 @@ export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead:
   // Split into graphemes only to cut a selection out of the row.
   const chars = selection ? graphemes(text) : []
   const content = body && !selection ? body : selection ? [...promptSpans(chars.slice(0, selection.start).join(""), tokens), { text: chars.slice(selection.start, selection.end).join(""), fg: "background" as const, bg: "primary" as const }, ...promptSpans(chars.slice(selection.end).join(""), tokens)] : promptSpans(text, tokens)
-  return [...margin, lead, ...content]
+  const painted = command && first ? paintCommand(content, command.end) : content
+  if (!command?.field) return [...margin, lead, ...painted, ...(command?.hint && first ? [{ text: command.hint, fg: "muted" as const }] : [])]
+  // The command's field: what is typed after its space on the field's fill, and the guide while nothing is.
+  const from = first ? command.end + 1 : 0
+  let at = 0
+  const filled = painted.flatMap((span): Span[] => {
+    const start = at
+    at += span.text.length
+    if (span.bg || at <= from) return [span]
+    if (start >= from) return [{ ...span, bg: "element" }]
+    return [{ ...span, text: span.text.slice(0, from - start) }, { ...span, text: span.text.slice(from - start), bg: "element" }]
+  })
+  return [...margin, lead, ...filled, ...(command.hint && first ? [{ text: `${command.hint} `, fg: "muted" as const, bg: "element" as const }] : [])]
 }
 
 const PERMISSION_COLOR: Record<PermissionMode, ColorName> = { ask: "muted", smart: "info", edits: "warning", full: "error", plan: "heading" }

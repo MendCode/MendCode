@@ -3,6 +3,7 @@ import type { Glyphs, Line } from "../ui/theme"
 import { foldAttachedFiles, messageRows, outsideText, reasoningBlock, shellUserBlock, truncateMessage, userBlock, type Attachment } from "./chat-blocks"
 import { renderMarkdown, wrapSpans, type MarkdownStyle } from "./markdown"
 import { fit } from "./deck"
+import { paintSent } from "./command-paint"
 import { carryMeta } from "./line-meta"
 import { textWidth } from "./wrap"
 import { sentRows } from "./reply-comments-sent"
@@ -31,10 +32,17 @@ function quietRows(role: "user" | "assistant", style: UserMessageModel["style"],
 }
 
 export function userRows(m: Sized<UserMessageModel>, g: Glyphs): Line[] {
+  const rows = messageUserRows(m, g)
+  return m.command === undefined ? rows : paintSent(rows, m.text.slice(0, m.command))
+}
+
+function messageUserRows(m: Sized<UserMessageModel>, g: Glyphs): Line[] {
   const { width, style } = m
   if (m.variant === "notice") {
     // The first line says what happened; the output tail it carries is for the agent, shown only in full view.
     const [head = "", ...rest] = m.text.split("\n")
+    // A goal's own turn wears the goal's mark and steps back.
+    if (head.startsWith("goal · ")) return wrapSpans([{ text: head, fg: "muted", dim: true }], width, [{ text: `${INDENT}${g.goal} `, fg: "muted", dim: true }])
     const lines = wrapSpans(isPrNotice(head) ? noticeSpans(head, { fg: "muted" }) : [{ text: head, fg: "muted" }], width, [{ text: `${g.tool} `, fg: "muted" }])
     if (m.mode === "full") for (const line of rest) lines.push(...wrapSpans([{ text: line, fg: "muted", dim: true }], width, [{ text: INDENT }]))
     return lines

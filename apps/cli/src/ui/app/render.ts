@@ -229,7 +229,8 @@ export function createRender(ctx: AppContext, actions: {
       const withAside = asideCard ? overlayLines(rows, asideCard.rows, { row: asideCard.top, col: asideCard.left }, chatCols) : rows
       const rewind = state.palette || asideCard || !state.rewindCard ? undefined : card("Rewind", renderRewindCard({ card: state.rewindCard, width: chatCols, bottom }))
       const withRewind = rewind ? overlayLines(withAside, rewind.rows, { row: rewind.top, col: rewind.left }, chatCols) : withAside
-      const goalView = state.palette || asideCard || rewind || !state.goalPrompt ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom }))
+      const goalView = state.palette || asideCard || rewind || !state.goalPrompt ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom, plain: g.goal === "@" || state.accessible || state.mode === "minimal" }))
+      state.goalButtons = goalView?.buttons
       const withGoal = goalView ? overlayLines(withRewind, goalView.rows, { row: goalView.top, col: goalView.left }, chatCols) : withRewind
       const returnView = state.palette || asideCard || rewind || goalView || !state.returnPrompt ? undefined : card("Return", renderInfoCard({ card: returnPromptCard(state.returnPrompt), width: chatCols, bottom }))
       const withReturn = returnView ? overlayLines(withGoal, returnView.rows, { row: returnView.top, col: returnView.left }, chatCols) : withGoal
