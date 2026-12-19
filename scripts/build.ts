@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { computeBuildId } from "../packages/build-id/src"
 import { removeBunBuildLeftovers } from "./bun-build-leftovers"
+import { checkBun } from "./bun-version"
 import { captureHelpTable, HELP_TABLE_ENV } from "./help-table"
+
+checkBun("building")
 
 export const TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64"] as const
 

@@ -10,7 +10,8 @@ const session = "ses_x" as never
 /** A TCP server on the loopback that runs `onConnection`; answers its port. */
 function server(onConnection: (socket: net.Socket) => void): Promise<number> {
   return new Promise((resolve) => {
-    const listener = net.createServer(onConnection)
+    // The hub cuts connections on purpose in these tests: the server's side then ends with ECONNRESET, as a dev server's would.
+    const listener = net.createServer((socket) => { socket.on("error", () => {}); onConnection(socket) })
     cleanups.push(() => listener.close())
     listener.listen(0, "127.0.0.1", () => resolve((listener.address() as net.AddressInfo).port))
   })

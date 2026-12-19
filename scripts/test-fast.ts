@@ -1,6 +1,7 @@
 import { cpus } from "node:os"
 import path from "node:path"
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { checkBun } from "./bun-version"
 
 /**
  * The developer's test run: only the test files whose inputs changed since they last passed, as small groups on every core (each
@@ -72,6 +73,7 @@ function option(name: string, fallback: number): number {
   return Number.isInteger(value) && value >= 1 ? value : fallback
 }
 
+checkBun("testing")
 const jobs = option("--jobs", Math.max(2, cpus().length - 2))
 const groupSize = option("--group", 6)
 const everything = process.argv.includes("--all")
@@ -375,4 +377,6 @@ if (measured.length) console.log(`slowest   ${measured.sort((a, b) => b[1] - a[1
 if (left.length) console.log(`left out  ${left.join(" ")} (scale measurements; --all runs them)`)
 if (unchanged) console.log(`not run   ${unchanged} files whose inputs are what they were when they last passed (--all runs them)`)
 console.log(`total     ${((Date.now() - startedAll) / 1000).toFixed(0)}s (${firstSeconds.toFixed(0)}s first pass)  ${sum((o) => o.pass)} pass  ${sum((o) => o.skip)} skip  ${still.length ? `${still.length} groups FAILED` : "passed"}${failed.length > still.length ? `  (${failed.length - still.length} groups needed the second run)` : ""}`)
+// Said last as well as first: this is the line a reader of the result sees.
+checkBun("tested")
 process.exit(still.length ? 1 : 0)

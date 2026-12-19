@@ -32,8 +32,31 @@ describe("checkSyntax", () => {
   })
 
   test("broken TOML reports line and column; broken YAML reports the parser's message", () => {
-    expect(checkSyntax({ language: "toml", text: "a = 1\nb = [1,\nc = 3\n" })[0]).toMatchObject({ line: 3, column: 3 })
+    expect(checkSyntax({ language: "toml", text: "a = 1\nb = [1,\nc = 3\n" })[0]).toMatchObject({ line: 3 })
     expect(checkSyntax({ language: "yaml", text: "a: 1\nb: [1, 2\nc: 3\n" })[0]?.message).toContain("YAML")
+  })
+
+  test("every TOML date and time form passes, as a value, a key and inside an array", () => {
+    const text = "1979-05-27 = \"key\"\nodt = 1979-05-27T07:32:00Z\nfraction = 1979-05-27T00:32:00.999999-07:00\nspaced = 1979-05-27 07:32:00Z\nldt = 1979-05-27T07:32:00\nld = 1979-05-27\nlt = 07:32:00\nlist = [1979-05-27, 1980-01-01]\nmax = 9223372036854775807\n"
+    expect(checkSyntax({ language: "toml", text })).toEqual([])
+  })
+
+  test("a TOML error names its line wherever it is in a long file, and the last line when a value never closes", () => {
+    const filler = Array.from({ length: 400 }, (_, index) => `key${index} = [\n  ${index},\n]`).join("\n")
+    const at = (text: string) => checkSyntax({ language: "toml", text })[0]
+    expect(at(`${filler}\nbad = ]\n${filler.replaceAll("key", "more")}\n`)?.line).toBe(1201)
+    expect(at(`a = 1\na = 2\nb = 3\n`)).toMatchObject({ line: 2, message: expect.stringContaining("a") })
+    expect(at(`${filler}\nopen = [1,\n  2\n`)?.line).toBe(1202)
+    expect(at("a = 1\nb = \"\"\"never closed\nc = 2\n")?.line).toBeGreaterThanOrEqual(2)
+    expect(at("a = 1\nb = [1,\nc = 3\n")?.message).not.toContain("Parse error")
+  })
+
+  test("a JSON error names the token that does not belong, past comments, strings and nesting", () => {
+    const at = (text: string) => { const problem = checkSyntax({ language: "json", text })[0]; return problem && [problem.line, problem.column] }
+    expect(at("{\"a\": {\"b\": [1, 2}}")).toEqual([1, 18])
+    expect(at("{\n  // \"x\": }\n  \"a\": \"}\",\n  \"b\" 2\n}\n")).toEqual([4, 7])
+    expect(at("[\n1, 2")?.[0]).toBe(2)
+    expect(at("{\"a\": tru}")).toEqual([1, 7])
   })
 
   test("a macro import is never run and is not reported", withDir(async (dir) => {

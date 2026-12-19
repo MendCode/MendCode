@@ -13,6 +13,7 @@ const root = mkdtempSync(path.join(tmpdir(), "mend-shards-"))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 const FAKE_BUN = `#!/bin/sh
+[ "$1" != --version ] || { echo "\${FAKE_BUN_VERSION:-${readFileSync(path.join(import.meta.dir, "..", ".bun-version"), "utf8").trim()}}"; exit 0; }
 case "\${FAKE_BUN_MODE:-pass}" in
   pass) printf 'apps/cli/test/a.test.ts:\\n(pass) fine [1ms]\\n\\n 1 pass\\n 0 fail\\nRan 1 tests across 1 files. [5ms]\\n' ;;
   fail)
@@ -95,6 +96,16 @@ function launch({ mode, part = "daemon", tools = {}, env = {} }: Run) {
   }
   return { child, text, logDir, toolsLog }
 }
+
+test("a Bun other than the pinned one is named before the tests run, and stops the run only when asked to", async () => {
+  const warned = await launch({ mode: "pass", env: { FAKE_BUN_VERSION: "1.0.0" } }).text()
+  expect(warned.code).toBe(0)
+  expect(warned.err).toContain("testing with Bun 1.0.0, but releases and CI use Bun")
+  const stopped = await launch({ mode: "pass", env: { FAKE_BUN_VERSION: "1.0.0", MENDCODE_REQUIRE_BUN: "1" } }).text()
+  expect(stopped.code).toBe(1)
+  expect(stopped.out).not.toContain("pass")
+  expect((await launch({ mode: "pass" }).text()).err).not.toContain("WARNING")
+})
 
 describe("failure report", () => {
   test("each failure is listed once under the file it belongs to; the closing summary is not read as more failures of the last file", async () => {

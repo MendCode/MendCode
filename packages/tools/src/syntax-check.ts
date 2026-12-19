@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises"
 import { extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { jsonErrorOffset, lineAndColumn, tomlErrorLine } from "./syntax-position"
 
 /**
  * Syntax check after a write (docs/syntax-check.md): the files an edit tool changed are parsed with what the Bun runtime already
@@ -60,8 +61,33 @@ function problemsOf(error: unknown): SyntaxProblem[] {
   })
 }
 
-/** Bun's TOML parser has no dates or times: each bare one becomes a number of the same length, valid as a value, a key or inside a string. */
+/** A bare TOML date or time, for a Bun whose parser has none (before 1.4): each becomes a number of the same length, valid as a value, a key or inside a string. */
 const TOML_DATETIME = /\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?|\d{2}:\d{2}:\d{2}(?:\.\d+)?/g
+let tomlDates: boolean | undefined
+/** Whether this Bun's TOML parser reads dates. One that does refuses the numbers, which are longer than 64 bits. */
+function tomlHasDates(): boolean {
+  if (tomlDates === undefined) try { Bun.TOML.parse("day = 1979-05-27\n"); tomlDates = true } catch { tomlDates = false }
+  return tomlDates
+}
+const parseToml = (source: string) => void Bun.TOML.parse(tomlHasDates() ? source : source.replace(TOML_DATETIME, (match) => `1${"0".repeat(match.length - 1)}`))
+function tomlError(source: string): string | undefined {
+  try { parseToml(source); return undefined } catch (error) { return error instanceof Error ? error.message : String(error) }
+}
+
+/** Bun 1.4's JSONC and TOML errors name the parser and no place: the name goes, the place is looked for in the text. */
+function located({ problems, source, language }: { problems: SyntaxProblem[]; source: string; language: SyntaxLanguage }): SyntaxProblem[] {
+  const first = problems[0]
+  if (!first || first.line || (language !== "json" && language !== "toml")) return problems
+  const message = first.message.replace(/^(?:JSONC|TOML) Parse error: /, "")
+  // A valid 64-bit TOML integer that JavaScript cannot hold is this parser's limit, not the file's error.
+  if (/losslessly represented/i.test(message)) return []
+  if (language === "toml") {
+    const line = tomlErrorLine(source, tomlError)
+    return [{ ...(line ? { line } : {}), message }]
+  }
+  const offset = jsonErrorOffset(source)
+  return [{ ...(offset === undefined ? {} : lineAndColumn(source, offset)), message }]
+}
 
 /** The syntax errors of `text` as `language`; empty when it parses. Never throws. */
 export function checkSyntax({ text, language }: { text: string; language: SyntaxLanguage }): SyntaxProblem[] {
@@ -82,12 +108,12 @@ export function checkSyntax({ text, language }: { text: string; language: Syntax
         Bun.YAML.parse(source)
         return []
       case "toml":
-        Bun.TOML.parse(source.replace(TOML_DATETIME, (match) => `1${"0".repeat(match.length - 1)}`))
+        parseToml(source)
         return []
     }
   } catch (error) {
     // Macros are off on purpose: the file's own macro imports are not its errors.
-    return problemsOf(error).filter((problem) => !/macros? (are|is) disabled/i.test(problem.message))
+    return located({ problems: problemsOf(error).filter((problem) => !/macros? (are|is) disabled/i.test(problem.message)), source, language })
   }
 }
 

@@ -23,7 +23,7 @@ code in the file never runs (Bun macros are turned off for the check).
 | `.js` `.mjs` `.cjs` `.jsx` | Bun's transpiler, with JSX allowed | `file:line:col` and the message; files marked `@flow` are skipped |
 | `.json` `.jsonc` `.ipynb` | Bun's JSONC parser: comments and trailing commas pass, as in `tsconfig.json` | `file:line:col` and the message; an empty file passes |
 | `.yaml` `.yml` | Bun's YAML parser | `file` and the message (the parser gives no position) |
-| `.toml` | Bun's TOML parser; dates and times are accepted | `file:line:col` and the message |
+| `.toml` | Bun's TOML parser; dates and times are accepted | `file:line` and the message |
 
 Any other file type, Python, Go and Rust included, is skipped without a word: no bundled parser covers them.
 

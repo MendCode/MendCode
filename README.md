@@ -414,7 +414,7 @@ Version 0.x: expect changes between releases, and back up your data before upgra
 
 ## Build from source
 
-With Bun (CI pins 1.3.13) and the pinned pnpm 11.17.0 ([package.json](package.json)):
+With Bun 1.4.5 (what CI and the releases use, [.bun-version](.bun-version)) and the pinned pnpm 11.17.0 ([package.json](package.json)):
 
 ```sh
 pnpm install --frozen-lockfile --config.minimumReleaseAge=10080
