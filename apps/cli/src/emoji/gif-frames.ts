@@ -71,6 +71,7 @@ export function decodeGifFrames(data: Uint8Array, maxFrames: number, each: (imag
     else if (before) canvas = before
     disposal = 0
     transparent = -1
+    delay = 100
   }
   if (!frames.length) throw new TypeError("[EMOJI]: GIF has no image data")
   return frames

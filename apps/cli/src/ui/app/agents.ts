@@ -113,19 +113,47 @@ export function createAgents(ctx: AppContext) {
     ctx.requestFrame()
   }
 
-  async function loadAgentShells() {
-    if (state.agentShellsBusy) return void (state.agentShellsStale = true)
-    state.agentShellsBusy = true
-    try {
-      do {
-        state.agentShellsStale = false
-        const reply = await input.send({ type: "background.list" })
-        if (reply.ok) state.agentShells = (reply.result?.tasks as AgentShell[] | undefined) ?? []
-      } while (state.agentShellsStale)
-    } finally {
-      state.agentShellsBusy = false
+  /** The ask in flight (it settles once its last repeat landed) and the hub chat it asked for. */
+  let shellsRun: Promise<void> | undefined
+  let shellsAskedFor: string | undefined
+  function loadAgentShells(): Promise<void> {
+    if (state.agentShellsBusy && shellsRun) {
+      state.agentShellsStale = true
+      return shellsRun
     }
-    requestFrame()
+    state.agentShellsBusy = true
+    const run = (async () => {
+      try {
+        do {
+          state.agentShellsStale = false
+          const of = (shellsAskedFor = hubChatOnScreen())
+          const reply = await input.send({ type: "background.list" })
+          if (reply.ok) {
+            state.agentShells = (reply.result?.tasks as AgentShell[] | undefined) ?? []
+            state.agentShellsOf = of
+          }
+        } while (state.agentShellsStale)
+      } finally {
+        state.agentShellsBusy = false
+        shellsRun = undefined
+      }
+      requestFrame()
+    })()
+    shellsRun = run
+    return run
+  }
+
+  /** The open chat when a hub runs it: its background work is the hub's, asked of the hub (`withHubChat`). */
+  const hubChatOnScreen = () => state.sessions.some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined) ? state.sessionId : undefined
+  /**
+   * The background work on hand answers for the chat on screen: a hub chat's agents and commands are the hub's, and this machine's
+   * list does not hold them (nor the hub's list this machine's). Asked again only when the chat on screen and the list (or the ask
+   * in flight) differ; an ask in flight for it is waited on.
+   */
+  function agentShellsForChat(): Promise<void> | undefined {
+    const wanted = hubChatOnScreen()
+    if (shellsRun) return wanted === shellsAskedFor ? shellsRun : loadAgentShells()
+    return wanted === state.agentShellsOf ? undefined : loadAgentShells()
   }
 
   /**
@@ -250,5 +278,5 @@ export function createAgents(ctx: AppContext) {
     requestFrame()
   }
 
-  return { agentMetadata: () => metadata, controlSession, loadAgentSessions, loadAgentMetadata, loadBackgroundSessions, agentSubtasks, noteActivity, loadAgentShells, loadAgents, loadMcps, loadTools, loadPackages, loadHomeMcp, restartMcp, decideMcp, authMcp, copyAuthMcp, loadMcpCatalog, readMcpResource }
+  return { agentMetadata: () => metadata, controlSession, loadAgentSessions, loadAgentMetadata, loadBackgroundSessions, agentSubtasks, noteActivity, loadAgentShells, agentShellsForChat, loadAgents, loadMcps, loadTools, loadPackages, loadHomeMcp, restartMcp, decideMcp, authMcp, copyAuthMcp, loadMcpCatalog, readMcpResource }
 }

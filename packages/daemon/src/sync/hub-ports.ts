@@ -89,7 +89,7 @@ export function createHubPorts(options: { now(): number; dial?(port: number): Pr
       if (mine >= MAX_STREAMS_PER_DEVICE || streams.size >= MAX_STREAMS) throw new SyncRefusal("busy", "too many forwarded connections are open; close one first")
       const socket = await connect(input.port)
       // Another request may have filled the room while this one dialed.
-      if (streams.size >= MAX_STREAMS) { socket.destroy(); throw new SyncRefusal("busy", "too many forwarded connections are open; close one first") }
+      if (streams.size >= MAX_STREAMS || [...streams.values()].filter((stream) => stream.holder === holder).length >= MAX_STREAMS_PER_DEVICE) { socket.destroy(); throw new SyncRefusal("busy", "too many forwarded connections are open; close one first") }
       const stream: Stream = { id: randomUUID().slice(0, 12), holder, sessionId: input.sessionId, port: input.port, socket, queue: [], queued: 0, ended: false }
       streams.set(stream.id, stream)
       lastRead.set(holder, options.now())

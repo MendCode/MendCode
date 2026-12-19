@@ -611,6 +611,8 @@ export function createNativeEngine(options: {
    * `override` replaces the built-in tool of the same name for this turn (extension tools); without it a built-in wins.
    * `scope.host`: the tools lent to another harness (`hostTools`, `hostCall`), which lacks what a native request gets from its provider.
    */
+  /** Said by `tool_search` when a query matches nothing that explains why a tool the user would expect is missing (no login, no key). */
+  toolSearchHint?(query: string): string | undefined
   projectTools?(cwd: string, sessionId: SessionId, scope?: { host: true }): Promise<Array<Tool & { jsonSchema?: Record<string, unknown>; override?: boolean }>>
   maxTaskSteps?: number
   /**
@@ -853,7 +855,7 @@ export function createNativeEngine(options: {
     // Without permission to search, keep the allowed catalog usable directly.
     if (toolDisabled(TOOL_SEARCH_NAME, rulesFor(base)) || base.agent && !agentAllows(base.agent, TOOL_SEARCH_NAME)
       || !base.main && policy().experimental?.primary_tools?.some((pattern) => permissionMatch(TOOL_SEARCH_NAME, pattern))) return allListed(eligible.specs.filter((spec) => spec.name !== "packages"))
-    const search = createToolSearch(() => withPolicy(base).specs, active, primary)
+    const search = createToolSearch(() => withPolicy(base).specs, active, primary, options.toolSearchHint)
     // Append-only: the always-listed tools keep the order of the catalogue, then `tool_search`, then the discovered tools in the order they were
     // discovered, so finding a tool leaves every earlier byte of the tool list as it was. It is still not free: providers put the tool list before
     // the system prompt and the conversation, so the call after a find re-reads all of those once (test/cache-discovery.test.ts). The Responses

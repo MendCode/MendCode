@@ -205,7 +205,7 @@ export function capabilityIndex(catalog: ToolCatalog): string {
 }
 
 /** The host supplies the permission-filtered catalog again at execution time; lookup never invokes a tool. */
-export function createToolSearch(catalog: () => readonly ToolSpec[], active: ReadonlySet<string>, primary: (name: string) => boolean = isPrimaryTool): Tool {
+export function createToolSearch(catalog: () => readonly ToolSpec[], active: ReadonlySet<string>, primary: (name: string) => boolean = isPrimaryTool, hint?: (query: string) => string | undefined): Tool {
   const discovered = new Set(active)
   return defineTool({
     name: TOOL_SEARCH_NAME,
@@ -216,7 +216,9 @@ export function createToolSearch(catalog: () => readonly ToolSpec[], active: Rea
       signal.throwIfAborted()
       const result = searchTools(catalog(), query, limit, discovered, primary)
       for (const tool of result.tools) if (!primary(tool.name)) discovered.add(tool.name)
-      return { output: JSON.stringify(result), title: "Tool discovery", truncated: false, isError: false, discoveredTools: result.tools.map((tool) => tool.name) }
+      // A tool missing for want of a login or key says so, instead of an empty list the model reads as "not offered here".
+      const missing = hint?.(query)
+      return { output: JSON.stringify(missing ? { ...result, hint: missing } : result), title: "Tool discovery", truncated: false, isError: false, discoveredTools: result.tools.map((tool) => tool.name) }
     },
   })
 }

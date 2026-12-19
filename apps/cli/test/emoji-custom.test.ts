@@ -21,7 +21,7 @@ const solid = (width: number, height: number, rgba: [number, number, number, num
 const png = (width = 64, height = 32) => encodeImagePng(solid(width, height, [200, 30, 30, 255]))
 
 /** A two-frame GIF, 4x4, a red then a blue block, delays 10 and 20 hundredths. Each pixel pair is preceded by a clear code so every code stays 3 bits wide. */
-function gif(): Uint8Array {
+function gif(secondFrameHasControl = true): Uint8Array {
   const lzw = (codes: number[]) => {
     let bits = 0, count = 0
     const out: number[] = []
@@ -32,9 +32,9 @@ function gif(): Uint8Array {
   const frame = (color: number, delay: number) => {
     const codes = [...Array(8).fill([4, color, color]).flat(), 5]
     const data = lzw(codes)
-    return [0x21, 0xf9, 4, 0, delay, 0, 0, 0, 0x2c, 0, 0, 0, 0, 4, 0, 4, 0, 0, 2, data.length, ...data, 0]
+    return [...(delay >= 0 ? [0x21, 0xf9, 4, 0, delay, 0, 0, 0] : []), 0x2c, 0, 0, 0, 0, 4, 0, 4, 0, 0, 2, data.length, ...data, 0]
   }
-  return Uint8Array.from([...Buffer.from("GIF89a"), 4, 0, 4, 0, 0x81, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, ...frame(0, 10), ...frame(1, 20), 0x3b])
+  return Uint8Array.from([...Buffer.from("GIF89a"), 4, 0, 4, 0, 0x81, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, ...frame(0, secondFrameHasControl ? 10 : 50), ...frame(1, secondFrameHasControl ? 20 : -1), 0x3b])
 }
 
 describe("normalizing a picture", () => {
@@ -56,6 +56,11 @@ describe("normalizing a picture", () => {
     const stored = encodeEmoji(image)
     expect(stored.ext).toBe("anim")
     expect(decodeStored(stored.bytes).frames).toHaveLength(2)
+  })
+
+  test("a GIF frame without a control block takes the default delay, not the previous frame's", async () => {
+    const image = await normalizeEmoji(gif(false))
+    expect(image.delays).toEqual([500, 100])
   })
 
   test("a file that is not a picture, or is over 1 MB, is refused", async () => {
@@ -206,6 +211,20 @@ describe("packs", () => {
     const bomb = writeZip([{ name: "big.png", data: new Uint8Array(2 * 1024 * 1024) }])
     expect(() => readZip(bomb)).toThrow("larger than 1024 KB")
     expect(() => readZip(Buffer.from("not a zip at all, just text, long enough to search"))).toThrow("not a zip")
+  })
+
+  test("a stored zip entry with a changed byte is refused by its checksum", () => {
+    const zip = Buffer.from(writeZip([{ name: "pack.json", data: Buffer.from("{}") }]))
+    expect(readZip(zip)).toHaveLength(1)
+    zip[zip.indexOf("{}")] = "x".charCodeAt(0)
+    expect(() => readZip(zip)).toThrow("checksum")
+  })
+
+  test("a pack name that climbs out of the packs folder is never read or removed", () => {
+    const dir = temp()
+    writeFileSync(path.join(dir, "settings.json"), "{}")
+    expect(() => removePack(dir, "../../settings")).toThrow("no pack")
+    expect(existsSync(path.join(dir, "settings.json"))).toBe(true)
   })
 })
 

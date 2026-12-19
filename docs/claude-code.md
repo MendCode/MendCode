@@ -267,7 +267,7 @@ With [graph autopilot](code-graph.md#autopilot) on (full tier; nightly, dev and 
 
 Native ChatGPT sessions use the provider's hosted image tool instead. Claude Code has none, so `image_gen` works here without an `image_generation` setting, through your ChatGPT login (MendCode's own or the Codex CLI's) or a saved OpenAI provider key.
 
-It uses model `gpt-image-2.6-sunburst` and saves images under `<dataDir>/generated_images`. `image_generation.enabled: false`, `MENDCODE_IMAGE_GEN=0` or `--offline` remove it.
+It uses model `gpt-image-2.5-flare` through the ChatGPT login and saves images under `<dataDir>/generated_images`. `image_generation.enabled: false`, `MENDCODE_IMAGE_GEN=0` or `--offline` remove it.
 
 Images attached to the message are the "recent images" an edit can take. One line of server instructions tells the model it can make images.
 

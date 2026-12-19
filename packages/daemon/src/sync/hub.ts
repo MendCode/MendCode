@@ -384,7 +384,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       if (ports.refusePort?.(input.port)) throw new SyncRefusal("forbidden", "that port belongs to this machine's own MendCode and is never forwarded")
       if (!(await chatNamesPort(input.sessionId, input.port))) throw new SyncRefusal("forbidden", `the chat names no address on port ${input.port} of this machine's loopback, so it is not forwarded`)
     }
-    hubPorts ??= (await import("./hub-ports")).createHubPorts({ now: ports.now })
+    const { createHubPorts } = await import("./hub-ports")
+    hubPorts ??= createHubPorts({ now: ports.now })
     switch (input.op) {
       case "port-open": return hubPorts.open(holder, input)
       case "port-write": return hubPorts.write(holder, input)

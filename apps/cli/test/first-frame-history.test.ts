@@ -41,3 +41,26 @@ test("a daemon that does not answer still gets a frame once the hold is over", a
   await Bun.sleep(FIRST_FRAME_HOLD_MS + 50)
   expect(h.frames.length).toBeGreaterThan(0)
 })
+
+test("a chat opened with a sub-agent at work draws its Agents strip in the first frame, not a request later", async () => {
+  const { sessionId, reply } = history()
+  const child = ids("session")
+  const now = Date.now()
+  const running = { taskId: child, parentId: sessionId, rootId: sessionId, depth: 1, generation: 1, description: "Watch the build", agent: "general", background: true, state: "running", result: "", createdAt: now - 60_000, updatedAt: now }
+  let deliver: (value: WindowReply) => void = () => {}
+  const h = appHarness({ sessionId, width: 100, height: 30, now: () => now, reply: (command) => command.type === "task.list" ? { ok: true, result: { tasks: [running] } } as never : undefined, events: { loadWindow: () => new Promise<WindowReply>((resolve) => { deliver = resolve }) } })
+  h.app.applySettings({ onboarded: true, reducedMotion: true })
+  const started = h.app.start()
+  await Bun.sleep(5)
+  // The sub-agents are asked for while the history is on its way, so they come with it.
+  expect(h.sentOf("task.list")).toHaveLength(1)
+  // The settings drew the home before the chat opened; the chat's first frame is the next one.
+  const before = h.frames.length
+  deliver(reply)
+  await started
+  const first = h.frames[before]!.map((line) => line.map((span) => span.text).join("")).join("\n")
+  expect(first).toContain("answer number 5")
+  expect(first).toMatch(/Agents\s+1 running/)
+  expect(first).toContain("Watch the build")
+  expect(h.sentOf("task.list")).toHaveLength(1)
+})

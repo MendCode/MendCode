@@ -19,6 +19,7 @@ export const emojiRoot = (dataDir: string) => path.join(dataDir, "emojis")
 const packFile = (dataDir: string, pack: string) => path.join(emojiRoot(dataDir), "packs", `${pack}.json`)
 
 function readPack(dataDir: string, pack: string): PackInfo | undefined {
+  if (!PACK_RULE.test(pack)) return undefined
   try {
     const parsed = JSON.parse(readFileSync(packFile(dataDir, pack), "utf8")) as { emojis?: unknown }
     return { name: pack, emojis: Array.isArray(parsed.emojis) ? parsed.emojis.filter((name): name is string => typeof name === "string" && NAME_RULE.test(name)) : [] }

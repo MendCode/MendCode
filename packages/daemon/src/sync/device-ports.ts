@@ -43,8 +43,12 @@ export function createDevicePorts(options: {
     if (reply.ok) return reply.result ?? {}
     throw new SyncRefusal(reply.error.code === "forbidden" ? "forbidden" : reply.error.code === "busy" ? "busy" : "invalid", reply.error.message.replace(/^\[SYNC\]: /, ""))
   }
+  /** The connection being made; a second caller waits for it instead of opening another. */
+  let upOpening: Promise<PortClient> | undefined
   async function upClient() {
-    return up ??= await options.connect("sync-ports", 30_000)
+    if (up) return up
+    upOpening ??= options.connect("sync-ports", 30_000).then((client) => { up = client; return client }).finally(() => { upOpening = undefined })
+    return upOpening
   }
   function endStream(id: string, live: Live) {
     streams.delete(id)
