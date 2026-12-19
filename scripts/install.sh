@@ -13,6 +13,27 @@ REPO=MendCode/MendCode
 BASE=${MENDCODE_DOWNLOAD_BASE:-https://github.com/$REPO/releases}
 API=${MENDCODE_API_BASE:-https://api.github.com/repos/$REPO}
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# A scratch directory for what is read before the install folder is known; the install's own staging folder is added to the cleanup later.
+meta=$(mktemp -d) || fail 'cannot create a temporary directory (is the disk full?)'
+stage=
+cleanup() { rm -rf "$meta"; [ -z "$stage" ] || rm -rf "$stage"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+# Every download retries a dropped connection or a busy server before it gives up.
+net_options='--retry 3 --retry-delay 2 --connect-timeout 20'
+# Why a download failed, in words (curl's exit code, else the HTTP status), with what to do about it.
+http_reason() {
+  case $1 in
+    6|7|28|35|52|56|18) printf 'cannot reach the server; check the network connection and try again' ;;
+    23) printf 'cannot write the file (the disk is full or the folder is not writable)' ;;
+    *) case $2 in
+         403|429) printf 'GitHub refused the request (HTTP %s), usually its limit for anonymous requests; wait a few minutes, or sign in with gh auth login' "$2" ;;
+         404) printf 'not found (HTTP 404); the release may not exist or may be private (a private repository needs gh auth login)' ;;
+         5??) printf 'GitHub answered HTTP %s; try again in a moment' "$2" ;;
+         *) printf 'curl failed (exit %s, HTTP %s)' "$1" "$2" ;;
+       esac ;;
+  esac
+}
 
 channel=${MENDCODE_CHANNEL:-}
 tier=${MENDCODE_TIER:-}
@@ -98,12 +119,31 @@ newest_tag() {
     END { if (found == "") exit 1; print found }'
 }
 
+# GET $1 into file $2 (extra curl options after them). Fails on a network error or an HTTP error status and leaves the words for it in
+# $reason. $2 only ever holds a complete, successful answer. A progress bar shows for a download on a terminal when $show_bar is 1.
+reason=
+show_bar=0
+http_fetch() {
+  url_=$1 out_=$2; shift 2
+  reason=
+  # Nothing of curl is printed but the bar: the reason below says what went wrong.
+  if [ "$show_bar" = 1 ] && [ -t 2 ]; then bar_=-#; else bar_=-s; fi
+  http_code=$(curl -q -L $bar_ $net_options --proto '=https,file,http' --proto-redir "$redirect_protocols" "$@" -w '%{http_code}' -o "$out_.part" "$url_") && curl_rc=0 || curl_rc=$?
+  case $http_code in 4??|5??) curl_rc=22 ;; esac
+  if [ "$curl_rc" != 0 ]; then
+    reason=$(http_reason "$curl_rc" "$http_code")
+    rm -f "$out_.part"
+    return 1
+  fi
+  mv -f "$out_.part" "$out_"
+}
+
 # Copies one file of the release tagged $1 into directory $2, quietly; fails when there is no such release or file.
 fetch_file() {
   if [ "$use_gh" = 1 ]; then
     gh release download "$1" --repo "$REPO" --pattern "$3" --dir "$2" >/dev/null 2>&1
   else
-    curl -q -fsSL --proto '=https,file,http' --proto-redir "$redirect_protocols" "$BASE/download/$1/$3" -o "$2/$3" 2>/dev/null
+    http_fetch "$BASE/download/$1/$3" "$2/$3"
   fi
 }
 
@@ -140,11 +180,11 @@ if [ -z "$tag" ]; then
     listing=$(with_moving_nightly "$listing")
     tag=$(printf '%s\n' "$listing" | newest_tag "$channel") || fail "no $channel release found in $REPO"
   elif [ "$channel" = stable ]; then
-    latest=$(curl -q -fsSL --proto '=https,file,http' --proto-redir "$redirect_protocols" -o /dev/null -w '%{url_effective}' "$BASE/latest") || fail "cannot resolve the latest release (a private repository needs the GitHub CLI: install gh and run gh auth login)"
+    latest=$(curl -q -fsSL $net_options --proto '=https,file,http' --proto-redir "$redirect_protocols" -o /dev/null -w '%{url_effective}' "$BASE/latest") || fail "cannot resolve the latest release: check the network connection and try again (a private repository needs the GitHub CLI: install gh and run gh auth login)"
     tag=${latest##*/}
   else
-    body=$(curl -q -fsSL --proto '=https,http' --proto-redir "$redirect_protocols" -H 'Accept: application/vnd.github+json' "$API/releases?per_page=100") || fail "cannot list the releases of $REPO (a private repository needs the GitHub CLI: install gh and run gh auth login)"
-    listing=$(printf '%s\n' "$body" | grep -oE '"(tag_name|prerelease)": *("[^"]*"|true|false)' | sed -E 's/^"([a-z_]+)": *"?([^"]*)"?$/\1 \2/' | awk '$1 == "tag_name" { tag = $2 } $1 == "prerelease" && tag != "" { print tag "\t" $2; tag = "" }') || true
+    http_fetch "$API/releases?per_page=100" "$meta/releases.json" -H 'Accept: application/vnd.github+json' || fail "cannot list the releases of $REPO: $reason"
+    listing=$(grep -oE '"(tag_name|prerelease)": *("[^"]*"|true|false)' "$meta/releases.json" | sed -E 's/^"([a-z_]+)": *"?([^"]*)"?$/\1 \2/' | awk '$1 == "tag_name" { tag = $2 } $1 == "prerelease" && tag != "" { print tag "\t" $2; tag = "" }') || true
     listing=$(with_moving_nightly "$listing")
     tag=$(printf '%s\n' "$listing" | newest_tag "$channel") || fail "no $channel release found in $REPO"
   fi
@@ -171,27 +211,37 @@ if [ -x "$install_dir/mendcode" ]; then
     fi
   fi
 fi
-mkdir -p "$install_dir"
-stage=$(mktemp -d "$install_dir/.mendcode-install.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
-trap 'exit 1' HUP INT TERM
+mkdir -p "$install_dir" 2>/dev/null || fail "cannot create $install_dir; set MENDCODE_INSTALL_DIR to a folder you can write to"
+# A stage left behind by an install that was killed (its process is gone) is removed; one still running is left alone.
+for old in "$install_dir"/.mendcode-install.*; do
+  [ -d "$old" ] || continue
+  owner=${old##*/.mendcode-install.}
+  case $owner in
+    *.*) owner=${owner%%.*}; case $owner in ''|*[!0-9]*) continue ;; esac; kill -0 "$owner" 2>/dev/null || rm -rf "$old" ;;
+  esac
+done
+stage=$(mktemp -d "$install_dir/.mendcode-install.$$.XXXXXX") || fail "cannot write to $install_dir (the disk is full or the folder is not writable); set MENDCODE_INSTALL_DIR to another folder"
+printf 'Installing mendcode %s (%s-%s, %s)\n' "$version" "$os" "$arch" "${channel:-$tag}"
 download() {
   if [ "$use_gh" = 1 ]; then
-    gh release download "$rel" --repo "$REPO" --pattern "$1" --dir "$stage" >/dev/null
+    reason=
+    gh release download "$rel" --repo "$REPO" --pattern "$1" --dir "$stage" >/dev/null 2>&1
   else
-    curl -q -fsSL --proto '=https,file,http' --proto-redir "$redirect_protocols" "$url/$1" -o "$stage/$1"
+    http_fetch "$url/$1" "$stage/$1"
   fi
 }
-fetch() { download "$1" || fail "cannot download $1 of $tag"; }
+fetch() { download "$1" || fail "cannot download $1 of $tag${reason:+: $reason}"; }
 fetch SHA256SUMS
 expected=$(awk -v name="$asset" '
   { sub(/\r$/, ""); file=$2; sub(/^\*/, "", file)
     if (file == name) { count++; sum=tolower($1) } }
   END { if (count != 1 || length(sum) != 64 || sum ~ /[^0-9a-f]/) exit 1; print sum }
-' "$stage/SHA256SUMS") || fail "missing or duplicate checksum for $asset"
+' "$stage/SHA256SUMS") || fail "missing or duplicate checksum for $asset (is $os-$arch published for $tag?)"
+show_bar=1
 fetch "$asset"
+show_bar=0
 actual=$(digest "$stage/$asset")
-[ "$actual" = "$expected" ] || fail "$asset does not match SHA256SUMS"
+[ "$actual" = "$expected" ] || fail "$asset does not match SHA256SUMS; nothing was installed, try again"
 if [ "$have_cosign" = 1 ]; then
   identity=https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$tag
   for file in SHA256SUMS "$asset"; do
@@ -205,7 +255,14 @@ else
   printf 'Verified the SHA256 of %s; cosign is not installed, so its signature was not checked (install cosign to check it)\n' "$tag"
 fi
 chmod 755 "$stage/$asset"
-mv -f "$stage/$asset" "$install_dir/mendcode"
+# The download must start on this machine before it takes the working one's place (a wrong C library or a damaged file stops here).
+if ! ran=$("$stage/$asset" --version 2>&1); then
+  fail "the downloaded mendcode does not start on this machine (${ran%%
+*}); nothing was replaced. Your system may be unsupported (Linux needs glibc; Alpine is not supported)"
+fi
+# The program being replaced stays beside the new one as mendcode.prev (a second name for the same file: no extra space until it is replaced).
+if [ -f "$install_dir/mendcode" ]; then ln -f "$install_dir/mendcode" "$install_dir/mendcode.prev" 2>/dev/null || :; fi
+mv -f "$stage/$asset" "$install_dir/mendcode" || fail "cannot replace $install_dir/mendcode; the installed one is unchanged"
 printf 'schema=mendcode.install.v1\nbinary=mendcode\nsha256=%s\ntier=%s\n' "$actual" "$tier" > "$stage/ownership"
 mv -f "$stage/ownership" "$install_dir/.mendcode-install"
 # An earlier installer's receipt, under the old name; the new one replaces it.

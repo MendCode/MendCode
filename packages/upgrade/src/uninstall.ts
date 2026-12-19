@@ -185,7 +185,11 @@ export function collectUninstallPlan(command: UninstallCommand, deps: UninstallD
       owned = expected?.binary === path.basename(binary) && expected.sha256 === createHash("sha256").update(readFileSync(binary)).digest("hex")
     }
     add(binary, "binary", owned ? "trash" : "blocked", owned ? "Verified installation receipt" : "No matching installation receipt")
-    if (owned) add(receipt, "binary", "trash")
+    if (owned) {
+      add(receipt, "binary", "trash")
+      // The copies an upgrade or the installer keeps beside the program (the previous version, a staged one) go with it.
+      for (const kept of [`${binary}.prev`, `${binary}.new`]) add(kept, "binary", "trash", "Kept beside the verified program")
+    }
   }
   // The development wrapper has the release's name; checked first so it is not taken for a release without a receipt.
   const wrapper = path.join(guardPath(path.resolve(deps.env.MENDCODE_BIN_DIR ?? path.join(deps.home, ".local", "bin")), deps.home), "mendcode")

@@ -39,7 +39,11 @@ export type UpgradeRequest = {
   /** The running version: `1.2.3`, `1.2.3-beta.4`, a `dev-<sha>` tag, or anything for a checkout. */
   currentVersion: string
   platform: Platform
-  /** Windows: the executable to replace (the running `mendcode.exe`, else the `install.ps1` location); `windowsInstallPath` finds it. */
+  /**
+   * The executable to replace. Windows: the running `mendcode.exe`, else the `install.ps1` location (`windowsInstallPath`). Elsewhere:
+   * the running compiled program (`runningInstallPath`), so the command on PATH is the one updated; without it (a run from source)
+   * the program is kept in `<dataDir>/bin`.
+   */
   installPath?: string
 }
 
@@ -95,8 +99,9 @@ async function performUpgrade(request: UpgradeRequest, ports: UpgradePorts): Pro
 
   if (request.rollback) {
     if (request.platform.os === "win32") throw new UpgradeError("unsupported-platform", `mendcode upgrade --rollback is not available on Windows; install the version you want instead: mendcode upgrade <version> --force, or ${WINDOWS_REINSTALL}`)
-    const recovery = await verifyRecovery(fs, dataDir)
-    const installedTo = await rollbackBinary({ fs, dataDir })
+    const recovery = await verifyRecovery(fs, dataDir, request.installPath)
+    const installedTo = await rollbackBinary({ fs, dataDir, installPath: request.installPath })
+    await refreshInstallReceipt({ fs, target: installedTo, sha256: recovery.previous!.sha256 })
     await writeRecovery(fs, dataDir, { current: recovery.previous!, previous: recovery.current })
     await writeState({ fs, dataDir, state: { channel: state.channel, lastCheckAt: state.lastCheckAt, lastVersion: null } })
     return { ...base, status: "rolled-back", installedTo }
@@ -175,7 +180,7 @@ async function performUpgrade(request: UpgradeRequest, ports: UpgradePorts): Pro
     const releaseTarget = await fs.lock(path.win32.dirname(request.installPath!), "install.lock")
     let installedTo: string
     try {
-      installedTo = await installWindowsBinary({ fs, target: request.installPath!, bytes, sha256: expected })
+      installedTo = await installWindowsBinary({ fs, target: request.installPath!, bytes, sha256: expected, smoke: ports.smoke })
       await refreshInstallReceipt({ fs, target: installedTo, sha256: expected })
     } finally { await releaseTarget() }
     await writeRecovery(fs, dataDir, { current: { version: release.tag, sha256: expected, schema: index.schema }, previous: null })
@@ -183,9 +188,11 @@ async function performUpgrade(request: UpgradeRequest, ports: UpgradePorts): Pro
     return { ...found, status: "installed", installedTo, downgrade: decision === "ahead", rollbackAvailable: false, verification }
   }
   const previous = await readRecovery(fs, dataDir)
-  const paths = binPaths(dataDir)
+  const paths = binPaths(dataDir, request.installPath)
   const retained = previous && await fs.exists(paths.current) && sha256Hex(await fs.readBytes(paths.current)) === previous.current.sha256 ? previous.current : null
-  const installedTo = await installBinary({ fs, dataDir, bytes })
+  const installedTo = await installBinary({ fs, dataDir, bytes, installPath: request.installPath, smoke: ports.smoke })
+  // The installer's receipt beside the program names its digest; uninstall checks it, so it follows the replacement.
+  if (request.installPath) await refreshInstallReceipt({ fs, target: installedTo, sha256: expected }).catch(() => false)
   await writeRecovery(fs, dataDir, { current: { version: release.tag, sha256: expected, schema: index.schema }, previous: retained })
   await save(release.tag)
   const rollbackAvailable = !!retained && retained.schema.version === index.schema.version && retained.schema.fingerprint === index.schema.fingerprint

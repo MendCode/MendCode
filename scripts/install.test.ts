@@ -41,7 +41,7 @@ function fixture(os = "Linux", arch = "x86_64", hashing = true, version = "1.2.3
     if (!command) throw new Error(`test requires ${name}`)
     symlinkSync(command, path.join(tools, name))
   }
-  for (const name of ["curl", "awk", "grep", "sed", "mkdir", "mktemp", "rm", "chmod", "mv"]) native(name)
+  for (const name of ["curl", "awk", "grep", "sed", "mkdir", "mktemp", "rm", "chmod", "mv", "ln"]) native(name)
   if (hashing) native(Bun.which("sha256sum") ? "sha256sum" : "shasum")
   writeFileSync(path.join(tools, "uname"), '#!/bin/sh\ncase "$1" in -s) printf "%s\\n" "$FAKE_OS" ;; -m) printf "%s\\n" "$FAKE_ARCH" ;; esac\n', { mode: 0o755 })
   const name = os === "Darwin" && arch === "arm64" ? platformAsset({ os: "darwin", arch: "arm64" }, `v${version}`)
@@ -374,4 +374,65 @@ test.skipIf(!pwsh)("PowerShell installer parses without executing it", () => {
     env: { ...process.env, INSTALL_SCRIPT: path.join(import.meta.dir, "install.ps1") }, stdout: "pipe", stderr: "pipe",
   })
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({ code: 0, stderr: "" })
+})
+
+test("a download that does not start on this machine never replaces the working program", () => {
+  const box = fixture()
+  mkdirSync(box.install)
+  writeFileSync(path.join(box.install, "mendcode"), "#!/bin/sh\necho working\n", { mode: 0o755 })
+  const broken = "#!/bin/sh\necho 'wrong libc' >&2\nexit 1\n"
+  writeFileSync(path.join(box.assets, box.name), broken)
+  writeFileSync(path.join(box.assets, "SHA256SUMS"), `${sha256Hex(new TextEncoder().encode(broken))}  ${box.name}\n`)
+  const result = box.run()
+  expect(result.exitCode).toBe(1)
+  expect(result.stderr.toString()).toContain("does not start on this machine (wrong libc)")
+  expect(readFileSync(path.join(box.install, "mendcode"), "utf8")).toBe("#!/bin/sh\necho working\n")
+  expect(readdirSync(box.install)).toEqual(["mendcode"])
+})
+
+test("the program an install replaces stays beside the new one as mendcode.prev", () => {
+  const box = fixture()
+  mkdirSync(box.install)
+  const original = "#!/bin/sh\nprintf '1.0.0 (stable)\\n'\n"
+  writeFileSync(path.join(box.install, "mendcode"), original, { mode: 0o755 })
+  const result = box.run({}, ["--force"])
+  expect(result.exitCode).toBe(0)
+  expect(readFileSync(path.join(box.install, "mendcode"), "utf8")).toBe(body)
+  expect(readFileSync(path.join(box.install, "mendcode.prev"), "utf8")).toBe(original)
+  expect(readdirSync(box.install).sort()).toEqual([".mendcode-install", "mendcode", "mendcode.prev"])
+})
+
+test("a stage left by an install that was killed is removed, and one of a running install is left alone", () => {
+  const box = fixture()
+  mkdirSync(box.install)
+  const dead = path.join(box.install, ".mendcode-install.99999999.abcdef")
+  const alive = path.join(box.install, `.mendcode-install.${process.pid}.abcdef`)
+  const unknown = path.join(box.install, ".mendcode-install.abcdef")
+  for (const dir of [dead, alive, unknown]) { mkdirSync(dir); writeFileSync(path.join(dir, "partial"), "x") }
+  const result = box.run()
+  expect(result.exitCode).toBe(0)
+  expect(existsSync(dead)).toBe(false)
+  expect(existsSync(alive)).toBe(true)
+  expect(existsSync(unknown)).toBe(true)
+})
+
+test("an unreachable server and a missing release end with the reason in words and leave nothing behind", () => {
+  const down = fixture()
+  const refused = down.run({ MENDCODE_DOWNLOAD_BASE: "http://127.0.0.1:1" })
+  expect(refused.exitCode).toBe(1)
+  expect(refused.stderr.toString()).toContain("cannot download SHA256SUMS of v1.2.3: cannot reach the server; check the network connection")
+  expect(existsSync(down.install) ? readdirSync(down.install) : []).toEqual([])
+  const missing = fixture()
+  const absent = missing.run({ MENDCODE_VERSION: "9.9.9" })
+  expect(absent.exitCode).toBe(1)
+  expect(absent.stderr.toString()).toContain("cannot download SHA256SUMS of v9.9.9")
+  expect(existsSync(missing.install) ? readdirSync(missing.install) : []).toEqual([])
+})
+
+test("an install folder that cannot be created says how to choose another", () => {
+  const box = fixture()
+  writeFileSync(path.join(box.dir, "file"), "x")
+  const result = box.run({ MENDCODE_INSTALL_DIR: path.join(box.dir, "file", "bin") })
+  expect(result.exitCode).toBe(1)
+  expect(result.stderr.toString()).toContain("set MENDCODE_INSTALL_DIR to a folder you can write to")
 })

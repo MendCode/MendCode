@@ -72,6 +72,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- `mendcode upgrade` (and the automatic update) on macOS and Linux replaces the `mendcode` you run, in the folder the installer put it in, instead of a copy under `~/.mendcode/bin` that was never started; the previous version stays beside it as `mendcode.prev` for `--rollback`, and `mendcode uninstall` removes both.
+- An update or install first starts the downloaded program with `--version`; one that cannot run on this machine is refused and the working one stays.
+- Downloads retry a dropped connection or a busy server, and a failed install or update says why in words: no network, a disk that is full or not writable, GitHub's request limit (with when it opens and how to raise it), or a release that does not exist.
+- The installer on Linux and macOS keeps the program it replaces as `mendcode.prev`, shows a progress bar for the download on a terminal, and removes the staging folder of an install that was killed; on Windows it retries downloads and renames a running `mendcode.exe` aside instead of failing.
 - A sync hub with a large configuration folder no longer stalls while a device compares its configuration (`sync parity`, follow): the comparison reads the folder in short slices, remembers files that did not change, and comparisons that arrive together share one pass, so messages to the hub's sessions keep being answered.
 - On a device with a run token, the model and effort shown for a hub chat (the row under the prompt, the model picker) are the ones the hub runs, not this machine's defaults. The hub must run this version too; an older hub leaves the device's own list.
 - A session can message a chat that runs on your VPS: the message goes to the VPS and runs there, instead of stopping MendCode on this machine.
