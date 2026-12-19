@@ -1,6 +1,7 @@
 import { MEMORY_CATEGORIES, type MemoryEntry, type SessionEvent } from "@mendcode/protocol"
 import { z } from "zod"
 import { sessionDigest, type DigestCache } from "./digest"
+import { profileSection, type ProfileTask } from "./profile"
 
 /** `revisions` caps updates + archives together; `memories`/`memoryChars` bound the saved memories shown to the model. */
 export const DREAM_LIMITS = { sessions: 12, evidenceChars: 40_000, proposals: 5, revisions: 5, memories: 60, memoryChars: 8_000 } as const
@@ -43,7 +44,7 @@ export function collectEvidence(sessions: DreamSession[], options: { cache?: Dig
 const PROPOSAL_CATEGORIES = MEMORY_CATEGORIES.filter((category) => category.id !== "volatile").map((category) => category.id)
 
 /** The instruction for one Dream run; the model must answer with JSON only. */
-export function dreamPrompt(input: { directory: string; evidence: Evidence[]; memories: MemoryEntry[] }) {
+export function dreamPrompt(input: { directory: string; evidence: Evidence[]; memories: MemoryEntry[]; profile?: ProfileTask }) {
   const label = (m: MemoryEntry) => `[${m.scope}${m.category ? `/${m.category}` : ""}${m.status === "pending" ? ", pending" : ""}]`
   const savedEntries = boundedSaved(input.memories)
   const saved = [
@@ -55,14 +56,16 @@ export function dreamPrompt(input: { directory: string; evidence: Evidence[]; me
     `You maintain long-term memory for a coding assistant working in ${input.directory}.`,
     "From the recent conversations below, propose at most 5 NEW durable memories: stable facts, conventions, commands, preferences or decisions that will matter in future sessions.",
     "Rules: do not repeat anything already remembered (listed below); skip one-off details, secrets, credentials and personal data; state each memory on its own, specific and verbatim where exact values matter; scope \"user\" only for preferences that apply to every project, otherwise \"project\".",
-    `Also review the remembered items that have an id. Propose an UPDATE (id plus the full corrected text) when a memory is outdated, imprecise or contradicted by newer conversations, and an ARCHIVE (id) when it is stale, no longer true or superseded. At most ${DREAM_LIMITS.revisions} updates and archives together, only with clear evidence in the conversations, using only ids listed below. Never add a NEW memory that merely restates a correction: use an update for it.`,
+    `Also review the remembered items that have an id. Propose an UPDATE (id plus the full corrected text) when a memory is outdated, imprecise or contradicted by newer conversations, and an ARCHIVE (id) when it is stale, no longer true or superseded. At most ${DREAM_LIMITS.revisions} updates and archives together, only with clear evidence in the conversations, using only ids listed below. Never add a NEW memory that merely restates a correction: use an update for it. Remembered items that say the same thing as each other (similar ones are listed together) need no conversation as evidence: keep the clearest one, UPDATE it only if the others add something, and ARCHIVE the others; this comes first.`,
     `Answer with JSON only, no prose: {"proposals":[{"text":"…","scope":"project|user","category":"${PROPOSAL_CATEGORIES.join("|")}","why":"which conversation shows it","confidence":0.7,"durability":0.7,"changeRisk":0.3,"sensitivity":"low"}],"updates":[{"id":"memory id","text":"…","why":"what changed"}],"archives":[{"id":"memory id","why":"why it is stale"}],"notes":"duplicates or stale memories you noticed, or empty"}. Scores are 0 to 1: confidence in the evidence, durability across sessions, and risk of applying. Never inflate them to bypass host review.`,
     "",
     "## Already remembered",
     saved.length ? saved.join("\n") : "(nothing yet)",
     "",
     "## Recent conversations",
-    sessions.join("\n\n"),
+    sessions.length ? sessions.join("\n\n") : "(none new: only the profile below needs writing; propose nothing new)",
+    // The profile is rewritten in this same call, and only when the user's memories changed since it was written.
+    ...(input.profile ? ["", ...profileSection(input.profile)] : []),
   ].join("\n")
 }
 
@@ -83,6 +86,7 @@ const DreamOutput = z.object({
   updates: z.array(z.unknown()).max(50).catch([]),
   archives: z.array(z.unknown()).max(50).catch([]),
   notes: z.string().max(2_000).catch(""),
+  profile: z.unknown().optional(),
 })
 
 export type DreamProposal = z.infer<typeof Proposal>
@@ -105,7 +109,7 @@ function boundedSaved(memories: MemoryEntry[]) {
  * Parses the model's JSON (tolerating a surrounding code fence), drops invalid proposals and exact or
  * near duplicates of existing memories, and keeps at most DREAM_LIMITS.proposals.
  */
-export function parseDreamOutput(text: string, existing: MemoryEntry[]): { proposals: DreamProposal[]; revisions: DreamRevision[]; notes: string; refused: DreamRefusal[] } | { error: string } {
+export function parseDreamOutput(text: string, existing: MemoryEntry[]): { proposals: DreamProposal[]; revisions: DreamRevision[]; notes: string; refused: DreamRefusal[]; profile?: unknown } | { error: string } {
   const json = /\{[\s\S]*\}/.exec(text.replace(/```(?:json)?/g, ""))?.[0]
   if (!json) return { error: "no JSON object in the model output" }
   let raw: unknown
@@ -145,7 +149,7 @@ export function parseDreamOutput(text: string, existing: MemoryEntry[]): { propo
     if (restates) refused.push({ item: p.text, reason: "restates an update proposed in this run" })
     return !restates
   })
-  return { proposals: kept, revisions, notes: parsed.data.notes, refused }
+  return { proposals: kept, revisions, notes: parsed.data.notes, refused, ...(parsed.data.profile !== undefined ? { profile: parsed.data.profile } : {}) }
 }
 
 /** Something the model proposed and Dream did not take, with the reason (for the run's safety report). */

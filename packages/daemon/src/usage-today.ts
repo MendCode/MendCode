@@ -1,8 +1,10 @@
 import type { Clock } from "@mendcode/kernel"
 import type { GlobalEvent } from "@mendcode/protocol"
+import { usageTokens } from "@mendcode/protocol/wire"
 
 export type UsageTodayEvent = Extract<GlobalEvent, { type: "usage.today" }>
-type Recorded = { at: number; input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number | undefined }
+/** A turn's `usage.recorded` or a call outside turns; reasoning is inside `output`, so it is not a count of its own here. */
+type Recorded = { at: number; input: number; output: number; cacheRead: number; cacheWrite: number; costMicros?: number | undefined }
 type Totals = { day: string; tokens: number; calls: number; costMicros: number }
 
 export const USAGE_TODAY_MIN_INTERVAL_MS = 1_000
@@ -13,7 +15,7 @@ export function localDay(at: number) {
 }
 
 /**
- * Today's running usage across all sessions, kept in memory (O(1) per event). It is seeded from the
+ * Today's running usage across all sessions and the calls outside turns, counted as every usage total is (`usageTokens`), kept in memory (O(1) per event). It is seeded from the
  * store once, resets when the local day changes, and pushes at most one update per second — the newest
  * numbers are delivered when the window ends, so the last call of a burst is never lost.
  */
@@ -40,7 +42,7 @@ export function createUsageToday(input: { clock: Clock; seed: Omit<Totals, "day"
     record(event: Recorded) {
       const day = dayOf(event.at)
       if (day !== totals.day) totals = { day, tokens: 0, calls: 0, costMicros: 0 }
-      totals.tokens += event.input + event.output + event.reasoning + event.cacheRead + event.cacheWrite
+      totals.tokens += usageTokens(event)
       totals.calls += 1
       totals.costMicros += event.costMicros ?? 0
       const wait = interval - (input.clock.now() - lastEmit)

@@ -28,6 +28,10 @@ describe("what an agent-origin client may ask", () => {
     expect(agentCommandClass("user.submit")).toBe("capped")
     // The project backlog is the user's list: a session reads it and never writes it.
     expect(agentCommandClass("backlog.get")).toBe("open")
+    // Memory: the read-only view is open to a session's shell; the control plane (edit, delete, config, imports) stays the user's.
+    expect(agentCommandClass("memory.inspect")).toBe("open")
+    expect(agentCommandClass("memory.control")).toBe("owner")
+    expect(agentCommandClass("dream.control")).toBe("owner")
     // `pet.manage` carries `/pet import` (it reads a file the caller names and writes the pet store) and the paid generator: the user's.
     for (const type of ["pet.manage", "backlog.change", "settings.set", "permissions.set-default", "permissions.set-reviewer-role", "permissions.revoke", "permissions.retry", "models.default.set", "recipes.apply", "providers.set", "providers.auth.authorize", "mcp.add", "mcp.decide", "tools.trust", "extensions.disable", "profiles.install", "plugins.install", "memory.add", "memory.policy", "loop.create", "loop.fire", "workflow.start", "workflow.permissions", "daemon.shutdown", "server.config.update", "server.upgrade", "secrets.reveal", "env.set", "privacy.set", "user.shell", "tui.change", "tui.control.send", "pty.create", "cache.set", "console.configure", "setup.preset", "budget.set", "session.share", "session.agent-command.update", "an.unknown.command"]) {
       expect(`${type}:${agentCommandClass(type)}`).toBe(`${type}:owner`)
@@ -51,6 +55,15 @@ describe("what an agent-origin client may ask", () => {
     expect(refusal).toContain("Ask the user")
     expect(gate().check(full, command({ type: "settings.set", patch: { defaultPermission: "full" } }))).toContain("refused")
     expect(gate().check(full, command({ type: "settings.get" }))).toBeUndefined()
+  })
+
+  test("memory: a session's shell reads for its project and proposes for sessions within its own authority only", () => {
+    const g = gate()
+    const input = { package: "example-package", text: "A fact", evidence: "seen", confidence: 0.5 }
+    expect(g.check(ask, command({ type: "memory.recall", directory: "/repo", input: {} }))).toBeUndefined()
+    expect(g.check(ask, command({ type: "memory.contribute", sessionId: "ses_ask", input }))).toBeUndefined()
+    expect(g.check(ask, command({ type: "memory.contribute", sessionId: "ses_other_full", input }))).toContain("more authority")
+    expect(g.check(ask, command({ type: "memory.add", text: "x" }))).toContain("refused")
   })
 
   test("a session cannot drive, configure or raise a session above its own mode", () => {
@@ -145,6 +158,30 @@ describe("who is on the other end", () => {
     agentProcesses.agent(shellChild.pid, "ses_real")
     await shellChild.exited
     expect(seen).toMatchObject({ via: "process", sessionId: "ses_real" })
+  })
+
+  test("a terminal counts only in its foreground, on this machine and when its process can be read", () => {
+    const at = (processes: Record<number, { name: string; front: boolean }>, tree: Record<number, number> = {}) => createPeerOrigin({ pid: 100, platform: "darwin", native: { ...native(tree), terminalOf: (pid) => processes[pid] } }).atTerminal(7)
+    expect(at({ 7: { name: "mendcode", front: true } }, { 7: 6 })).toBe(true)
+    expect(at({ 7: { name: "script", front: false } })).toBe(false)
+    expect(at({})).toBe(false)
+    expect(at({ 7: { name: "mendcode", front: true }, 6: { name: "zsh", front: false }, 5: { name: "sshd-session", front: false } }, { 7: 6, 6: 5 })).toBe(false)
+    expect(createPeerOrigin({ native: undefined }).atTerminal(7)).toBe(false)
+  })
+
+  test.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a real client in a terminal is told from one without", async () => {
+    const dir = temp("mcev-p-tty-")
+    const socketPath = path.join(dir, "s.sock")
+    // Where the test itself runs over SSH no terminal counts, as it should.
+    const local = !process.env.SSH_CONNECTION
+    const origin = createPeerOrigin()
+    const seen: boolean[] = []
+    const server = Bun.listen({ unix: socketPath, socket: { open(socket) { seen.push(origin.atTerminal((socket as { fd?: number }).fd)); socket.end() }, data() {} } })
+    cleanups.push(() => server.stop(true))
+    const command = [process.execPath, "-e", `await Bun.connect({ unix: ${JSON.stringify(socketPath)}, socket: { data() {}, close() { process.exit(0) } } }); await Bun.sleep(3000)`]
+    await Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).exited
+    await Bun.spawn(command, { terminal: { cols: 80, rows: 24, data() {} } }).exited
+    expect(seen).toEqual([false, local])
   })
 })
 

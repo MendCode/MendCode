@@ -130,6 +130,12 @@ export interface ProviderService {
   remove(id: string): { ok: true; providers: ProviderInfo[] } | Failure
   test(id: string, model?: string): Promise<ProviderTestResult | undefined>
   refresh(id: string): Promise<{ ok: true; provider: ProviderInfo } | Failure>
+  /**
+   * The usable providers whose list MendCode may keep current by itself (model-discovery.ts), with when it was last asked: the list is
+   * the provider's own (never refreshed yet, or refreshed before), never one the user wrote by hand, an Azure deployment list or a
+   * `models.dev.json` override.
+   */
+  autoRefreshable?(): Array<{ id: string; refreshedAt?: number }>
   /** Models of usable providers (enabled, with a key or needing none), ids namespaced `<provider>:<model>`. */
   models(readOnly?: boolean): ModelInfo[]
   /** One adapter per provider, for the router; asked on every model call, so edits apply at once. */
@@ -739,6 +745,16 @@ export function createProviderService(options: { dir: string; env?: Env; fetch?:
       if (provider.type === "azure" && !provider.enabled) return { ok: false, latencyMs: 0, error: "Azure is disabled; explicitly enable it before testing" }
       if (provider.type === "amazon-bedrock" && !provider.enabled) return { ok: false, latencyMs: 0, error: "Bedrock is disabled; explicitly enable it before testing" }
       return testProvider({ provider: forAdapter(provider), model, ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.gitlabSocket ? { gitlabSocket: options.gitlabSocket } : {}) })
+    },
+    autoRefreshable() {
+      const { entries } = load(true)
+      return resolveAll(true)
+        // Azure, Vertex and Cloudflare AI Gateway have no list to ask: their models are the ids the user configured.
+        .filter((provider) => provider.enabled && provider.baseUrl && (provider.authReady ?? (!provider.keyRequired || provider.key)) && provider.type !== "azure" && !isVertexType(provider.type) && provider.id !== "cloudflare-ai-gateway" && !metadataModels(provider.id))
+        // A keyless local server (Ollama, LM Studio) is asked only once the user set it up: one that is not running is not an error to retry.
+        .filter((provider) => provider.keyRequired || entries[provider.id] !== undefined)
+        .filter((provider) => !entries[provider.id]?.models?.length || entries[provider.id]?.refreshedAt !== undefined)
+        .map((provider) => ({ id: provider.id, ...(entries[provider.id]?.refreshedAt !== undefined ? { refreshedAt: entries[provider.id]!.refreshedAt! } : {}) }))
     },
     async refresh(id) {
       const provider = find(id)

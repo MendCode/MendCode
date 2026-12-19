@@ -9,6 +9,7 @@ import {
   advanceMaps,
   answerHuman,
   applyVerification,
+  askingOf,
   auditNeeded,
   compactScriptTask,
   contractOf,
@@ -636,7 +637,7 @@ export function createWorkflowService(options: {
       if (event.kind === "tool_call" && typeof tool === "string") change(live.workflowId, (run) => setLatest(run, live.taskId, tool))
     }
     if (event.type === "item.completed" && event.text && live.answerItems.has(event.itemId)) live.answer = event.text
-    if (event.type === "server.request" && event.turnId === live.turnId) change(live.workflowId, (run) => setWaiting(run, live.taskId, true, clock.now()))
+    if (event.type === "server.request" && event.turnId === live.turnId) change(live.workflowId, (run) => setWaiting(run, live.taskId, true, clock.now(), askingOf(event)))
     if (event.type === "server.request.resolved") change(live.workflowId, (run) => setWaiting(run, live.taskId, false, clock.now()))
     if (event.type in TERMINAL && "turnId" in event && event.turnId === live.turnId) {
       const outcome = TERMINAL[event.type as keyof typeof TERMINAL]
@@ -729,6 +730,7 @@ export function createWorkflowService(options: {
           workflowId: run.workflowId,
           sourceDirectory: run.directory,
           ...(run.packageRoot ? { packageRoot: run.packageRoot } : {}),
+          ...(run.originSessionId ? { originSessionId: run.originSessionId } : {}),
           beforeCall: () => {
             const current = runs.get(run.workflowId)!
             const taskNow = current.tasks.find((entry) => entry.id === task.id)!

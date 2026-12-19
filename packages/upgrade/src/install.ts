@@ -97,6 +97,18 @@ export async function installBinary({ fs, dataDir, bytes, installPath, smoke }: 
   return paths.current
 }
 
+const BUSY_RETRY_MS = [100, 200, 400, 800, 1_500, 3_000] as const
+/** Renames a file on Windows, where a scanner can hold a program for a moment after it was written or run: a busy one is tried again for a few seconds. */
+async function renameWhenFree({ fs, from, to }: { fs: UpgradeFs; from: string; to: string }) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await fs.rename(from, to) } catch (error) {
+      const wait = BUSY_RETRY_MS[attempt]
+      if (wait === undefined || !["EBUSY", "EPERM", "EACCES"].includes(String((error as { code?: unknown }).code))) throw error
+      await new Promise((resolve) => setTimeout(resolve, wait))
+    }
+  }
+}
+
 /** What `install.ps1` calls the program: the executable is `<install dir>\mendcode.exe` and the replaced one waits beside it as `mendcode.exe.old`. */
 export const WINDOWS_EXE = "mendcode.exe"
 export const replacedExecutable = (executable: string) => `${executable}.old`
@@ -129,13 +141,13 @@ export async function installWindowsBinary({ fs, target, bytes, sha256, smoke }:
     if (smoke) await smoke(staged)
     if (await fs.exists(target)) {
       await guarded(`cannot clear ${old}: a program replaced earlier is still running, close it and run upgrade again`, () => fs.remove(old))
-      await guarded(`cannot move ${target} aside`, () => fs.rename(target, old))
+      await guarded(`cannot move ${target} aside`, () => renameWhenFree({ fs, from: target, to: old }))
       aside = true
     }
-    await guarded("cannot put the new executable in place", () => fs.rename(staged, target))
+    await guarded("cannot put the new executable in place", () => renameWhenFree({ fs, from: staged, to: target }))
   } catch (error) {
     if (aside) {
-      try { await fs.rename(old, target) } catch (restore) {
+      try { await renameWhenFree({ fs, from: old, to: target }) } catch (restore) {
         throw new UpgradeError("io", `${error instanceof Error ? error.message : String(error)}; restoring the previous program failed too (${restore instanceof Error ? restore.message : String(restore)}): it is at ${old}`)
       }
     }

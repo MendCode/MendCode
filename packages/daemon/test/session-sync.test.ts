@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
-import { createIdFactory } from "@mendcode/protocol"
+import { SYNC_CHANGES_PAGE, createIdFactory } from "@mendcode/protocol"
 import type { EnginePort } from "@mendcode/kernel"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
@@ -13,6 +13,7 @@ import { startDaemon } from "../src"
 import { remoteTokens } from "../src/remote"
 import { canonical } from "../src/sync/ingest"
 import { hubLacksFolders } from "../src/sync/run-peer"
+import { HUB_KINDS, hubSamples } from "./hub-command-samples"
 
 /**
  * Session sync between two daemons in this process, each on its own temp data dir: a hub with a loopback listener and a device
@@ -602,9 +603,10 @@ test("without sync.json nothing of sync exists: no tables, no triggers, no hub f
 })
 
 /** An engine that asks for an approval on "ask …" and waits for a cancel on "wait …"; every other prompt is echoed. */
-const scripted = () => ({
+/** The engine factory is given the daemon's grant store, as the native engine is: an approval "for this session" leaves a grant there. */
+const scripted = (daemon?: { grants?: { add(sessionId: SessionId, tool: string, permission: "execute"): void } }) => ({
   ...echo(),
-  async runTurn(input: { text: string; signal: AbortSignal; newItemId(): string; emit(event: unknown): void; ask(request: unknown): Promise<{ kind: string }> }) {
+  async runTurn(input: { sessionId: SessionId; text: string; signal: AbortSignal; newItemId(): string; emit(event: unknown): void; ask(request: unknown): Promise<{ kind: string; scope?: string }> }) {
     const itemId = input.newItemId()
     input.emit({ type: "item.started", itemId, kind: "agent_message" })
     if (input.text.startsWith("wait")) {
@@ -612,7 +614,9 @@ const scripted = () => ({
       input.emit({ type: "item.completed", itemId, status: "ok", text: "stopped" })
       return { status: "ok" }
     }
-    const answer = input.text.startsWith("ask") ? (await input.ask({ kind: "approval", title: "run it", detail: "echo hi", tool: "bash", permission: "execute" })).kind : "none"
+    const asked = input.text.startsWith("ask") ? await input.ask({ kind: "approval", title: "run it", detail: "echo hi", tool: "bash", permission: "execute" }) : undefined
+    if (asked?.kind === "approve" && asked.scope === "session") daemon?.grants?.add(input.sessionId, "bash", "execute")
+    const answer = asked?.kind ?? "none"
     input.emit({ type: "item.completed", itemId, status: "ok", text: `re: ${input.text} (${answer})` })
     return { status: "ok" }
   },
@@ -680,6 +684,20 @@ test("a prompt to a mirrored hub chat runs on the hub; its approval is answered 
   sameElsewhere(events(device.daemon, seed), hubLast(hub, seed))
 })
 
+test("/compact on a mirrored hub chat is forwarded to the hub like a prompt, and a device cannot pick the compaction's model", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  const before = events(hub.daemon, seed).length
+  const sent = await device.client.send({ type: "session.compact", sessionId: seed, instructions: "keep the decisions" })
+  expect(sent).toMatchObject({ ok: true })
+  expect(JSON.stringify(sent)).not.toContain("owned by")
+  await until(() => events(hub.daemon, seed).length > before, "the hub took the compaction")
+  const refused = await device.client.send({ type: "session.compact", sessionId: seed, model: { model: "other/model" } })
+  expect(refused).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("cannot pick another") } })
+  const plain = await runPair({ run: false })
+  const blocked = await plain.device.client.send({ type: "session.compact", sessionId: plain.seed })
+  expect(blocked).toMatchObject({ ok: false })
+})
+
 test("a session on the device messages a chat the hub owns: the message runs on the hub and the device's daemon keeps running", async () => {
   const hubFolder = path.join(tempDir("hubroot"), "app")
   mkdirSync(hubFolder, { recursive: true })
@@ -739,12 +757,12 @@ test("a device's notice cannot start a hub chat on an engine remote clients may 
 })
 
 /** A device whose local engine records every turn it runs: a hub chat's turn must never reach it. */
-async function deviceCountingTurns(hubDir: string, port: number, here: string, hubFolder: string, dir?: string) {
+async function deviceCountingTurns(hubDir: string, port: number, here: string, hubFolder: string, dir?: string, roundRequests?: number) {
   const ran: string[] = []
   let threadsPort: ((sessionId: SessionId) => { message(request: { sessionId: string; text: string; elsewhere?: boolean }): Promise<{ ok: boolean; message?: string }> }) | undefined
   const counting = () => ({ ...echo(), async runTurn(input: Parameters<ReturnType<typeof echo>["runTurn"]>[0]) { ran.push((input as { text: string }).text); return echo().runTurn(input) } }) as unknown as EnginePort
   const node = await boot(dir ?? pairDevice(hubDir, port, "laptop", undefined, { run: true, pathMap: [{ from: here, to: hubFolder }] }).dir, {
-    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000 },
+    sync: { tickMs: 600_000, leaseMs: LEASE_MS, idleReleaseMs: 600_000, ...(roundRequests ? { roundRequests } : {}) },
     engine: ((context: { threads: typeof threadsPort }) => ((threadsPort = context.threads), counting())) as never,
   })
   return { ...node, ran, threads: (sessionId: SessionId) => threadsPort!(sessionId) }
@@ -951,7 +969,7 @@ test("a plain sync token cannot run anything on the hub: the refusal names the h
   expect(turnsDone(hub.daemon, seed)).toBe(1)
 })
 
-test("a run token runs turns and nothing else: no shell, files, settings, permission changes, sub-agents, attachments or folders outside the hub's projects", async () => {
+test("a run token runs turns and the chat's own state and nothing else: no shell, files, settings, sub-agents, attachments or folders outside the hub's projects", async () => {
   const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
   const folder = tempDir("project")
   const id = await newSession(hub.client, folder)
@@ -961,7 +979,10 @@ test("a run token runs turns and nothing else: no shell, files, settings, permis
   cleanups.push(() => peer.close())
   const refused = (message: string) => ({ ok: false, error: { code: "forbidden", message: expect.stringContaining(message) } })
   expect(await peer.send({ type: "settings.get" } as never)).toMatchObject(refused("--sync --run"))
-  expect(await peer.send({ type: "session.permission.set", sessionId: id, mode: "full" } as never)).toMatchObject(refused("--sync --run"))
+  // The mode of one of its chats is the chat's own state, set directly; the launch card of a session's shell is not a device's.
+  expect(await peer.send({ type: "session.permission.set", sessionId: id, mode: "full" } as never)).toMatchObject({ ok: true })
+  expect(hub.daemon.store.permissionModeOf(id)).toBe("full")
+  expect(await peer.send({ type: "session.permission.set", sessionId: id, mode: "full", launch: { text: "x", images: 0 } } as never)).toMatchObject(refused("directly"))
   expect(await peer.send({ type: "session.list", limit: 5 })).toMatchObject(refused("--sync --run"))
   expect(await peer.send({ type: "session.create", directory: folder, parentId: id })).toMatchObject(refused("no parent"))
   expect(await peer.send({ type: "session.create", directory: folder, agent: "build" })).toMatchObject(refused("no parent"))
@@ -985,6 +1006,23 @@ test("with the hub unreachable, a chat in the hub's folder is refused saying the
   await hub.stop()
   const created = await device.client.send({ type: "session.create", directory: here, reuseEmpty: true })
   expect(created).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("hub is not connected") } })
+})
+
+test("a mode picked on a device for a hub chat is the hub's mode, never a local one; a device's own default does not change it; a mode change with the hub away is held and said so, not lost", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  // The device's own default is for chats started here: setting it changes nothing of the hub's chat.
+  const before = hub.daemon.store.permissionModeOf(seed)
+  expect(await device.client.send({ type: "settings.set", patch: { defaultPermission: "full" } } as never)).toMatchObject({ ok: true })
+  expect(hub.daemon.store.permissionModeOf(seed)).toBe(before)
+  // The picker's 4th entry (ask, smart, edits, full) is the host's full, and the device's copy never holds a mode of its own.
+  expect(await device.client.send({ type: "session.permission.set", sessionId: seed, mode: "full" })).toMatchObject({ ok: true })
+  expect(hub.daemon.store.permissionModeOf(seed)).toBe("full")
+  await until(() => modeShown(device.daemon, seed) === "full", "the device shows the hub's full")
+  expect(device.daemon.store.permissionModeOf(seed)).not.toBe("full")
+  // With the hub away the reply says the change is held, and the hub's mode is untouched.
+  await hub.stop()
+  expect(await device.client.send({ type: "session.permission.set", sessionId: seed, mode: "ask" })).toMatchObject({ ok: true, result: { held: true } })
+  expect(modeShown(device.daemon, seed)).toBe("full")
 })
 
 /** A hub folder with subfolders, files and a hidden folder, under the pair's hub project. */
@@ -1344,3 +1382,206 @@ test("messages to a device keep the limits of local ones: three wait at once, a 
   await until(() => threads.list().output?.includes("@laptop") === false, "the hub forgets the device that left", 15_000)
   expect((await threads.message({ sessionId: mac, text: "anyone?", elsewhere: true })).ok).toBe(false)
 }, 60_000)
+
+/** The last mode a chat's own events say it is in, as a terminal shows it. */
+const modeShown = (daemon: Daemon, id: SessionId) => (events(daemon, id).filter((event) => event.type === "session.permission").at(-1) as Extract<SessionEvent, { type: "session.permission" }> | undefined)?.mode
+
+test("the mode, grants, goal, undo, fork and model roles of a mirrored hub chat are changed on the hub, and the device shows the hub's state afterwards", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  // The permission mode (the Permissions screen's 1-4): set on the hub, shown here through the mirror, never written to this machine's copy.
+  for (const mode of ["full", "plan", "smart", "edits"] as const) {
+    expect(await device.client.send({ type: "session.permission.set", sessionId: seed, mode })).toMatchObject({ ok: true })
+    expect(hub.daemon.store.permissionModeOf(seed)).toBe(mode)
+    await until(() => modeShown(device.daemon, seed) === mode, `the device shows ${mode}`)
+  }
+  expect(device.daemon.store.permissionModeOf(seed)).not.toBe("plan")
+
+  // Session grants live on the hub: the device lists, revokes and reads their history from it.
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask grant", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => events(device.daemon, seed).some((event) => event.type === "server.request"), "the approval reached the device")
+  const request = events(device.daemon, seed).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }>
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: request.requestId, decision: { kind: "approve", scope: "session" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask grant (approve)"), "the approved turn finished")
+  const onHub = await hub.client.send({ type: "permissions.list", sessionId: seed })
+  const grants = (onHub as unknown as { result: { grants: Array<{ grantId: string }> } }).result.grants
+  expect(grants.length).toBeGreaterThan(0)
+  expect(await device.client.send({ type: "permissions.list", sessionId: seed })).toMatchObject({ ok: true, result: { grants } })
+  expect(await device.client.send({ type: "permissions.history", sessionId: seed })).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "permissions.revoke", sessionId: seed, grantId: grants[0]!.grantId })).toMatchObject({ ok: true, result: { revoked: 1 } })
+  expect(await device.client.send({ type: "permissions.list", sessionId: seed })).toMatchObject({ ok: true, result: { grants: [] } })
+  expect(await hub.client.send({ type: "permissions.list", sessionId: seed })).toMatchObject({ ok: true, result: { grants: [] } })
+  // The hub's refusal comes back to where the user acted.
+  expect(await device.client.send({ type: "permissions.revoke", sessionId: seed, grantId: "nope" })).toMatchObject({ ok: false, error: { message: expect.stringContaining("no such grant") } })
+
+  // The goal is the chat's: set, paused and cleared on the hub, and the change comes back as the chat's own event.
+  expect(await device.client.send({ type: "goal.set", sessionId: seed, objective: "ship it" })).toMatchObject({ ok: true })
+  expect(events(hub.daemon, seed).some((event) => event.type === "goal.changed")).toBe(true)
+  await until(() => events(device.daemon, seed).some((event) => event.type === "goal.changed"), "the goal reached the device")
+  expect(await device.client.send({ type: "goal.update", sessionId: seed, status: "paused" })).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "goal.clear", sessionId: seed })).toMatchObject({ ok: true })
+
+  // Undo and redo run on the hub, which owns the files they restore; the answer is the hub's.
+  const undone = await device.client.send({ type: "session.undo", sessionId: seed })
+  expect(undone).toMatchObject({ ok: true })
+  expect(await hub.client.send({ type: "session.redo", sessionId: seed })).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "session.redo", sessionId: seed })).toMatchObject({ ok: false, error: { message: expect.stringContaining("nothing to redo") } })
+
+  // A fork is made on the hub and copied here before the answer, so it opens at once.
+  const forked = await device.client.send({ type: "session.fork", sessionId: seed })
+  expect(forked).toMatchObject({ ok: true })
+  const child = (forked as unknown as { result: { sessionId: SessionId } }).result.sessionId
+  expect(hub.daemon.store.hasSession(child)).toBe(true)
+  expect(device.daemon.store.hasSession(child)).toBe(true)
+
+  // The model roles (the reviewer of the Permissions screen) are the hub's: the page names the chat, and nothing else of the settings goes.
+  const roles = { permissionReviewer: { model: "fake/reviewer" } }
+  expect(await device.client.send({ type: "settings.set", sessionId: seed, patch: { models: roles } } as never)).toMatchObject({ ok: true })
+  expect(hub.daemon.store.settings.get().models).toMatchObject(roles)
+  expect(device.daemon.store.settings.get().models).toBeUndefined()
+  expect(await device.client.send({ type: "settings.set", sessionId: seed, patch: { theme: "x" } } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("only the model roles") } })
+})
+
+test("what a device is not trusted with, or would only change on its own copy, is refused with the reason and the hub's name, never the generic notice", async () => {
+  const { device, seed } = await runPair({ run: true })
+  const samples = hubSamples(seed)
+  expect(HUB_KINDS.refused.length).toBeGreaterThan(5)
+  for (const type of HUB_KINDS.refused) {
+    const reply = await device.client.send(samples[type] as never)
+    expect(reply).toMatchObject({ ok: false, error: { code: "forbidden" } })
+    const message = (reply as unknown as { error: { message: string } }).error.message
+    expect(message).toContain("hub")
+    expect(message).not.toContain("continue it there")
+    expect(message).not.toContain("sync take")
+  }
+  // What the hub's run token does not allow comes back in the hub's words, where the user acted.
+  const refused = async (command: Record<string, unknown>, text: string) => expect(await device.client.send(command as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining(text) } })
+  await refused({ type: "session.permission.set", sessionId: seed, mode: "full", launch: { text: "go", images: 0 } }, "sets the mode of a chat on this machine directly")
+  await refused({ type: "session.run.configure", sessionId: seed, addDirs: ["/tmp"] }, "extra folders and system prompts")
+  await refused({ type: "session.run.configure", sessionId: seed, systemPrompt: "x" }, "extra folders and system prompts")
+  await refused({ type: "session.context-window", sessionId: seed, tokens: 50_000, always: true }, "default for every chat")
+  await refused({ type: "settings.set", sessionId: seed, patch: { models: {}, theme: "x" } }, "only the model roles")
+})
+
+test("a plain sync token is refused for every command a run token forwards, naming the token to make", async () => {
+  const { device, seed } = await runPair({ run: false })
+  const samples = hubSamples(seed)
+  const forwarded = [...HUB_KINDS.held, ...HUB_KINDS.now, ...HUB_KINDS.asks]
+  for (const type of forwarded) {
+    const reply = await device.client.send(samples[type] as never)
+    expect(reply).toMatchObject({ ok: false })
+    expect(JSON.stringify(reply)).not.toContain("continue it there")
+    expect(JSON.stringify(reply)).toMatch(/token/)
+  }
+  expect(await device.client.send({ type: "settings.set", sessionId: seed, patch: { models: {} } } as never)).toMatchObject({ ok: false, error: { message: expect.stringContaining("token") } })
+})
+
+test("every command the table forwards or refuses has a sample, so a new one cannot be added without a test", () => {
+  const samples = hubSamples(createIdFactory()("session"))
+  for (const type of [...HUB_KINDS.held, ...HUB_KINDS.now, ...HUB_KINDS.asks, ...HUB_KINDS.refused]) expect(samples[type]?.type).toBe(type)
+})
+
+/** The unattended timeout is whole minutes; its one-minute timer runs as a few hundred milliseconds here. */
+function shortMinute() {
+  const real = globalThis.setTimeout
+  globalThis.setTimeout = ((handler: never, ms?: number, ...rest: never[]) => real(handler, ms === 60_000 ? 400 : ms, ...rest)) as unknown as typeof setTimeout
+  cleanups.push(() => { globalThis.setTimeout = real })
+}
+const denied = (daemon: Daemon, id: SessionId) => events(daemon, id).some((event) => event.type === "server.request.resolved" && event.resolution !== "answered")
+const requestOf = (daemon: Daemon, id: SessionId) => events(daemon, id).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }> | undefined
+
+test("a hub chat a device has open is attended: its approval waits past the unattended timeout and runs when the device approves", async () => {
+  shortMinute()
+  const { hub, device, seed } = await runPair({ run: true })
+  expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
+  expect(await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(device.daemon, seed) !== undefined, "the approval reached the device")
+  await Bun.sleep(1_200)
+  expect(requestOf(hub.daemon, seed)).toBeDefined()
+  expect(events(hub.daemon, seed).some((event) => event.type === "server.request.resolved")).toBe(false)
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: requestOf(device.daemon, seed)!.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask first (approve)"), "the approved call ran on the hub")
+}, 30_000)
+
+test("a hub chat no device has open is rejected after the unattended timeout, and a device closing it starts the wait again", async () => {
+  shortMinute()
+  const { hub, device, seed } = await runPair({ run: true })
+  expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
+  expect(await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(hub.daemon, seed) !== undefined, "the approval was asked on the hub")
+  // The person leaves the chat on the device: the hub is told, and the wait that was running ends with the old message.
+  await device.client.send({ type: "client.unsubscribe", sessionId: seed } as never)
+  await until(() => denied(hub.daemon, seed), "nobody was attached, so the hub rejected it", 8_000)
+  const reason = events(hub.daemon, seed).filter((event) => event.type === "item.completed").map((event) => (event as { text?: string }).text ?? "").join("\n")
+  expect(reason).toContain("ask first (deny)")
+}, 30_000)
+
+test("a device without a run token does not count as attending the chat", async () => {
+  shortMinute()
+  const { hub, device, seed } = await runPair({ run: false })
+  expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
+  await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)
+  expect(await hub.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => denied(hub.daemon, seed), "the hub rejected it: a read-only device cannot answer", 8_000)
+}, 30_000)
+
+test("switching the mode while an approval waits changes the mode for the next call only, on the hub as in a local chat; the waiting one is still answered", async () => {
+  const { hub, device, seed } = await runPair({ run: true })
+  // Local chat on the hub: the pending approval stays pending after the mode changes.
+  expect(await hub.client.send({ type: "user.submit", sessionId: seed, text: "ask local", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(hub.daemon, seed) !== undefined, "the local approval is waiting")
+  expect(await hub.client.send({ type: "session.permission.set", sessionId: seed, mode: "full" })).toMatchObject({ ok: true })
+  await Bun.sleep(300)
+  expect(events(hub.daemon, seed).some((event) => event.type === "server.request.resolved")).toBe(false)
+  expect(await hub.client.send({ type: "request.resolve", sessionId: seed, requestId: requestOf(hub.daemon, seed)!.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask local (approve)"), "the local approval ran")
+  // The same from the device: the forwarded mode lands on the hub, the waiting request is untouched and the device still answers it.
+  expect(await hub.client.send({ type: "session.permission.set", sessionId: seed, mode: "ask" })).toMatchObject({ ok: true })
+  await until(() => events(device.daemon, seed).some((event) => event.type === "session.permission" && event.mode === "ask"), "the device saw the hub's mode")
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask remote", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => events(device.daemon, seed).filter((event) => event.type === "server.request").length === 2, "the remote approval reached the device")
+  const waiting = events(device.daemon, seed).filter((event) => event.type === "server.request").at(-1) as Extract<SessionEvent, { type: "server.request" }>
+  expect(await device.client.send({ type: "session.permission.set", sessionId: seed, mode: "full" })).toMatchObject({ ok: true })
+  await until(() => hub.daemon.store.permissionModeOf(seed) === "full", "the hub took the device's mode")
+  await Bun.sleep(300)
+  expect(events(hub.daemon, seed).filter((event) => event.type === "server.request.resolved").length).toBe(1)
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: waiting.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask remote (approve)"), "the remote approval ran after the mode change")
+}, 30_000)
+
+for (const { cursorPassed, longHistory, why } of [{ why: "" }, { cursorPassed: true, why: " (its deletion was read before)" }, { cursorPassed: true, longHistory: true, why: " (and the hub's history takes several rounds)" }] as Array<{ cursorPassed?: true; longHistory?: true; why: string }>) {
+  test(`a copy that shows a turn the hub never ended goes when the hub no longer has the chat${why}`, async () => {
+    const hubFolder = path.join(tempDir("hubroot"), "app")
+    mkdirSync(hubFolder, { recursive: true })
+    const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS } })
+    const seed = await newSession(hub.client, hubFolder)
+    await turn(hub, seed, "first")
+    const here = path.join(tempDir("deviceroot"), "app")
+    const first = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder)
+    await syncNow(first.client)
+    await first.stop()
+    // What a run on the hub left in the copy: a turn that started and whose end never arrived.
+    const ids = createIdFactory()
+    const offline = openStore({ dir: first.dir })
+    offline.sessionSink.append({ type: "turn.started", sessionId: seed, turnId: ids("turn"), queueId: ids("queue") })
+    expect(offline.sessionsWithActiveTurn().map((entry) => entry.sessionId)).toEqual([seed])
+    offline.close()
+    if (longHistory) {
+      const db = new Database(path.join(hub.dir, "mendd.db"))
+      const gone = db.query("INSERT INTO sync_changes(kind, id, cseq, deleted, at) SELECT 'session', ?, max(cseq) + 1, 1, 0 FROM sync_changes")
+      db.transaction(() => { for (let i = 0; i < SYNC_CHANGES_PAGE * 12; i++) gone.run(`ses_gone${i}`) })()
+      db.close()
+    }
+    expect(await hub.client.send({ type: "session.delete", sessionId: seed } as never)).toMatchObject({ ok: true })
+    if (cursorPassed) {
+      const db = new Database(path.join(first.dir, "mendd.db"))
+      db.query("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('session-cursor', '1000000')").run()
+      db.close()
+    }
+    const device = await deviceCountingTurns(hub.dir, hub.daemon.remotePort!, here, hubFolder, first.dir, longHistory ? 8 : undefined)
+    for (let round = 0; round < (longHistory ? 8 : 1) && device.daemon.store.hasSession(seed); round++) await syncNow(device.client)
+    expect(device.daemon.store.hasSession(seed)).toBe(false)
+    expect(device.daemon.store.sessionsWithActiveTurn()).toEqual([])
+  }, 30_000)
+}

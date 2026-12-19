@@ -13,3 +13,119 @@ export function findDuplicate(entries: readonly MemoryEntry[], text: string): Me
   if (!key) return undefined
   return entries.find((entry) => entry.kind !== "update" && entry.kind !== "archive" && !entry.details?.action && normalizeMemoryText(entry.text) === key)
 }
+
+/** Words that carry no topic of their own, in the two languages the memories are written in. */
+const FILLER = new Set(["the", "and", "for", "with", "that", "this", "always", "never", "should", "must", "use", "when", "siempre", "nunca", "que", "las", "los", "una", "con", "para", "por", "del", "sea", "sean", "debe", "cuando", "usar", "usa", "user", "usuario"])
+
+/** The topic words of a memory: accents and case folded, filler dropped, each cut to six letters so "responde" and "responder" meet. */
+export function memoryStems(text: string): Set<string> {
+  const stems = new Set<string>()
+  for (const word of normalizeMemoryText(text).split(" ")) if (word.length >= 3 && !FILLER.has(word)) stems.add(word.slice(0, 6))
+  return stems
+}
+
+const overlap = (a: ReadonlySet<string>, b: ReadonlySet<string>) => { let common = 0; for (const word of a) if (b.has(word)) common++; return common }
+
+/** The numbers a memory names ("script 2", "port 3001", "v1.4"): two texts that differ in them are about different things. */
+const numbersOf = (text: string) => normalizeMemoryText(text).split(" ").filter((word) => /\d/.test(word)).sort().join(" ")
+
+/** Words that turn a rule around. "t" is what "don't" and the like leave once their apostrophe is gone. */
+const NEGATIONS = new Set(["never", "not", "no", "t", "cannot", "avoid", "without", "nunca", "jamas", "evita", "evitar", "sin"])
+
+/** What a rule forbids: the topic word after each negation. Two texts on one topic that differ here contradict each other. */
+function forbidden(text: string): string {
+  const words = normalizeMemoryText(text).split(" ")
+  const out = new Set<string>()
+  for (const [index, word] of words.entries()) {
+    if (!NEGATIONS.has(word)) continue
+    const next = words.slice(index + 1).find((other) => other.length >= 3 && !FILLER.has(other) && !NEGATIONS.has(other))
+    if (next) out.add(next.slice(0, 6))
+  }
+  return [...out].sort().join(" ")
+}
+
+/**
+ * A saved, pending or archived memory of the same scope that says almost the same as `text` (topic words with Jaccard of 0.6 or more,
+ * or a longer one that contains a shorter one of three words or more), forbids the same and names the same numbers: "never run X" is
+ * a correction of "always run X", not a repeat. Too short a memory is never judged near: one shared word is not a repeat.
+ */
+export function findNearDuplicate(entries: readonly MemoryEntry[], text: string, scope: string): MemoryEntry | undefined {
+  const words = memoryStems(text)
+  if (words.size < 2) return undefined
+  const numbers = numbersOf(text), denied = forbidden(text)
+  let best: { entry: MemoryEntry; score: number } | undefined
+  for (const entry of entries) {
+    if (entry.scope !== scope || entry.kind === "update" || entry.kind === "archive" || entry.details?.action) continue
+    if (numbersOf(entry.text) !== numbers || forbidden(entry.text) !== denied) continue
+    const other = memoryStems(entry.text)
+    if (other.size < 2) continue
+    const common = overlap(words, other)
+    const smaller = Math.min(words.size, other.size)
+    const jaccard = common / (words.size + other.size - common)
+    const score = jaccard >= 0.6 ? jaccard : smaller >= 3 && common / smaller >= 0.85 ? 0.6 : 0
+    if (score > 0 && (!best || score > best.score || entry.status === "saved" && best.entry.status !== "saved" && score === best.score)) best = { entry, score }
+  }
+  return best?.entry
+}
+
+/** The saved rules closest to what a conversation talks about, for the extractor to skip: at most `limit` lines, `chars` characters in all. */
+export function closestMemories(entries: readonly MemoryEntry[], digest: string, options: { limit?: number; chars?: number; lineChars?: number } = {}): string[] {
+  const topic = memoryStems(digest)
+  const ranked: Array<{ text: string; score: number }> = []
+  for (const entry of entries) {
+    if (entry.status !== "saved" || entry.kind === "update" || entry.kind === "archive" || entry.details?.action) continue
+    const stems = memoryStems(entry.text)
+    if (stems.size === 0) continue
+    const score = overlap(stems, topic) / stems.size
+    if (score > 0) ranked.push({ text: entry.text.replace(/\s+/g, " ").trim().slice(0, options.lineChars ?? 160), score })
+  }
+  ranked.sort((a, b) => b.score - a.score)
+  const lines: string[] = []
+  let used = 0
+  for (const item of ranked) {
+    if (lines.length >= (options.limit ?? 10) || used + item.text.length + 3 > (options.chars ?? 800)) break
+    lines.push(item.text)
+    used += item.text.length + 3
+  }
+  return lines
+}
+
+/** The one project folder a user-scope rule names: by its folder name or, when unambiguous, a long part of it ("kontrolog" for "kontrolog-studio"). */
+export function projectNamedIn(text: string, directories: readonly string[]): string | undefined {
+  const haystack = ` ${normalizeMemoryText(text)} `
+  const owners = new Map<string, Set<string>>()
+  for (const directory of directories) {
+    const name = directory.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""
+    const full = normalizeMemoryText(name)
+    for (const key of new Set([full, ...full.split(" ").filter((part) => part.length >= 6)])) if (key.length >= 4) owners.set(key, (owners.get(key) ?? new Set()).add(directory))
+  }
+  const found = new Set<string>()
+  for (const [key, dirs] of owners) if (haystack.includes(` ${key} `) || key.length >= 6 && haystack.includes(` ${key}`)) for (const directory of dirs) found.add(directory)
+  return found.size === 1 ? [...found][0] : undefined
+}
+
+/**
+ * Memories ordered for Dream's review: saved ones that say nearly the same thing come first, each group together (biggest group
+ * first), then the other saved ones in their order, then the rest. Dream shows the first saved ones that fit its budget, so repeats
+ * are reviewed together whatever their age. Similar: topic words with Jaccard of 0.4 or more, or a shorter one of three words or
+ * more whose words are 75 % in the other.
+ */
+export function similarFirst<T extends Pick<MemoryEntry, "text" | "status">>(entries: readonly T[]): T[] {
+  const saved = entries.filter((entry) => entry.status === "saved")
+  const stems = saved.map((entry) => memoryStems(entry.text))
+  const root = saved.map((_, index) => index)
+  const find = (index: number): number => (root[index] === index ? index : (root[index] = find(root[index]!)))
+  for (let i = 0; i < saved.length; i++) {
+    for (let j = i + 1; j < saved.length; j++) {
+      const [a, b] = [stems[i]!, stems[j]!]
+      if (a.size < 2 || b.size < 2) continue
+      const common = overlap(a, b)
+      if (common / (a.size + b.size - common) >= 0.4 || (Math.min(a.size, b.size) >= 3 && common / Math.min(a.size, b.size) >= 0.75)) root[find(i)] = find(j)
+    }
+  }
+  const groups = new Map<number, T[]>()
+  saved.forEach((entry, index) => groups.set(find(index), [...(groups.get(find(index)) ?? []), entry]))
+  const repeated = [...groups.values()].filter((group) => group.length > 1).sort((a, b) => b.length - a.length).flat()
+  const inGroups = new Set(repeated)
+  return [...repeated, ...saved.filter((entry) => !inGroups.has(entry)), ...entries.filter((entry) => entry.status !== "saved")]
+}

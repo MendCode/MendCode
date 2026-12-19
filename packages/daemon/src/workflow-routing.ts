@@ -95,7 +95,8 @@ export function createWorkflowRouter(options: {
           return target
         }
         mkdirSync(path.dirname(target), { recursive: true })
-        await git(run.directory, ["worktree", "add", "--detach", target, "HEAD"])
+        const added = await (await import("./light-worktree")).addWorktree({ repo: run.directory, target, base: "HEAD" })
+        if (!added.ok) throw new Error(added.message)
         return target
       })()
       pending.set(key, created)
