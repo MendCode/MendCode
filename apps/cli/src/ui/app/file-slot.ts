@@ -16,10 +16,10 @@ export const fileInSlot = (state: AppState): boolean => {
   return !!file && !file.page && (file.showing === "file" || !panelWanted(state))
 }
 
-/** The side chat holds the slot and was made large (its size button or ctrl+g). */
-export const sideChatWide = (state: AppState): boolean => {
+/** The side chat holds the slot and was made large (its size button or ctrl+g): the cells the left list takes beside it. */
+export const sideChatWide = (state: AppState): number | undefined => {
   const chat = state.sideChats.get(state.sessionId)
-  return !!chat?.open && chat.wide === true && !fileInSlot(state)
+  return chat?.open && chat.wide === true && !fileInSlot(state) ? state.leftListCells ?? 0 : undefined
 }
 
 /** The cells the right slot takes at `width`, or 0 when it does not fit. */

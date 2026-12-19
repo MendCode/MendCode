@@ -679,6 +679,8 @@ export type AppState = {
   sidebarTreeRev: number
   /** The right bar found no room at the last width: it returns only a few columns above its threshold (view/right-bar.ts). */
   rightBarCollapsed: boolean
+  /** Cells the left list and its gap took when the chat was last laid out. */
+  leftListCells?: number
   branchRequested: boolean
   /** The top bar's title scrolls one cell per tick; the timer exists only while it overflows. */
   topbarTick: number

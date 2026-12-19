@@ -151,6 +151,8 @@ Long conversations and chats that run on another machine get most of this releas
 
 ### Fixed
 
+- A message waiting for a hub that is out of reach no longer holds back your messages to other chats, and reading older history never takes it off the screen.
+- The side chat made large leaves the chat its room when the session list is open, `/profiles` left during an install comes back to its list, and `mendcode emoji list` also names empty packs.
 - An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
 - The approval for changes to your browser tabs names every tab and where it goes, and a plan too long to show whole is refused. Undoing one reopens the windows that closed with it, and works once.
 - With the sandbox on, your login shell's profile runs inside it too. Variables your profile removes stay removed, and a profile with very large functions keeps them.
@@ -158,10 +160,14 @@ Long conversations and chats that run on another machine get most of this releas
 - An undo, a fork, a merge, a compaction or a command whose answer was lost with the hub's link is not sent a second time: the screen tells you to look at the chat first.
 - A message that waited for the hub and could not go comes back whole, with its images, files, pastes and comments, and the next message no longer carries its comments.
 - A paired device can merge a fork of a hub chat back, as its other changes to the chat.
-- A forwarded port works again after the hub's link dropped, and one asked for in a chat you left is closed.
+- A forwarded port works again after the hub's link dropped, and one asked for in a chat you left is closed. A program that ends its side still reads the answer, and a server that speaks first is heard.
+- Two tab plans or undos sent at once run one after the other, and a credit reset keeps the count the page gave.
 - Moving a chat with its code to the hub can be repeated when its last step failed, and turning the hub off ends what paired devices were waiting for.
 - Reading the reply of a session in another project gives its final answer, not what it said on the way.
-- The same read asked twice in one step is no longer refused as a repeat, denying one of several calls running together stops the others, and web pages are read in parallel.
+- The consolidated memory profile keeps each rule until another one covers its memories, never brings back a rule whose memory you edited, and saves again the memories of a rule it drops.
+- Memories carried over from earlier messages stay for their three messages, however many steps an answer takes.
+- A profile folder given with a Windows drive (`C:\…`) is read as a folder, and reading a big profile for its approval no longer holds the daemon up.
+- The same read asked twice in one step is no longer refused as a repeat, denying one of several calls running together stops the others, as does one that breaks, and web pages are read in parallel.
 - On Windows, `mendcode upgrade` waits a few seconds for a program another one still holds instead of failing at once.
 - A worktree kept past the disk limit is removed only when it has no ignored files of its own and no program runs in it.
 - An edit to a file another session changed since you read it stays refused until the file is read again, also for files a patch deletes or moves.
@@ -172,11 +178,11 @@ Long conversations and chats that run on another machine get most of this releas
 - `/graph scope` can pick a worktree, `.graphignore` leaves out nested repositories too, and a very large folder keeps more of its newest files.
 - A headless run follows a turn that resumed after a usage limit even when the connection dropped meanwhile.
 - The agents card follows sub-agents that started before you opened the terminal, and an older list never replaces a newer one.
-- The image size set in the settings is used with a ChatGPT login too.
+- The image size set in the settings is used with a ChatGPT login too, and an image whose request failed is no longer saved.
 - Custom emoji: a GIF too large to decode is refused, downloads only reach public addresses, selecting text beside an emoji copies what is drawn, and one replaced under its name shows at once.
 - `:name:` stays as typed inside code with several backticks and inside nested fences.
 - `mendcode upgrade --check` names the npm command of your channel, so a beta is not replaced by the stable build.
-- Computer use on Windows and Linux stops typing when another app comes to the front, and never sends a key to a password field that has the focus.
+- Computer use on Windows and Linux stops typing when another app comes to the front, and never sends a key to a password field that has the focus, nor on Linux to a field the app tells nothing about. A click goes only to the app: with another window over the point it is refused.
 - Computer use on Windows takes screenshots again.
 - Approving a workflow task from the chat approves exactly the request shown, never one that replaced it meanwhile.
 - Commands that run as admin: only a program in the foreground of a terminal on this machine can approve one, never over SSH; each card belongs to its own call; what a command leaves running in the background is stopped when it ends.

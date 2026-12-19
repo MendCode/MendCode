@@ -60,6 +60,8 @@ export function imageSetupProblem(input: { settings: ImageGenerationSettings; cr
 export const CODEX_HOST_MODEL = "gpt-6-luna"
 export const CODEX_IMAGE_INSTRUCTIONS = "You are an assistant that must fulfill image generation and image editing requests by using the image_generation tool when provided."
 const MAX_CODEX_STREAM_BYTES = 140 * 1024 * 1024
+/** One image is at most this big, whatever made it. */
+const MAX_IMAGE_BYTES = 50 * 1024 * 1024
 
 /** The Responses request of one image. No `tool_choice`: the backend answers 400 to every form of it, so the instructions nudge the host model. */
 export function codexResponsesBody(input: { prompt: string; size: string; model: string; options: Record<string, unknown>; transparent?: boolean; references: Array<{ mime: string; bytes: Uint8Array }> }) {
@@ -154,8 +156,8 @@ async function codexResponsesImages(input: { fetch: FetchLike; base: string; hea
           return { ok: false, message: `Codex Responses returned HTTP ${response.status}${detail ? `: ${detail}` : ""}` }
         }
         const stream = await readCodexStream(response, input.secrets)
-        if (stream.final) return { ok: true, b64: stream.final }
         if (stream.error) return { ok: false, message: `Codex Responses failed: ${stream.error}` }
+        if (stream.final) return { ok: true, b64: stream.final }
         if (attempt === 1) return { ok: false, message: stream.partial ? "Codex Responses returned only a preview of the image, never the final one" : "Codex Responses returned no image; the model did not call image_generation" }
       } catch { return { ok: false, message: request.signal.aborted ? "cancelled" : "Codex Responses request failed or timed out" } }
     }
@@ -167,6 +169,7 @@ async function codexResponsesImages(input: { fetch: FetchLike; base: string; hea
     if (!result.ok) return result
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(result.b64) || result.b64.length % 4) return { ok: false, message: "Image API returned invalid inline image data" }
     const bytes = new Uint8Array(Buffer.from(result.b64, "base64"))
+    if (bytes.length > MAX_IMAGE_BYTES) return { ok: false, message: "Image API output exceeds 50 MB" }
     const mime = detectMediaMime(bytes)
     const type = mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpeg" : mime === "image/webp" ? "webp" : mime === "image/gif" ? "gif" : undefined
     if (!type) return { ok: false, message: "Image API output is not a supported raster image" }
@@ -280,7 +283,7 @@ export function createImageApi(input: {
           bytes = new Uint8Array(Buffer.concat(chunks, total))
         } catch { return { ok: false, message: request.signal.aborted ? "cancelled" : "Image download failed" } }
       }
-      if (bytes.length > 50 * 1024 * 1024) return { ok: false, message: "Image API output exceeds 50 MB" }
+      if (bytes.length > MAX_IMAGE_BYTES) return { ok: false, message: "Image API output exceeds 50 MB" }
       const mime = detectMediaMime(bytes)
       const type = mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpeg" : mime === "image/gif" ? "gif" : mime === "image/webp" ? "webp" : undefined
       if (!type || item.media_type && item.media_type !== mime) return { ok: false, message: "Image API output is not a supported raster image" }

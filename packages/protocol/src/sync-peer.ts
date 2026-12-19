@@ -134,11 +134,13 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
    * Port forwarding (docs/sync.md, "Ports of a hub chat"; run tokens only): a stream from a device's loopback to a loopback port of this hub. `port-open` dials
    * `127.0.0.1` (then `::1`) on the hub for a chat the hub owns whose own text names that port in a loopback address, and answers `{ stream }`. `port-write` sends
    * bytes (base64) into the stream and answers once the hub took them; `port-read` is the long poll that returns what the hub's side of every stream of this
-   * device sent (`{ streams: [{ stream, data?, closed? }] }`); `port-close` ends a stream. Nothing here listens on the hub: the hub only dials its own loopback.
+   * device sent (`{ streams: [{ stream, data?, closed? }] }`); `port-end` says the device sends
+   * nothing more while it still reads (a TCP half-close; a hub of an earlier version refuses it and the stream is closed instead); `port-close` ends a stream. Nothing here listens on the hub: the hub only dials its own loopback.
    */
   z.strictObject({ op: z.literal("port-open"), sessionId: SessionId, port: z.number().int().min(1).max(65_535) }),
   z.strictObject({ op: z.literal("port-write"), stream: text(64).min(1), data: text(Math.ceil(SYNC_PORT_CHUNK_BYTES / 3) * 4).min(1) }),
   z.strictObject({ op: z.literal("port-read"), waitMs: z.number().int().min(0).max(SYNC_TAIL_MAX_WAIT_MS) }),
+  z.strictObject({ op: z.literal("port-end"), stream: text(64).min(1) }),
   z.strictObject({ op: z.literal("port-close"), stream: text(64).min(1) }),
 ]))
 export type SyncPeerInput = z.infer<typeof SyncPeerInput>

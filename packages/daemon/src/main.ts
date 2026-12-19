@@ -678,7 +678,7 @@ export const daemon = await startDaemon({
       return trigger.why ? `${language} ${trigger.module.fanoutNote({ trigger: trigger.why, size: workflows?.size })}` : language
     }
     const memoryFor = (root: string, context: SystemContext | undefined) => {
-      const block = memorySelector.block({ directory: root, prompt: context?.prompt ?? "", ...(context ? { sessionId: context.sessionId } : {}) })
+      const block = memorySelector.block({ directory: root, prompt: context?.prompt ?? "", ...(context ? { sessionId: context.sessionId, ...(context.turn === undefined ? {} : { turn: context.turn }) } : {}) })
       const resume = context ? resumeFor(context.sessionId, root) : ""
       return resume ? (block ? `${block}\n\n${resume}` : resume) : block
     }

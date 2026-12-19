@@ -94,3 +94,29 @@ test("a memory changed while the profile was being written leaves its rule out, 
   expect(store.memories.resolveRevision(proposal, true).result).toBe("stale")
   expect(store.memories.get(removed)?.status).toBe("saved")
 })
+
+test("a folded memory edited while the profile was being written does not get its old rule back; one only archived meanwhile keeps it", () => {
+  const store = open()
+  const edited = rule(store, "Always answer in Spanish"), archived = rule(store, "Run the focused tests only")
+  const rules = [{ text: "Answer in Spanish", sources: [edited] }, { text: "Run focused tests", sources: [archived] }]
+  store.memoryProfiles.write("personal", { rules, at: 1_500 })
+  store.memories.update(edited, { status: "archived", reason: MEMORY_PROFILE_REASON })
+  // The next profile is written from what is there at 1: both changes below land after it.
+  store.memories.update(edited, { text: "Always answer in English" })
+  store.memories.update(archived, { status: "archived", reason: MEMORY_PROFILE_REASON })
+  store.memoryProfiles.write("personal", { rules, at: 1 })
+  expect(store.memoryProfiles.read("personal")?.rules.map((entry) => entry.text)).toEqual(["Run focused tests"])
+  expect(store.memories.get(edited)).toMatchObject({ status: "saved", text: "Always answer in English" })
+  expect(store.memories.get(archived)?.status).toBe("archived")
+})
+
+test("a new profile that leaves a rule out, or an empty one, saves the memories that rule had folded away", () => {
+  const h = folded()
+  h.store.memoryProfiles.write("personal", { rules: [{ text: "Run focused tests", sources: [h.tests] }], at: WRITTEN + 1 })
+  expect(h.texts()).toEqual(["Run focused tests"])
+  expect(h.store.memories.get(h.again)?.status).toBe("saved")
+  const other = folded()
+  other.store.memoryProfiles.write("personal", { rules: [], at: WRITTEN + 1 })
+  expect(other.texts()).toBeUndefined()
+  expect(other.store.memories.get(other.again)?.status).toBe("saved")
+})

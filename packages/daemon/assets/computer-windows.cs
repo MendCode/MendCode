@@ -40,6 +40,8 @@ static class Native {
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
@@ -444,6 +446,13 @@ static class Helper {
             try { Hold(KeyInput(0, unit, 4), KeyInput(0, unit, 4 | 2)); } finally { ReleaseAll(); }
         }
     }
+    /** The window that would take the click is the app's: one of another app may lie over it, also while the app has the focus. */
+    static void OwnPoint(double[] at, int pid) {
+        var point = new Native.POINT { X = (int)Math.Round(at[0]), Y = (int)Math.Round(at[1]) };
+        var hwnd = Native.WindowFromPoint(point);
+        if (hwnd != IntPtr.Zero && (WindowPid(hwnd) == pid || WindowPid(Native.GetAncestor(hwnd, 2)) == pid)) return;
+        Fail("Another app's window covers this point, so no pointer input was sent to it; move that window away and observe again");
+    }
     static void PointerTo(double x, double y) { Effect(); Native.SetCursorPos((int)Math.Round(x), (int)Math.Round(y)); }
 
     // ------------------------------------------------------------ indicator and input lease
@@ -613,6 +622,8 @@ static class Helper {
                 return;
             }
             var point = Center(reference);
+            int owner = Int(target, "pid", 0);
+            OwnPoint(point, owner);
             Native.POINT before;
             Native.GetCursorPos(out before);
             try {
@@ -629,6 +640,7 @@ static class Helper {
                     bool right = Str(input, "button") == "right";
                     PointerTo(point[0], point[1]);
                     for (int i = 0; i < Math.Min(2, Math.Max(1, Int(input, "count", 1))); i++) {
+                        if (i > 0) OwnPoint(point, owner);
                         Hold(MouseInput(right ? 0x0008u : 0x0002u, 0), MouseInput(right ? 0x0010u : 0x0004u, 0));
                         ReleaseAll();
                     }
@@ -637,6 +649,7 @@ static class Helper {
                 if (name == "drag" && step.Destination != null) {
                     Validate(step.Destination, target, step.DestinationStable);
                     var end = Center(step.Destination);
+                    OwnPoint(end, owner);
                     PointerTo(point[0], point[1]);
                     Hold(MouseInput(0x0002, 0), MouseInput(0x0004, 0));
                     for (int i = 1; i <= 18; i++) {

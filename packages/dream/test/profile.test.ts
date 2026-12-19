@@ -50,6 +50,11 @@ describe("memory profile: what is kept", () => {
     expect(profile.rules.every((rule) => rule.text.length <= PROFILE_LIMITS.ruleChars)).toBe(true)
     expect(profile.rules.reduce((total, rule) => total + rule.text.length + 1, 0)).toBeLessThanOrEqual(PROFILE_LIMITS.chars)
     expect(parseProfile("not a list", task, AT)).toBeUndefined()
+    // A current rule no new rule covers (left out, or rewritten too long) stays: its memories are archived and it is all that is left of them.
+    const before = { rules: [{ text: "Answer in Spanish", sources: ["mem_gone_one"] }, { text: "Never force-push main", sources: ["mem_gone_two", "mem_gone_three"] }], at: 1 }
+    const after = parseProfile([{ text: "Answer in Spanish, informally", sources: ["mem_gone_one"] }, { text: `Never force-push ${"main ".repeat(80)}`, sources: ["mem_gone_two", "mem_gone_three"] }], { current: before, memories: [] }, AT)!
+    expect(after.rules).toEqual([before.rules[1]!, { text: "Answer in Spanish, informally", sources: ["mem_gone_one"] }])
+    expect(parseProfile([{ text: "Push to a branch first", sources: ["mem_gone_two"] }], { current: before, memories: [] }, AT)!.rules.map((rule) => rule.text)).toEqual(["Answer in Spanish", "Never force-push main", "Push to a branch first"])
     expect(parseProfile([{ text: "No sources at all here", sources: [] }], task, AT)).toBeUndefined()
   })
 

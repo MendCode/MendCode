@@ -91,6 +91,23 @@ describe("messages the link could not carry", () => {
     expect(new Set(h.sentIds)).toEqual(new Set(["req-far"]))
   })
 
+  test("a message held for an unreachable hub keeps its chat's order and holds back no other chat", async () => {
+    const held = { ok: true, result: { held: true } }
+    const h = harness([held, { ok: true }, held, { ok: true }, { ok: true }], false)
+    h.outbox.hold(entry("far one"), true)
+    h.outbox.hold(entry("far two"))
+    h.outbox.hold({ ...entry("near"), sessionId: "ses_2" })
+    h.state.up = true
+    await h.outbox.reconnected()
+    expect(h.done).toEqual(["near"])
+    expect(h.sentIds).toEqual(["req-far one", "req-near"])
+    expect(h.timers.at(-1)!.ms).toBe(OUTBOX_HUB_RETRY_MS)
+    await h.outbox.reconnected()
+    expect(h.done).toEqual(["near"])
+    await h.outbox.reconnected()
+    expect(h.done).toEqual(["near", "far one", "far two"])
+  })
+
   test("a held message the daemon gave up on is refused with the daemon's reason", async () => {
     const h = harness([{ ok: false, error: { message: "[SYNC]: vps could not be reached for 10 minutes, so this message was not sent" } }])
     h.outbox.hold(entry("late"), true)

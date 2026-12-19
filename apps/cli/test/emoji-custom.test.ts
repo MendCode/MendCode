@@ -103,6 +103,8 @@ describe("downloads", () => {
     const to = (...addresses: string[]) => async () => addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }))
     await expect(publicAddresses("cdn.example.com", to("93.184.216.34", "10.0.0.5"))).rejects.toThrow("private network")
     await expect(publicAddresses("cdn.example.com", to("::ffff:127.0.0.1"))).rejects.toThrow("private network")
+    // A resolver that never answers does not outlast the download's own time limit.
+    await expect(publicAddresses("cdn.example.com", () => new Promise(() => undefined), AbortSignal.timeout(20))).rejects.toThrow("timed out")
     expect(await publicAddresses("cdn.example.com", to("2606:2800:220:1::1", "93.184.216.34"))).toEqual(["93.184.216.34", "2606:2800:220:1::1"])
   })
 
@@ -215,7 +217,13 @@ describe("packs", () => {
     await importPack({ dataDir: dir, source: folder })
     removeEmoji(dir, "pk_one")
     expect(listEmojis(dir).packs[0]!.emojis).toEqual(["pk_two"])
-    expect(removePack(dir, "set")).toEqual(["pk_two"])
+    // A pack left with no emoji still takes its name, so the list shows it.
+    removeEmoji(dir, "pk_two")
+    let shown = ""
+    expect(await runEmojiCommand(parseEmojiCommand(["emoji", "list"])!, { dataDir: dir, out: { write: (text) => { shown += text } }, err: { write: () => undefined } })).toBe(0)
+    expect(shown).toContain("no custom emoji")
+    expect(shown).toContain("pack set: 0 emoji")
+    expect(removePack(dir, "set")).toEqual([])
     expect(listEmojis(dir)).toEqual({ emojis: [], packs: [] })
     expect(() => removePack(dir, "set")).toThrow("no pack")
   })

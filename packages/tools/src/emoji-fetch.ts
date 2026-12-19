@@ -23,20 +23,29 @@ export function checkUrl(text: string): URL {
 
 export type Resolve = (host: string) => Promise<ReadonlyArray<{ address: string; family: number }>>
 
-/** The addresses of `host`, IPv4 first; refused when any of them is this machine or a private network. */
-export async function publicAddresses(host: string, resolve: Resolve = (name) => lookup(name, { all: true })): Promise<string[]> {
+/** The addresses of `host`, IPv4 first; refused when any of them is this machine or a private network. A lookup takes no signal of its own, so the wait for it ends with `signal`. */
+export async function publicAddresses(host: string, resolve: Resolve = (name) => lookup(name, { all: true }), signal?: AbortSignal): Promise<string[]> {
   const bare = host.replace(/^\[|\]$/g, "")
-  const found = isIP(bare) ? [{ address: bare, family: isIP(bare) }] : await resolve(bare)
+  const found = isIP(bare) ? [{ address: bare, family: isIP(bare) }] : await (signal ? beforeAbort(resolve(bare), signal) : resolve(bare))
   if (!found.length) throw new Error(`[EMOJI]: ${host} has no address`)
   if (found.some(({ address }) => isPrivateAddress(address))) throw new TypeError(`[EMOJI]: ${host} is on this machine or a private network, so it is not fetched`)
   return [...found].sort((a, b) => a.family - b.family).map(({ address }) => address)
+}
+
+function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    if (signal.aborted) stop()
+    else signal.addEventListener("abort", stop, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop))
+  })
 }
 
 /** Connects to an address that was checked, not to whatever the name says a moment later; the certificate is still the name's. */
 async function fetchPinned(url: string, init: Parameters<Fetcher>[1]): Promise<Response> {
   const { host, hostname } = new URL(url)
   let failed: unknown
-  for (const address of await publicAddresses(hostname)) {
+  for (const address of await publicAddresses(hostname, undefined, init.signal)) {
     const at = new URL(url)
     at.hostname = address.includes(":") ? `[${address}]` : address
     try { return await fetch(at, { ...init, headers: { ...init.headers, host }, tls: { serverName: hostname } } as BunFetchRequestInit) } catch (error) { failed = error; init.signal.throwIfAborted() }

@@ -5,7 +5,8 @@ import type { CommandInput } from "@mendcode/client"
  * never came, a closed connection), or the daemon holds the message because the hub that runs the chat is out of reach. Each is kept
  * once, shown as waiting, with the `clientRequestId` it was first sent under, and sent again (asked about again) until there is an
  * answer. The daemon answers a repeated `clientRequestId` with what became of the first send, so a message is never queued twice and
- * never leaves the screen without an answer: it is delivered, or it is refused and comes back to the prompt with the reason.
+ * never leaves the screen without an answer: it is delivered, or it is refused and comes back to the prompt with the reason. The
+ * messages of one chat go in order; a chat whose hub is out of reach does not hold back the others.
  */
 
 type SendReply = { ok: true; result?: Record<string, unknown> | undefined } | { ok: false; error: { message: string } }
@@ -68,7 +69,7 @@ export function createOutbox({ send, connected, changed, sent, refused, setTimer
   let timer: unknown
   let attempt = 0
   let flushing = false
-  /** The first entry waits on the hub (the daemon holds it), not on this machine's daemon. */
+  /** What is left waits on a hub (the daemon holds it), not on this machine's daemon. */
   let hubWait = false
 
   const schedule = () => {
@@ -82,17 +83,19 @@ export function createOutbox({ send, connected, changed, sent, refused, setTimer
     if (flushing) return
     flushing = true
     try {
-      while (entries.length > 0) {
-        const entry = entries[0]!
+      /** Chats whose hub is out of reach: their later messages wait behind the one held. */
+      const held = new Set<string>()
+      for (let entry = entries[0]; entry; entry = entries.find((one) => !held.has(one.sessionId))) {
         if (!connected()) break
         const reply = await send(entry.command)
-        if (heldForHub(reply)) { hubWait = true; break }
-        hubWait = false
-        if (reply.ok) { entries.shift(); changed(entries); sent(entry, reply); continue }
-        if (linkDown(reply.error.message)) break
-        entries.shift()
+        if (heldForHub(reply)) { hubWait = true; held.add(entry.sessionId); continue }
+        if (!reply.ok && linkDown(reply.error.message)) { hubWait = false; break }
+        const at = entries.indexOf(entry)
+        if (at >= 0) entries.splice(at, 1)
+        hubWait = held.size > 0
         changed(entries)
-        refused(entry, reply.error.message)
+        if (reply.ok) sent(entry, reply)
+        else refused(entry, reply.error.message)
       }
     } finally { flushing = false }
     if (entries.length === 0) { attempt = 0; hubWait = false; return }

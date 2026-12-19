@@ -82,5 +82,5 @@ export async function readChatgptUsage(input: { headers(): Promise<Record<string
   const quota = chatgptUsageQuota(await response.json(), (input.now ?? Date.now)())
   if (!quota) throw new Error("the usage page listed no window")
   if (!expiries) return quota
-  return { ...quota, resetCredits: { available: expiries.length, usableNow: quota.resetCredits?.usableNow ?? 0, expiresAt: expiries } }
+  return { ...quota, resetCredits: { available: quota.resetCredits?.available ?? expiries.length, usableNow: quota.resetCredits?.usableNow ?? 0, expiresAt: expiries } }
 }

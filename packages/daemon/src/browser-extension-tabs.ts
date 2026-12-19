@@ -69,9 +69,14 @@ function validatePlan(plan, tabs, groups) {
   for (const id of pinning) if (unpinning.has(id)) errors.push("tab " + id + " is both pinned and unpinned")
   for (const id of pinning) if (closing.has(id)) errors.push("tab " + id + " is both pinned and closed")
   const grouped = new Set()
+  // A group ends with its last tab, so what is closed or put in another group first may leave nothing to add to.
+  const members = new Map()
+  for (const tab of tabs) if (tab.groupId >= 0 && !closing.has(tab.id)) members.set(tab.id, tab.groupId)
   for (const group of plan.groups || []) {
     if (group.color !== undefined && !GROUP_COLORS.includes(group.color)) errors.push("unknown group color " + group.color)
     if (group.groupId !== undefined && !groupIds.has(group.groupId)) errors.push("group " + group.groupId + " does not exist")
+    else if (group.groupId !== undefined && ![...members.values()].includes(group.groupId)) errors.push("group " + group.groupId + " is empty by then, its tabs are closed or moved first: give a title instead of its groupId")
+    for (const id of group.tabIds || []) members.set(id, group.groupId)
     if (!Array.isArray(group.tabIds) || !group.tabIds.length) errors.push("a group has no tabs")
     for (const id of group.tabIds || []) {
       known(id, "a group")
@@ -301,7 +306,17 @@ async function bookmark(request) {
   return { bookmarked: added, alreadyThere: tabs.length - added, closed: request.close === true ? tabs.length : 0, folder: segments.join("/") }
 }
 
-async function performTabs(request) {
+let tabWork = Promise.resolve()
+
+/** One change at a time: each saves, or spends, the one snapshot that undo reads. */
+function performTabs(request) {
+  if (request.op === "all_tabs") return runTabs(request)
+  const run = tabWork.then(() => runTabs(request))
+  tabWork = run.catch(() => {})
+  return run
+}
+
+async function runTabs(request) {
   await requireOrganizing()
   switch (request.op) {
     case "all_tabs": {

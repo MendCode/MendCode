@@ -40,8 +40,9 @@ export function createSelfPackages(input: {
    */
   const localFolder = (sourceId: string) => {
     if (!/[/\\~]/.test(sourceId) && sourceId !== "." && sourceId !== "..") return undefined
-    if (/^[a-z][a-z0-9+.-]*:/i.test(sourceId)) throw new PackageError("Remote profiles need manual /profiles review; chat install requires a complete local preview")
-    const folder = path.resolve(input.directory, sourceId === "~" || sourceId.startsWith("~/") ? path.join(homedir(), sourceId.slice(1)) : sourceId)
+    // One letter before the colon is a Windows drive, not a URL scheme.
+    if (/^[a-z][a-z0-9+.-]+:/i.test(sourceId)) throw new PackageError("Remote profiles need manual /profiles review; chat install requires a complete local preview")
+    const folder = path.resolve(input.directory, sourceId === "~" || /^~[/\\]/.test(sourceId) ? path.join(homedir(), sourceId.slice(1)) : sourceId)
     if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new PackageError(`No profile folder at ${folder}`)
     return realpathSync(folder)
   }
@@ -80,7 +81,7 @@ export function createSelfPackages(input: {
     }
     if (request.action === "check" && !request.key && request.name) {
       const directory = path.join(draftParent(scope), request.name)
-      if (existsSync(directory)) { readPackageTree(directory); return { directory, check: checkPackage({ dir: directory, host: input.host }) } }
+      if (existsSync(directory)) { await readPackageTree(directory); return { directory, check: checkPackage({ dir: directory, host: input.host }) } }
     }
     let pkg = request.action === "install" ? undefined : target(request)
     let preview
@@ -97,7 +98,7 @@ export function createSelfPackages(input: {
     }
     if (!pkg) throw new PackageError("Profile target required")
     if (packageMutation(request.action) && pkg.source === "project" && !input.trusted()) throw new PackageError("Trust the project before changing its profiles")
-    const { fingerprint, summary: tree } = readPackageTree(pkg.dir)
+    const { fingerprint, summary: tree } = await readPackageTree(pkg.dir)
     const check = checkPackage({ dir: pkg.dir, host: input.host })
     if (request.action === "check") return { key: pkg.key, check }
     if (["enable", "switch-look", "install"].includes(request.action) && !check.ok) throw new PackageError(check.errors.join("; "))
