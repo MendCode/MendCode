@@ -426,6 +426,16 @@ export const QuotaSnapshot = lazySchema(() => z.strictObject({
       resetKind: z.enum(["daily", "weekly", "monthly"]).nullable().optional(),
     })
     .optional(),
+  /**
+   * Early resets the provider granted the account (ChatGPT's reset credits): how many it holds, and how many it can apply now (a
+   * provider lets one be applied only at a limit). Absent when the provider does not say; never guessed.
+   */
+  resetCredits: z.strictObject({
+    available: z.number().int().nonnegative(),
+    usableNow: z.number().int().nonnegative(),
+    /** When each available one expires (epoch ms, soonest first), when the provider lists them. */
+    expiresAt: z.array(z.number().int().nonnegative()).max(16).optional(),
+  }).optional(),
   status: z.enum(["allowed", "warning", "rejected"]).optional(),
   fetchedAt: z.number().int().nonnegative(),
   source: z.string().min(1).max(200),

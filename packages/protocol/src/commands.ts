@@ -524,6 +524,8 @@ export const ModelsList = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("models.list"),
   sessionId: SessionId.optional(),
+  /** Ask every provider that can list its models for a new list first (`mendcode models --refresh`); a local client only. */
+  refresh: z.boolean().optional(),
 }))
 
 /** Sets (or with `choice: null`, clears) a session's own model; it applies from the session's next model call, a model of another engine from its next turn. Ack: `ModelsReport`. */

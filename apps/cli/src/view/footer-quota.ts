@@ -1,9 +1,32 @@
 import type { GlobalEvent } from "@mendcode/protocol"
-import { quotaReadings, shortSpan, type QuotaReading } from "@mendcode/protocol/wire"
+import { EARLY_RESET_SHOWN_MS, quotaReadings, resetCreditsSummary, shortSpan, type QuotaReading } from "@mendcode/protocol/wire"
 import type { ColorName, Glyphs, Span } from "../ui/theme"
 import { isCompact } from "../ui/breakpoints"
 
-type Quota = Extract<GlobalEvent, { type: "quota.snapshot" }>
+/** A provider's last snapshot as the terminal keeps it: `earlyResetAt` is when it saw the provider reset a window before its time. */
+export type ShownQuota = Extract<GlobalEvent, { type: "quota.snapshot" }> & { earlyResetAt?: number }
+type Quota = ShownQuota
+
+/**
+ * The early resets the provider granted and not used yet: `2 resets (next expires in 14d)`, or in the warning colour when one expires
+ * within a day (`2 resets (1 expires in 19h)`). Nothing when there is none or the provider does not say.
+ */
+export function resetCreditsText(quota: Quota, now: number, compact = false): { text: string; soon: boolean } | undefined {
+  const summary = resetCreditsSummary(quota, now)
+  if (!summary) return undefined
+  const soon = summary.expiringSoon > 0
+  const count = `${summary.available} reset${summary.available === 1 ? "" : "s"}`
+  if (compact || summary.nextExpiresAt === undefined) return { text: count, soon }
+  const when = shortSpan(summary.nextExpiresAt - now)
+  return { text: soon ? `${count} (${summary.expiringSoon} expire${summary.expiringSoon === 1 ? "s" : ""} in ${when})` : `${count} (next expires in ${when})`, soon }
+}
+const resetCreditSpans = (quota: Quota | undefined, now: number, compact: boolean, separator: string): Span[] => {
+  const credits = quota ? resetCreditsText(quota, now, compact) : undefined
+  return credits ? [{ text: separator, fg: "muted" }, { text: credits.text, fg: credits.soon ? "warning" : "muted" }] : []
+}
+
+/** `reset` beside the provider for a few minutes after it reset a window early, so a usage that fell is not read as an error. */
+const resetMark = (quota: Quota | undefined, now: number): Span[] => quota?.earlyResetAt !== undefined && now - quota.earlyResetAt < EARLY_RESET_SHOWN_MS ? [{ text: "reset ", fg: "success" }] : []
 
 /** How the `quota` segment draws: what is spent (`used`) or what is left, in pressure colours or the theme's primary. */
 export type QuotaStyle = { view: "used" | "left"; color: "pressure" | "accent" }
@@ -52,7 +75,7 @@ export function quotaSegmentSpans({ quotas, now, style, glyphs, width, only, sep
   const spans: Span[] = []
   quotas.forEach((quota, index) => {
     if (index) spans.push({ text: "  " })
-    spans.push({ text: `${quota.provider} `, fg: "muted" })
+    spans.push({ text: `${quota.provider} `, fg: "muted" }, ...resetMark(quota, now))
     if (!quota.windows.length) {
       spans.push({ text: "quota unknown", fg: "muted" })
       return
@@ -61,6 +84,7 @@ export function quotaSegmentSpans({ quotas, now, style, glyphs, width, only, sep
       if (at) spans.push({ text: " " })
       spans.push(...windowSpans({ reading, label: reading.window, style, glyphs, now, compact }))
     })
+    spans.push(...resetCreditSpans(quota, now, compact, " · "))
   })
   return spans
 }
@@ -71,11 +95,12 @@ function namedProvider({ quota, provider, now, style, glyphs, compact, separator
   const known = KNOWN_WINDOWS[provider] ?? []
   const labels = [...known, ...readings.map((reading) => reading.window).filter((window) => !known.includes(window))]
   if (labels.length === 0) return [label, { text: "n/a", fg: "muted" }]
-  const spans: Span[] = [label]
+  const spans: Span[] = [label, ...resetMark(quota, now)]
   labels.forEach((window, index) => {
     if (index) spans.push({ text: separator, fg: "muted" })
     spans.push(...windowSpans({ reading: readings.find((reading) => reading.window === window), label: window, style, glyphs, now, compact }))
   })
+  spans.push(...resetCreditSpans(quota, now, compact, separator))
   return spans
 }
 
@@ -84,11 +109,16 @@ function namedProvider({ quota, provider, now, style, glyphs, compact, separator
  * reading carries its age (`codex 7d 98% left ~3h`), a window that has reset is `codex 5h n/a`; undefined when nothing arrived.
  */
 export function quotaText({ quotas, now, view = "used" }: { quotas: readonly Quota[]; now: number; view?: "used" | "left" }): string | undefined {
-  const parts = quotas.flatMap((quota) => quota.windows.length ? quotaReadings([quota], now).map((reading) => {
-    if (windowEnded(reading, now)) return `${reading.provider} ${reading.window} n/a`
-    const figure = view === "left" ? `${reading.leftPercent}% left` : `${reading.usedPercent}% used`
-    const note = reading.stale ? ` ~${ageSpan(reading.ageMs)}` : reading.resetsAt !== undefined ? ` · resets ${shortSpan(reading.resetsAt - now)}` : ""
-    return `${reading.provider} ${reading.window} ${figure}${note}`
-  }) : [`${quota.provider} quota unknown`])
+  const parts = quotas.flatMap((quota) => {
+    const windows = quota.windows.length ? quotaReadings([quota], now).map((reading) => {
+      if (windowEnded(reading, now)) return `${reading.provider} ${reading.window} n/a`
+      const figure = view === "left" ? `${reading.leftPercent}% left` : `${reading.usedPercent}% used`
+      const note = reading.stale ? ` ~${ageSpan(reading.ageMs)}` : reading.resetsAt !== undefined ? ` · resets ${shortSpan(reading.resetsAt - now)}` : ""
+      return `${reading.provider} ${resetMark(quota, now).length ? "reset " : ""}${reading.window} ${figure}${note}`
+    }) : [`${quota.provider} quota unknown`]
+    const credits = resetCreditsText(quota, now)
+    if (credits) windows[windows.length - 1] += ` · ${credits.text}`
+    return windows
+  })
   return parts.length ? parts.join("  ") : undefined
 }

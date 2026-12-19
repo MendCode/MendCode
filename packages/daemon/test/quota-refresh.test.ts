@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createVirtualClock } from "@mendcode/kernel"
 import type { QuotaRefreshEntry, QuotaRefreshProvider } from "@mendcode/protocol/wire"
 import { createQuotaRefresh, windowsSpent, type RefreshProbe } from "../src/quota-refresh"
+import { freeProbe } from "../src/quota-probes"
 
 const MIN = 60_000
 const START = Date.UTC(2026, 9, 8, 12, 0, 0)
@@ -256,5 +257,86 @@ describe("windowsSpent", () => {
     expect(windowsSpent({ windows: [{ usedPercent: 100, resetsAt: now - MIN }] }, now)).toBe(false)
     expect(windowsSpent({ status: "rejected", windows: [{ usedPercent: 100, resetsAt: now - MIN }] }, now)).toBe(false)
     expect(windowsSpent({ status: "allowed", windows: [{ usedPercent: 99 }] }, now)).toBe(false)
+  })
+})
+
+describe("free usage reads: on by themselves, never paid, never stopped", () => {
+  /** A schedule whose codex probe is a free read (with a paid probe behind it) and nothing listed by the user. */
+  function freeScene(input: { entries?: QuotaRefreshEntry[]; every?: () => number | undefined; readFails?: () => boolean } = {}) {
+    const clock = createVirtualClock(START)
+    const state = { reads: 0, paid: 0, limited: false, notices: [] as string[], reported: [] as number[], latest: undefined as Snapshot | undefined }
+    const paid: RefreshProbe = async ({ report }) => {
+      state.paid += 1
+      report({ type: "quota.snapshot", provider: "codex", windows: [{ id: "primary", label: "7d", usedPercent: 50 }], fetchedAt: clock.now(), source: "paid" })
+    }
+    const free = freeProbe({
+      read: async () => {
+        state.reads += 1
+        if (input.readFails?.()) throw new Error("the usage page answered 503")
+        return { type: "quota.snapshot", provider: "codex", windows: [{ id: "primary", label: "7d", usedPercent: 40 }], fetchedAt: clock.now(), source: "chatgpt usage page" }
+      },
+      everyMinutes: input.every ?? (() => 5),
+      paid,
+    })
+    const refresh = createQuotaRefresh({
+      clock,
+      entries: () => input.entries ?? [],
+      active: () => true,
+      latest: () => state.latest,
+      limited: () => state.limited,
+      probes: { codex: free },
+      report: (snapshot) => { state.reported.push(snapshot.fetchedAt); state.latest = { fetchedAt: snapshot.fetchedAt } },
+      notify: (text) => state.notices.push(text),
+      random: () => 0.5,
+    })
+    const look = async (ms: number) => { clock.advance(ms); await refresh.tick() }
+    return { state, refresh, look }
+  }
+
+  test("with nothing listed, the free read runs every few minutes and says it spends no quota", async () => {
+    const { state, refresh, look } = freeScene()
+    for (let i = 0; i < 24; i++) await look(30_000)
+    expect(state.reads).toBe(3)
+    expect(state.paid).toBe(0)
+    expect(refresh.status()).toMatchObject([{ provider: "codex", everyMinutes: 5, free: true, state: "on" }])
+  })
+
+  test("it still reads while the provider is at its limit: that is when an early reset matters", async () => {
+    const { state, look } = freeScene()
+    state.limited = true
+    for (let i = 0; i < 12; i++) await look(30_000)
+    expect(state.reads).toBeGreaterThan(0)
+  })
+
+  test("failing reads back off and never stop or toast; running by itself it never falls back to the paid probe", async () => {
+    let failing = true
+    const { state, refresh, look } = freeScene({ readFails: () => failing })
+    for (let i = 0; i < 200; i++) await look(60_000)
+    expect(state.paid).toBe(0)
+    expect(state.notices).toEqual([])
+    expect(refresh.status()[0]).toMatchObject({ state: "on", lastError: "the usage page answered 503" })
+    const failedReads = state.reads
+    expect(failedReads).toBeLessThan(40)
+    failing = false
+    for (let i = 0; i < 400; i++) await look(60_000)
+    expect(state.reads).toBeGreaterThan(failedReads)
+    expect(state.reported.length).toBeGreaterThan(0)
+  })
+
+  test("listed by the user, the free read comes first and the paid probe runs only when it fails", async () => {
+    let failing = false
+    const { state, look } = freeScene({ entries: [{ provider: "codex", everyMinutes: 15 }], readFails: () => failing })
+    for (let i = 0; i < 2; i++) await look(30_000)
+    expect([state.reads, state.paid]).toEqual([1, 0])
+    failing = true
+    await look(16 * MIN)
+    expect([state.reads, state.paid]).toEqual([2, 1])
+  })
+
+  test("off while it cannot run (no login, the feature off): nothing runs and nothing is listed", async () => {
+    const { state, refresh, look } = freeScene({ every: () => undefined })
+    for (let i = 0; i < 20; i++) await look(MIN)
+    expect(state.reads).toBe(0)
+    expect(refresh.status()).toEqual([])
   })
 })

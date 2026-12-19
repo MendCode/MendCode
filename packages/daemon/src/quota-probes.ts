@@ -89,7 +89,28 @@ export function claudeCodeProbe(deps: { bin: string; dataDir: string; run?: Clau
   }
 }
 
-type CodexProbeFn = (input: { bin: string; cwd: string; onQuota(snapshot: Parameters<Parameters<RefreshProbe>[0]["report"]>[0]): void }) => Promise<void>
+type Snapshot = Parameters<Parameters<RefreshProbe>[0]["report"]>[0]
+
+/**
+ * A probe that reads the provider's usage page instead of sending a model request: ChatGPT's usage page, Claude Code's `/usage`. It
+ * spends no quota, so it runs by itself every `everyMinutes()` (docs/usage-limit.md, "Free usage reads"). When the user listed the
+ * provider and the read fails, the paid probe they chose runs instead; running by itself, it never falls back to a paid one.
+ */
+export function freeProbe(deps: { read(signal: AbortSignal): Promise<Snapshot>; everyMinutes(): number | undefined; paid?: RefreshProbe }): RefreshProbe {
+  const probe: RefreshProbe = async (input) => {
+    try {
+      input.report(await deps.read(input.signal))
+      return
+    } catch (error) {
+      if (input.builtIn || !deps.paid || input.signal.aborted) throw error
+    }
+    await deps.paid(input)
+  }
+  probe.free = { everyMinutes: deps.everyMinutes }
+  return probe
+}
+
+type CodexProbeFn =(input: { bin: string; cwd: string; onQuota(snapshot: Parameters<Parameters<RefreshProbe>[0]["report"]>[0]): void }) => Promise<void>
 
 /** Codex engine: `account/rateLimits/read` on a throwaway `codex app-server`, started in the probe's own empty directory. It sends nothing to a model, so a probe costs no quota. */
 export function codexAppServerProbe(deps: { bin: string; dataDir: string; run?: CodexProbeFn }): RefreshProbe {

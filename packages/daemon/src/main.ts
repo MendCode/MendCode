@@ -105,7 +105,7 @@ import { realClock } from "@mendcode/kernel"
 import { computeBuildId } from "@mendcode/build-id"
 import { remoteListenerConfig, validateRemoteListener } from "./remote"
 import { startDaemon } from "./daemon"
-import { claudeCodeProbe, codexAppServerProbe, nativeCodexProbe, quotaProbeDir } from "./quota-probes"
+import { claudeCodeProbe, codexAppServerProbe, freeProbe, nativeCodexProbe, quotaProbeDir } from "./quota-probes"
 import { createCodegraphStatus } from "./codegraph-status"
 import { systemPartsWith, type PromptFiles } from "./extensions"
 import { promptContextParts, promptFileOverrides } from "./prompt-context"
@@ -350,10 +350,49 @@ const realModels = (readOnly?: boolean): ModelInfo[] => [...codexModels(), ...(e
 const modelCatalog: ModelCatalog = filteredCatalog({
   selectable: engineName === "native",
   list: oncePerTurn((readOnly) => { const real = realModels(readOnly); return engineName === "native" ? [...real, ...extensionVirtualModels(real)] : real }),
-  refresh: async () => { await Promise.all([claudeProbed ? claudeDetection.refresh() : undefined, chatgptModels.settle()]) },
+  refresh: async (fresh) => {
+    if (fresh) await (await loadModelDiscovery()).refresh()
+    await Promise.all([claudeProbed ? claudeDetection.refresh() : undefined, chatgptModels.settle()])
+    // A terminal asks for the list at start and on /model: the new models no terminal was told of yet are said now.
+    modelDiscovery?.flush()
+  },
   discover: chatgptModels.discover,
   defaults: { model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort },
 }, () => extractionSettings())
+/** How often the free usage reads run by themselves while a terminal is open (docs/usage-limit.md, "Free usage reads"). */
+const FREE_CODEX_READ_MINUTES = 5
+const FREE_CLAUDE_READ_MINUTES = 15
+/** The free reads follow the `quota_refresh` feature: `/tier quota_refresh off` and `--safe-mode` stop them too. */
+const quotaReadsOn = () => featureOn(extractionSettings(), "quota_refresh", { safeMode })
+/** Whether a Claude reading was ever stored here (a Claude turn ran through MendCode); bound to the store once the engine is built. */
+let claudeQuotaSeen: () => boolean = () => false
+/** Says one line in the open terminals; bound to the daemon's broadcast once the engine is built. */
+let announceModels: (text: string) => void = () => undefined
+/**
+ * New models show by themselves (docs/connect.md#new-models): a sweep a minute after start, then hourly, asks the ChatGPT subscription
+ * and each API provider whose list is its own. Loaded by its first sweep, never at start.
+ */
+let modelDiscovery: import("./model-discovery").ModelDiscovery | undefined
+let discoveryLoading: Promise<import("./model-discovery").ModelDiscovery> | undefined
+const loadModelDiscovery = () => (discoveryLoading ??= import("./model-discovery").then(({ createModelDiscovery, PROVIDER_TTL_MS }) => modelDiscovery = createModelDiscovery({
+  dir,
+  sources: () => engineName !== "native" ? [] : [
+    ...(subscriptionLogin() ? [{ name: "ChatGPT", refresh: async () => { await chatgptModels.discover(); return chatgptModels.status().error === undefined } }] : []),
+    ...(providerService.autoRefreshable?.() ?? []).filter((provider) => (provider.refreshedAt ?? 0) + PROVIDER_TTL_MS <= Date.now()).map((provider) => ({
+      name: provider.id,
+      refresh: async () => {
+        const done = await providerService.refresh(provider.id)
+        if (!done.ok) throw new Error(done.message)
+        return true
+      },
+    })),
+  ],
+  models: () => modelCatalog.list(true),
+  notify: (text) => announceModels(text),
+  log: (message) => logLine(`[MODELS]: ${message}`),
+})))
+// The first sweep a minute after start, well after the first frame; it arms the next one itself.
+setTimeout(() => void loadModelDiscovery().then((discovery) => discovery.start(0)), 60_000).unref?.()
 let stopClaude: (() => void) | undefined
 let stopAcp: (() => void) | undefined
 
@@ -525,16 +564,34 @@ export const daemon = await startDaemon({
   ...(graphAutopilot ? { graphAutopilot } : {}),
   ...(graph ? { codeOverview: graph.overview } : {}),
   ...(codeGate ? { codeGate } : {}),
-  // Quota refresh (docs/usage-limit.md): how each provider's windows can be asked for. Nothing runs unless the user's `quotaRefresh` lists the provider.
+  // Quota refresh (docs/usage-limit.md): how each provider's windows can be asked for. A paid probe runs only for a provider the user's
+  // `quotaRefresh` lists; the free reads (ChatGPT's usage page, Claude Code's `/usage`) run by themselves while a terminal is open.
   quotaRefresh: {
     probes: engineName === "native"
       ? {
-          codex: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders }), models: () => codexModels(), now: Date.now }),
-          claude: async (input) => {
-            await claudeDetection.refresh()
-            if (!claudeDetection.installed()) throw new Error("[PROBE]: Claude Code is not installed")
-            await claudeCodeProbe({ bin: claudeBin, dataDir: dir })(input)
-          },
+          codex: freeProbe({
+            read: async (signal) => (await import("@mendcode/engine-native/chatgpt-usage")).readChatgptUsage({ headers: subscriptionHeaders, signal }),
+            // The usage page belongs to the subscription backend: a Sign in with ChatGPT login has none.
+            everyMinutes: () => quotaReadsOn() && subscriptionBackend() ? FREE_CODEX_READ_MINUTES : undefined,
+            paid: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders }), models: () => codexModels(), now: Date.now }),
+          }),
+          claude: freeProbe({
+            read: async (signal) => {
+              await claudeDetection.refresh()
+              if (!claudeDetection.installed()) throw new Error("[PROBE]: Claude Code is not installed")
+              const [{ readClaudeUsage }, { claudeUsageQuota }] = await Promise.all([import("@mendcode/engine-claude"), import("./claude-usage")])
+              const quota = claudeUsageQuota(await readClaudeUsage({ bin: claudeBin, cwd: quotaProbeDir(dir), signal }), Date.now())
+              if (!quota) throw new Error("[PROBE]: Claude Code's /usage named no window")
+              return quota
+            },
+            // Only for someone who uses Claude here: a Claude Code that is installed but never used through MendCode is not started.
+            everyMinutes: () => quotaReadsOn() && claudeDetection.installed() && claudeQuotaSeen() ? FREE_CLAUDE_READ_MINUTES : undefined,
+            paid: async (input) => {
+              await claudeDetection.refresh()
+              if (!claudeDetection.installed()) throw new Error("[PROBE]: Claude Code is not installed")
+              await claudeCodeProbe({ bin: claudeBin, dataDir: dir })(input)
+            },
+          }),
         }
       : engineName === "codex" ? { codex: codexAppServerProbe({ bin: process.env.MENDCODE_CODEX_BIN || "codex", dataDir: dir }) } : {},
   },
@@ -542,6 +599,8 @@ export const daemon = await startDaemon({
   computer: { enabled: process.env.MENDCODE_COMPUTER === "1" ? true : () => extractionSettings().features?.computer === true },
   browser: { enabled: process.env.MENDCODE_BROWSER === "1", ...(process.env.MENDCODE_BROWSER_PATH ? { executable: process.env.MENDCODE_BROWSER_PATH } : {}) },
   engine: ({ notify, engineBackground, engineAgentEvent, trace, continuity, tasks, clock, store, grants, runLimits, sessionRules, emitGlobal, secrets, memory, background, interactive, workflows, peers, threads, packages, sessionMeta, loops, bot, today, loopRun, worktrees, prWatch, prReview, goals, review, customTools, extensionLayers, agents, plans, extensions, skills: skillLoader, recall, computer, browser, harness, compound, budget, auxiliary, aiConfig, inlineShell, reasoning, settingsWrite, overlap }) => {
+    claudeQuotaSeen = () => store.latestQuota().some((quota) => quota.provider === "claude")
+    announceModels = (text) => emitGlobal({ type: "extension.feedback", extension: "models", text: text.slice(0, 300), level: "info", action: { label: "/model", command: "/model" } })
     extensionProviders = () => extensions.transportProviders()
     extensionMcpServers = (directory) => extensions.mcpServers(directory)
     extensionVirtualModels = (real) => extensions.virtualModels(real)

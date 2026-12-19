@@ -7,8 +7,11 @@ export type ModelCatalog = {
   list(readOnly?: boolean): ModelInfo[]
   defaults: ModelChoice
   allows?(model: string): boolean
-  /** Settles what `list()` depends on that is learned asynchronously (is Claude Code installed); awaited before a models report is built. */
-  refresh?(): Promise<void>
+  /**
+   * Settles what `list()` depends on that is learned asynchronously (is Claude Code installed); awaited before a models report is built.
+   * `fresh`: the user asked for new lists now (`mendcode models --refresh`): every provider that can list its models is asked first.
+   */
+  refresh?(fresh?: boolean): Promise<void>
   /** Asks the providers that can list their models for a fresh list now; awaited once before a model the list lacks is refused. */
   discover?(): Promise<void>
 }

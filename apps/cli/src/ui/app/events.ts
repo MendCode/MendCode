@@ -13,7 +13,7 @@ import { activityState, createActivityMemory, mergeActivity } from "../../view/s
 import { normalizeTuiProfile, panelStarted } from "../../view/tui-profile"
 import { resolvePanel } from "../../view/sidebar-spec"
 import { profilePanel } from "./session-look"
-import type { FooterSegment } from "@mendcode/protocol/wire"
+import { earlyResets, type FooterSegment } from "@mendcode/protocol/wire"
 import { createThresholds } from "../../view/threshold-notices"
 import { memoryToast } from "../../view/memory-notice"
 import type { Settings, GlobalEvent, PermissionMode } from "@mendcode/protocol"
@@ -83,6 +83,8 @@ export function createEvents(ctx: AppContext, actions: {
   const { chatWidth, noteSecretMarkers, loadPage, ringTurnBell, footerSegments, loadBranch, loadDiffTotals, loadSidebarMcp, noteActivity, loadAgentShells, loadMcps, loadMemories, loadMemoryGraph, noteLoop, noteWorkflow, loadMemoryCategories, applySettings, loadDreamReport, loadEvolution } = actions
 
   const thresholds = createThresholds()
+  /** The new-model notices this terminal already showed. */
+  const modelNotices = new Set<string>()
   /** Sub-agents at work change their lists many times a second: the strip and the jobs count are asked again at a bounded pace. */
   const askLiveTasks = paced(() => void refreshLiveTasks(ctx))
   const askAgentShells = paced(() => void loadAgentShells().then(requestFrame))
@@ -239,6 +241,11 @@ export function createEvents(ctx: AppContext, actions: {
       return requestFrame()
     }
     if (event.type === "extension.feedback") {
+      // The daemon says a new model when it finds it and again when a terminal next lists the models: a terminal that heard it once stays quiet.
+      if (event.extension === "models") {
+        if (modelNotices.has(event.text)) return
+        modelNotices.add(event.text)
+      }
       const command = event.action?.command
       return say(`${event.extension}: ${event.text}`, event.level, command ? { action: { label: event.action!.label, run: () => actions.runNotice(command) } } : {})
     }
@@ -444,7 +451,12 @@ export function createEvents(ctx: AppContext, actions: {
       return requestFrame()
     }
     if (event.type !== "quota.snapshot") return
-    quotas.set(event.provider, event)
+    // A window the provider reset before its time (a bonus or "reset now" it granted) is said at once, and marked for a few minutes.
+    const previous = quotas.get(event.provider)
+    const reset = earlyResets(previous, event)
+    const resetAt = reset.length ? ctx.now() : previous?.earlyResetAt
+    quotas.set(event.provider, resetAt !== undefined ? { ...event, earlyResetAt: resetAt } : event)
+    if (reset.length) say(`${event.provider} quota reset early (${reset.join(", ")}): usage starts over`, "success")
     // A reached limit explains why the next turn fails, so it is said even with the notices off; the percentages are not.
     for (const notice of thresholds.quota(event, ctx.now())) if (state.tuiProfile.usageNotices || notice.tone === "error") say(notice.text, notice.tone)
     if (state.usageReport) state.usageReport = { ...state.usageReport, quotas: [...quotas.values()] }
