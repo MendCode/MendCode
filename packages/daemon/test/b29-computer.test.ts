@@ -116,7 +116,7 @@ test("previews are bounded and never register authority for unreadable, oversize
 })
 
 test("opt-in, platform, cancellation, unknown sessions and shutdown are checked before native effects", async () => {
-  for (const options of [{ enabled: false }, { platform: "linux" }]) {
+  for (const options of [{ enabled: false }, { platform: "freebsd" }]) {
     const f = fixture(options)
     expect((await f.port.capture({}, signal())).isError).toBe(true)
     expect(f.os.calls).toEqual([])

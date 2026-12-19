@@ -1,6 +1,6 @@
-import { statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import { statQuietly } from "@mendcode/tools"
 
 /** The most paths one call is asked about as reads, so a long command line costs a bounded number of hook runs. */
 export const MAX_DERIVED_PATHS = 16
@@ -48,7 +48,19 @@ export function shellCommands(command: string): string[][] {
   return commands.filter((words) => words.length)
 }
 
-const exists = (file: string) => statSync(file, { throwIfNoEntry: false }) !== undefined
+const lookup = statQuietly
+const exists = (file: string) => lookup(file) !== undefined
+/** The longest name and path a file system takes (NAME_MAX, PATH_MAX on macOS). */
+const MAX_NAME_BYTES = 255
+const MAX_PATH_BYTES = 1024
+/** Whether a word could name a file at all: an awk or sed program, a line break or a part longer than any name is not a path. */
+export function couldBePath(word: string): boolean {
+  if (!word || /[\0\n\r]/.test(word) || Buffer.byteLength(word) > MAX_PATH_BYTES) return false
+  return word.split(/[\\/]/).every((part) => Buffer.byteLength(part) <= MAX_NAME_BYTES)
+}
+
+/** A word that looks like no path is one all the same when it names something there: a name may hold a line break, and Linux takes longer paths. */
+const isPath = (word: string, cwd: string) => couldBePath(word) || exists(path.resolve(cwd, word))
 
 /**
  * The paths a shell command line names, as the command would see them (relative words follow a `cd` earlier on the line):
@@ -58,16 +70,20 @@ const exists = (file: string) => statSync(file, { throwIfNoEntry: false }) !== u
 export function shellPaths(command: string, cwd: string): string[] {
   const found: string[] = []
   let base = ""
+  let previous = ""
   const add = (value: string, always = false) => {
     if (!value || value.includes("://") || found.length >= MAX_DERIVED_PATHS) return
     const named = base && !path.isAbsolute(value) && !value.startsWith("~") ? path.join(base, value) : value
+    if (!isPath(named, cwd)) return
     if (always || named.includes("/") || exists(path.resolve(cwd, named))) if (!found.includes(named)) found.push(named)
   }
   for (const words of shellCommands(command)) {
     const [program, ...rest] = words
     if (program === "cd") {
+      // `cd -` goes back to the folder before; the words after it (`cd - >/dev/null`) are a redirection, not a folder.
+      if (rest[0] === "-") { [base, previous] = [previous, base]; continue }
       const target = rest.find((word) => !word.startsWith("-"))
-      if (target) { add(target, true); base = path.isAbsolute(target) ? target : path.join(base, target) }
+      if (target) { add(target, true); previous = base; base = path.isAbsolute(target) ? target : path.join(base, target) }
       continue
     }
     // The program is a path only when it is spelled as one (`./run.sh`); `cat` is never a file of the project.
@@ -85,7 +101,7 @@ export function shellPaths(command: string, cwd: string): string[] {
  * stops `cat private/a` and `grep -r x private`.
  */
 export function derivedReads(tool: string, args: Record<string, unknown>, cwd: string): string[] {
-  return withDirectorySlash(namedPaths(tool, args, cwd), cwd)
+  return withDirectorySlash(namedPaths(tool, args, cwd).filter((named) => isPath(named, cwd)), cwd)
 }
 
 function namedPaths(tool: string, args: Record<string, unknown>, cwd: string): string[] {
@@ -108,7 +124,7 @@ function withDirectorySlash(paths: string[], cwd: string): string[] {
     if (!out.includes(named)) out.push(named)
     if (named.endsWith("/") || out.length >= MAX_DERIVED_PATHS) continue
     const resolved = path.resolve(cwd, named.startsWith("~/") ? path.join(homedir(), named.slice(2)) : named)
-    if (statSync(resolved, { throwIfNoEntry: false })?.isDirectory() && !out.includes(`${named}/`)) out.push(`${named}/`)
+    if (lookup(resolved)?.isDirectory() &&!out.includes(`${named}/`)) out.push(`${named}/`)
   }
   return out
 }

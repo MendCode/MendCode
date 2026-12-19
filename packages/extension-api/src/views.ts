@@ -297,7 +297,7 @@ export type LimitAction = "resume" | "schedule" | "cancel" | "snooze" | "dismiss
 export type NoticeModel =
   | Readonly<{ kind: "toast"; variant: "info" | "success" | "warning" | "error"; title?: string; message: string; /** What to do next (`/memory undo`), muted and kept whole when one row has to cut the message. */ hint?: string; /** One row, not a floating box: the notice row above the prompt, or the inline live region. */ inline?: boolean }>
   | Readonly<{ kind: "limit"; view: Readonly<{ state: "paused" | "scheduled" | "snoozed" | "ready"; provider?: string; message: string; resetsAt?: number }>; chips: readonly Readonly<{ action: LimitAction; label: string }>[] }>
-  | Readonly<{ kind: "queue"; previews: readonly string[]; delivery: readonly (("queue" | "steer" | "restart") | undefined)[]; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** With `heldBy: "cancel"`: the title of the session that cancelled the turn; absent when the user did. */ heldBySession?: string; paused: boolean; mode?: string; shell: readonly number[]; /** Positions that are system notices, not the user's messages. */ notices?: readonly number[]; /** Positions that are the daemon's internal notes for the agent: not listed or counted. */ internal?: readonly number[]; /** Positions the engine already holds: no longer droppable or editable. */ handed?: readonly number[] }>
+  | Readonly<{ kind: "queue"; previews: readonly string[]; /** The chat's hub is out of reach: what waits is sent once it is back. */ away?: boolean; delivery: readonly (("queue" | "steer" | "restart") | undefined)[]; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** With `heldBy: "cancel"`: the title of the session that cancelled the turn; absent when the user did. */ heldBySession?: string; paused: boolean; mode?: string; shell: readonly number[]; /** Positions that are system notices, not the user's messages. */ notices?: readonly number[]; /** Positions that are the daemon's internal notes for the agent: not listed or counted. */ internal?: readonly number[]; /** Positions the engine already holds: no longer droppable or editable. */ handed?: readonly number[] }>
 
 /** One quota window as the footer's `quota` segment reads it (the same figures as `api.usage().quota`). */
 export type FooterQuotaWindow = Readonly<{ provider: string; window: string; usedPercent: number; leftPercent: number; resetsAt?: number; observedAt: number; ageMs: number; stale: boolean }>
@@ -527,13 +527,17 @@ export type CompactionCardModel = Readonly<{
   fallbackReason?: string
   /** The summary request repeated the session's last request, which the provider reads from its prompt cache. */
   cachedPrefix?: true
+  /** The summary was written ahead, in the background, and installed with no wait (docs/compaction.md, "Compaction ahead"). */
+  ahead?: true
   /** The resolved card style (`quiet`, `minimal`, `cockpit`...), and whether the stage list and scratchpad rows show. */
   style: string
   presentation: string
   progress: boolean
   scratchpad: boolean
-  /** The reader opened the card (ctrl+o): the summary shows. */
+  /** The reader opened the card (a click on it, the details key or ctrl+o): the summary shows. */
   expanded: boolean
+  /** The context before the compaction and at the first model call after it, in tokens, and the point the session packs at; absent until both are known. */
+  shift?: Readonly<{ before: number; after: number; limit?: number }>
   /** The summary as rows, 4 cells narrower than `width`. Only on a custom view's input. */
   summaryRows?: readonly ViewLine[]
 }>

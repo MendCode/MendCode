@@ -7,9 +7,13 @@ export type BatchOutcome = { index: number; outcome: "dispatched" | "failed" | "
 /**
  * How an action reached the app, least disruptive first. `accessibility`: the element's own action (AXPress, AXSetValue), nothing
  * moves and no focus changes. `posted_event`: a key, text, click or scroll event addressed to the app's process; the user's pointer
- * and the app in front stay where they are. No rung moves the user's pointer or types into whatever is in front.
+ * and the app in front stay where they are. No rung moves the user's pointer or types into whatever is in front. `system_input` (Linux
+ * and Windows only): the system's own keyboard or pointer input, sent only while the bound app is in front; a pointer that moved for it
+ * goes back where it was.
  */
-export type Rung = "accessibility" | "posted_event"
+export type Rung = "accessibility" | "posted_event" | "system_input"
+/** A screenshot written by the helper itself (Linux and Windows): at most `max` pixels on its longest edge. */
+export type HelperCapture = { path: string; region?: { x: number; y: number; width: number; height: number } | null | undefined; windowID?: number | null | undefined; max: number }
 /** The rung an action takes when a backend does not say (a click may still become an AXPress, which only the helper knows). */
 export const defaultRung = (action: SemanticAction["action"]): Rung => action === "press" || action === "setValue" ? "accessibility" : "posted_event"
 
@@ -18,6 +22,12 @@ export const defaultRung = (action: SemanticAction["action"]): Rung => action ==
  * Any other failure of an action may have reached the app, and is never repeated blindly.
  */
 export class NotDelivered extends Error {}
+/** What every helper says, in its own words, when a retained node no longer validates right before its action. */
+const STALE_WORDS = /^Semantic node (?:changed|is stale)/
+/** The one recoverable error for a node that is not the observed element any more: nothing was sent, and observing again gives it back. */
+export const STALE_REF = "STALE_REF: the node is stale, no longer the element that was observed (the app removed, renamed, disabled or rebuilt it); nothing was sent"
+/** A helper's refusal of a node that no longer validates, as the one STALE_REF message; any other message is kept. */
+export const staleReference = (message: string, code?: string) => code === "stale_ref" || STALE_WORDS.test(message) ? STALE_REF : message
 export type SelectReport = { focused: boolean; restored: boolean; minimized: boolean }
 
 export type ComputerAccessibility = {
@@ -25,13 +35,15 @@ export type ComputerAccessibility = {
   /** The live identity of an approved target, wherever it is on screen: undefined when its process ended or its bundle ID differs. Never activates it. */
   identify(target: ComputerTarget, signal: AbortSignal): Promise<ComputerTarget | undefined>
   /** `scope: "app"` when no window of the app has focus: the nodes are the application, its windows, menu bar and status items. */
-  observe(target: ComputerTarget, signal: AbortSignal): Promise<Pick<ComputerObservation, "nodes" | "truncated"> & { scope?: "app" | "window" | undefined; scale?: number | undefined }>
+  /** `windowNumber`: the window server's number for the observed window (macOS), which a capture uses to show it even behind others. */
+  observe(target: ComputerTarget, signal: AbortSignal): Promise<Pick<ComputerObservation, "nodes" | "truncated"> & { scope?: "app" | "window" | undefined; scale?: number | undefined; windowNumber?: number | undefined }>
   action(target: ComputerTarget, input: SemanticAction, signal: AbortSignal): Promise<{ method?: Rung | undefined } | void>
   /** Several actions on one observation in one native request, stopping at the first that fails; without it they run one by one. */
   batch?(target: ComputerTarget, steps: SemanticAction[], signal: AbortSignal): Promise<BatchOutcome[]>
   indicator(signal: AbortSignal, action: () => Promise<void>): Promise<void>
   program?<T>(target: ComputerTarget, signal: AbortSignal, execute: () => Promise<T>): Promise<T>
-  navigation?(pid: number, key: string, signal: AbortSignal): Promise<void>
+  navigation?(pid: number, key: string, signal: AbortSignal): Promise<{ method?: Rung | undefined } | void>
+  capture?(input: HelperCapture, signal: AbortSignal): Promise<{ width: number; height: number; resized?: boolean | undefined }>
   apps?(signal: AbortSignal): Promise<ComputerApp[]>
   resolve?(bundleID: string, signal: AbortSignal): Promise<ComputerTarget>
   /** Identifies a running target, or launches a missing one in the background; never brings it to the front. */
