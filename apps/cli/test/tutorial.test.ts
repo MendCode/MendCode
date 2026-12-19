@@ -243,6 +243,8 @@ describe("a lesson completes on the real event and not otherwise", () => {
     expect(tour.view().steps.map((step) => step.done)).toEqual([true, true, false])
     await tour.key("\x18")
     await tour.key("n")
+    // The new chat asks where: Enter on the open folder starts it.
+    await tour.key("\r")
     expect(await until(() => tour.view().complete)).toBe(true)
   })
 

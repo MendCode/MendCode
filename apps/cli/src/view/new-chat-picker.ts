@@ -4,9 +4,9 @@ import { looksLikePath } from "./new-chat-browse"
 import { lineWidth, truncateEnd } from "./wrap"
 
 /**
- * The "New chat in…" picker (docs/sidebar.md): the folders a chat can start in, drawn over the left list in its own cells. The open
- * folder comes first, then the folders with sessions; typing filters them, and text that starts like a path (`/`, `~`, `./`, `../`)
- * lists directories from the disk instead, so a folder with no session yet can be chosen. Loaded by the first picker opened.
+ * The "New chat" picker (docs/sidebar.md): the folders a chat can start in, drawn as the body of a modal card. The open folder comes
+ * first, then the folders with recent sessions; typing filters them, and text that starts like a path (`/`, `~`, `./`, `../`) lists
+ * directories from the disk instead, so a folder with no session yet can be chosen. Loaded by the first picker opened.
  */
 export type FolderChoice = {
   directory: string
@@ -16,21 +16,33 @@ export type FolderChoice = {
   kind: "open" | "known" | "path" | "browse" | "create"
   /** For a directory read from the disk (and the `Browse folders…` row): what Tab leaves in the field to walk into it. */
   typed?: string
-  /** A project of the sync hub that is not a folder here: a chat started in it runs on that machine. */
-  hub?: string
   /** The folder is the top of a git repository. */
   git?: boolean
   /** The row is the directory the typed path itself names. */
   here?: boolean
-  /** The `Browse <hub>…` row: Enter switches the picker to the hub's folders. */
-  enterHub?: boolean
 }
 
-const PAD_X = 2
 const MAX_CHOICES = 60
+/** Folder rows the card shows at once (the picked row scrolls into view), and the fewest it keeps so the card does not jump while typing. */
+const MAX_ROWS = 10
+const MIN_ROWS = 6
+/** The rows around the folder list: the devices, the field, the section label, a blank, the picked path and the keys. */
+const CHROME_ROWS = 6
 
 const baseName = (directory: string) => directory.replace(/\/+$/, "").split("/").pop() || directory
 const tilde = (directory: string, home: string) => home && (directory === home || directory.startsWith(`${home}/`)) ? `~${directory.slice(home.length)}` : directory
+/** The folder that holds a shown path, as shown (`~/code/`), empty for the top. */
+const parentOf = (detail: string) => {
+  const trimmed = detail.replace(/\/+$/, "")
+  const cut = trimmed.lastIndexOf("/")
+  return cut > 0 ? trimmed.slice(0, cut + 1) : ""
+}
+
+/** `text` cut from the left to `width` cells, so the end of a path (the part that tells folders apart) stays. */
+const tail = (text: string, width: number) => {
+  const cells = Array.from(text)
+  return cells.length <= width ? text : width < 2 ? "" : `…${cells.slice(cells.length - width + 1).join("")}`
+}
 
 export { looksLikePath }
 
@@ -46,11 +58,11 @@ export type BrowseFound = {
 
 /**
  * The rows for what is typed. `folders` is the open folder first, then the others in the order to show. Not a path: the folders
- * whose path holds every typed word (names sharing a folder name told apart by their parent), a project of the hub marked with the
- * hub's name, and, with nothing typed, a `Browse folders…` row after the open folder. A path: the typed directory itself, those that
- * continue it and, for a name nothing starts with, the folder to create (see `BrowseFound`).
+ * whose path holds every typed word (names sharing a folder name told apart by their parent) and, with nothing typed, a
+ * `Browse folders…` row after the first folder. A path: the typed directory itself, those that continue it and, for a name nothing
+ * starts with, the folder to create (see `BrowseFound`).
  */
-export function folderChoices({ folders, opened, query, home, hub, browseRoot, hubStart, ...found }: { folders: readonly string[]; opened?: string | undefined; query: string; home: string; hub?: { name: string; folders: ReadonlySet<string> } | undefined; browseRoot?: string | undefined } & BrowseFound & { /** The name of a sync hub that can start chats (the `Browse <hub>…` row). */ hubStart?: string | undefined }): FolderChoice[] {
+export function folderChoices({ folders, opened, query, home, browseRoot, ...found }: { folders: readonly string[]; opened?: string | undefined; query: string; home: string; browseRoot?: string | undefined } & BrowseFound): FolderChoice[] {
   if (looksLikePath(query)) {
     const seen = new Set<string>()
     const rows: FolderChoice[] = []
@@ -76,56 +88,52 @@ export function folderChoices({ folders, opened, query, home, hub, browseRoot, h
     label: (counts.get(baseName(directory)) ?? 0) > 1 ? directory.replace(/\/+$/, "").split("/").filter(Boolean).slice(-2).join("/") : baseName(directory),
     detail: tilde(directory, home),
     kind: directory === opened ? "open" : "known",
-    ...(hub?.folders.has(directory) ? { hub: hub.name } : {}),
   }))
-  if (!words.length && browseRoot) rows.splice(rows[0]?.kind === "open" ? 1 : 0, 0, { directory: browseRoot, label: "Browse folders…", detail: browseRoot, kind: "browse", typed: browseRoot })
-  if (!words.length && hubStart) rows.splice(Math.min(rows.length, rows[0]?.kind === "open" ? 2 : 1), 0, { directory: "", label: `Browse ${hubStart}…`, detail: hubStart, kind: "browse", enterHub: true })
+  if (!words.length && browseRoot) rows.splice(Math.min(rows.length, 1), 0, { directory: browseRoot, label: "Browse folders…", detail: browseRoot, kind: "browse", typed: browseRoot })
   return rows
 }
 
-/** What a row says at its right end: the open folder, the hub that runs it, a git repository, the typed directory itself, where `Browse folders…` goes, a folder to make. */
+/** What a row says at its right end: the open folder, a git repository, the typed directory itself, where `Browse folders…` goes, a folder to make. */
 const tagOf = (choice: FolderChoice): string =>
-  choice.kind === "open" ? "open" : choice.hub ? `· ${choice.hub}` : choice.kind === "browse" ? choice.detail : choice.kind === "create" ? "new" : choice.here ? choice.git ? "here · git" : "here" : choice.git ? "git" : ""
+  choice.kind === "open" ? "open" : choice.kind === "browse" ? choice.detail : choice.kind === "create" ? "new" : choice.here ? choice.git ? "here · git" : "here" : choice.git ? "git" : ""
 
-/** The picker, exactly `height` rows by `width` cells, every row closed by the list's rule; `hits` name the rows a click picks (`pick:<index>`). */
-export function renderNewChatPicker({ title, query, choices, selected, width, height, ascii, confirming, browsing = looksLikePath(query) }: { title: string; query: string; choices: readonly FolderChoice[]; selected: number; width: number; height: number; ascii?: boolean | undefined; confirming?: boolean | undefined; browsing?: boolean | undefined }): { rows: Line[]; hits: Array<{ row: number; id: string }> } {
-  const inner = Math.max(1, width - 1 - PAD_X - 2)
-  const body: Array<{ line: Line; lead?: Line; fill?: boolean }> = []
-  body.push({ line: [{ text: truncateEnd(title, inner), fg: "primary", bold: true }] })
-  body.push({ line: spread([{ text: "> ", fg: "muted" }, { text: truncateEnd(query, Math.max(1, inner - 8)), fg: "text" }, { text: " ", bg: "primary" }], [{ text: String(choices.length), fg: query && !choices.length ? "warning" : "muted" }], inner) })
-  const [first, second] = confirming ? ["↵ again makes the folder", "any other key cancels"] : browsing ? ["↵ start  tab complete  → in", "← up  ctrl+u clear  esc back"] : ["type ~/ or a path to browse", "↵ start  tab completes  esc back"]
-  body.push({ line: [{ text: truncateEnd(first!, inner), fg: confirming ? "warning" : "muted" }] })
-  body.push({ line: [{ text: truncateEnd(second!, inner), fg: confirming ? "warning" : "muted" }] })
-  body.push({ line: [] })
-  const hits: Array<{ row: number; id: string }> = []
-  const detailRows = 2
-  const room = Math.max(1, height - body.length - detailRows)
-  if (!choices.length) body.push({ line: [{ text: browsing ? "No such directory" : query ? "No folder matches · type a path" : "No folder yet · type a path", fg: "muted" }] })
+/**
+ * The body of the picker's card, at most `room` rows of `inner` cells: the devices (the picked one filled, `tab` moves between them),
+ * the field with the count, a label for what the list holds (recent folders, matches or the disk), the folders, the whole path of the
+ * picked one and the keys. The list is a fixed height so the card does not jump while typing.
+ */
+export function renderNewChatBody({ devices, device, query, choices, selected, inner, room, ascii, confirming, browsing = looksLikePath(query) }: { devices: readonly string[]; device: number; query: string; choices: readonly FolderChoice[]; selected: number; inner: number; room: number; ascii?: boolean | undefined; confirming?: boolean | undefined; browsing?: boolean | undefined }): Line[] {
+  const rows: Line[] = []
+  const tabs: Line = devices.flatMap((name, index): Line => [{ text: ` ${truncateEnd(name, Math.max(6, Math.floor(inner / 2) - 4))} `, ...(index === device ? { fg: "text" as const, bg: "element" as const, bold: true } : { fg: "muted" as const }) }, { text: " " }])
+  rows.push(spread(tabs, devices.length > 1 ? [{ text: "tab device", fg: "muted" }] : [], inner))
+  rows.push(spread([{ text: "> ", fg: "muted" }, { text: truncateEnd(query, Math.max(1, inner - 8)), fg: "text" }, { text: " ", bg: "primary" }], [{ text: String(choices.length), fg: query && !choices.length ? "warning" : "muted" }], inner))
+  rows.push([{ text: browsing ? "FOLDERS" : query ? "MATCHES" : "RECENT", fg: "muted", bold: true }])
+  const list = Math.max(1, Math.min(Math.max(MIN_ROWS, Math.min(MAX_ROWS, choices.length)), room - CHROME_ROWS))
   const at = Math.max(0, Math.min(selected, choices.length - 1))
-  const start = Math.max(0, Math.min(at - room + 1, choices.length - room))
-  const end = Math.min(choices.length, start + room)
-  for (let index = start; index < end; index++) {
-    const choice = choices[index]!
-    const picked = index === at
+  const start = Math.max(0, Math.min(at - list + 1, choices.length - list))
+  const shown = choices.slice(start, start + list)
+  if (!choices.length) rows.push([{ text: browsing ? "No such directory" : query ? "No folder matches · type a path" : "No recent folder · type ~/ or a path", fg: "muted" }])
+  for (const [offset, choice] of shown.entries()) {
+    const picked = start + offset === at
     const tag = tagOf(choice)
-    const right: Line = tag ? [{ text: truncateEnd(tag, Math.max(4, Math.floor(inner / 2))), fg: choice.hub ? "primary" : "muted" }] : []
-    hits.push({ row: body.length, id: `pick:${index}` })
-    body.push({
-      line: spread([{ text: truncateEnd(choice.label, Math.max(4, inner - lineWidth(right) - 2)), fg: picked || choice.kind === "open" ? "text" : "muted", bold: picked }], right, inner),
-      lead: picked ? [{ text: marksFor(ascii).pick, fg: "muted" }, { text: " " }] : [{ text: "  " }],
-      ...(picked ? { fill: true } : {}),
-    })
+    const right: Line = tag ? [{ text: truncateEnd(tag, Math.max(4, Math.floor(inner / 3))), fg: "muted" }] : []
+    const space = Math.max(4, inner - 2 - lineWidth(right) - 1)
+    const label = truncateEnd(choice.label, space)
+    const parent = choice.kind === "known" || choice.kind === "open" ? tail(parentOf(choice.detail), Math.max(0, space - lineWidth([{ text: label }]) - 2)) : ""
+    const row: Line = [
+      { text: picked ? `${marksFor(ascii).pick} ` : "  ", fg: "muted" },
+      ...spread([{ text: label, fg: picked || choice.kind === "open" ? "text" : "muted", bold: picked }, ...(parent ? [{ text: `  ${parent}`, fg: "muted" as const }] : [])], right, inner - 2),
+    ]
+    rows.push(picked ? fit(row, inner).map((span) => ({ ...span, bg: "element" as const })) : row)
   }
-  while (body.length < height - detailRows) body.push({ line: [] })
-  // The whole path of the picked folder, cut from the left so its end (the part that tells folders apart) stays.
+  while (rows.length < 3 + list) rows.push([])
   const current = choices[at]
-  const detail = current ? `${current.hub ? `${current.hub}: ` : ""}${current.detail}` : ""
+  const detail = current ? current.detail : ""
   const cut = Array.from(detail)
-  if (detail && height > body.length) body.push({ line: [] }, { line: [{ text: cut.length > inner ? `…${cut.slice(cut.length - inner + 1).join("")}` : detail, fg: "muted" }] })
-  const rows = body.slice(0, height).map(({ line, lead, fill }): Line => {
-    const row: Line = [{ text: " " }, ...(lead ?? [{ text: " ".repeat(PAD_X) }]), ...fit(line, inner), { text: " ", fg: "muted" }]
-    return [...(fill ? row.map((span) => ({ ...span, bg: "element" as const })) : row), { text: "│", fg: "border" }]
-  })
-  while (rows.length < height) rows.push([{ text: " ".repeat(width - 1) }, { text: "│", fg: "border" }])
-  return { rows, hits: hits.filter((hit) => hit.row < height) }
+  rows.push([])
+  rows.push([{ text: cut.length > inner ? `…${cut.slice(cut.length - inner + 1).join("")}` : detail, fg: "muted" }])
+  const keys = confirming ? "↵ again makes the folder · any other key cancels"
+    : `${ascii ? "enter start  right in  left up" : "↵ start  → in  ← up"}${devices.length > 1 ? "  tab device" : ""}  esc`
+  rows.push([{ text: truncateEnd(keys, inner), fg: confirming ? "warning" : "muted" }])
+  return rows.slice(0, room)
 }

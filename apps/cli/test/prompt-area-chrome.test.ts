@@ -221,8 +221,11 @@ describe("keymap", () => {
     await h.app.onKey("\x18")
     expect(h.text().some((row) => row.includes("ctrl+x · n new session"))).toBe(true)
     await h.app.onKey("n")
-    expect(h.sent.some((command) => command.type === "session.create")).toBe(true)
+    // The chord is `/new`: it asks where first, and Enter on the open folder makes the chat.
     expect(h.text().some((row) => row.includes("ctrl+x ·"))).toBe(false)
+    for (let turn = 0; turn < 40 && !h.text().some((row) => row.includes("RECENT")); turn++) { await Bun.sleep(5); h.app.render() }
+    await h.app.onKey("\r")
+    expect(h.sent.some((command) => command.type === "session.create")).toBe(true)
   })
 
   test("any other key cancels the leader and is not typed", async () => {

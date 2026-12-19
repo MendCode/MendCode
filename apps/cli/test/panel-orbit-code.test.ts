@@ -286,6 +286,8 @@ describe("the mode key in the focused panel", () => {
     expect(h.sentOf("codegraph.overview")).toHaveLength(1)
     await h.type("\x1b")
     await h.type("/new\r")
+    await Bun.sleep(30)
+    await h.type("\r")
     await settle()
     expect(h.sentOf("session.create")).toHaveLength(1)
     await h.type("\x1b}")

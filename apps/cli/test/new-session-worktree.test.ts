@@ -22,7 +22,7 @@ function daemon(options: { git?: boolean; create?: CommandReply } = {}) {
   }
 }
 const rest = (app: Awaited<ReturnType<typeof gitApp>>) => app.h.sent.filter((command) => command.type === "project.rest").map((command) => command.input as { operation: string; input?: unknown })
-const runNew = async (app: Awaited<ReturnType<typeof gitApp>>) => { await app.h.type("/new\r"); await settle(); await settle(); app.h.app.render() }
+const runNew = async (app: Awaited<ReturnType<typeof gitApp>>) => { await app.h.type("/new\r"); await Bun.sleep(30); await app.h.type("\r"); await settle(); await settle(); app.h.app.render() }
 
 describe("git.newSessionWorktree", () => {
   test("off (the default): /new creates the session and nothing else, no workspace is asked for", async () => {

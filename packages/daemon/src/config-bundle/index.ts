@@ -5,7 +5,7 @@
  */
 export { BUNDLE_FORMAT, BUNDLE_VERSION, ConfigBundleError, readBundle, parseBundle, serializeBundle, manifestHash, type Bundle, type BundleManifest } from "./bundle"
 export { classifyEntry, classifySetting, CONFIG_IMPORTS_DIR, PORTABLE_SETTINGS, APPROVAL_SETTINGS, MACHINE_SETTINGS, type MatrixColumn } from "./classify"
-export { exportBundle, bundleSettings, hostHints, installedTreeHash, type InventoryRow, type ExportInput } from "./export"
+export { exportBundle, exportBundleAsync, bundleSettings, hostHints, installedTreeHash, type InventoryRow, type ExportInput, type ExportCache } from "./export"
 export { planImport, linkOnPath, dependencyNames, type ImportPlan, type PlanStep, type Resolution } from "./plan"
 export { applyImport, rollbackImport, listImports, type ImportPorts, type ImportJournal, type ImportResult } from "./apply"
 export { compareWithBundle, type CompareReport, type CompareRow } from "./compare"

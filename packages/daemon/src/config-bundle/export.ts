@@ -21,7 +21,17 @@ export type ExportInput = {
   buildId?: string | undefined
   /** Paths (or folders, e.g. `packages/seda`) whose possible-credential findings the user reviewed: exported anyway, and said so. */
   allowFlagged?: readonly string[] | undefined
+  /** Only the manifest is wanted (a comparison): file bytes are not kept, so `files` stays empty and the hashes are the same. */
+  hashOnly?: boolean | undefined
+  /** What a previous hash-only export learned about each file; a file whose size, mtime, mode and inode are unchanged is not read again. */
+  cache?: ExportCache | undefined
 }
+
+type FileOutcome = { exclusion?: BundleExclusion; flagged?: string; entry?: BundleEntry; base64?: string }
+type CachedFile = { size: number; mtimeMs: number; mode: number; ino: number; relative: string; action: BundleEntry["action"]; allow: boolean; outcome: FileOutcome }
+/** A file written in the last moments may still change within the same mtime tick, so it is never remembered. */
+const CACHE_SETTLE_MS = 2_000
+export type ExportCache = Map<string, CachedFile>
 
 /** Entries every profile layer treats as code that runs on its own once the profile is enabled. */
 const AUTO_RUN = new Set<string>([...EXECUTABLE_PACKAGE_PATHS, ...PACKAGE_KINDS.filter((kind) => kind.executable).flatMap((kind) => ("exportPaths" in kind ? kind.exportPaths : []).map((entry) => entry.split("/")[0]!))])
@@ -43,7 +53,7 @@ export function hostHints(text: string, home: string): string[] {
 
 const unitOf = (relative: string) => relative.split("/").slice(0, 2).join("/")
 
-type Collected = { entries: BundleEntry[]; files: Record<string, string>; bytes: number; allowFlagged: readonly string[]; flaggedIncluded: string[] }
+type Collected = { entries: BundleEntry[]; files: Record<string, string>; bytes: number; allowFlagged: readonly string[]; flaggedIncluded: string[]; hashOnly: boolean; cache?: ExportCache | undefined }
 
 /** Where the secret scanner fired in a text, by kind and line: never the matched text itself. */
 export function flaggedLines(text: string): string[] {
@@ -69,31 +79,51 @@ function readHead(full: string) {
   return { bytes, head: bytes.subarray(0, 4) }
 }
 
+/** Reads one file and decides what it is: refused (secret, native binary, credential-like text, too big to scan) or listed with its hash. */
+function analyzeFile(input: { full: string; relative: string; action: BundleEntry["action"]; home: string; into: Collected }, info: { mode: number }): FileOutcome {
+  if (SECRET_NAME.test(path.basename(input.relative))) return { exclusion: { path: input.relative, column: "approval", reason: "looks like a credential file" } }
+  const { bytes, head } = readHead(input.full)
+  const binary = nativeBinary(head)
+  if (binary) return { exclusion: { path: input.relative, column: "not-portable", reason: `${binary}: rebuild it on the target` } }
+  // A file too big to scan for credentials is not exported unless the user reviewed it.
+  if (bytes.byteLength > MAX_TEXT_SCAN && !allowed(input.relative, input.into.allowFlagged)) return { exclusion: { path: input.relative, column: "approval", reason: `over ${MAX_TEXT_SCAN / 1024 / 1024} MB, not scanned for credentials: review it and export with --allow-flagged ${input.relative}` } }
+  const text = bytes.byteLength <= MAX_TEXT_SCAN ? bytes.toString("utf8") : ""
+  let flagged: string | undefined
+  if (text && redactSecrets(text).count > 0) {
+    const where = flaggedLines(text).join(", ")
+    if (!allowed(input.relative, input.into.allowFlagged)) return { exclusion: { path: input.relative, column: "approval", reason: `possible credential (${where}): use a secret reference, or review it and export with --allow-flagged ${input.relative}` } }
+    flagged = `${input.relative}: flagged as a possible credential (${where}); included because --allow-flagged named it`
+  }
+  const hints = text ? hostHints(text, input.home) : []
+  return {
+    ...(flagged ? { flagged } : {}),
+    entry: { path: input.relative, unit: unitOf(input.relative), action: input.action, sha256: sha256(bytes), bytes: bytes.byteLength, executable: (info.mode & 0o111) !== 0, ...(hints.length ? { hostHints: hints } : {}) },
+    // The MCP server list is read by the comparison itself (name by name), so its bytes stay; it is one small file.
+    ...(input.into.hashOnly && input.action !== "mcp-pending" ? {} : { base64: bytes.toString("base64") }),
+  }
+}
+
 /** One file of an exported entry: refused when it is a secret, a native binary or holds credential-like text; otherwise listed with its hash. */
 function addFile(input: { full: string; relative: string; action: BundleEntry["action"]; home: string; into: Collected; excluded: BundleExclusion[] }): boolean {
   const info = lstatSync(input.full)
-  if (SECRET_NAME.test(path.basename(input.relative))) { input.excluded.push({ path: input.relative, column: "approval", reason: "looks like a credential file" }); return false }
-  const { bytes, head } = readHead(input.full)
-  const binary = nativeBinary(head)
-  if (binary) { input.excluded.push({ path: input.relative, column: "not-portable", reason: `${binary}: rebuild it on the target` }); return false }
-  // A file too big to scan for credentials is not exported unless the user reviewed it.
-  if (bytes.byteLength > MAX_TEXT_SCAN && !allowed(input.relative, input.into.allowFlagged)) { input.excluded.push({ path: input.relative, column: "approval", reason: `over ${MAX_TEXT_SCAN / 1024 / 1024} MB, not scanned for credentials: review it and export with --allow-flagged ${input.relative}` }); return false }
-  const text = bytes.byteLength <= MAX_TEXT_SCAN ? bytes.toString("utf8") : ""
-  if (text && redactSecrets(text).count > 0) {
-    const where = flaggedLines(text).join(", ")
-    if (!allowed(input.relative, input.into.allowFlagged)) { input.excluded.push({ path: input.relative, column: "approval", reason: `possible credential (${where}): use a secret reference, or review it and export with --allow-flagged ${input.relative}` }); return false }
-    input.into.flaggedIncluded.push(`${input.relative}: flagged as a possible credential (${where}); included because --allow-flagged named it`)
-  }
-  if (input.into.entries.length >= MAX_BUNDLE_ENTRIES || input.into.bytes + bytes.byteLength > MAX_BUNDLE_BYTES * 0.7) throw new ConfigBundleError(`the export exceeds ${MAX_BUNDLE_ENTRIES} files or ${Math.round(MAX_BUNDLE_BYTES * 0.7 / 1024 / 1024)} MB`)
-  const hints = text ? hostHints(text, input.home) : []
-  input.into.entries.push({ path: input.relative, unit: unitOf(input.relative), action: input.action, sha256: sha256(bytes), bytes: bytes.byteLength, executable: (info.mode & 0o111) !== 0, ...(hints.length ? { hostHints: hints } : {}) })
-  input.into.files[input.relative] = bytes.toString("base64")
-  input.into.bytes += bytes.byteLength
+  const { hashOnly, cache } = input.into
+  const allow = allowed(input.relative, input.into.allowFlagged)
+  const hit = hashOnly ? cache?.get(input.full) : undefined
+  const fresh = hit !== undefined && hit.size === info.size && hit.mtimeMs === info.mtimeMs && hit.mode === info.mode && hit.ino === info.ino && hit.relative === input.relative && hit.action === input.action && hit.allow === allow
+  const outcome = fresh ? hit.outcome : analyzeFile(input, info)
+  if (!fresh && hashOnly && cache && Date.now() - info.mtimeMs > CACHE_SETTLE_MS) cache.set(input.full, { size: info.size, mtimeMs: info.mtimeMs, mode: info.mode, ino: info.ino, relative: input.relative, action: input.action, allow, outcome })
+  if (outcome.exclusion) { input.excluded.push({ ...outcome.exclusion }); return false }
+  if (outcome.flagged) input.into.flaggedIncluded.push(outcome.flagged)
+  const entry = outcome.entry!
+  if (input.into.entries.length >= MAX_BUNDLE_ENTRIES || input.into.bytes + entry.bytes > MAX_BUNDLE_BYTES * 0.7) throw new ConfigBundleError(`the export exceeds ${MAX_BUNDLE_ENTRIES} files or ${Math.round(MAX_BUNDLE_BYTES * 0.7 / 1024 / 1024)} MB`)
+  input.into.entries.push({ ...entry })
+  if (outcome.base64 !== undefined) input.into.files[input.relative] = outcome.base64
+  input.into.bytes += entry.bytes
   return true
 }
 
-/** Walks a folder without following links; a link is listed as excluded, never read through. */
-function walk(input: { root: string; relative: string; visit: (full: string, relative: string) => void; excluded: BundleExclusion[] }) {
+/** Walks a folder without following links; a link is listed as excluded, never read through. Pauses after each file so a caller may yield the thread. */
+function* walk(input: { root: string; relative: string; visit: (full: string, relative: string) => void; excluded: BundleExclusion[] }): Generator<void, void, void> {
   const full = path.join(input.root, input.relative)
   for (const name of readdirSync(full).sort()) {
     const childRelative = `${input.relative}/${name}`
@@ -102,8 +132,8 @@ function walk(input: { root: string; relative: string; visit: (full: string, rel
     if (info.isSymbolicLink()) input.excluded.push({ path: childRelative, column: "machine", reason: `link to ${readlinkSync(child)}: links are not exported; recreate it on the target` })
     else if (info.isDirectory()) {
       if (name === ".git" || name === "node_modules") input.excluded.push({ path: childRelative, column: "omitted", reason: "repository or dependency folder" })
-      else walk({ ...input, relative: childRelative })
-    } else if (info.isFile()) input.visit(child, childRelative)
+      else yield* walk({ ...input, relative: childRelative })
+    } else if (info.isFile()) { input.visit(child, childRelative); yield }
   }
 }
 
@@ -157,9 +187,9 @@ export function bundleSettings(settings: Record<string, unknown>): BundleSetting
  * Reads the data directory without changing anything and builds the bundle: every exported file with its sha256, every
  * profile with its state, the settings split by authority, and a visible line for everything left out and why.
  */
-export function exportBundle(input: ExportInput): { bundle: Bundle; inventory: InventoryRow[] } {
+function* exportSteps(input: ExportInput): Generator<void, { bundle: Bundle; inventory: InventoryRow[] }, void> {
   const dataDir = path.resolve(input.dataDir)
-  const collected: Collected = { entries: [], files: {}, bytes: 0, allowFlagged: input.allowFlagged ?? [], flaggedIncluded: [] }
+  const collected: Collected = { entries: [], files: {}, bytes: 0, allowFlagged: input.allowFlagged ?? [], flaggedIncluded: [], hashOnly: input.hashOnly === true, cache: input.cache }
   const excluded: BundleExclusion[] = []
   const warnings: string[] = []
   const inventory: InventoryRow[] = []
@@ -168,6 +198,7 @@ export function exportBundle(input: ExportInput): { bundle: Bundle; inventory: I
   const disabledResources = Array.isArray(input.settings.disabledProfileResources) ? input.settings.disabledProfileResources as string[] : []
 
   for (const name of readdirSync(dataDir).sort()) {
+    yield
     const full = path.join(dataDir, name)
     const info = lstatSync(full)
     if (info.isSymbolicLink()) {
@@ -219,7 +250,7 @@ export function exportBundle(input: ExportInput): { bundle: Bundle; inventory: I
         if (audit.length) { refuse(`refused by the profile audit: ${audit.slice(0, 3).join("; ")}`, "approval"); continue }
         const before = collected.entries.length
         const pkgExcluded: BundleExclusion[] = []
-        walk({ root: dataDir, relative: item, excluded: pkgExcluded, visit: (fileFull, relative) => {
+        yield* walk({ root: dataDir, relative: item, excluded: pkgExcluded, visit: (fileFull, relative) => {
           if (relative === `${item}/${INSTALL_RECORD_FILE}`) return
           addFile({ full: fileFull, relative, action: "package", home: input.home, into: collected, excluded: pkgExcluded })
         } })
@@ -247,7 +278,7 @@ export function exportBundle(input: ExportInput): { bundle: Bundle; inventory: I
     const before = collected.entries.length
     const beforeExcluded = excluded.length
     const action = rule.action === "activation" ? "activation" : rule.action === "mcp-pending" ? "mcp-pending" : rule.action === "quarantine" ? "quarantine" : "write"
-    if (info.isDirectory()) walk({ root: dataDir, relative: name, excluded, visit: (fileFull, relative) => void addFile({ full: fileFull, relative, action, home: input.home, into: collected, excluded }) })
+    if (info.isDirectory()) yield* walk({ root: dataDir, relative: name, excluded, visit: (fileFull, relative) => void addFile({ full: fileFull, relative, action, home: input.home, into: collected, excluded }) })
     else if (info.isFile()) addFile({ full, relative: name, action, home: input.home, into: collected, excluded })
     const added = collected.entries.slice(before)
     const dropped = excluded.slice(beforeExcluded)
@@ -272,4 +303,26 @@ export function exportBundle(input: ExportInput): { bundle: Bundle; inventory: I
     warnings: warnings.map((line) => clamp(line, MAX_WARNING)),
   })
   return { bundle: { manifest, manifestSha256: manifestHash(manifest), files: collected.files }, inventory }
+}
+
+/** The whole export, run to the end without pausing. */
+export function exportBundle(input: ExportInput): { bundle: Bundle; inventory: InventoryRow[] } {
+  const steps = exportSteps(input)
+  for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value
+}
+
+/**
+ * The same export, but the thread is given back (a turn of the event loop) whenever a slice of work has run for `sliceMs`, so a
+ * folder with thousands of files never holds the daemon still while it is read. The result is identical to `exportBundle`.
+ */
+export async function exportBundleAsync(input: ExportInput, sliceMs = 8): Promise<{ bundle: Bundle; inventory: InventoryRow[] }> {
+  const steps = exportSteps(input)
+  let sliceStart = performance.now()
+  for (let step = steps.next(); ; step = steps.next()) {
+    if (step.done) return step.value
+    if (performance.now() - sliceStart >= sliceMs) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      sliceStart = performance.now()
+    }
+  }
 }

@@ -35,6 +35,7 @@ import { renderAcpPage, renderAgentPicker, renderThemePicker, themeEntries, filt
 import type { Settings } from "@mendcode/protocol"
 import { activeTheme, themeList, themeModeState, themeSelection } from "../theme"
 import { asciiLine } from "../ascii"
+import { asciiChrome } from "./glyph-mode"
 import { applyGlyphMode } from "./glyph-mode"
 import { renderModelPage } from "../lazy-pages"
 import type { PaletteItem, PaletteOverlay, PaletteState } from "../../view/palette"
@@ -179,7 +180,7 @@ export function createRender(ctx: AppContext, actions: {
       : built
     const paint = overlay?.rows.length ? overlay : undefined
     // An extension modal (`api.modal`) is a card over the chat or the page, through the `overlay` slot like the other cards; it hides the caret.
-    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : undefined
+    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : !paint ? state.sidebarPicker?.overlay({ width, height, ascii: state.tuiProfile.accessible || asciiChrome(state) }) : undefined
     const modal = modalBuilt?.rows.length ? card(modalBuilt.title ?? "", modalBuilt) : undefined
     const layered = (rows: Line[]) => (paint ? composeOverlay(rows, paint, width) : modal ? overlayLines(rows, modal.rows, { row: modal.top, col: modal.left }, width) : rows)
     // A toast floats over everything, the palette included (v1: z 4000 over the dialogs' 3000).

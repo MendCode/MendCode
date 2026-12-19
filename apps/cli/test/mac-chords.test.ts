@@ -28,7 +28,7 @@ const OLD_CHORDS = {
 } as const
 
 /** Chords added later for actions that have no alt key; each is a fresh key as well. */
-const OWN_CHORDS = { "<": "sidebar.search" } as const
+const OWN_CHORDS = { "<": "sidebar.search", A: "sidebar.active" } as const
 
 /** Every default alt binding that had no way in other than the Alt key, and the chord it has now. */
 const NEW_CHORDS: ReadonlyArray<readonly [alt: string, chord: string, action: BindingAction]> = [

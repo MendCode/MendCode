@@ -61,6 +61,7 @@ export function reviewFixture(options: ReviewOptions = {}) {
       case "mcp.status": return { ok: true, result: { servers: [{ name: "local-graph", state: "connected", enabled: true, tools: 2, command: "local fake", stderr: [] }], issues: [] } }
       case "agent.debug": return { ok: true, result: { tools: { read: true, edit: true, shell: true, graph_callers: true } } }
       case "tools.list": return { ok: true, result: { tools: [], issues: [], directory } }
+      case "session.create": return { ok: true, result: { sessionId: ids("session") } }
       case "codegraph.overview": return (options.codeOverview?.() ?? { ok: true }) as never
       default: return { ok: true }
     }

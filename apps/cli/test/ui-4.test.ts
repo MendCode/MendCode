@@ -33,8 +33,10 @@ test("btw keeps history through close/reopen and session switches; focus routes 
   // `/btw` alone opens it ready to type; esc gives the keyboard back to the prompt.
   await h.app.onKey("\x1b")
   await h.type("/new\r")
+  await h.type("\r")
   expect(h.text().join("\n")).not.toContain("Side answer 2")
   await h.type("/new\r")
+  await h.type("\r")
   expect(h.text().join("\n")).toContain("Side answer 2")
   await h.type("/btw clear\r")
   await settle()

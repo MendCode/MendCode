@@ -149,11 +149,11 @@ test.skipIf(!!unavailable)(`compiled CLI home, streaming, approval and clean exi
     expect(result.target).toBe("compiled")
     expect(result.cliExit).toBe(0)
     expect(result.streamedDeltas).toBeGreaterThan(1)
-    expect(result.frames.slice(0, 6).map((frame) => frame.name)).toEqual(["home", "new-chat", "streaming", "answer", "approval", "approved"])
+    expect(result.frames.slice(0, 7).map((frame) => frame.name)).toEqual(["home", "new-chat-picker", "new-chat", "streaming", "answer", "approval", "approved"])
     expect(readFileSync(result.frames.find((frame) => frame.name === "approval")!.file, "utf8")).toContain("run faux tool?")
     if (full) {
       expect(result.completedTurns).toBe(7)
-      expect(result.frames.slice(6).map((frame) => frame.name)).toEqual([
+      expect(result.frames.slice(7).map((frame) => frame.name)).toEqual([
         "tier-minimalist", "tier-panel-minimalist", "tier-balanced", "tier-panel-balanced", "tier-full", "tier-panel-full",
         "pulse", "graft-expanded", "graft-resize", "graft-resize", "graft-resize", "compaction", "compaction-memory",
         "thread", "queue", "usage-limit", "usage-limit-minimalist", "sessions", "long-bottom", "long-page-up", "long-top", "long-end",

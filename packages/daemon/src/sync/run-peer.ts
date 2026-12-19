@@ -24,7 +24,7 @@ const WORKFLOW_READS = ["workflow.list", "workflow.get", "workflow.events", "wor
  * applies the checks a local client gets (paths inside the folder, symlinks resolved, secrets masked).
  */
 export const FOLDER_READS = ["changes.query", "changes.file", "git.status", "files.search", "file.view", "background.list", "background.stop", "context.query"] as const
-const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children", "session.control", ...FOLDER_READS])
+const RUN_COMMANDS: ReadonlySet<string> = new Set(["session.create", "user.submit", "turn.cancel", "request.resolve", "queue.list", "queue.promote", "queue.steer", "queue.remove", "queue.edit", "queue.reorder", "session.cd", "session.dirs", "session.model.set", "models.list", "attachment.read", ...PTY_COMMANDS, ...WORKFLOW_READS, "workflow.control", "task.list", "task.status", "session.children", "session.control", ...FOLDER_READS])
 
 /** What it may do to them: the run's own controls and a human task's answer; never verify, accept, delete, permissions or script changes. */
 export const WORKFLOW_DEVICE_ACTIONS: ReadonlySet<string> = new Set(["pause", "resume", "stop", "retry", "approve", "reject"])
@@ -85,6 +85,8 @@ export function syncRunRefusal(input: SyncRunFacts): string | undefined {
   if (command.type === "session.control" && !["pause", "resume", "stop"].includes(command.action)) return "[SYNC]: a device may pause, resume or stop a chat on this machine"
   // A device picks the model of a chat on the hub, never the hub's defaults.
   if (command.type === "session.model.set" && (!command.sessionId || !command.choice)) return "[SYNC]: a device sets the model of one chat on this machine, not the defaults"
+  // The model list a device reads is a chat's: the hub's own defaults and catalog without a chat are not its to read.
+  if (command.type === "models.list" && !command.sessionId) return "[SYNC]: a device reads the models of one chat on this machine, not the defaults"
   if ("sessionId" in command && command.sessionId !== undefined && command.type !== "request.resolve") {
     if (!input.sessionDirectory(command.sessionId) || !input.isRoot(command.sessionId)) return "[SYNC]: no such chat on this machine"
   }

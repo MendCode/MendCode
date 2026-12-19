@@ -16,6 +16,7 @@ One index for everything an extension or a profile can change in MendCode. Each 
 | Bind a key | `api.key`, `keybindings.json` | [keys](extensions-tui.md#keys), [customize keys](customize-keys.md) |
 | Add rows to the footer, sidebar, prompt or welcome screen | `api.slot("footer.right" ...)`, `api.widget` | [slots](extensions-tui.md#slots) |
 | Add entries to the palette, a section to help, a toggle or choice to `/customize`, a block under a page | `api.palette.provider`, `api.help.section`, `api.settingsRow` (toggle, choice or text), `api.pageSection`, `api.homeSection`, `api.pageLayout` (hide or reorder the help panes and added sections) | [built-in lists](extensions-tui.md#add-to-the-built-in-lists) |
+| Add a button to the left list's top row | `api.sidebarButton`, profile key `sidebarButtons` (`ext:<id>`) | [sidebar button](extensions-tui.md#add-a-sidebar-button) |
 | Add a section to the left session list, or draw its New chat row | `api.view("sidebar:<id>", render)` placed with `sidebarSections`, view `sidebar.top`, profile key `sidebarNewChatLabel` | [views](views.md#sidebarid), [sidebar](sidebar.md) |
 | Restyle the typed text in the prompt | `api.view("prompt.body", render)` | [views](views.md#promptbody) |
 | Hide, reorder or put separators between transcript blocks | `api.view("transcript", render)` | [views](views.md#transcript) |

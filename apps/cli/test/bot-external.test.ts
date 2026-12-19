@@ -22,7 +22,7 @@ const input: MultiInput = { sessions: [], current: "", directory: "/work/app", f
 describe("external bots in the sidebar", () => {
   test("one a connector can chat with is a row to pick; one it cannot stays a plain line", () => {
     const opened = { ...input, open: new Map([["xgroup:hermes", true], ["xgroup:other", true]]) }
-    expect(multiStops(opened)).toEqual(["new:", "xgroup:hermes", externalBotId({ origin: "hermes", id: "ada" }), "xgroup:other"])
+    expect(multiStops(opened)).toEqual(["new:", "active:", "xgroup:hermes", externalBotId({ origin: "hermes", id: "ada" }), "xgroup:other"])
     const rows = renderMultiSidebar({ ...opened, selected: externalBotId({ origin: "hermes", id: "ada" }) }).rows.map(plain)
     expect(rows.find((row) => row.includes("Ada"))).toMatch(/● working/)
     expect(rows.find((row) => row.includes("Listed only"))).toMatch(/◌ idle/)
@@ -61,11 +61,11 @@ describe("external bots in the sidebar", () => {
       const rows = rowsOf().join("\n")
       expect(rows).toMatch(/▸ hermes · 23/)
       expect(rows).not.toContain("Bot 00")
-      expect(multiStops(many)).toEqual(["new:", "xgroup:hermes"])
+      expect(multiStops(many)).toEqual(["new:", "active:", "xgroup:hermes"])
     })
 
     test("opened, every bot lists; a bot working or with a chat of the last day shows under the folded row", () => {
-      expect(multiStops({ ...many, open: new Map([["xgroup:hermes", true]]) })).toHaveLength(25)
+      expect(multiStops({ ...many, open: new Map([["xgroup:hermes", true]]) })).toHaveLength(26)
       const busy = hermes.map((bot) => bot.id === "b7" ? { ...bot, state: "working" as const } : bot)
       const recent = { sessionId: "s1", title: "Hello", directory: "/work/app", state: "idle", queued: 0, updatedAt: NOW - 60_000, model: { model: "acp:hermes-b3" } }
       const stale = { sessionId: "s2", title: "Old", directory: "/work/app", state: "idle", queued: 0, updatedAt: NOW - 3 * 86_400_000, model: { model: "acp:hermes-b4" } }

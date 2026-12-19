@@ -98,7 +98,7 @@ What the hub's daemon runs around a chat lives in the hub's database, not in the
 
 A chat can start in any folder of the hub from this machine in one step, with no chat made on the hub first.
 
-- In the terminal: `+ New chat…` (or `N`) › `Browse <hub>…`, then pick a project or walk its folders ([the picker](sidebar.md#new-chat)). The chat starts on the model of the chat you have open, so set it with `/model` first or after: `/model` on a chat the hub owns changes that chat's model on the hub.
+- In the terminal: `/new` (or `+ New chat…`, or `N`) › `Tab` to the hub's device, then pick a recent project or walk its folders ([the picker](sidebar.md#new-chat)). The chat starts on the model of the chat you have open, so set it with `/model` first or after: `/model` on a chat the hub owns changes that chat's model on the hub.
 - From the command line: `mendcode session create --hub [--dir PATH] [--model ID] [--effort LEVEL]`. `--dir` is the hub's folder, read there (`~` and `..` work; default `~`), and the model is checked against the hub's own list.
 - The folder must exist on the hub and lie inside a folder it already works in (its default folder or a project with chats), the same rule as `/cd`. A folder it refuses, or one it does not have, is refused before any chat exists, with the reason.
 
@@ -162,6 +162,12 @@ Left alone, always: what only the hub has (listed as `only there`), credentials 
 It runs on this machine and talks to the hub with the full token of the saved remote (`remote add NAME HOST:PORT --token-file F`; `remote setup` saves one). The hub accepts it only from a full token: a sync, run, bot or read-only token is refused, so a device that can only sync cannot change the hub's configuration. The hub checks the bundle's hashes, plans it as a configuration import that replaces what differs, and applies it with a journal and backups: `mendcode config-bundle rollback ID --dir HUB_DIR` on the hub undoes it. A bundle holds at most 32 MiB.
 
 `--follow` repeats the same comparison and apply, without `--code` or `--allow-flagged`, while sync runs: at most every 10 minutes and on each `sync now`. It reads and hashes the configuration folders at those moments only; with it off nothing runs and nothing loads. `sync status` shows the last check and what still differs.
+
+## Sessions of connected devices
+
+A session of the hub can list and write to the sessions that live on a connected device, with the `threads` tool ([peers](peers.md#sessions-on-connected-devices)). A device tells the hub, when it changes, the title, folder name, state and permission mode of up to 50 of its own root sessions (`roster`; never a transcript, and the hub keeps the list in memory only). A message from the hub goes to the device as a `sync.inbox` frame on the live connection the device already holds open (a device behind NAT needs nothing opened), is queued in that session like a local peer message, and the session's final answer returns with `inbox-reply` and reaches the sender as a notice. The same sync token is used, and the hub sends to a device only while that connection is up; an unanswered message is given up after 10 minutes. A chat the hub owns is never listed this way, and a device session is reached from hub sessions only: device to device through the hub is not done yet. An older hub ignores the list and an older device ignores the frame.
+
+A device that follows no hub chat now keeps the one idle wait that a device with followed chats already keeps (one per 20 s), so the hub can reach it.
 
 ## Projects
 

@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { createNewChatPicker, type PickRequest } from "../src/ui/app/new-chat-picker"
 import type { Line } from "../src/ui/theme"
 import { completeTab, eraseBack, expandTyped, goUp, looksLikePath, MAX_DIRECTORIES, nameToCreate, parseBrowse, rankNames, readDirectories, usualRoot } from "../src/view/new-chat-browse"
-import { folderChoices, renderNewChatPicker } from "../src/view/new-chat-picker"
+import { folderChoices, renderNewChatBody } from "../src/view/new-chat-picker"
 
 const plain = (row: Line) => row.map((span) => span.text).join("")
 const HOME = "/Users/me"
@@ -71,12 +71,12 @@ describe("what a typed path means", () => {
 describe("the rows of a typed path and of the known folders", () => {
   const FOLDERS = ["/work/app", `${HOME}/Code/api`, "/home/dev/hub-only"]
 
-  test("`Browse folders…` follows the open folder, shows the root, and goes once something is typed; a hub folder carries its hub", () => {
-    const rows = folderChoices({ folders: FOLDERS, opened: "/work/app", query: "", home: HOME, browseRoot: "~/Code/", hub: { name: "my-hub", folders: new Set(["/home/dev/hub-only"]) } })
-    expect(rows.map((row) => [row.label, row.kind, row.hub])).toEqual([["app", "open", undefined], ["Browse folders…", "browse", undefined], ["api", "known", undefined], ["hub-only", "known", "my-hub"]])
+  test("`Browse folders…` follows the open folder, shows the root, and goes once something is typed", () => {
+    const rows = folderChoices({ folders: FOLDERS, opened: "/work/app", query: "", home: HOME, browseRoot: "~/Code/" })
+    expect(rows.map((row) => [row.label, row.kind])).toEqual([["app", "open"], ["Browse folders…", "browse"], ["api", "known"], ["hub-only", "known"]])
     expect(rows[1]).toMatchObject({ typed: "~/Code/", detail: "~/Code/" })
     expect(folderChoices({ folders: FOLDERS, opened: "/work/app", query: "a", home: HOME, browseRoot: "~/Code/" }).some((row) => row.kind === "browse")).toBe(false)
-    expect(folderChoices({ folders: FOLDERS, query: "", home: HOME, browseRoot: "~/Code/" })[0]!.kind).toBe("browse")
+    expect(folderChoices({ folders: FOLDERS, query: "", home: HOME, browseRoot: "~/Code/" })[1]!.kind).toBe("browse")
   })
 
   test("a path lists its directory first, the names that start with the typed one, then the folder to create, then the looser matches", () => {
@@ -95,23 +95,17 @@ describe("the rows of a typed path and of the known folders", () => {
     expect(rows.map((row) => row.kind)).toEqual(["create", "path"])
   })
 
-  test("the tags at the right end name the hub, the git repositories and the folder to create; the detail line names the hub too", () => {
-    const choices = folderChoices({ folders: ["/work/app", "/home/dev/hub-only"], opened: "/work/app", query: "", home: HOME, hub: { name: "my-hub", folders: new Set(["/home/dev/hub-only"]) } })
-    const drawn = renderNewChatPicker({ title: "New chat in…", query: "", choices, selected: 1, width: 38, height: 16 }).rows.map(plain)
-    expect(drawn.find((row) => row.includes("hub-only"))).toMatch(/hub-only +· my-hub +│$/)
-    expect(drawn.join("\n")).toContain("my-hub: /home/dev/hub-only")
+  test("the tags at the right end name the git repositories and the folder to create", () => {
     const browsed = folderChoices({ folders: [], query: "~/c/", home: HOME, completions: [{ directory: `${HOME}/c/repo`, typed: "~/c/repo/", git: true }], create: `${HOME}/c/` })
-    const text = renderNewChatPicker({ title: "New chat in…", query: "~/c/", choices: browsed, selected: 0, width: 38, height: 16 }).rows.map(plain)
-    expect(text.find((row) => row.includes("repo/"))).toMatch(/repo\/ +git +│$/)
-    expect(text.find((row) => row.includes("create folder"))).toMatch(/\+ create folder c +new +│$/)
+    const text = renderNewChatBody({ devices: ["This computer"], device: 0, query: "~/c/", choices: browsed, selected: 0, inner: 50, room: 16 }).map(plain)
+    expect(text.find((row) => row.includes("repo/"))).toMatch(/repo\/ +git$/)
+    expect(text.find((row) => row.includes("create folder"))).toMatch(/\+ create folder c +new$/)
+    expect(text[2]).toBe("FOLDERS")
   })
 
-  test("the hint says how to browse until a path is typed, then how to move through folders, and asks for the second Enter", () => {
-    const draw = (over: Partial<Parameters<typeof renderNewChatPicker>[0]>) => renderNewChatPicker({ title: "New chat in…", query: "", choices: [], selected: 0, width: 38, height: 16, ...over }).rows.map(plain).join("\n")
-    expect(draw({})).toContain("type ~/ or a path to browse")
-    expect(draw({})).toContain("tab completes")
-    expect(draw({ query: "~/" })).toContain("↵ start  tab complete  → in")
-    expect(draw({ query: "~/" })).toContain("← up")
+  test("the keys line says how to move through folders and asks for the second Enter", () => {
+    const draw = (over: Partial<Parameters<typeof renderNewChatBody>[0]>) => renderNewChatBody({ devices: ["This computer"], device: 0, query: "", choices: [], selected: 0, inner: 60, room: 16, ...over }).map(plain).join("\n")
+    expect(draw({ query: "~/" })).toContain("↵ start  → in  ← up")
     expect(draw({ query: "~/x", confirming: true })).toContain("↵ again makes the folder")
   })
 })
@@ -146,21 +140,21 @@ describe("the picker's keys", () => {
   for (const name of ["MendCodeV2", "MendCodeSpaceNext", "Symbex-1", "projects", ".hidden"]) mkdirSync(join(code, name), { recursive: true })
   mkdirSync(join(code, "Symbex-1/.git"))
 
-  function open(over: Partial<PickRequest> = {}) {
+  async function open(over: Partial<PickRequest> = {}) {
     const started: string[] = []
     const said: string[] = []
     const frames = { count: 0 }
-    const state = { sidebarFocus: false, sidebarSelected: undefined as string | undefined, page: "chat" }
+    const state = { page: "chat" }
     const ctx = { state, requestFrame: () => { frames.count++ }, say: (message: string) => { said.push(message) } }
     const picker = createNewChatPicker(ctx as never)
-    picker.show({ title: "New chat in…", folders: [join(code, "MendCodeSpaceNext"), "/home/dev/hub-only"], base: root, home: root, remote: false, start: async (directory) => { started.push(directory) }, ...over })
+    await picker.show({ title: "New chat", folders: [join(code, "MendCodeSpaceNext"), "/home/dev/hub-only"], base: root, home: root, remote: false, start: async (directory) => { started.push(directory) }, ...over })
     const type = async (text: string) => { for (const letter of text) await picker.key(letter) }
     const labels = () => picker.choices().map((choice) => choice.label)
     return { picker, started, said, type, labels, state }
   }
 
   test("a path switches to browsing the directory: subfolders fuzzy-filtered, hidden ones only for a dotted name, git repositories marked", async () => {
-    const { picker, type, labels } = open()
+    const { picker, type, labels } = await open()
     await type("~/Code/")
     expect(labels()).toEqual(["~/Code", "MendCodeSpaceNext/", "MendCodeV2/", "projects/", "Symbex-1/"])
     expect(picker.choices().find((choice) => choice.label === "Symbex-1/")!.git).toBe(true)
@@ -172,7 +166,7 @@ describe("the picker's keys", () => {
   })
 
   test("Tab completes the common prefix, then the picked folder; → enters it; ← and Backspace go up", async () => {
-    const { picker, type } = open()
+    const { picker, type } = await open()
     await type("~/Co")
     await picker.key("\t")
     expect(picker.query()).toBe("~/Code/")
@@ -196,12 +190,12 @@ describe("the picker's keys", () => {
   })
 
   test("Enter starts the chat in the highlighted folder, or in the typed one", async () => {
-    const first = open()
+    const first = await open()
     await first.type("~/Code/Sy")
     await first.picker.key("\r")
     expect(first.started).toEqual([join(code, "Symbex-1")])
     expect(first.picker.isOpen()).toBe(false)
-    const second = open()
+    const second = await open()
     await second.type("~/Code/projects")
     expect(second.picker.choices()[0]!.here).toBe(true)
     await second.picker.key("\r")
@@ -209,7 +203,7 @@ describe("the picker's keys", () => {
   })
 
   test("a path that does not exist offers `create folder`: the first Enter only asks, any other key cancels, the second makes it and starts there", async () => {
-    const { picker, type, started } = open()
+    const { picker, type, started } = await open()
     await type("~/Code/fresh/deep")
     expect(picker.choices().map((choice) => choice.kind)).toEqual(["create"])
     await picker.key("\r")
@@ -225,7 +219,7 @@ describe("the picker's keys", () => {
   })
 
   test("Esc while a creation waits only cancels it; a typed name nothing starts like offers the creation before looser matches", async () => {
-    const { picker, type, started } = open()
+    const { picker, type, started } = await open()
     await type("~/Code/pj")
     expect(picker.choices()[0]!.kind).toBe("create")
     await picker.key("\r")
@@ -237,11 +231,9 @@ describe("the picker's keys", () => {
     expect(picker.isOpen()).toBe(false)
   })
 
-  test("`Browse folders…` drops into the usual root of the known folders; the hub's folder is marked and starts there; a remote terminal browses nothing", async () => {
-    const { picker, started, labels } = open({ hubName: async () => "my-hub" })
-    expect(labels().slice(0, 2)).toEqual(["MendCodeSpaceNext", "Browse folders…"])
-    for (let turn = 0; turn < 100 && !picker.choices().some((choice) => choice.hub); turn++) await Bun.sleep(10)
-    expect(picker.choices().find((choice) => choice.label === "hub-only")!.hub).toBe("my-hub")
+  test("`Browse folders…` drops into the usual root of the known folders; a folder that is gone is not offered; a remote terminal browses nothing", async () => {
+    const { picker, started, labels } = await open({ folders: [join(code, "MendCodeSpaceNext"), "/home/dev/gone-here", join(code, "projects")], hubFolders: new Set(["/home/dev/gone-here"]) })
+    expect(labels()).toEqual(["MendCodeSpaceNext", "Browse folders…", "projects"])
     await picker.key("\x1b[B")
     await picker.key("\r")
     expect(picker.query()).toBe("~/Code/")
@@ -250,17 +242,10 @@ describe("the picker's keys", () => {
     await picker.key("\x1b[B")
     await picker.key("\x1b[B")
     await picker.key("\r")
-    expect(started).toEqual(["/home/dev/hub-only"])
-    const remote = open({ remote: true })
+    expect(started).toEqual([join(code, "projects")])
+    const remote = await open({ remote: true })
     expect(remote.labels().some((label) => label.startsWith("Browse"))).toBe(false)
     await remote.type("~/Code/")
     expect(remote.labels()).toEqual([])
-  })
-
-  test("no hub is asked about while every listed folder is here", async () => {
-    let asked = 0
-    open({ folders: [join(code, "projects")], hubName: async () => { asked++; return "never" } })
-    await Bun.sleep(20)
-    expect(asked).toBe(0)
   })
 })

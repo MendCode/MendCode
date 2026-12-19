@@ -20,33 +20,34 @@ The list is ranked by the last message you sent in each project's sessions (`las
 
 Nothing starts a chat by accident: a header only folds. A chat starts from a `+`.
 
-- The list's first row is the New chat button, a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens the folder picker.
-- While some session works, a chip ends that row: a spinner and how many (`sidebarWorking` off removes it). The chip also counts the sessions that wait for you (`? 1`), so the New chat row is the list's one top row and no title row sits over it. A click on the chip, or `w` in the focused list, lists just the sessions working now (the list's search, opened on them); Enter opens one and the view stays, with its hint `esc all sessions` (a click on the hint is Esc), and Esc gives the full list back. Idle sessions are not in it, and the chip is absent while nothing works. While the list has the keyboard its key hint (`→ prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
+- The list's first row is one row of buttons (see [The button row](#the-button-row)): New chat on the left, the Active button on the right. New chat is a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens the folder picker (a card, below).
+- The Active button shows how many sessions work or wait for you. Its icon is a spinner while one works, a `?` while one only waits for you and a still dot otherwise (`sidebarWorking` off keeps it a still dot with no number). Click it, press `w` in the focused list (or Enter on it), or press `ctrl+x A` from the chat (`sidebar.active` in `keybindings.json`) and the list shows only the sessions working or waiting for you, grouped by project, with every one of them listed (no preview cut, no age window) and no bots. While it is on the button is underlined and names itself (`Active 3`; in ASCII it also wears brackets), so the state reads without color. The view stays until you switch back: opening a session, moving or typing in the prompt does not leave it, a session that starts to work joins the list and one that stops leaves it by itself, and the prompt keeps the keyboard. The choice is saved in the TUI profile (`sidebarActiveOnly`), so it survives a restart; an older profile without it shows every session. Only the all-projects and bots list has the button; the classic one-folder list does not. While the list has the keyboard its key hint (`→ prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
 - A project's row ends in `+`. A click on it, or `n` on the row or on any of its sessions, starts a new chat in that folder at once (a blank chat is reused) and the folder becomes this terminal's.
-- A bot's row ends in `+` too. A click on it, or `n` on the bot, its `chats` row or one of its chats, opens the picker as `Chat with <bot> in…`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
+- A bot's row ends in `+` too. A click on it, or `n` on the bot, its `chats` row or one of its chats, opens the picker as `Chat with <bot>`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
 
-The picker is drawn in the list's own cells:
+`/new` (and its leader chord) opens the same picker, so there is one way to start a chat: a card over the screen that takes the keyboard.
 
 ```text
-   New chat in…                      │
-   > ap▌                           2 │
-   type ~/ or a path to browse       │
-   ↵ start  tab completes  esc back  │
-                                     │
- › app                          open │
-   api                               │
-                                     │
-   /work/app                         │
+ New chat                                          esc
+ This computer   my-hub                     tab device
+ > ap▌                                              2
+ RECENT
+ › app      /work/                                open
+   api      ~/code/                                git
+   Browse folders…                               ~/Code/
+ /work/app
+ ↵ start  → in  ← up  tab device  esc
 ```
 
-- The open folder comes first, then `Browse folders…` (it opens the folder most of your projects share, such as `~/Code/`, in the field), then every project the list knows, in the list's ranking. Typing a name filters by the words of the path. A project that lives on the sync hub and not on this machine carries the hub's name (`· my-hub`); a chat started in it runs on the hub when the token allows it ([Running on the hub](sync.md#running-on-the-hub)).
+- The first row is the open folder, so `/new` and Enter is the blank chat right here, as before. Then `Browse folders…` (it opens the folder most of your projects share, such as `~/Code/`, in the field), then the recent folders: every folder with a session, from every project, the one you wrote in last first, each with the folder that holds it. Folders that are gone from this machine are not offered. Typing a name filters by the words of the path.
+- The devices are tabs on the first row: `This computer`, and the sync hub when this machine has one (known from the chats it owns, or from `sync status`). `Tab` moves to the next device and its own recent folders; Enter starts the chat on the device that shows. On the hub the same typing, `→` and `←` walk the hub's disk, and the chat starts on the model of the chat you have open (the card's title names it). It needs a token made with `--run` ([Start on the hub](sync.md#start-on-the-hub)). With no hub there is one device and `Tab` completes the typed name.
 - Text that starts like a path (`~`, `/`, `./`, `../`, or any text with a slash) browses the disk instead, so a folder that has no session yet can be chosen. The list shows the subfolders of what is typed up to the last slash, filtered by the name after it (names that start with it first, then names that hold it, then letters in order). Hidden folders show only when the name starts with a dot; a git repository is marked `git`. The first row is the typed folder itself when it exists, so Enter starts right there.
-  - `Tab` completes the typed name: one match is completed and entered, several complete to their common prefix, and when there is nothing to add it enters the picked folder. `→` enters the picked folder. `←` goes to the parent folder (from `~/` to the folder above home), and Backspace at the end of a folder takes its last name away.
+  - `→` enters the picked folder (it completes the name you were typing, because the best match is picked). `←` goes to the parent folder (from `~/` to the folder above home), and Backspace at the end of a folder takes its last name away. With one device `Tab` completes the typed name too: one match is completed and entered, several complete to their common prefix.
   - A path that does not exist offers `+ create folder <name>`, after the names that start like what was typed (first when none does). Enter on it asks once more (`↵ again makes the folder`; any other key cancels); the second Enter makes the folder with its parents and starts the chat in it. Nothing is made before that.
-  - Each folder is read once when the path first names it, at most 500 subfolders (looking at no more than 5000 entries), on the key press and never while drawing; the readings are dropped when the picker closes. Browsing is always on this machine's disk, and a terminal attached to another machine does not browse.
-- When this machine holds a chat the sync hub owns, a `Browse <hub>…` row follows the open folder. Enter on it lists the hub's own folders instead of this machine's: its known projects first, then `~/` read on the hub, with the same typing, `Tab`, `→` and `←`. Enter starts the chat on the hub in the picked folder, on the model of the chat you have open (the picker's title names it); `Esc` or an emptied field goes back to this machine's folders. It needs a token made with `--run` ([Start on the hub](sync.md#start-on-the-hub)).
-- `↑` `↓` move, Enter or a click starts the chat, `Esc` (or Backspace on an empty field) gives the list back, `ctrl+u` clears the field.
-- It loads with the first picker opened and keeps no timer.
+  - Each folder is read once when the path first names it, at most 500 subfolders (looking at no more than 5000 entries), on the key press and never while drawing; the readings are dropped when the card closes. A terminal attached to another machine does not browse its disk.
+  - The hub lists a folder through `session.dirs` (names only, at most 500 per folder, only inside the folders it already works in).
+- `↑` `↓` and the wheel move, Enter starts the chat, `Esc` closes the card, `ctrl+u` clears the field. The mouse is not read by the screen under the card.
+- It loads with the first picker opened and keeps no timer. The recent folders of every project are asked once, when the card opens (at most 200 sessions), and kept only while it is open. On the inline screen `/new` makes the blank chat at once, as it always did.
 
 ### A list that holds still
 
@@ -64,7 +65,31 @@ Once a bot exists the list also holds the bots (hide them with `sidebarSections`
 |---|---|
 | `sidebarLayout` | `bots-first` (the default; a profile that never chose a layout gets it, a saved choice is kept), `projects-first`, `icons-only` (a narrow column of icons; the picked row's name shows under it) and `scratch` (no section until you add them) |
 | `sidebarSections` | the sections shown and their order, a comma list of `projects`, `bots`, `sessions` (the opened folder's sessions with no bot, shown when `projects` is not) and `sidebar:<id>` (a section an extension draws, see [views](views.md#sidebarid)); `none` hides all; empty takes the layout's own, followed by the sections extensions added. Choosing a layout clears it |
+| `sidebarButtons` | the buttons on the top row, in order: `newChat`, `active`, `ext:<id>` (an extension's) or any key action; `none` hides the row; default `newChat,active` (see [The button row](#the-button-row)) |
 | `sidebarNewChatLabel` | the words on the New chat button or row; empty keeps `New chat` (at most 24 characters) |
+| `sidebarWorking` | the Active button's live count and spinner; off keeps it a still dot with no number |
+
+### The button row
+
+The top row is a list of buttons, `sidebarButtons` (`/customize` › Top & side › List buttons): comma-separated, in order, at most 6. Every button is an icon, an optional label and an optional number, drawn in one style; the first sits at the left edge and the others at the right edge. When the row is too narrow, labels go first (from the last button), then the last buttons.
+
+| Token | Button |
+|---|---|
+| `newChat` | New chat: opens the folder picker |
+| `active` | The Active switch (above) |
+| `ext:<id>` | A button an extension registered with `api.sidebarButton` (see [extensions](extensions-tui.md#add-a-sidebar-button)); left out while that extension is not loaded |
+| any key action | `usage`, `sessions`, `sidebar.search`, `command:<name>`, `page:<id>`, `modal:<id>`, `action:<id>`: a press runs what the key would (the names `keybindings.json` takes, see [extensions](extensions-tui.md#keys)) |
+
+Each entry may end in `|icon|label`, either part empty: `usage|dot|Usage`, `newChat|+|Chat`, `active||Busy`. An icon is the name of a glyph of the set in use (`dot`, `ask`, `play`, `pick`, `running`, `tool`… so an ASCII terminal draws its own variant) or a short literal (at most 8 characters; a literal beyond ASCII becomes the set's dot in ASCII mode). A label is at most 16 characters. Entries are separated by commas, so neither part may hold `,` or `|`. Examples:
+
+```json
+{ "sidebarButtons": "newChat,active" }
+{ "sidebarButtons": "active,newChat|+|Chat,sidebar.search|pick|Find" }
+{ "sidebarButtons": "newChat,active,ext:deploy" }
+{ "sidebarButtons": "none" }
+```
+
+Each button is a stop of the keyboard (up and down walk them like rows; Enter runs it; a click on its cells does the same). `sidebarNewChat: row` draws every button as plain text instead of a fill. A profile saved before this key exists reads `newChat,active`, which is what it showed, and keeps `sidebarActiveOnly`, `sidebarWorking`, `sidebarNewChat` and `sidebarNewChatLabel` as they were.
 
 ### Row marks
 

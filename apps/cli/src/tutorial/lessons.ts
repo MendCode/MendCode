@@ -174,8 +174,8 @@ export const LESSONS: readonly Lesson[] = [
       { label: "start a new chat", done: (s) => sentOf(s, "session.create").length > 0 },
     ],
     hint: (b) => `${named(b, "sessions", "/sessions")} list · esc close · ${named(b, "new", "/new")} new`,
-    show: (b) => { const list = press(b, "sessions", []); const fresh = press(b, "new", []); return [list.label ? { type: "keys", keys: list.keys, echo: list.label } : { type: "text", text: "/sessions\r" }, { type: "wait", until: "page", page: "sessions" }, { type: "keys", keys: [KEY.esc], echo: "esc" }, fresh.label ? { type: "keys", keys: fresh.keys, echo: fresh.label } : { type: "text", text: "/new\r" }] },
-    text: () => ["Open the session list, close it with Escape, then start a new chat with the new command."],
+    show: (b) => { const list = press(b, "sessions", []); const fresh = press(b, "new", []); return [list.label ? { type: "keys", keys: list.keys, echo: list.label } : { type: "text", text: "/sessions\r" }, { type: "wait", until: "page", page: "sessions" }, { type: "keys", keys: [KEY.esc], echo: "esc" }, fresh.label ? { type: "keys", keys: fresh.keys, echo: fresh.label } : { type: "text", text: "/new\r" }, { type: "keys", keys: [KEY.enter], echo: "enter" }] },
+    text: () => ["Open the session list, close it with Escape, then start a new chat with the new command and Enter on the folder."],
   },
   {
     id: "changes", title: "Cards, diffs and undo", why: "Every edit is a card you can open and take back.",
