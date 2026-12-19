@@ -19,7 +19,7 @@ mendcode upgrade [target] [--channel stable|beta|dev|nightly] [--method direct|c
 | `target` | an exact version/tag, or `latest`; exact targets resolve by tag, including older releases outside the latest 100 |
 | `--require-signature` | refuse to install without a verified cosign signature; without it, a missing `cosign` means the SHA256 check alone, and the result says so (a signature that fails is always refused; an install only) |
 | `--allow-unsigned` | accepted for older scripts; the SHA256 check alone without `cosign` is now the default |
-| `--method M`, `-m M` | `direct` or `curl` uses the verified binary installer; npm/pnpm/bun/brew/choco/scoop upgrades fail before networking because no packages are published |
+| `--method M`, `-m M` | `direct` or `curl` uses the verified binary installer, even over a copy a package manager installed; npm/pnpm/bun/brew/choco/scoop fail before networking, because those managers update their own copy |
 | `--inspect` | read local channel/version/recovery metadata and verify rollback availability, without network or writes |
 | `--set --channel C` | persist the channel without checking or installing |
 | `--check` | only report; nothing is downloaded or written (the channel is not remembered either) |
@@ -104,6 +104,14 @@ Releases contain direct binaries `mendcode-<version>-<os>-<arch>` plus `SHA256SU
 | Architecture | `arm64|x64`, from `process.arch` (Windows: `x64` only) |
 | Version | Release tag without its leading `v`; a dev tag stays unchanged |
 
+### Installed by a package manager
+
+A copy that npm, Homebrew, Scoop, winget, Nix or the system's package manager installed is updated by that manager, so its records
+keep describing the file that is there. `mendcode upgrade` recognises where those managers put the program and stops before any
+download with the command to run instead (`brew upgrade mendcode`, `npm install -g mendcode@latest`, `scoop update mendcode`,
+`winget upgrade MendCode.MendCode`). `--check` still reports a newer release and names the same command. `--method direct` replaces
+the copy in place anyway.
+
 ### Windows
 
 The asset is `mendcode-<version>-windows-x64.exe`, checked against the same `SHA256SUMS`, release index and signatures as the others. It does not go to `<data dir>/bin`: the running `mendcode.exe` is replaced where it lives, or, when `upgrade` runs from source, at the `install.ps1` location (`MENDCODE_INSTALL_DIR`, else `%LOCALAPPDATA%\Programs\mendcode\mendcode.exe`).
@@ -143,16 +151,11 @@ On macOS and Linux, an open terminal checks its own binary every 20 seconds. Whe
 
 The notice sits on the right of the prompt's top rule. It takes no row, so nothing above the prompt moves; a prompt without that rule shows it right-aligned on a row of its own.
 
-The terminal restarts in place on the same chat once all these conditions hold:
+The terminal never restarts by itself: it keeps running as it is until you type `/restart`, which reopens it in place on the same chat with the new build. A terminal that hosts the daemon itself asks you to wait while other work runs.
 
-- No turn is running in its chat.
-- Nothing is typed in the prompt.
-- The chat is showing.
-- No key has been pressed for 10 seconds.
+`/restart` does not wait for the chat's answer: the answer runs in the daemon and keeps streaming in the new build. Only a terminal that hosts the daemon waits for it, since that answer ends with the process. The chat reopens scrolled to the row you were reading. The new build is run once with `--version` before anything closes; a build that does not start is refused with a notice and the terminal keeps running as it is.
 
-Turns of other chats run in the daemon and do not hold it back. A terminal that hosts the daemon itself still waits for all of its work. Until then it keeps running as it is.
-
-After restarting, `✓ Updated to the new build` takes the same place until the first key, so a restart nobody watched is still seen.
+After `/restart` into the new build, `✓ Updated to the new build` takes the same place until the first key.
 
 It is the same process, with the same pid and terminal tab, not a second one. A chat with no messages comes back as a new empty chat.
 

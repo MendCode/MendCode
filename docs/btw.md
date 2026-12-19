@@ -15,7 +15,19 @@ Tier: balanced and full; minimalist does not list the command.
 | `/btw new` or `/btw clear` | Start a new side chat: stop a running answer, delete its side session and clear the panel. Keep the old chat for `/btw history`. |
 | `/btw history` | List earlier side chats, newest first: up to 10 per session, each with its last 40 entries. |
 
-Inside the side chat, type `/new` (or `/clear`) to start a new chat and `/history` to open the earlier ones. The panel's header names both while you type in it, and an empty chat says so too.
+### Buttons
+
+| Where | Button | Key | Does |
+|---|---|---|---|
+| Header | `+` | Ctrl+N | Start a new side chat. |
+| Header | `≡` | Ctrl+R | Open the earlier ones, or go back to the live one. |
+| Header | `↔` | Ctrl+G | Make the side chat larger, or bring it back to its size. |
+| Header | `×` | Alt+] | Close it. |
+| Under the newest answer | `↗ to chat` | Tab, Enter | Put the answer in the main prompt as a draft. Nothing is sent. |
+| Under the newest answer | `copy` | Tab, Enter | Copy the answer. |
+| Under the newest answer | `ask again` | Tab, Enter | Ask the same question again. |
+
+Tab moves along the buttons under the answer while nothing is typed; Enter runs the marked one. An empty side chat offers three questions: pick with `↑`/`↓` and press Enter, or click one. `/new`, `/clear` and `/history` typed in the side chat still work.
 
 ### Keys and focus
 
@@ -39,6 +51,8 @@ Inside the side chat, type `/new` (or `/clear`) to start a new chat and `/histor
 The name row shows the model answering (`btw · luna`). The row under it says what the answers rest on, described below.
 
 Answers stream. Each tool appears above the answer as a row like the transcript's tool rows: the kind's glyph, `Read`, `Grep`, `$ shell`…, its target and how long it took. A cross marks failure.
+
+Under a tool are the first 3 lines it printed; click them for up to 12. Output is kept for the first 8 tools of the newest question, at most 800 characters each.
 
 While the answer runs, the last row says what it is doing: `Running shell…` or `Retrying (attempt 2): stream stalled`. A provider error that does not recover appears in the panel.
 

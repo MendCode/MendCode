@@ -303,7 +303,7 @@ Reopening the daemon marks old grants inactive, cancels interrupted reviews and 
 
 | setting | meaning |
 |---|---|
-| `defaultPermission` | `ask` \| `edits` \| `full` \| `smart` for new sessions (per profile too) |
+| `defaultPermission` | `ask` \| `edits` \| `full` \| `smart` for new chats started on this machine (per profile too). It never changes a chat that exists nor a chat a sync hub runs: set that chat's mode with `/permissions` (the digits 1-4 are ask, smart, edits, full; on a device the change runs on the hub and the footer shows the hub's mode) |
 | `syncRunPermission` | `ask` \| `edits` \| `full` for chats a device starts on this machine through a sync run token; default `edits`. The same token may also `/cd` a chat of this machine and list subfolders for `/cd` completion, only inside folders this machine already works in (read only, names only; [docs/sync.md](sync.md#running-on-the-hub)) |
 | `permissionAllow` | extra allow-listed command prefixes for smart mode |
 | `smartSandboxTrust` | `true` lets smart mode run commands it merely does not know (`unlisted-command`, `shell-expansion`) when the OS sandbox (`/sandbox`, `docs/sandbox.md`) is on with `network: off`. Off by default; local clients only |
@@ -386,7 +386,12 @@ or working directory. Symlinks resolve before classification. Approving for the 
 directory pattern, never other directories. An explicit deny still wins over any grant, including in full mode.
 
 Full mode bypasses ordinary asks and never waits on you for `doom_loop` either: the third identical call is refused
-as a tool error the model reads and adapts to (an explicit `doom_loop` rule still applies first).
+as a tool error the model reads and adapts to (an explicit `doom_loop` rule still applies first). A workflow task does
+the same in every mode, since nobody watches its session.
+
+A workflow task reads what the session that started its run could read without asking: anywhere when the run has full
+access, else that session's extra directories and `external_directory` grants. Writes never inherit, and an explicit
+deny still wins.
 
 ### Extra directories
 
@@ -577,6 +582,69 @@ daemon and is not held back by the tool or the CLI (that daemon applies the same
 
 **When you do want the agent to change a setting,** it will tell you the command or the `/settings` row; you run it.
 There is no approve-and-apply prompt for these writes.
+
+## Commands that need admin rights
+
+A session's shell has no terminal for a password prompt, and a password must never pass through a session. So the shell
+refuses `sudo`, `su`, `doas`, `pkexec`, `run0` and `osascript … with administrator privileges`, found the same ways as
+above (`env`, wrappers, `sh -c`, `eval`, `$(…)`). `sudo -n` and `doas -n` still run: they never prompt, so they only do
+what you allowed without a password in sudoers.
+
+The agent runs such a command itself with the `shell_admin` tool (`mendcode docs --search sudo`). It is behind
+`tool_search`, so it adds nothing to a request until a session looks for it.
+
+1. **One card per command.** The card shows the exact argv, the program it resolves to and its sha256, the folder, the
+   fixed environment, the time limit and the agent's reason. It asks in every permission mode, `full` included, and
+   offers no "always allow": a "for this session" answer still covers that one call.
+2. **You approve it in your terminal on this machine.** Remote devices, peers, bot channels and scripts can deny the
+   card but never approve it. MendCode checks the process that answers: it must be in the foreground of a terminal of
+   this machine, not a background program that says it is one, and not a terminal opened over SSH.
+3. **You sign in in the system's own dialog, never in the chat.**
+   - On macOS this is the administrator dialog of `osascript … with administrator privileges`. The password goes to
+     macOS, not to osascript or MendCode. Each command uses a new osascript process, so the dialog's five-minute grace
+     never carries over to the next command.
+   - On Linux with a local desktop it is pkexec and your polkit agent. Without pkexec, MendCode uses `sudo -A -k` with
+     a root-owned `SUDO_ASKPASS` program. `-k` neither uses nor leaves a sudo ticket.
+   - Over SSH (macOS too), or on Linux without a display, it is refused. The agent tells you the command and why: run it in your own
+     terminal there, or allow that one command with `NOPASSWD` in sudoers so `sudo -n` runs it.
+
+Only the main agent of a turn you typed in your own terminal on this machine can ask. Sub-agents, loops, goal
+continuations, notices, remote devices, peers and bot channels are refused before any card.
+
+### What runs
+
+- `argv` runs as given, with no shell. A bare name is looked up only in a fixed root `PATH`, which has no folder your
+  account can write: `/usr/bin:/bin:/usr/sbin:/sbin` on macOS, plus `/usr/local` on Linux. The environment is only that
+  `PATH`, root's `HOME` and `LANG=C`. Input is empty.
+- Just before the run MendCode resolves and hashes the program again. Any change from the card means nothing runs.
+- On the root side the program's sha256 is checked once more. A program your account could change or swap is first
+  copied into a folder only root can write, then checked, then run from there (its `$0` is that copy).
+- Arguments that name a regular file, such as a script handed to `/bin/sh` or a config, are bound too. The card lists
+  them with their sha256, and root checks each one again just before the run. This includes changes made while the
+  sign-in dialog was open. Up to 16 files of at most 64 MB are bound.
+- Root never writes to a path in a folder of yours. Output comes back on the launcher's own output, as in `shell`:
+  head and tail, then `[exit N]`.
+- It stops at its time limit (120 s by default, at most 600 s), when the turn is cancelled, or when MendCode's process
+  goes away. The whole process tree stops. What the command left
+  running in the background stops too when it ends; only a program that detaches itself into its own session, such as a
+  service, keeps running. On macOS the output arrives when the
+  command ends; on Linux it streams.
+
+### Threats it covers
+
+| Threat | How it is covered |
+|---|---|
+| Prompt injection asks for root | Only your own local turn can ask. Each command needs its own card in your terminal, then your OS password. The card shows the agent's reason next to the exact command. |
+| The command changes between approval and run | The approval binds argv, folder, environment, the program's sha256 and the sha256 of each file the arguments name. It is re-bound before launch and refused on any difference, root checks the hashes again after the sign-in, and the card is used once. |
+| The program is swapped (path swap) | The program is resolved to its real path and hashed. Root hashes it again before running it, and runs a private copy when your account could change it. |
+| The password leaks | Only the OS dialog takes it. An askpass program your account could change is never used. |
+| Elevation lingers | There is no sudo ticket and no cached authorization. Root's watcher stops the command at its limit, on cancel, or when MendCode exits. |
+| Root writes through a planted link | Root writes no path in a folder of yours. It only checks whether the cancel file exists. |
+
+The remaining trust is in the program itself. Approving a program your account built (for example `./out/tool`) runs
+whatever that program does as root, and the card says so. What it reads beyond its arguments (a folder, a file named
+inside `--flag=path`, files it finds by itself) is not frozen. Neither is the folder: your account can still change
+the files in it.
 
 ## Control plane
 

@@ -5,10 +5,14 @@ Run `/compact` to queue a compaction behind active work, or open `/compaction` t
 
 ## Open and customize the panel
 
-`/compaction` also reopens completed panels from loaded session history. The transcript uses a bordered cockpit by default.
+`/compaction` also reopens completed panels from loaded session history. In the transcript a finished compaction is one
+divider, like the goal's: `── Context packed · auto · 64% → 9% · /compaction ──`. It says who started it, the context before
+and at the first call after it (a share of the point the session packs at, or tokens when that point is unknown; left out until
+both are known), and where to see the rest. A click on the divider, or the details key, opens the compacted memory under it. On
+a narrow screen the facts give way one by one.
 
-In `/customize` → Compaction, select `auto|minimal|cockpit|quiet`, stage progress and the scratchpad.
-`auto` uses quiet for raw presentation, minimal for minimal, and cockpit for MendCode.
+In `/customize` → Compaction, select `auto|minimal|cockpit|quiet`, stage progress and the scratchpad. `quiet` keeps the plain
+rule with the title only; the other styles draw the divider. `auto` uses quiet for raw presentation.
 
 The same keys (`compactionStyle`, `compactionProgress`, `compactionScratchpad`) work through extension settings and `tui.change`.
 
@@ -58,7 +62,7 @@ Panels draw no spinner while the activity line shows one: a single loading indic
 
 Esc during a compaction gives the keys back to the prompt but the game stays, paused, also after the compaction ends; Tab focuses it again and Esc closes it. Turn this off with `compactionArcadeStay` (`/customize` → Compaction → Keep arcade game).
 
-The prompt gets no key while the game has focus. Clicks outside the panel and the mouse wheel do not pause the game or take its keys; only Esc/q/Tab/ctrl+c do. Games advance only while focused, one step per 125 ms of play time whatever the frame timing (one step per move key with reduced motion); a game waiting for its first move, paused or over keeps no frame timer, and time spent unfocused or paused is never played back. A field wider than the terminal gives way to the compaction panel until it fits again. Snake, Pong, Cycles and Glide draw square half-block pixels, two per character row. Each game keeps its best score for the run of the terminal.
+The prompt gets no key while the game has focus. Clicks outside the panel and the mouse wheel do not pause the game or take its keys; only Esc/q/Tab/ctrl+c do. Games advance only while focused, one step per 125 ms of play time whatever the frame timing (one step per move key with reduced motion). Breakout and Pong take half steps every 62.5 ms at the same pace, with frames of their own, so the ball glides half a cell (Pong: a pixel, drawn as its whole cell) at a time instead of jumping; a game waiting for its first move, paused or over keeps no frame timer, and time spent unfocused or paused is never played back. A field wider than the terminal gives way to the compaction panel until it fits again. Snake, Pong, Cycles and Glide draw square half-block pixels, two per character row. Each game keeps its best score for the run of the terminal.
 
 A game that has focus when compaction ends stays above the prompt, still running and with its score, with "compaction done · esc to close" in its frame, until Esc/q/Tab/ctrl+c closes it. A game without focus is dropped when compaction ends; the next compaction picks a new one.
 
@@ -149,7 +153,12 @@ Typed clients expose
 
 | Field | Default / behavior |
 | --- | --- |
-| `auto` | `true`; `false` disables automatic checks and the compaction while idle, while `/compact` still works |
+| `mode` | `ahead`; `classic` writes the summary at the compaction point, as before; `off` disables automatic checks and the compaction while idle, while `/compact` still works. See [Compaction ahead](#compaction-ahead) |
+| `auto` | `true`; `false` is the older spelling of `mode: off` and wins over `mode` |
+| `ahead_start` | `90` (`80` for Claude Code when unset); percent of the compaction point where the background summary starts (50–99) |
+| `ahead_swap` | `100`; percent of the compaction point where a ready summary replaces the history (51–100) |
+| `ahead_idle` | `true`; a ready summary is installed as soon as the session is idle; `false` waits for `ahead_swap` |
+| `ahead_max_turns` | `20`; turns after the summary started before an unused one is dropped (1–200) |
 | `prune` | `true`; prune old successful tool outputs only once the context has reached 80 % of the compaction threshold (before that a prune saves nothing and costs an uncached re-read of everything after the first pruned result), and only when it saves over 20k tokens; the set a turn prunes is fixed by its first request (a context that crosses 80 % in the middle of a turn, or a prompt or notice that joins it, prunes nothing more until the next turn, unless the context is within 5 % of the compaction point); protect 40k tool tokens, recent turns, skills and errors; original transcript stays intact. `false` never prunes |
 | `tail_turns` | `2`; recent user turns with their assistant/tool results; `0` preserves none |
 | `preserve_recent_tokens` | 25% of usable input, bounded to 2k–8k; `0` preserves none; oversized turns keep a safe suffix without orphan results |
@@ -232,10 +241,91 @@ known and `contextSetting` (`{ window?, compactAt? }`) when the model has a `mod
 The user sets `compactAtTokens` in `/settings`, section Behavior, row `compact at` (a preset with the arrows, or a typed count
 such as `450k`, 8,000 to 2,000,000; `default` clears it).
 
-The `compaction` object has no `/settings` row and no CLI command: a
-client sets it with `settings.set`.
+The `compaction` fields of [Compaction ahead](#compaction-ahead) (`mode`, `ahead_*`, `tail_turns`) have rows in `/settings`,
+section Compaction, and the command `mendcode compaction`; the others are set with `settings.set`.
 
 No model tool writes either.
+
+## Compaction ahead
+
+With `compaction.mode` `ahead` (the default), the native engine writes the summary in the background before the compaction
+point, while the session keeps working, and swaps it in at the point with no wait; Claude Code sessions do the same through a hooks
+module ([Claude Code sessions](#claude-code-sessions)). `classic` writes it at the point, and the
+turn waits for it; `off` compacts only on `/compact`.
+
+1. When a call leaves the context at `ahead_start` percent of the compaction point (90 by default), the engine takes the history
+   as that call sent it, with its length, and starts the summary request. It is the same request a classic compaction sends:
+   the session's last request repeated with the summary prompt after it, same model, same system prompt and tools, so the
+   provider reads it from its prompt cache ([The summary request and the prompt cache](#the-summary-request-and-the-prompt-cache)).
+   The turn does not wait for it, and its tokens count in the session's usage like any other call.
+2. The session goes on. Every message added since stays after the summary.
+3. When a call reaches `ahead_swap` percent of the point (100 by default) and the summary is ready, the next compaction installs
+   it without a model call: the summary replaces the messages it covered, and every later message stays verbatim. A summary still
+   being written is awaited there, never written twice.
+4. With `ahead_idle` on (default), a ready summary is installed as soon as the session is idle, without waiting for the point,
+   so a computer that sleeps does not keep a large context for the next turn.
+
+90 % of a 475,000-token point starts 47,500 tokens early. In measured sessions (5,290 native calls above 150k tokens) the context
+grew less than that in 180 s, a slow summary's time, 97 times in 100; 95 % (23,750 tokens) did so 88 times in 100.
+
+The summary is dropped, and the classic path runs at the point, when its history no longer starts the same (an undo, an edit or
+a fork changed it: `prefix_changed`), the model or the summary prompt changed (`model_changed`, `prompt_changed`), another
+compaction ran (`compacted`), more than `ahead_max_turns` turns ended since it started (`too_many_turns`), the reply was not a
+summary (`failed`), the covered history does not fit one request (`too_large`), or the mode is no longer `ahead`
+(`mode_changed`). At most three summaries start between two compactions. Nothing is stored before the swap: a daemon restart or
+shutdown while it is written loses only that request, and the next call past the start point writes it again.
+
+Sub-agent sessions, workflow turns, a `compaction` role with a model or an effort of its own, and sessions that use the model's own compaction (`strategy` `native` or `auto`) compact
+the classic way.
+
+The context figure of the footer and the prompt status line adds `summary…` while it is written and `summary ready` when ready.
+A summary installed while idle says "Summary written ahead, installed while idle" on its card.
+
+Cost: when the summary is used, none beyond the classic compaction, and the turns after it start from a slightly longer
+history (the messages added after the start point stay verbatim). A dropped summary costs its request.
+
+### Claude Code sessions
+
+Claude Code writes its own summary in the background only in its interactive terminal; under `claude -p`, as MendCode runs it,
+every automatic compaction stopped the turn while the summary was written (64 s at the median over 776 recorded compactions, and a
+compaction came every few minutes of a long turn). With `compaction.mode` `ahead`, each Claude Code process MendCode starts loads a
+small hooks module (Claude Code's [mods](https://code.claude.com/docs/en/plugins/mods/overview), which run in `claude -p`), passed
+with `--plugin-dir` from `claude-ahead/` in the data folder:
+
+1. When a main-thread request leaves the context at `ahead_start` percent of Claude Code's point (80 by default for Claude Code;
+   the point is its compaction window less the 33,000 tokens it keeps for the summary), the module asks for the summary with
+   `$.model.complete({ from: { upTo } })`: the conversation as its last request sent it, up to a known message, read from the
+   prompt cache, with the same compaction prompt as a native compaction (`COMPACTION.md` when present) and the session's language
+   line. Same model, signed in as the session is; the turn goes on.
+2. When Claude Code compacts (at its point, or on a `/compact` MendCode sends with no instructions of the user's, idle compaction
+   included), a ready summary answers at once: it replaces the messages it covers, and every later message stays verbatim. One still
+   being written is awaited: it started earlier than a new one would.
+3. Claude Code compacts on its own, as before, when the conversation no longer starts as the summary read it, for a sub-agent's
+   compaction, a `/compact` with instructions, a tail longer than half the point, a summary older than `ahead_max_turns` turns, or a
+   failed request. At most three summaries start between two compactions.
+
+The card reads as any Claude Code compaction, with a duration of a few milliseconds. Nothing is stored: a new process starts with no
+summary. Needs a known compaction window (`claude_compact` on, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set); `classic` or `off` starts
+Claude Code without the module.
+
+Replayed on the 776 recorded compactions (`bun benchmarks/claude-compaction-ahead.ts`; numbers only, in
+`benchmarks/fixtures/claude-compaction-shapes.json`): the turn's wait went from 64.5 s at the median (p90 86.9 s, none under 3 s)
+to 0 s at the median and 2.2 s at p90, 91 % under 3 s; with `ahead_start` 90, 76 % under 3 s. `bun benchmarks/claude-compaction-live.ts`
+runs the same conversation through the real `claude` with and without the module and reports each compaction's duration and which
+stated facts (task, decisions, files, pending work) the model still has after it (spends the account's usage).
+
+Settings: `/settings`, section Compaction (`mode`, `ahead start`, `ahead swap`, `ahead on idle`, `ahead turns`, `kept turns`
+for `tail_turns`, `on idle` for the `idle_compact` feature), `/compaction mode ahead|classic|off`, or:
+
+```text
+mendcode compaction                        the settings in force
+mendcode compaction mode classic           ahead | classic | off
+mendcode compaction set ahead_start 85     ahead_start, ahead_swap, ahead_idle, ahead_max_turns, tail_turns, idle
+mendcode compaction reset [KEY]
+```
+
+The summary prompt is `COMPACTION.md` when present ([prompt files](extensions.md#prompt-files): project over profiles over user),
+as for every compaction; an edit to it drops a summary written with the old prompt.
 
 ### Notice before a compaction
 
@@ -498,8 +588,8 @@ does not fit) it is skipped, and a reply that calls a tool or is empty installs 
  It is a compaction turn like `/compact`: a message sent while it runs waits in the queue behind it and starts when it
 ends.
 
-Its `compaction.updated` events carry `reason: "auto"` and `idle: true`, and the card's muted line reads
-`Compacted while idle, before the prompt cache expired`; `/compaction` reopens it like any other.
+Its `compaction.updated` events carry `reason: "auto"` and `idle: true`, and the divider reads
+`Compacted while idle, before the prompt cache expired` (`idle` where the row is narrow); `/compaction` reopens it like any other.
 
 `mendcode context <sessionID>` adds
 a line for it after the limits, and `--json` the same as `limits.idleCompaction` (`scheduled`, `at`, `reason`, `atTokens`, `provider`,

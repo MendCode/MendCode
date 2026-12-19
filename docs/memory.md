@@ -62,6 +62,8 @@ Under the list, you see the selected run's notes (or error) and its **safety rep
 | `v` | the full report: every session, proposal and refusal, scrolling with `↑↓` and `pgup`/`pgdn`; `v` or `esc` return to the list |
 | `enter` | on a run that proposed memories, opens Pending |
 
+A model call that fails because the provider cannot be reached (no connection, a stalled stream, a 5xx, a 429 that is not a quota limit) is tried up to three times, waiting 30 s and then 2 min between tries, on top of the short retries the call already has. Auth errors and other 4xx answers are not retried. If the last try fails, the run is recorded as failed with the number of tries, the open session shows `dream failed: …` once, and `memory status` carries a `dreamAlert` (when and why) until a later run succeeds or is skipped. Nothing is scheduled for this: the wait happens only inside a running Dream.
+
 How a run works, its safety report, the token budget and missed-window recovery are in [dream.md](dream.md). What it learns from repeated corrections is in [evolution.md](evolution.md).
 
 ## Policies tab
@@ -112,7 +114,7 @@ Category `never` still drops proposals, `review` still requires review, and secr
 
 ### Caps and project overrides
 
-`memoryMaxPromptTokens` defaults to 10 000 (estimated at four characters per token, including wrapper); `memoryMaxEntries` defaults to 50 and `memoryProjectMaxEntries` to 3. These cap generated proposals and prompt retrieval; manual facts are retained. Pinned facts obey the configured overall prompt cap.
+`memoryMaxPromptTokens` defaults to 10 000 (estimated at four characters per token, including wrapper); `memoryMaxEntries` defaults to 50 and `memoryProjectMaxEntries` to 3 when no tier fills them (balanced fills 50 and 10, full fills 100 and 20; see [Memory by tier](#memory-by-tier)). `mendcode docs memory`, the memory tool's `status`, the memory assistant and the Extraction tab show these effective values, with where each came from (set, tier or default). These cap generated proposals and prompt retrieval; manual facts are retained. Pinned facts obey the configured overall prompt cap.
 
 `memoryGlobalCompactionMaxEntries` (default 50) is the user-scope entry cap for the memory preview taken after a compaction, where `memoryMaxEntries` applies to an ordinary request.
 
@@ -130,7 +132,7 @@ MendCode does not call a model after every turn. It reviews a session's memory a
 | idle | the session has been quiet for `memoryReviewIdleMinutes` (default 10) with unreviewed turns |
 | compaction | just before the session's history is compacted |
 
-A review is one redacted digest (at most 64 000 characters, no tool or reasoning output) of the turns since the last review. Each session has one review slot: a review still waiting is replaced by a newer one that also covers its turns, and a checkpoint that arrives while a review runs is made again when it ends. Greetings and acknowledgements without a tool call are not substantive. With fewer than two substantive unreviewed turns nothing is sent.
+A review is one redacted digest (at most 3 000 characters, no tool or reasoning output) of the turns since the last review: every message you wrote in them, each shortened only as much as the budget needs (start and end kept), and the agent's answer of each turn in what is left. Notices MendCode writes on your side of the chat, sub-agent briefs and shell commands are left out. Each session has one review slot: a review still waiting is replaced by a newer one that also covers its turns, and a checkpoint that arrives while a review runs is made again when it ends. Greetings and acknowledgements without a tool call are not substantive. With fewer than two substantive unreviewed turns nothing is sent.
 
 These sessions are never reviewed: temporary folders, folders that no longer exist, linked git worktrees (lanes), the data directory, child and task sessions, loop, workflow and PR review sessions, and scripted runs. They use the same filter as Dream's scheduled runs.
 
@@ -184,6 +186,16 @@ The agent does not get every saved memory, only the ones that matter for what yo
 
 The score of a memory is its match, its recency (half-life of 30 days), its links to matches, a small lift for `preferences`, `constraints` and `security` and for the session's own memories, minus a penalty when another saved memory *supersedes* it. A memory already shown earlier in the session gets a lift too, so the prompt changes only when the ranking clearly does (this keeps the provider's prompt cache useful). When the block leaves memories out it says how many and points to `memory_graph` search.
 
+### Your profile
+
+Once your area has at least 6 saved user memories, Dream also writes a short **profile**: at most 16 standing rules (1 300 characters) that hold in every project, such as the language to answer in, merged from your user memories. It is written in the same model call as the rest of the run, and only when a user memory was added or changed since the last profile, so a run with nothing new does not rewrite it. Each rule keeps the ids of the memories it folds and the date it was written. Pinned memories are never folded.
+
+The profile leads the `<mendcode_memory>` block (lines marked `[user/profile]`, about 400 tokens at most), whatever the prompt says. The memories it folds are not shown again on their own, and the rest of the block keeps to 3 600 characters in all instead of 6 000, filled with the memories the prompt matched. Your personal PR reviewer reads the profile first too; the repository's global reviewer never does.
+
+Each memory folded for the first time gets a pending **archive** with the reason `consolidated into profile`, decided like any other Dream revision. A memory the profile left out stays in the block on its own. The profile is one row per area in the store (`memory-profile:user:<area>` in `meta`); `store.memoryProfiles.read(area)` returns it.
+
+A rule lasts as long as its memories: when you edit, move, archive or delete one, on this machine or another one that syncs, the rule is dropped and the other memories it had folded away are saved again, so the next prompt carries what you have now. Dream writes the rule again on its next run. An archive Dream proposed for a rule that is gone is dropped too.
+
 ### Every engine, the same recall
 
 Recall is the same contract for every engine: the `<mendcode_memory>` block (same selection and limits, `memoryUse` on) is frozen into the text the session starts with, and the `memory` tool searches by prompt for anything beyond it. The block is chosen without the prompt, so its text and order stay stable and the provider's cached prefix holds. A scripted run with no memory gets none.
@@ -204,7 +216,7 @@ Reviews do not depend on the engine: they read the daemon's stored events. They 
 |---|---|
 | minimalist | Exactly the switches you set. Nothing is injected, extracted or consolidated until you turn it on; no review runs and no hidden call is made |
 | balanced | `memory_auto` fills the switches you never set: facts reach prompts and a selective review per session proposes new ones into Pending (approval stays on). Caps are 10 project and 50 total entries; a review every 10 substantive turns, at most 12 extractor calls a day. Dream and consolidation are not changed |
-| full | `memory_auto` also keeps decisions, preferences and the state of the work (with scores), saves proposals without a per-item approval, Dream consolidates Pending every night and archives duplicates, and the caps are 20 project and 100 total entries; a review every 6 substantive turns, at most 30 calls a day. `resume_context` adds a note of at most 1 800 characters to the system prompt of a new chat |
+| full | `memory_auto` also keeps decisions and the rules your corrections and complaints show, never the state of the work (with scores), saves proposals without a per-item approval, Dream consolidates Pending every night and archives duplicates, and the caps are 20 project and 100 total entries; a review every 6 substantive turns, at most 30 calls a day. `resume_context` adds a note of at most 1 800 characters to the system prompt of a new chat |
 
 Changing tier never deletes, archives or edits a saved memory or a pending proposal; it only changes what is filled in for the switches you never set.
 
@@ -268,9 +280,37 @@ The **policy** says what becomes of a memory the agent, Dream or Evolution propo
 
 Two safeguards hold whatever the policy: a proposal in which a secret was redacted always waits for review, and what *you* add is always saved. Evolution's `suggest` mode only ever sends proposals to review.
 
+## Memory for packages
+
+A package, such as an autopilot that learns from its runs, reads and adds to the memory MendCode already keeps; it does not keep a second store. There are two calls, both as protocol commands (`memory.recall`, `memory.contribute`, with `client.memoryRecall` and `client.memoryContribute`), as `api.memory` in a daemon extension, and as `mendcode memory recall` and `mendcode memory contribute`.
+
+| call | does | class for a session's shell |
+|---|---|---|
+| `recall` | The saved memories that apply to a task, best first, each with the reason it was picked, within a token budget | open (its own project only) |
+| `contribute` | Proposes a learning; it is always Pending | capped (its own session only) |
+
+**Recall.** The input is the project directory, an optional `task` (up to 2,000 characters) and `budgetTokens` (1 to 8,000, default 1,500; never above `memoryMaxPromptTokens`). It reads the project's saved memories and your profile's user memories, puts the rules of your [profile](#your-profile) first in place of the memories they fold, ranks the rest with the same retrieval a prompt uses (full-text match, recency, links, pins), redacts secrets, and stops at the budget, which counts each memory's text and reason. Each answer entry has `memoryId`, `scope`, `category`, `text`, `pinned` and `reason` (`matches the task (2 of 5)`, `pinned by the user`, `linked to a memory that matches the task`, `standing rule of the user`, `recent...`); `omitted` counts the applicable memories left out. Without a task only a small share of unmatched memories comes back, as in a prompt. It never writes, and answers nothing when `memoryEnabled` is off.
+
+**Contribute.** The input is `package` (its name), `text` (up to 2,000 characters), `evidence` (up to 500), `confidence` (0 to 1) and optionally `scope` (`project`, the default, or `user`) and `category`, for a session. The learning is stored Pending with `package`, the session, the evidence and the confidence on it, so the Pending list shows where it came from; you approve or reject it like any proposal. Secrets are redacted. The same duplicate check as every other proposal applies: a repeat of a saved, pending or archived memory, or a near copy of one, answers `duplicate` with the existing id and adds nothing. A session may add 10, and a package may have 30 waiting in a project; past that the answer is `refused` with `session-limit` or `package-limit`. Dream's consolidation treats these proposals like any other Pending one.
+
+An extension's name is the package name on its proposals; it cannot pass another. In a session's shell the proposal is for that session's own project.
+
+```ts
+export default { name: "example-package", daemon(api) {
+  api.registerCommand({ name: "learn", description: "propose what the last run taught", run: async (_args, { sessionId }) => {
+    const known = await api.memory.recall(sessionId, { task: "how this project runs its tests", budgetTokens: 600 })
+    if (known.ok && known.memories.length) api.log("info", known.memories.map((entry) => `${entry.text} (${entry.reason})`).join("\n"))
+    const sent = await api.memory.contribute(sessionId, { text: "Integration tests need the local database running", evidence: "failed twice without it", confidence: 0.7, category: "commands" })
+    return { notice: sent.ok ? sent.outcome : sent.error }
+  } })
+} }
+```
+
+From a script: `mendcode memory recall "release steps" --budget 800` and `mendcode memory contribute "Run the linter first" --package example-package --session <id> --evidence "seen twice" --confidence 0.6`.
+
 ## Protocol
 
-The [automation memory commands](automation.md#memory-control-plane) expose status, retrieval preview, editing, deletion, proposals, Codex import, resolution, index rebuilding and scoped configuration.
+`mendcode memory status` and `mendcode memory preview` are read-only and also work from a session's shell (its own project only); the `memory` tool's `preview` action shows the same block. The [automation memory commands](automation.md#memory-control-plane) expose status, retrieval preview, editing, deletion, proposals, Codex import, resolution, index rebuilding and scoped configuration.
 
 Codex `--apply` creates Pending user proposals, visible here with `codex-import` tags; approval is a separate action. Ordinary and imported revisions capture their target's full revision at creation, so later edits, moves or metadata changes invalidate approval.
 
@@ -302,6 +342,8 @@ Saved memories can be linked to each other. The links make a graph that the agen
 - Only **saved** memories can be linked. Pending or archived ones cannot.
 - A memory has at most 16 links. A pair has at most one link: linking it again replaces the kind.
 - Deleting a memory removes its links. Archiving keeps them, but archived memories are not in the graph.
+- Every archive records a short reason (up to 200 characters; `memory.update` with `status: "archived"` needs `reason`, and the store refuses an archive without one). Memories archived before this stay without one.
+- Replacing a memory writes a `supersedes` link on its own: accepting a Dream `update` keeps the memory, archives a copy of the replaced text and links the kept memory to it; a consolidation or maintenance merge links the canonical memory to the archived duplicate. Accepting a Dream `archive` has no replacement, so it only records the reason.
 - The graph follows [areas](areas.md). Project memories of the directory and user memories of its area are nodes; another area's user memories are not.
 
 ## Health

@@ -116,6 +116,10 @@ Set `fileOpener` in `/customize` > Input & keys > File opener:
 
 Targets are printable ASCII, at most 2048 characters, with a fixed list of schemes. Message text never carries escape sequences; only the span's own link is written.
 
+### Links to this machine's own ports
+
+A link to `localhost`, `127.0.0.1`, `[::1]` or `0.0.0.0` with a port, in a chat that runs on this machine, is checked once when it is on screen: a connection to that port that nothing answers within 300 ms shows the link muted, with "(not responding)" after it when its row has room. The answer is kept for about 10 seconds; the link is checked again only when it is drawn after that, never in the background, and nothing is checked while no such link is on screen. Clicking it still opens it. In a chat that runs on another machine the same links are that machine's ports and are not checked here; see [ports of a hub chat](sync.md#ports-of-a-hub-chat).
+
 ### Plain clicks and dragging
 
 While MendCode reads the mouse, the terminal never sees a click. MendCode opens a plain-clicked web address in the default browser itself; dragging over it still selects.
@@ -401,14 +405,19 @@ See [Mermaid diagrams](mermaid.md) for syntax, resource limits and UI-9 frame ge
 
 Opening or switching sessions reads only the newest `session.events` window (200 events by default), then subscribes
 from its raw `lastSeq` for replay of newer events and live output. PageUp, wheel-up and the existing scroll-up bindings
-fetch `loadBefore(firstSeq)` when they cross the oldest loaded line. `Home` reaches the top of loaded history and can
-request one earlier page; it does not download the whole session.
+fetch `loadBefore(firstSeq)` a screen before they reach the oldest loaded line, so scrolling up simply goes on into
+earlier history; no command is needed.
 
-Only one earlier read runs at a time: `loading earlier…` appears at the top while it waits.
+`Home` (and `gg` in vim normal mode, both with an empty prompt) goes to the start of the chat: the loaded part shows at
+once, then the earlier pages are read one after another with the rows on screen held in place, and the reader lands on the
+first message. A scroll down or `End` on the way stops it where the reader is. One `Home` reads at most 400 pages
+(80,000 events); a longer chat lands on the oldest page read and `Home` again goes on. `End` (`G`) and the jump-to-latest
+pill go back to the newest output.
 
-`start of session` appears
-only at the scrolled top of an overflowing session after an earlier page was successfully loaded and history exhausted;
-home and sessions fitting in one viewport never show it.
+The top row's right end says what is above it, in the same words wherever it comes from: `↑ earlier` while more is
+there, `loading earlier…` while a page is on its way (for the whole of a `Home`), `start of session` once history is
+exhausted. Only one earlier read runs at a time. `start of session` appears only at the scrolled top of an overflowing
+session after an earlier page was loaded; home and sessions fitting in one viewport never show it.
 
 Prepending keeps the same item row on screen, including live output or scrolling during the read. Raw cursors advance even through empty pages of undone turns; loaded pages are kept and never fetched again.
 
@@ -417,8 +426,12 @@ and cursor; another scroll up retries an earlier read.
 
 The model keeps only requested history plus live events, compacting streamed deltas per item. Layout remains bounded
 to the newest 400 blocks (`WINDOW_BLOCKS`) until scrolling lays out another 200 (`WINDOW_STEP`). `Home` lays out all
-already loaded blocks; `/timeline` jumps can widen layout to a loaded message. A reader scrolled up stays pinned
-while new output arrives.
+loaded blocks; `/timeline` jumps can widen layout to a loaded message. A reader scrolled up stays pinned
+while new output arrives. Back within a screen of the bottom, the history far above is let go again (`RELEASE_KEEP`),
+so a visit to the start does not stay in memory.
+
+A sub-agent's thread moves the same way: `Home` reads the session back until the thread's brief is loaded and lands on
+it, `End` and the pill return to its newest row.
 
 ### Scroll controls
 

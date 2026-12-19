@@ -224,7 +224,7 @@ Dragging with the mouse in the transcript or the prompt highlights the text and,
 
 A paste of 1,000 characters or more goes in as `[Pasted Content 4210 chars]`, as in Codex. The text around it stays editable; a second paste of the same size is `[Pasted Content 4210 chars #2]`.
 
-Enter sends the whole pasted text in its place, and the saved draft keeps it whole too. Deleting or editing the label drops that paste.
+Enter sends the whole pasted text in its place, and the saved draft keeps it whole too. The label is a chip that moves as one character, like an image token: the cursor steps over it, it wraps to the next row whole, and Backspace or Delete removes it with its paste.
 
 Set the threshold with `pasteSummaryMinChars` in `/customize`, Paste threshold. With `pasteSummary` off, everything pastes as text.
 
@@ -271,7 +271,7 @@ A left click in the prompt puts the cursor at that cell: before the character un
 
 The status never takes a cell the text needs. The cursor and text stay put; the status shrinks and leaves when the line fills. An empty prompt keeps its placeholder. See [customize.md](customize.md#activity-status).
 
-While the transcript is scrolled up, the `↓ latest · End` button sits on the row above the prompt's top rule. The `End` key follows the newest output only while the prompt is empty (with text, End moves the cursor), so the button names the key only then; clicking it works either way.
+While the transcript is scrolled up, the `↓ latest · End` button sits on the row above the prompt's top rule, or `↓ 3 new · End` when messages arrived below meanwhile. The `End` key follows the newest output only while the prompt is empty (with text, End moves the cursor), so the button names the key only then; clicking it works either way. `Home` with an empty prompt goes to the start of the chat, reading earlier history as it goes; in vim normal mode `gg` and `G` do the same as `Home` and `End` (see [layout.md](layout.md#load-earlier-history)).
 
 ## Prompt history and shell commands
 
@@ -396,6 +396,10 @@ Press `?` on an empty prompt, or run `/shortcuts`, to show the prompt's current 
 `/multiline [on|off|toggle]` (or the `multiline` row, off by default) makes `Enter` insert a newline; `alt+enter`, `shift+enter` and `ctrl+enter` (where the terminal tells them apart) send. A slash command, a shell line and the answer to a pending question still send on `Enter`.
 
 Terminals without bracketed paste deliver a paste as plain text with raw newlines, and each newline would send what came before it. A single terminal read made only of plain text and holding two or more line breaks (or one line break and 48 or more characters) is inserted as a paste instead; so is a plain read with a line break within 40 ms after such a one. A line and its `Enter`, a bare `Enter` and a slash command typed ahead are left alone, and bracketed pastes are unchanged. `pasteBurst` (default on) turns detection off.
+
+## Emoji shortcodes
+
+Typing `:name:` in the prompt turns it into the emoji, as in Discord: `:fire:` becomes 🔥 and `:thumbsup:` becomes 👍. A `:` after a space, a bracket or a quote followed by two or more letters (`:thu`) opens a list of matching names; Tab or Enter picks one. The names are the Discord and GitHub shortcodes. Code spans, fenced code blocks, URLs (`http://`), paths (`C:\`) and times (`12:30`) are never changed, and an unknown name stays as typed. Undo (`ctrl+z`) puts the typed `:name:` back. The name list loads the first time a shortcode is typed, so it costs nothing until then. The `emojiShortcodes` row (Customize, Input & keys, Typing; default on) turns both the conversion and the list off.
 
 ## Undo and redo
 

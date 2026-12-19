@@ -144,9 +144,10 @@ Your own switch wins. The filters live in `packages/engine-native/src/output-fil
 | 1 | `ansi` | Colour codes, `\r` progress redraws |
 | 2 | `tests` | bun/jest/vitest/pytest/go/cargo passing lines fold to a count |
 | 3 | `git` | Status hints, diff `index` lines, transfer progress |
-| 4 | `tsc` | Diagnostics grouped under their file |
-| 5 | `search` | `grep`/`rg` hits grouped under their file |
-| 6 | `repeats` | Runs of three or more identical lines, blank runs |
+| 4 | `packages` | `cargo`, `npm`/`pnpm`/`yarn`/`bun install`, `pip install`, `go build` progress lines |
+| 5 | `tsc` | Diagnostics grouped under their file |
+| 6 | `search` | `grep`/`rg` hits grouped under their file |
+| 7 | `repeats` | Runs of three or more identical lines, blank runs |
 
 A line that looks like a failure (`error`, `fail`, `warn`, `✗`, `(fail)`…) is never folded, and nothing is reordered.
 

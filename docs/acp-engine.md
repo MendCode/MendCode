@@ -66,7 +66,17 @@ Every `acp:<name>/…` is the same engine as `acp:<name>`. Switching between the
 
 ### Session modes
 
-An agent that lists session `modes` follows MendCode's permission mode before a prompt, when it differs: `full` sets `dont_ask` (or `bypassPermissions`, `yolo`), `edits` sets `accept_edits` (or `acceptEdits`), `ask` sets `default`. An agent that lists none of these is left in its own mode, and MendCode still answers its permission requests. A refused mode is ignored.
+An agent that lists session `modes` follows MendCode's permission mode before a prompt, when it differs:
+
+| MendCode mode | Agent mode, first one it lists |
+|---|---|
+| `full` | `dont_ask`, `bypassPermissions`, `yolo`, `agent-full-access` |
+| `edits` | `accept_edits`, `acceptEdits`, `default`, `read-only` |
+| `ask`, `plan`, `smart` | `default`, `read-only` |
+
+`read-only` is the mode of Codex's adapter (codex-acp) that asks before every edit and command and runs what MendCode approves; its own `agent` mode would run commands unasked. An agent that lists none of these is left in its own mode, and MendCode still answers its permission requests. A refused step to a freer mode is ignored; a refused step to a mode that asks fails the turn (`acp_mode`), and a mode MendCode does not know counts as one that does not ask.
+
+OpenCode lists no mode that asks and allows edits, shell and fetches by default. Started by MendCode it gets `OPENCODE_PERMISSION={"edit":"ask","bash":"ask","webfetch":"ask"}`, so it asks and MendCode answers by its own mode (`full` approves at once). An `OPENCODE_PERMISSION` in the daemon's environment or the agent's `env` wins.
 
 ### Effort
 
@@ -131,7 +141,7 @@ MendCode starts the agent with its stdio as the transport (one JSON-RPC 2.0 mess
 
 ### Initialize and resume
 
-`initialize` uses protocol version 1. No file-system or terminal capability is offered, so the agent works with its own tools and sandbox. A request for `fs/*` or `terminal/*` is answered method-not-found.
+`initialize` uses protocol version 1. No file-system or terminal capability is offered, so the agent works with its own tools and sandbox. A request for `fs/*` or `terminal/*` is answered method-not-found. OpenCode sends `fs/write_text_file` after an approved edit anyway, to mirror it in an editor; it writes the file itself either way.
 
 `session/new` uses the session's directory as `cwd`. The agent's session id is stored per MendCode session and agent.
 
@@ -139,7 +149,7 @@ After a process restart, the conversation resumes with `session/load` when the a
 
 ### Tools supplied to the agent
 
-An agent that advertises `mcpCapabilities.http` gets MendCode's own tools as the loopback `mendcode` server in `session/new` and `session/load`. Feature `harness_tools`, in balanced and full, supplies code graph, memory, computer use when on, settings…
+An agent that advertises `mcpCapabilities.http` gets MendCode's own tools as the loopback `mendcode` server in `session/new` and `session/load`. Feature `harness_tools`, on in balanced, full and installs with no tier, supplies code graph, memory, computer use when on, settings…
 
 These use the same bearer, approvals and turn ownership as [Claude Code](claude-code.md). An agent without HTTP support gets an empty list and its own tools only.
 
@@ -149,7 +159,7 @@ Full-tier per-agent [thread bridge opt-in](thread-mcp.md) supplies a loopback HT
 
 `session/prompt` sends the text and what the agent declared it takes (`promptCapabilities`): image blocks for images, audio blocks for audio, and any other file up to 2 MB as an embedded resource when it declares `embeddedContext` (text files as text, the rest as a blob). What the agent did not declare becomes a text marker.
 
-ACP has no system prompt. The first prompt of a new agent session, not one resumed with `session/load`, starts with one more text block: what MendCode draws and where its docs are (`mendcode docs`), as [Claude Code](claude-code.md) gets after its prompt.
+ACP has no system prompt. The first prompt of a new agent session, not one resumed with `session/load`, starts with one more text block: what MendCode draws and where its docs are (`mendcode docs`), as [Claude Code](claude-code.md) gets after its prompt. An agent that declares `agentCapabilities._meta["mendcode.dev/systemContext"]: true` at `initialize` gets that text in the prompt's `_meta["mendcode.dev/systemContext"]` instead, to use as system text, so its chat does not show it as something the user wrote.
 
 The agent's own prompt is untouched. The `minimal` prompt mode sends no such block.
 
@@ -210,7 +220,7 @@ Stopping the turn sends `session/cancel`; the agent's `cancelled` answer ends th
 | Quiet agent | Never cut; runs as long as it would on its own. Esc stops it. |
 | Process exits mid-turn | `acp_exited` with the end of its stderr |
 | Unreadable command | `acp_missing` |
-| Agent asks for sign-in (error -32000) | `acp_auth`; sign in with the agent's own CLI. MendCode does not run `authenticate`. |
+| Agent asks for sign-in (error -32000), at the start or at the prompt | `acp_auth`, naming the login command the agent's `authMethods` give (`kimi login`, `opencode auth login`, `hermes acp --setup`); sign in with it. MendCode does not run `authenticate`: it may open a browser or ask for a key. |
 
 ### Process lifetime
 
@@ -223,6 +233,47 @@ One process per MendCode session stays up between turns. It stops:
 The next turn starts it again and resumes with `session/load`. The footer's provider for an agent's model is its harness (`OpenCode harness`), not a native provider.
 
 Opted-in thread bridge turns use isolated processes that stop at turn completion, with fresh project-scoped leases each turn and raw tracing disabled.
+
+## Tested against real agents
+
+On 2026-12-10 the engine ran these flows against agents signed in on one Mac:
+
+| Flow | What it checks |
+|---|---|
+| reply | Handshake, a new session, streamed message chunks |
+| tool | A file written through the agent's tool, with MendCode's approval |
+| deny | A shell command MendCode refuses is not run |
+| cancel | Esc mid-stream ends the turn, and the next turn answers |
+| load | A new process resumes the session with `session/load` and remembers it |
+| image | An image block reaches the model |
+
+| Agent | Passed |
+|---|---|
+| OpenCode 1.19.6 (`opencode acp`) | all six |
+| Codex's adapter, `@agentclientprotocol/codex-acp` 2.13.0 | all six |
+| Claude's adapter, `@agentclientprotocol/claude-agent-acp` 0.114.0 | all six |
+| Hermes Agent 0.20.5 (`hermes acp`) | all but deny: Hermes asks before edits and commands it judges dangerous, and runs other commands without asking in every mode |
+| Kimi CLI 1.37.0 (`kimi acp`), signed out | the sign-in error names `kimi login` |
+
+Gemini CLI was not installed, so it is untested.
+
+Run them again where agents are signed in:
+
+```sh
+MENDCODE_LIVE_ACP=1 bun test packages/engine-acp/test/live.test.ts
+```
+
+Without `MENDCODE_LIVE_ACP_AGENTS` it uses `opencode acp` and `kimi acp` when they are on `PATH`. To choose agents, models and flows:
+
+| Variable | Value |
+|---|---|
+| `MENDCODE_LIVE_ACP_AGENTS` | `{"<name>": {"command", "args", "env", "model", "skip": {"<flow>": "why"}}}` |
+| `MENDCODE_LIVE_ACP_FLOWS` | Comma-separated flows |
+| `MENDCODE_LIVE_ACP_RECORD=1` | Writes each session, scrubbed, to `packages/engine-acp/test/recordings/` |
+
+Scrubbing replaces paths, emails and token-shaped values, and drops the machine's own commands, custom agents and modes, and reasoning text. Read a recording before committing it.
+
+`recorded.test.ts` replays every recording to the engine in the normal suite. The engine must send the same requests, in the same order, and see the same outcomes, so CI covers these agents without their accounts.
 
 ## Limits
 
