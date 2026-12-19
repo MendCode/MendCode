@@ -268,15 +268,14 @@ describe("the jump-to-latest button", () => {
     expect(spans.some((span) => span.text.includes("↓") && span.bg === "panel" && span.fg === "primary")).toBe(true)
   })
 
-  test("it says how many rows arrived below while the reader was away, and starts again after following", async () => {
+  test("it counts the messages that arrived below while the reader was away, not their rows, and starts again after following", async () => {
     const { h, talk } = await scrolled({ width: 100, height: 30 })
     expect(rows(h)[pillRow(rows(h))]).toContain("↓ latest")
+    // A prompt and a long answer of many rows: two new messages (the turn's closing line is not one).
     talk.exchange("And again", Array.from({ length: 6 }, (_, i) => `later ${i}`).join("\n\n"))
-    const text = rows(h)[pillRow(rows(h))]!
-    const count = Number(/↓ (\d+) new/.exec(text)?.[1])
-    expect(count).toBeGreaterThanOrEqual(6)
+    expect(rows(h)[pillRow(rows(h))]).toContain("↓ 2 new")
     talk.exchange("One more", "one more answer")
-    expect(Number(/↓ (\d+) new/.exec(rows(h)[pillRow(rows(h))]!)?.[1])).toBeGreaterThan(count)
+    expect(rows(h)[pillRow(rows(h))]).toContain("↓ 4 new")
     await h.app.onKey("\x1b[F")
     await h.app.onKey(WHEEL_UP)
     expect(rows(h)[pillRow(rows(h))]).toContain("↓ latest")

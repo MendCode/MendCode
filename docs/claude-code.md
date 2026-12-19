@@ -136,10 +136,12 @@ Text, thinking and tool calls stream into the transcript. Chats saved before too
 | Tool call | Card |
 |---|---|
 | Command | shell card |
-| Read | its lines |
+| Read | its lines; a picture's card shows the picture |
 | Search | grouped by file |
-| Write | what it did |
-| Edit | the diff Claude Code made, with line numbers and added and removed rows in colour |
+| Write | what it put in the file, as added rows |
+| Edit, MultiEdit | the diff, with line numbers and added and removed rows in colour |
+
+A sub-agent's calls get the same cards in its thread. Claude Code sends no diff with a sub-agent's edit, so MendCode makes it from the call and places it in the file; an edit it cannot place for sure (its new text repeats in the file, or it replaced every match) shows its old and new text without line numbers. At most 50 KB of one edit's diff is kept.
 
 Claude Code leaves out thinking text unless asked. Each process starts with `--thinking-display summarized`; what streams is the API's summary of the thinking.
 

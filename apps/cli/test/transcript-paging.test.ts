@@ -50,7 +50,7 @@ const home = "\x1b[H"
 const end = "\x1b[F"
 const wheelUp = "\x1b[<64;10;5M"
 const settle = () => Bun.sleep(2)
-const content = (h: ReturnType<typeof paged>) => h.text().map((row) => row.replace(/\s*(?:↑ earlier · scroll up|loading earlier…|start of session|↓ (?:latest|\d+ new)(?: · End)?).*$/, "").trimEnd())
+const content = (h: ReturnType<typeof paged>) => h.text().map((row) => row.replace(/\s*(?:↑ earlier|loading earlier…|start of session|↓ (?:latest|\d+ new)(?: · End)?).*$/, "").trimEnd())
 
 describe("event paging in the terminal app", () => {
   test("opening a long session reads one default window before subscribing from its raw lastSeq", async () => {

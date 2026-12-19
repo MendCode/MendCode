@@ -835,6 +835,11 @@ export function createKeys(ctx: AppContext, actions: {
       const option = approvalChoicesOf(pendingPanelRequest())[state.approvalChoice]
       if (option) await resolveRequest(option.choice, option.label)
     }
+    else if (vimLive() && vim.mode === "normal" && editor.isEmpty() && !pendingPanelRequest() && (key === "G" && vim.pending === "" || key === "g" && vim.pending === "g")) {
+      // Normal mode on an empty prompt: `gg` and `G` have no line to move to, so they take the transcript to its start and its latest, as Home and End do.
+      vim.key(key)
+      scrollTranscript(key === "g" ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER)
+    }
     else if (vimLive() && vim.key(key) === "handled") {
       // Consumed by normal or visual mode (or recorded in insert mode, which passes the key on).
       syncMentions()

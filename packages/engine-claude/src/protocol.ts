@@ -1,6 +1,8 @@
 import { EARLY_TOOL_CHARS, INPUT_PROGRESS_CHARS, partialToolArgs, todoListCard, toolInputProgress as inputProgress, type BlobRef, type ItemId, type PermissionMode, type ReasoningEffort } from "@mendcode/protocol"
 import { CLAUDE_PLAN_TOOLS, createClaudePlan, todoWriteItems, type ClaudePlan } from "./plan"
 import type { EngineEvent, GlobalEventDraft } from "@mendcode/kernel"
+import { claudeEditCall, claudeInputPatch, readEditedFile, type ClaudeEditCall } from "./edit-diff"
+import { claudeEffort } from "./effort"
 
 /**
  * The Claude Code CLI's stream-json protocol, as the official Agent SDK speaks it (captured live from 2.1.285):
@@ -104,11 +106,7 @@ export function claudePermissionMode(mode: PermissionMode): ClaudePermissionMode
   return PERMISSION[mode]
 }
 
-/** Claude Code takes low…max; MendCode's `minimal` maps to its lowest level. */
-export function claudeEffort(effort: ReasoningEffort | undefined): string | undefined {
-  if (!effort) return undefined
-  return effort === "minimal" ? "low" : effort
-}
+export { claudeEffort }
 
 export function clip(text: string) {
   return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n…[truncated]` : text
@@ -405,7 +403,7 @@ function isTaskNotice(message: ClaudeMessage): boolean {
   return message.type === "system" && (message.subtype === "task_started" || message.subtype === "task_notification")
 }
 
-export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: EngineEvent): void; model: string; /** Keeps an image a tool result carried; its ref goes on the call's card. */ storeImage?(bytes: Uint8Array, mime: string): BlobRef | undefined; /** Tools the daemon runs and draws itself: no item here. */ ownTools?: string | undefined; /** Every tool call of the main agent, with its arguments. */ onTool?(name: string, args: Record<string, any> | undefined, toolUseId?: string): void; /** The session's task list, kept across its turns (TaskCreate and TaskUpdate change one task each). */ plan?: ClaudePlan; /** Where the Claude Code process compacts (its `CLAUDE_CODE_AUTO_COMPACT_WINDOW`); stated with every usage so the meter measures against it. */ compactAt?: number | undefined; /** What of the process's running total is already counted, kept across turns: sub-agents and compactions show only in that total. */ processMark?: ClaudeSpendMark; /** Facts about one tool call learned outside the stream (a hook: `graphHint`), added to its result's `meta`; asked once per result. */ resultMeta?(toolUseId: string): Record<string, number> | undefined; /** False for a `/compact` turn: its last call read the whole history it replaced, so it says nothing about the context that remains. */ measuresContext?(): boolean }) {
+export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: EngineEvent): void; model: string; /** Keeps an image a tool result carried; its ref goes on the call's card. */ storeImage?(bytes: Uint8Array, mime: string): BlobRef | undefined; /** Tools the daemon runs and draws itself: no item here. */ ownTools?: string | undefined; /** Every tool call of the main agent, with its arguments. */ onTool?(name: string, args: Record<string, any> | undefined, toolUseId?: string): void; /** The session's task list, kept across its turns (TaskCreate and TaskUpdate change one task each). */ plan?: ClaudePlan; /** Where the Claude Code process compacts (its `CLAUDE_CODE_AUTO_COMPACT_WINDOW`); stated with every usage so the meter measures against it. */ compactAt?: number | undefined; /** What of the process's running total is already counted, kept across turns: sub-agents and compactions show only in that total. */ processMark?: ClaudeSpendMark; /** Facts about one tool call learned outside the stream (a hook: `graphHint`), added to its result's `meta`; asked once per result. */ resultMeta?(toolUseId: string): Record<string, number> | undefined; /** False for a `/compact` turn: its last call read the whole history it replaced, so it says nothing about the context that remains. */ measuresContext?(): boolean; /** An edited file's text after its edit, to place an edit's diff when its result has none (`readEditedFile`). */ editedFile?(path: string): string | undefined }) {
   /** True until the turn draws its first item: a turn that ends so says why, instead of an empty "took 2s". */
   let silent = true
   const input = { ...rawInput, emit: (event: EngineEvent) => { if (event.type === "item.started") silent = false; rawInput.emit(event) } }
@@ -422,6 +420,17 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
   const planCalls = new Map<string, { name: string; args: Record<string, any> | undefined }>()
   /** A Write's input by call id: its card shows what the call put in the file, as the native `write` card does. */
   const writeInputs = new Map<string, string>()
+  /** An Edit or MultiEdit call by call id (the main agent's and its sub-agents'): its diff when its result carries none. */
+  const editCalls = new Map<string, ClaudeEditCall>()
+  const editedFile = input.editedFile ?? readEditedFile
+  /** The diff of a successful edit call from its input; undefined for any other call. */
+  const inputPatch = (toolUseId: string) => {
+    const call = editCalls.get(toolUseId)
+    editCalls.delete(toolUseId)
+    return call ? claudeInputPatch(call, editedFile(call.path)) : undefined
+  }
+  /** A Write's input as the card keeps it (`toolInput`): the path and the start of the content. */
+  const writeInput = (args: Record<string, any> | undefined) => (typeof args?.content === "string" ? JSON.stringify({ file_path: args.file_path, content: args.content }).slice(0, 4000) : undefined)
   /** A sub-agent's TodoWrite checklist by tool-use id: its own list, shown in its thread and never pinned. */
   const agentTodos = new Map<string, string>()
   const blocks = new Map<number, OpenBlock>()
@@ -610,7 +619,10 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
           args = undefined
         }
         input.onTool?.(open.name ?? "tool", args, open.toolUseId)
-        if (open.toolUseId && open.name === "Write" && typeof args?.content === "string") writeInputs.set(open.toolUseId, JSON.stringify({ file_path: args.file_path, content: args.content }).slice(0, 4000))
+        const written = open.name === "Write" ? writeInput(args) : undefined
+        if (open.toolUseId && written) writeInputs.set(open.toolUseId, written)
+        const edit = claudeEditCall(open.name, args)
+        if (open.toolUseId && edit) editCalls.set(open.toolUseId, edit)
         if (open.toolUseId && CLAUDE_PLAN_TOOLS.has(open.name ?? "")) planCalls.set(open.toolUseId, { name: open.name!, args })
         if (open.itemId) input.emit({ type: "item.delta", itemId: open.itemId, text: "", input: { ...inputProgress(open.json), done: true } })
         const itemId = open.itemId ?? input.newItemId()
@@ -648,7 +660,10 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
       if (launchedAs) agentIds.set(launchedAs, itemId)
       const late = agentLate && backgroundAgents.has(String(part.tool_use_id)) ? { ...agentLate, background: true } : agentLate
       // A background agent's result is Claude Code's note to its model (ids and how to message it), not something to show.
-      const text = !part.is_error && backgroundAgents.has(String(part.tool_use_id)) ? "running in the background" : !part.is_error && patch ? patch : toolResultText(part.content)
+      // An edit shows its diff: Claude Code's own (real line numbers) when its result carries one, else one made from the call.
+      const ownPatch = !part.is_error && patch
+      const edited = ownPatch || part.is_error ? (editCalls.delete(String(part.tool_use_id)), ownPatch || undefined) : inputPatch(String(part.tool_use_id))
+      const text = !part.is_error && backgroundAgents.has(String(part.tool_use_id)) ? "running in the background" : edited ?? toolResultText(part.content)
       // A plan tool's result says only that the list changed: the card is the whole list, named `todo d/n` like the native tool's.
       const call = planCalls.get(String(part.tool_use_id))
       planCalls.delete(String(part.tool_use_id))
@@ -689,6 +704,11 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
         const itemId = input.newItemId()
         agentTools.set(part.id, itemId)
         if (part.name === "TodoWrite") agentTodos.set(part.id, todoListCard(todoWriteItems(part.input && typeof part.input === "object" ? part.input : undefined)).text)
+        const args = part.input && typeof part.input === "object" ? (part.input as Record<string, any>) : undefined
+        const written = part.name === "Write" ? writeInput(args) : undefined
+        if (written) writeInputs.set(part.id, written)
+        const edit = claudeEditCall(String(part.name), args)
+        if (edit) editCalls.set(part.id, edit)
         input.emit({ type: "item.started", itemId, kind: "tool_call", meta: { tool: claudeToolTitle(String(part.name ?? "tool"), part.input && typeof part.input === "object" ? part.input : undefined).slice(0, 200), agentParent: parent, ...agentModel } })
       } else if (message.type === "user" && part?.type === "tool_result") {
         const itemId = agentTools.get(String(part.tool_use_id))
@@ -696,8 +716,13 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
         agentTools.delete(String(part.tool_use_id))
         const todos = agentTodos.get(String(part.tool_use_id))
         agentTodos.delete(String(part.tool_use_id))
+        // Claude Code sends a sub-agent's results without `tool_use_result`: an edit's diff comes from its call, a write's content from its input.
+        const id = String(part.tool_use_id)
+        const edited = part.is_error ? void editCalls.delete(id) : inputPatch(id)
+        const written = writeInputs.get(id)
+        writeInputs.delete(id)
         const pictures = resultPictures(part)
-        input.emit({ type: "item.completed", itemId, status: part.is_error ? "error" : "ok", text: clip(todos !== undefined && !part.is_error ? todos : toolResultText(part.content)), ...(pictures.length ? { attachments: pictures } : {}), meta: { agentParent: parent, ...input.resultMeta?.(String(part.tool_use_id)) } })
+        input.emit({ type: "item.completed", itemId, status: part.is_error ? "error" : "ok", text: clip(todos !== undefined && !part.is_error ? todos : edited ?? toolResultText(part.content)), ...(written && !part.is_error ? { toolInput: written } : {}), ...(pictures.length ? { attachments: pictures } : {}), meta: { agentParent: parent, ...input.resultMeta?.(id) } })
       }
     }
   }

@@ -65,6 +65,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["search-terms", "search-hint", "cache-name", "indexer", "query"]) expect(inputs.has(`packages/codegraph/src/${file}.ts`), file).toBe(false)
   // Transcript pictures: the cards, the header sizes and the image host's client load with the first picture on screen.
   for (const file of ["apps/cli/src/ui/app/image-cards.ts", "apps/cli/src/ui/image-decode.ts", "apps/cli/src/ui/image-host.ts", "packages/tools/src/framed-host.ts"]) expect(inputs.has(file), file).toBe(false)
+  // The Claude Code engine's stream mapper and its edit diffs load with the engine; the Claude advisor at start needs only its effort map.
+  for (const file of ["packages/engine-claude/src/protocol.ts", "packages/engine-claude/src/edit-diff.ts"]) expect(inputs.has(file), file).toBe(false)
   // shell_admin's binding and root-side runner load with its first card; its definition alone is plain data.
   for (const file of ["packages/tools/src/elevated/binding.ts", "packages/tools/src/elevated/runner.ts"]) expect(inputs.has(file), file).toBe(false)
   // Bot faces (text, generated picture, avatar check and frame clock) load when a bot is drawn, never at start.

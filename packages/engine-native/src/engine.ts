@@ -1601,8 +1601,8 @@ export function createNativeEngine(options: {
     const pending = matches.filter(({ pattern, rule }) => (rule?.action === "ask" || (!rule && fallbackAsk)) && !granted(pattern))
     if ((obeyMode && modeOf(input, toolset) === "full") || (pending.length === 0 && matches.every(({ rule }) => rule?.action === "allow"))) return { kind: "approve", scope: "once" }
     if (!pending.length) return matches.some(({ rule }) => rule?.action === "ask") ? { kind: "approve", scope: "session", permissionSource: "grant" } : undefined
-    // Full mode never waits on the user (a sub-agent's prompt can sit unseen for hours): the repeated call is refused and the model adapts.
-    if (!obeyMode && modeOf(input, toolset) === "full") return { kind: "deny", by: "rule", reason: `${call.name} ran 3 times in a row with the same arguments; if you are waiting on something, wait longer or check another way, otherwise change approach` }
+    // Full mode and workflow tasks never wait on the user for a repeat (a sub-agent's or a task's prompt can sit unseen for hours): the repeated call is refused and the model adapts.
+    if (!obeyMode && (modeOf(input, toolset) === "full" || input.workflow)) return { kind: "deny", by: "rule", reason: `${call.name} ran 3 times in a row with the same arguments; if you are waiting on something, wait longer or check another way, otherwise change approach` }
     onAsk?.()
     const hookRefusal = await askRefusal(input, tool, call, approvalDetail(call))
     if (hookRefusal) return hookRefusal
@@ -1691,12 +1691,14 @@ export function createNativeEngine(options: {
     // What nobody should approve by reflex (`rm -rf ~`, `mkfs`) is refused before any prompt, including the external-directory one.
     if (smart?.decision === "deny" && !explicitApproval) return settle({ kind: "deny", by: "rule", reason: `smart mode never runs this: ${smart.reason}` }, "deterministic", smart.reason)
     const split = splitDeclared(externalPatterns(tool.name, call.args, cwd), extraRoots)
-    // A loop run reads what its creator could read without asking (never writes); an explicit external_directory deny still applies to those paths.
-    const inherit = tool.permission === "read" ? options.loopRun?.inheritedReads(input.sessionId) : undefined
+    // A loop run, and a workflow task, reads what its starter could read without asking (never writes): a task of a run in full
+    // access reads anywhere, like its run. An explicit external_directory deny still applies to those paths.
+    const runMode = input.workflow?.execution.permission
+    const inherit = tool.permission === "read" ? (runMode === "full" ? { all: true, roots: [] } : options.loopRun?.inheritedReads(input.sessionId)) : undefined
     const inherited = inherit && !inherit.all ? splitDeclared(split.external, inherit.roots) : undefined
     const beyond = inherit?.all ? [] : inherited ? inherited.external : split.external
-    // Smart mode reads the skills and instruction files MendCode itself loaded for this session without asking (reads only; secrets still ask).
-    const ownInstructions = mode === "smart" && beyond.length > 0 && options.instructionRoots !== undefined && instructionRootRead({ tool: tool.name, args: call.args, cwd, roots: options.instructionRoots(input.sessionId, cwd) })
+    // Smart mode (or a task of a smart run) reads the skills and instruction files MendCode itself loaded for this session without asking (reads only; secrets still ask).
+    const ownInstructions = (mode === "smart" || runMode === "smart") && beyond.length > 0 && options.instructionRoots !== undefined && instructionRootRead({ tool: tool.name, args: call.args, cwd, roots: options.instructionRoots(input.sessionId, cwd) })
     const outside = ownInstructions ? [] : beyond
     const declared = [...split.declared, ...(inherit?.all ? split.external : inherited?.declared ?? []), ...(ownInstructions ? beyond : [])]
     const declaredDenied = declared.find((pattern) => matchingRule("external_directory", pattern, rulesFor(toolset, input.sessionId))?.action === "deny")
@@ -1734,6 +1736,8 @@ export function createNativeEngine(options: {
     if (explicitApproval) return settle({ kind: "approve", scope: "once" }, "manual", "Explicit debug tool command")
     if (pluginPermission?.status === "allow") return { kind: "approve", scope: "once" }
     if (tool.permission === "read") return settle({ kind: "approve", scope: "once" }, "deterministic", "Read tool")
+    // A read-only task keeps a tool that says it changes nothing (an MCP `readOnlyHint`); in a run with full access it runs as it would for the run.
+    if (tool.readOnlyHint && input.workflow?.execution.readOnly && runMode === "full") return settle({ kind: "approve", scope: "once" }, "deterministic", "Read-only tool in a full-access workflow")
     if (mode === "full" || (mode === "edits" && tool.permission === "write")) return { kind: "approve", scope: "once" }
     if (smart?.decision === "allow") return settle({ kind: "approve", scope: "once" }, "deterministic", smart.reason)
     const granted = smart ? authority.complete && frozen.action.complete && grants.hasExact(input.sessionId, tool.name, provenance) : grants.has(input.sessionId, tool.name)

@@ -414,6 +414,8 @@ export const WorkflowTask = lazySchema(() => z.strictObject({
   feedback: z.string().max(4_000).optional(),
   /** Title of the tool in flight, for display only. */
   latest: z.string().max(120).optional(),
+  /** While `needs_input`: the request the task's session waits on (the tool, what it asks, a short summary of its arguments). */
+  asking: z.strictObject({ requestId: z.string().min(1).max(64), tool: z.string().max(80).optional(), title: z.string().max(80), detail: z.string().max(300) }).optional(),
   execution: WorkflowTaskExecution.optional(),
   usage: WorkflowTaskUsage.optional(),
   phaseId: WorkflowSlug.optional(),
@@ -630,6 +632,11 @@ export type WorkflowSummary = z.infer<typeof WorkflowSummary>
 
 const clipped = (text: string, max: number) => (text.length > max ? text.slice(0, max) : text)
 const PRODUCED_CHARS = 100
+
+/** What a waiting task asks for, on one line: `read · external directory access: …`. */
+export function askingLine(asking: NonNullable<WorkflowTask["asking"]>): string {
+  return `${asking.tool ? `${asking.tool} · ` : ""}${asking.title}${asking.detail ? `: ${asking.detail}` : ""}`
+}
 
 /** The first line with words in an answer, markdown marks and JSON braces dropped: what the step made, in about a line. */
 function producedLine(result: string | undefined): string | undefined {

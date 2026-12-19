@@ -636,7 +636,7 @@ test("an open sub-agent's thread whose start is loaded pages the session back no
   h.app.render()
   expect(before.length).toBe(pagesToOpen)
   expect(screen(h)).toContain("You are a senior advisor auditing the goal.")
-  expect(screen(h)).not.toMatch(/earlier · scroll up|loading earlier/)
+  expect(screen(h)).not.toMatch(/↑ earlier|loading earlier/)
 })
 
 test("a background sub-agent whose engine process died says so under its call and in the strip, and is no longer at work", async () => {
