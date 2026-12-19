@@ -9,14 +9,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
-### Changed
-
-- The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
-
-### Fixed
-
-- An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
-
 ## v0.0.22 - 2026-12-18
 
 Sync, chats on another machine, long conversations and the extension platform get most of this release. `mendcode move` takes a chat to the sync hub with its project's work in one step, and messages, `/compact`, permissions and the chat's own settings act on that machine, wait while it is away and say so; `/ports` forwards a port of a remote chat to this one. Compaction summaries are written in the background, so long chats go on without a wait, and prompts reuse the provider's cache far more. Goals keep one plan and retry a failed turn, memory follows the prompt, every edit's syntax is checked, and sub-agents report back in their parent's chat. Extensions can add views, sidebar sections, footer segments, settings rows and notices with actions. `/restart` into a new build is faster, an open terminal only switches when you ask, and commands run in Git Bash on Windows. The items are listed under v0.0.22-beta.2 and v0.0.22-beta.1.
@@ -29,6 +21,8 @@ Sync, chats on another machine, long conversations and the extension platform ge
 
 Long conversations and chats that run on another machine get most of this release. Compaction summaries are written in the background, so long chats go on without a wait, and prompts reuse the provider's cache far more. Goals keep one plan and retry a failed turn, memory follows the prompt, every edit's syntax is checked, and sub-agents report back in their parent's chat. Messages, `/compact`, permissions and the settings of a chat on another machine act there, wait while it is away and say so, and `/ports` forwards its ports to this one. `/restart` into a new build is faster and cleaner, an open terminal only switches when you ask, and the left session list is calmer to read.
 
+- The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
+- An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.
 - The approval for changes to your browser tabs names every tab and where it goes, and a plan too long to show whole is refused. Undoing one reopens the windows that closed with it, and works once.
 - With the sandbox on, your login shell's profile runs inside it too. Variables your profile removes stay removed, and a profile with very large functions keeps them.
 - A command that starts a sub-agent from a paired device keeps that device's tool limits, and a device that changes a hub's model roles is answered with those only.

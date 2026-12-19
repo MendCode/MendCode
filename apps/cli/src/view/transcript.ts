@@ -508,23 +508,34 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     for (const block of [...blocks.splice(start).filter((block) => !block.sending), ...sendingBlocks]) { index.set(block.itemId, blocks.length); blocks.push(block) }
   }
 
-  /** Sent messages the other machine said it took (`sending.sent`), by key: one of them may arrive in other words (a secret masked). */
-  const taken = new Set<string>()
-  /** User messages that arrived with the text of none of the sent ones, while some were on their way. */
-  let strangers = 0
-  /** The user message whose text comes next (`item.completed`). */
-  let arriving: ItemId | undefined
+  /** The queue id the other machine gave each sent message (`sending.sent`), by key: its copy may arrive in other words (a secret masked). */
+  const taken = new Map<string, string>()
+  /** What the copy's queue says each message reads, while some are on their way. */
+  const queuedTexts = new Map<string, string>()
+  /** User messages that arrived while some were on their way and were none of them, as far as known then. */
+  const strangers: Array<{ text: string; queueId?: string }> = []
+  /** The message a turn started with: its first user item. */
+  let opening: string | undefined
+  /** The user message whose text comes next (`item.completed`), and the queue id it is known to have. */
+  let arriving: { itemId: ItemId; queueId?: string } | undefined
   const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
+  /** Whether an arrived message is the one queued as `queueId`: by that id, or (joined to a running turn, which names no id) by its text. */
+  const isCopy = (message: { text: string; queueId?: string }, queueId: string, sentText: string) => message.queueId === queueId
+    || !(message.queueId && queuedTexts.has(queueId)) && oneLine(message.text) === oneLine(queuedTexts.get(queueId) ?? sentText)
   /** A user message's text arrived: the sent message it is leaves, so nothing shows twice. Someone else's message takes none of the ones still waiting. */
-  function arrived(text: string) {
-    const own = sendingBlocks.find((block) => block.sending!.state !== "failed" && oneLine(block.text) === oneLine(text)) ?? sendingBlocks.find((block) => block.sending!.state !== "failed" && taken.has(block.sending!.key))
+  function arrived(message: { text: string; queueId?: string }) {
+    const own = sendingBlocks.find((block) => {
+      if (block.sending!.state === "failed") return false
+      const queueId = taken.get(block.sending!.key)
+      return queueId ? isCopy(message, queueId, block.text) : oneLine(block.text) === oneLine(message.text)
+    })
     if (own) dropSending(own)
-    else strangers++
+    else strangers.push(message)
   }
   function dropSending(block: Block) {
     sendingBlocks.splice(sendingBlocks.indexOf(block), 1)
     taken.delete(block.sending!.key)
-    if (!sendingBlocks.length) strangers = 0
+    if (!sendingBlocks.length) { strangers.length = 0; queuedTexts.clear() }
     const at = index.get(block.itemId)
     index.delete(block.itemId)
     cache.delete(block.itemId)
@@ -1480,11 +1491,15 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     firstSeq ??= event.seq
     lastSeq = event.seq
     revision++
-    if (sendingBlocks.length && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = event.itemId
+    if (sendingBlocks.length && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, ...(opening ? { queueId: opening } : {}) }
+    if (event.type === "turn.started") opening = event.queueId
+    else if (event.type === "item.started") opening = undefined
+    else if (sendingBlocks.length && event.type === "queue.added") queuedTexts.set(event.queueId, event.displayText ?? event.text)
     project(event)
-    if (arriving !== undefined && event.type === "item.completed" && event.itemId === arriving) {
+    if (arriving !== undefined && event.type === "item.completed" && event.itemId === arriving.itemId) {
+      const { itemId: _itemId, ...known } = arriving
       arriving = undefined
-      if (sendingBlocks.length) arrived(event.text ?? "")
+      if (sendingBlocks.length) arrived({ text: event.text ?? "", ...known })
     }
     remember(event)
     if (event.type === "item.delta" && !event.input && TEXT_KINDS.has(byItem.get(event.itemId)?.kind ?? "")) textDeltas++
@@ -2319,11 +2334,14 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         invalidateCounts()
       },
       /** The machine that runs the chat took it: its own copy is on its way, or came first in other words. */
-      sent(key: string) {
+      sent(key: string, queueId: unknown) {
         const block = sendingBlocks.find((entry) => entry.sending!.key === key)
         if (!block) return
-        if (strangers > 0) { strangers--; return dropSending(block) }
-        taken.add(key)
+        if (typeof queueId === "string") {
+          const came = strangers.findIndex((message) => isCopy(message, queueId, block.text))
+          if (came >= 0) { strangers.splice(came, 1); return dropSending(block) }
+          taken.set(key, queueId)
+        }
         if (block.sending!.state !== "sending") restate(key, "sending")
       },
       /** Held until the machine that runs the chat is reachable: `note` says so under the message. */

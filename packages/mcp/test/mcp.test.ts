@@ -332,6 +332,25 @@ describe("manager", () => {
     await until({ check: () => !alive(before) })
     await manager.stop()
   })
+  test("a call left on the server before a credential changed ends when the server is disconnected, suspended or disabled", async () => {
+    for (const how of ["disconnect", "suspend", "disable", "reconnect"] as const) {
+      let env = { EXTRA: "a" }, enabled = true
+      const manager = newManager({ configLoader: () => ({ servers: { fake: fakeConfig({ env, ...(enabled ? {} : { enabled }) }) } as never, errors: [] }) })
+      const before = Number((await manager.callTool({ directory: PROJ, server: "fake", tool: "pid", args: {} })).text)
+      const slow = manager.callTool({ directory: PROJ, server: "fake", tool: "slow", args: { ms: 20_000 } }).then((result) => result.isError === true, () => true)
+      await Bun.sleep(50)
+      env = { EXTRA: "b" }
+      await manager.invalidate(undefined)
+      expect(alive(before)).toBe(true)
+      if (how === "disconnect") await manager.disconnect!({ directory: PROJ, server: "fake" })
+      else if (how === "suspend") await manager.suspend!({ directory: PROJ, server: "fake" })
+      else if (how === "reconnect") await manager.restart({ directory: PROJ, server: "fake" })
+      else { enabled = false; await manager.invalidate(undefined) }
+      expect(await slow).toBe(true)
+      await until({ check: () => !alive(before) })
+      await manager.stop()
+    }
+  })
   test("stop leaves no child processes and clears timers", async () => {
     const { clock, timers } = fakeClock()
     const manager = createMcpManager({ configLoader: loader({ second: fakeConfig() }), clock })
