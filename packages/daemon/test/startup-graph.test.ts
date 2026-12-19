@@ -108,6 +108,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["packages-page", "profile-overrides", "customize-rows"]) expect(inputs.has(`apps/cli/src/view/${file}.ts`), file).toBe(false)
   // /sessions draws and takes keys from its own module, loaded when the page opens.
   expect(inputs.has("apps/cli/src/view/sessions-page.ts")).toBe(false)
+  // /whatsnew's highlights and preferences are evaluated only when the page opens.
+  for (const file of ["apps/cli/src/ui/app/whats-new.ts", "apps/cli/src/view/whatsnew-page.ts", "apps/cli/src/whats-new-highlights.ts"]) expect(inputs.has(file), file).toBe(false)
   // /today's controller loads with its first command; the daemon's brief, rules and file with the first `today.open` or Today turn.
   for (const file of ["apps/cli/src/ui/app/today.ts", "packages/daemon/src/today.ts"]) expect(inputs.has(file), file).toBe(false)
   // /marketplace's controller, keys and drawing load with the page; what a profile would take over loads with the first preview.

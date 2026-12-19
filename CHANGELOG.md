@@ -17,9 +17,12 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 ### Changed
 
 - The side chat (`/btw`) has buttons for a new chat, earlier ones, its size and closing. It shows what its tools printed, suggests first questions, and sends an answer to the main prompt as a draft with `↗ to chat`.
+- `/whatsnew` opens with what is worth trying in this version: an example as you would see it, its command ready to try, and every change one key away. It calls a model only if you ask with `p`, after showing the cost.
 
 ### Fixed
 
+- Pressing Esc many times while MendCode is busy stops the turn once, puts the message back once, and says it is stopping.
+- `/changes` shows your edited files first in a folder with thousands of untracked files, and opens faster there.
 - Chats on Claude Code wait less at a compaction: the summary written ahead is kept between turns, and one still being written is no longer thrown away.
 - A bot's chat shows the model you picked in it when you come back, and the default effort of a model whose bot names none instead of nothing.
 - An open page stays with its chat: switch to another chat and back, and `/reviews`, `/settings`, `/usage`, `/changes` and the others return with their tab, row and filter. Pages that show secrets or a key being typed do not.

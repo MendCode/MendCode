@@ -520,6 +520,13 @@ export function createKeys(ctx: AppContext, actions: {
       return requestFrame()
     }
     const click = screenClick ? { ...screenClick, col: screenClick.col - offset } : undefined
+    if (click && state.page === "whatsnew" && state.whatsNew) {
+      const hit = state.whatsNew.hits?.find((hit) => hit.row === click.row && click.col >= hit.from && click.col < hit.to)
+      if (hit) {
+        state.whatsNew.clicked = hit.target
+        return pageKey("\r")
+      }
+    }
     if (click && state.page === "chat" && actions.compactionLive.click(click)) return requestFrame()
     // A click on a row of the Agents strip opens that sub-agent: its session, or its thread when it lives inside this one.
     const agentHit = click && state.page === "chat" && state.agentsArea ? state.agentsArea.ids[click.row - state.agentsArea.top] : undefined

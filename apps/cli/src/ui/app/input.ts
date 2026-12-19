@@ -214,6 +214,8 @@ export function createInput(ctx: AppContext, actions: {
 
   /** The message Esc Esc is taking back: a send waits for it so the resent text does not queue behind a turn that is still stopping. */
   let retracting: Promise<void> | undefined
+  /** The turn an Esc Esc is already stopping, until the daemon answered: more Esc on it wait for that answer instead of stopping it again. */
+  let stoppingTurn: TurnId | undefined
 
   /**
    * The attachments of a prompt with each file's path made readable where the chat runs (the daemon copies it to the hub for a hub's
@@ -574,12 +576,31 @@ export function createInput(ctx: AppContext, actions: {
       if (actions.composer.backtrackEscape()) requestFrame()
       return
     }
+    if (stoppingTurn === turnId) {
+      state.notice = "stopping · waiting for the daemon to answer"
+      return requestFrame()
+    }
     // The first Esc arms the cancel; the working row shows `[esc again to interrupt]` until the window closes.
     if (now() - state.escArmedAt > DOUBLE_ESC_MS) {
       state.escArmedAt = now()
       return requestFrame()
     }
     state.escArmedAt = 0
+    stoppingTurn = turnId
+    state.notice = "stopping…"
+    requestFrame()
+    try {
+      await stopTurn(turnId)
+    } finally {
+      if (stoppingTurn === turnId) stoppingTurn = undefined
+      if (state.notice.startsWith("stopping")) {
+        state.notice = ""
+        requestFrame()
+      }
+    }
+  }
+
+  async function stopTurn(turnId: TurnId) {
     // Nothing answered yet (a typo caught in time): the message is taken back, as if never sent, and waits in the prompt to fix.
     // Not while sub-agents run: the undo cancels them with the turn, and the interrupt below spares them until a third Esc.
     const unanswered = retractable(turnId)

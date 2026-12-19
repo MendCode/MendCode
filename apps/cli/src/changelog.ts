@@ -30,6 +30,28 @@ export function changelogEntries(text: string, version?: string): ChangelogEntry
     .map((section) => ({ ...section, title: section.name === "Unreleased" ? `Unreleased${version ? ` · in ${version}` : ""}` : `${section.name}${section.date ? ` · ${section.date}` : ""}` }))
 }
 
+export type ListedChange = { section: string; /** The changelog's heading over it, or `Other` when it has none. */ group: string; /** Of the running version: its own section, its betas' and the unreleased items the build carries. */ current: boolean; item: string }
+
+/** Every change of every version for `/whatsnew`, the running version's first by kind. A section whose items have no `###` heading keeps them. */
+export function listedChanges(version?: string, text = fs.readFileSync(changelogFile, "utf8")): ListedChange[] {
+  const entries = [...parseChangelog(text).values()].map((section) => {
+    const loose = section.summary.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2).trim())
+    const groups = (["New", "Fixed", "Changed", "Upgrade notes", "Known limitations"] as const).map((group) => [group as string, section.items[group]] as const)
+    return { section, changes: [...groups, ["Other", loose] as const].flatMap(([group, items]) => [...new Set(items)].map((item) => ({ group, item }))) }
+  }).filter((entry) => entry.changes.length)
+  const base = version?.replace(/^v/, "").split(/[-+]/)[0]
+  const ofVersion = (name: string) => name === "Unreleased" || name === `v${base}` || name.startsWith(`v${base}-`)
+  const known = entries.some(({ section }) => ofVersion(section.name))
+  const listed = entries.flatMap(({ section, changes }, index) => {
+    // "Same code as v0.0.2-beta.1" is not a change of the version it closes.
+    const current = known ? ofVersion(section.name) : index === 0
+    return changes.filter(({ group }) => !current || group !== "Upgrade notes" || changes.length > 1).map((change) => ({ section: `${section.name}${section.date ? ` · ${section.date}` : ""}`, current, ...change }))
+  })
+  const rank = ["New", "Fixed", "Changed"]
+  const at = (group: string) => rank.includes(group) ? rank.indexOf(group) : rank.length
+  return [...listed.filter((change) => change.current).sort((a, b) => at(a.group) - at(b.group) || a.group.localeCompare(b.group)), ...listed.filter((change) => !change.current)]
+}
+
 /** Where the copyable prompt says the changes are: this build's release page, or `/changelog` for a build with no release. */
 export function changesWhere(version: string): string {
   const channel = channelOfVersion(version)
