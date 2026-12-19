@@ -29,7 +29,7 @@ test("concurrent computer calls share initialization and retain the live feature
     const initializedReads = reads
     expect(initializedReads).toBeGreaterThan(0)
     enabled = true
-    expect((await control.port("one" as SessionId).capture({}, new AbortController().signal)).output).toContain("macOS only")
+    expect((await control.port("one" as SessionId).capture({}, new AbortController().signal)).output).toContain("macOS, Linux and Windows only. Next: Do not retry")
     expect(reads).toBe(initializedReads)
   } finally { control.stop() }
 })

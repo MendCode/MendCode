@@ -2,13 +2,13 @@ import { z } from "zod"
 import { ComputerTarget, ComputerNode, type ComputerApp, type ComputerWindow } from "@mendcode/protocol"
 import { identified, NotDelivered, type ComputerAccessibility } from "./computer-accessibility"
 import { computerOutput } from "@mendcode/tools"
-import { APP_NAME, ensureApp, launchApp, type Link } from "./computer-app"
+import { APP_NAME, type Link } from "./computer-link"
 
 class NativeRejected extends Error {}
 /** Nothing was sent to any app: Accessibility is off for the app. */
 class PermissionMissing extends NotDelivered {}
 const Reply = z.discriminatedUnion("ok", [z.strictObject({ ok: z.literal(true), value: z.unknown() }), z.strictObject({ ok: z.literal(false), error: z.string().max(4096), delivery: z.enum(["not_delivered", "unknown"]).optional(), code: z.string().max(32).optional() })])
-const Method = z.enum(["accessibility", "posted_event"])
+const Method = z.enum(["accessibility", "posted_event", "system_input"])
 const Dispatched = z.object({ method: Method.optional() })
 const Outcome = z.strictObject({ index: z.number().int().min(0).max(15), outcome: z.enum(["dispatched", "failed", "unknown"]), error: z.string().max(4096).optional(), method: Method.optional() })
 const App = z.strictObject({ bundleID: z.string().min(1).max(256), appName: z.string().max(256), pid: z.number().int().positive(), windows: z.number().int().nonnegative().optional(), menuBar: z.literal(true).optional(), active: z.literal(true).optional() })
@@ -18,7 +18,9 @@ const Selected = z.strictObject({ target: ComputerTarget, focused: z.boolean(), 
 export type NativeOptions = {
   /** An existing helper executable (tests): the app is not built. */
   executable?: string
-  /** How an executable is started and connected; by default the app is opened through LaunchServices, as its own responsible process. */
+  /** Builds or writes the helper and returns its executable (computer-helpers.ts gives the one for this system). */
+  ensure?: (signal: AbortSignal) => Promise<string>
+  /** How an executable is started and connected: on macOS the app is opened through LaunchServices, as its own responsible process. */
   launch?: (executable: string, signal: AbortSignal) => Promise<Link>
   /** How long a tool waits for the Accessibility grant and how often it looks (2 minutes, every second). */
   permissionWait?: { timeoutMs?: number; intervalMs?: number }
@@ -56,11 +58,12 @@ export function createNativeComputer(dir: string, options: NativeOptions = {}): 
     if (stopped) throw new Error("Native computer driver is stopped")
     if (child && child.alive()) return
     disconnect()
-    if (!executable) executable = options.executable ?? await ensureApp(dir, signal)
+    if (!options.launch || !options.executable && !options.ensure) throw new NotDelivered("Native computer control is not available on this system")
+    if (!executable) executable = options.executable ?? await options.ensure!(signal)
     // A new helper cannot take the input lease while the previous one still holds it (bounded by its forced end).
     await leaving
     signal.throwIfAborted()
-    child = await (options.launch ? options.launch(executable, signal) : launchApp(executable, dir, signal))
+    child = await options.launch(executable, signal)
     signal.throwIfAborted()
     reader = child.reader
   }
@@ -145,7 +148,8 @@ export function createNativeComputer(dir: string, options: NativeOptions = {}): 
     },
     async action(target, input, signal) { const reported = Dispatched.safeParse(await request("action", { target, input }, signal)); return { method: reported.success ? reported.data.method : undefined } },
     async batch(target, steps, signal) { return z.array(Outcome).max(16).parse(await request("batch", { target, steps }, signal)) },
-    async navigation(pid, key, signal) { await request("navigation", { pid, key }, signal) },
+    async navigation(pid, key, signal) { const reported = Dispatched.safeParse(await request("navigation", { pid, key }, signal)); return { method: reported.success ? reported.data.method : undefined } },
+    async capture(input, signal) { return z.object({ width: z.number().int().positive().max(1600), height: z.number().int().positive().max(1600), resized: z.boolean().optional() }).parse(await request("capture", input, signal)) },
     async program(target, signal, execute) {
       await request("program", { target, active: true }, signal)
       try { return await execute() }
