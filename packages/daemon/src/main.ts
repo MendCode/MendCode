@@ -1024,6 +1024,8 @@ export const daemon = await startDaemon({
           },
           afterWrite,
           lateWriteNotes: afterWrite.late,
+          // Feature `syntax_check` (docs/syntax-check.md): on in every tier; `/tier syntax_check off` turns it off.
+          syntaxCheck: () => featureOn(store.settings.get(), "syntax_check", { safeMode }),
           oneTree: oneTree.note,
           overlap,
           // A `grep` or a shell grep/rg for identifiers the code graph knows carries its answer above the search's own output.

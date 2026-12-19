@@ -414,7 +414,7 @@ Version 0.x: expect changes between releases, and back up your data before upgra
 
 ## Build from source
 
-With Bun (CI pins 1.3.13) and the pinned pnpm 11.17.0 ([package.json](package.json)):
+With Bun 1.4.5 (what CI and the releases use, [.bun-version](.bun-version)) and the pinned pnpm 11.17.0 ([package.json](package.json)):
 
 ```sh
 pnpm install --frozen-lockfile --config.minimumReleaseAge=10080
@@ -559,6 +559,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Cache countdown (footer)](docs/layout.md) (`cache_countdown`) | — | — | Opt-in | /footer +warm |
 | [One tree: sessions sharing a checkout](docs/one-tree.md) (`one_tree`) | — | Included | Included | /tier one_tree off |
 | [Overlap notes: calls at the same time in one repository](docs/overlap.md) (`overlap_notes`) | — | Included | Included | /tier overlap_notes off |
+| [Syntax check after every edit](docs/syntax-check.md) (`syntax_check`) | Included | Included | Included | /tier syntax_check off |
 | [Advisor model](docs/advisor.md) (`advisor`) | — | Opt-in | Opt-in | /advisor &lt;model&gt; |
 | [Visible plan (todo and its guidance)](docs/layout.md) (`visible_plan`) | — | Included | Included | /tier visible_plan off |
 | [Code graph autopilot](docs/code-graph.md) (`graph_autopilot`) | — | — | Included | /tier graph_autopilot on\|off (on by default in nightly, dev and local builds only) |

@@ -78,6 +78,8 @@ const MAX_ROOTS = 128
 /** Overlapping calls one result names; more are counted. */
 const MAX_OTHERS = 4
 const MAX_FILES = 5
+/** Linux stamps files from a clock that moves once per kernel tick (up to 10 ms): a file written now can carry a time a little before `Date.now()`. */
+const FILE_CLOCK_LAG_MS = 10
 
 type Actor = { sessionId: string; agent?: string | undefined; user?: boolean | undefined }
 type Seen = Actor & { what: string; files: string[]; kind: OverlapKind; command: ReturnType<typeof commandKind> | undefined }
@@ -314,7 +316,7 @@ export function createRepoOverlap(deps: Deps) {
             const [before, after] = await Promise.all([entry.since, dirty(root).catch(() => undefined)])
             // Changed meanwhile: its state moved between the two looks, or it was written after the overlap began (the first look
             // runs a moment after that, and may already see a quick write).
-            const written = (stamp: string | undefined) => Number(stamp?.split(":").at(-1)) >= (entry.sinceAt ?? Infinity)
+            const written = (stamp: string | undefined) => Number(stamp?.split(":").at(-1)) >= (entry.sinceAt ?? Infinity) - FILE_CLOCK_LAG_MS
             if (before && after) for (const file of new Set([...before.keys(), ...after.keys()])) if (before.get(file) !== after.get(file) || written(after.get(file))) disk.add(file)
           }
           // An edit's own files are its own write: what else changed is told to the calls that read or check the tree.

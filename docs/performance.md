@@ -917,6 +917,30 @@ the first shell or edit call while `overlap_notes` is on; `git status` runs only
 
 Every difference is inside the spread of the runs; the binary grows by the new code (16 KB).
 
+### Measured, syntax check after an edit (2026-12-18)
+
+The [syntax check](syntax-check.md) adds no start-up work: `packages/tools/src/syntax-check.ts` is a chunk of its own (2.5 KB),
+outside the start-up graph (guarded in `startup-graph.test.ts`), loaded with the first write while `syntax_check` is on. Start-up
+chunks grew by 796 bytes (the option and the call in the engine). `perf-attrib.ts`, 3 faux-engine rounds a side: nothing above the
+measured noise (footprint ready 59.3 / 59.5 MB, after 63.7 / 63.1 MB, binary bytes equal).
+
+A real edit turn (`real.ts` with the prompt changed to one `edit` of `src/theme.ts`, minimalist tier, GPT-6-Luna, 3 alternating
+rounds, medians):
+
+| | Base | Change |
+|---|---|---|
+| Footprint at the prompt | 65 MB | 65 MB |
+| Footprint after the reply | 68 MB | 68 MB |
+| Peak footprint | 76 MB | 76 MB |
+| Footprint at rest | 67 MB | 67 MB |
+| Resident size after the reply | 147 MB | 148 MB |
+| Turn CPU | 1.03 s | 1.06 s |
+
+Every difference is inside the spread of the runs (turn CPU 0.87 to 1.46 s). Per check, in process (Bun 1.3.13, M-series Mac):
+loading the module 0.7 ms and the first TypeScript parse 0.6 ms once; then a median of 0.07 ms for a 2.4 KB file, 0.11 ms for
+8 KB, 0.21 ms for 19 KB and 0.05 ms for a 1 KB JSON file. Bun's parser keeps the memory of the largest file it parsed: about
+1.5 MB after a 19 KB file, 5 MB after 280 KB and 13 MB after 680 KB; files over 256 KiB are skipped to keep that below about 5 MB.
+
 ### Measured, new models and free quota reads (2026-12-12)
 
 Model discovery (`model-discovery.ts`), the usage-page readers (`chatgpt-usage.ts`, `claude-usage.ts`, engine-claude's
