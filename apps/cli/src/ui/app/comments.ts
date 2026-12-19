@@ -422,7 +422,7 @@ export function createComments(ctx: AppContext, actions: {
    * What the pending comments and the typed text become: the envelope message (an extension may reshape it), or an error to show. Undefined
    * when there is nothing to attach (feature off, no comments, a mode still open): the text goes as typed.
    */
-  function attach(general: string): { message: string } | { error: string } | undefined {
+  function attach(general: string): { message: string; comments: readonly ReplyComment[] } | { error: string } | undefined {
     const comments = store.active()
     if (!enabled() || !comments.length || store.composing) return undefined
     const profile = state.tuiProfile
@@ -431,15 +431,24 @@ export function createComments(ctx: AppContext, actions: {
     if (reshaped !== undefined) message = reshaped
     if (!message.trim()) return { error: "nothing to send" }
     if (message.length > MAX_MESSAGE_CHARS) return { error: `comments and text are ${message.length} characters, over the ${MAX_MESSAGE_CHARS} limit · shorten or drop some` }
-    return { message }
+    return { message, comments }
   }
 
-  /** The message was sent: the comments are spent. */
-  function sent() {
-    if (!store.count && !store.parked) return
-    logCommentEvent(ctx.input.dataDir, { kind: "sent", sessionId: state.sessionId, count: store.count })
-    leave()
-    store.clear()
+  /** The message was sent (or is kept to be sent): the comments it carries are spent. One written while it went belongs to the next message. */
+  function sent(comments: readonly ReplyComment[]) {
+    const spent = store.spend(comments)
+    if (!spent) return
+    logCommentEvent(ctx.input.dataDir, { kind: "sent", sessionId: state.sessionId, count: spent })
+    if (!store.composing) leave()
+    actions.syncDraft()
+    requestFrame()
+  }
+
+  /** A message kept to be sent was refused in the end: its comments come back with it. */
+  function unsent(comments: readonly ReplyComment[]) {
+    if (!comments.length) return
+    store.putBack(comments)
+    store.owner = state.sessionId
     actions.syncDraft()
     requestFrame()
   }
@@ -739,6 +748,7 @@ export function createComments(ctx: AppContext, actions: {
     copied,
     attach,
     sent,
+    unsent,
     draftView,
     restore,
     resume,

@@ -70,7 +70,10 @@ export default defineTool({
 
     if (background) {
       if (!context.background) return fail({ title, message: "background tasks are not available here; run it without background" })
-      const taskPolicy = context.shellPolicy?.login ? await import("../shell-snapshot").then((module) => module.snapshotPolicy({ shell: context.shell ?? defaultShell(), policy: context.shellPolicy, environment: context.environment ?? process.env })) : context.shellPolicy
+      // In a sandbox the login shell runs inside it with the command, as its profile files are programs too: no snapshot is taken outside.
+      const taskPolicy = context.shellPolicy?.login && !context.sandbox ? await import("../shell-snapshot").then((module) => module.snapshotPolicy({ shell: context.shell ?? defaultShell(), policy: context.shellPolicy, environment: context.environment ?? process.env })) : context.shellPolicy
+      // Reading the login environment took a moment: a cancel that came meanwhile means nothing starts.
+      if (context.signal.aborted) return fail({ title, message: "cancelled" })
       const started = context.background.start({ command, cwd, ...(context.shell ? { shell: context.shell } : {}), ...(context.environment ? { environment: context.environment } : {}), ...(context.sandbox ? { sandbox: context.sandbox } : {}), ...(taskPolicy ? { policy: taskPolicy } : {}) })
       if (!started.ok) return fail({ title, message: started.error })
       return {
@@ -87,7 +90,7 @@ export default defineTool({
     const shellFile = context.shell ?? defaultShell()
     const launch = owner ? { policy: context.shellPolicy, environment: context.environment ?? process.env } : agentShellLaunch({ shell: shellFile, policy: context.shellPolicy, environment: context.environment })
     // `loginShell`: the login shell's environment is read once and sourced, not rebuilt by a login shell for every command.
-    const policy = launch.policy?.login ? await import("../shell-snapshot").then((module) => module.snapshotPolicy({ shell: shellFile, policy: launch.policy, environment: launch.environment })) : launch.policy
+    const policy = launch.policy?.login && !context.sandbox ? await import("../shell-snapshot").then((module) => module.snapshotPolicy({ shell: shellFile, policy: launch.policy, environment: launch.environment })) : launch.policy
     if (context.signal.aborted) return fail({ title, message: "cancelled" })
     const wrapped = sandboxCommand({ argv: shellArgv({ shell: shellFile, command, policy }), policy: context.sandbox })
     if (!wrapped.ok) return fail({ title, message: wrapped.error })

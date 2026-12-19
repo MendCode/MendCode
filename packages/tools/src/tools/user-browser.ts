@@ -67,15 +67,36 @@ export function folderSegments(raw: string): string[] {
   return raw.split("/").map((part) => part.trim()).filter(Boolean)
 }
 
-/** One line of what the plan does, for the approval and for tests. */
+/** The longest plan one approval shows whole; a longer one is refused instead of being approved half seen. */
+const MAX_PLAN_CHARS = 6_000
+
+/** Every id, with runs of them as `4-9`. */
+function idList(ids: readonly number[]): string {
+  const parts: string[] = []
+  for (let at = 0; at < ids.length; at++) {
+    const from = ids[at]!
+    while (ids[at + 1] === ids[at]! + 1) at++
+    parts.push(ids[at] === from ? String(from) : `${from}-${ids[at]}`)
+  }
+  return parts.join(", ")
+}
+
+/** What the plan does, one change per line with every tab it touches and where each goes, for the approval and for tests. */
 export function describePlan(plan: TabPlan): string {
   const parts: string[] = []
-  for (const group of plan.groups ?? []) parts.push(`${group.groupId === undefined ? "group" : `add to group ${group.groupId}`} ${group.title ? JSON.stringify(group.title) : "(untitled)"}${group.color ? ` (${group.color})` : ""}: ${group.tabIds.length} tab(s)`)
-  if (plan.move?.length) parts.push(`reorder ${plan.move.length} tab(s)`)
-  if (plan.unpin?.length) parts.push(`unpin ${plan.unpin.length}`)
-  if (plan.pin?.length) parts.push(`pin ${plan.pin.length}`)
-  if (plan.close?.length) parts.push(`close ${plan.close.length} tab(s): ${plan.close.slice(0, 30).join(", ")}${plan.close.length > 30 ? ", …" : ""}`)
-  return parts.join("; ")
+  const change = (what: string, ids: readonly number[] | undefined) => { if (ids?.length) parts.push(`${what} ${ids.length} tab(s): ${idList(ids)}`) }
+  change("unpin", plan.unpin)
+  change("close", plan.close)
+  for (const group of plan.groups ?? []) parts.push(`${group.groupId === undefined ? "group" : `add to group ${group.groupId}`} ${group.title ? JSON.stringify(group.title) : "(untitled)"}${group.color ? ` (${group.color})` : ""}${group.collapsed === undefined ? "" : group.collapsed ? ", collapsed" : ", expanded"}: ${group.tabIds.length} tab(s): ${idList(group.tabIds)}`)
+  if (plan.move?.length) parts.push(`move ${plan.move.length} tab(s): ${plan.move.map((move) => `${move.tabId} to position ${move.index}${move.windowId === undefined ? "" : ` of window ${move.windowId}`}`).join(", ")}`)
+  change("pin", plan.pin)
+  return parts.join("\n")
+}
+
+/** Why the call cannot be approved as it is: its card would not show every tab it changes. */
+function tooLongToShow(args: { plan?: TabPlan | undefined; tabIds?: number[] | undefined }): string | undefined {
+  const length = args.plan ? describePlan(args.plan).length : args.tabIds ? idList(args.tabIds).length : 0
+  return length > MAX_PLAN_CHARS ? "this changes more tabs than one approval can show; split it into smaller calls" : undefined
 }
 
 /** The port's input for the call, or the reason the arguments do not make one. */
@@ -127,6 +148,7 @@ export function createUserBrowserTool({ port }: { port: UserBrowserPort }) {
     permissionFor: ({ action }) => (OBSERVING.has(action) ? "read" : "execute"),
     // Enforced here, not only asked in the prompt: whatever the permission mode or allow rules, these three wait for the user.
     approvalFor: ({ action }) => CHANGES_USER_TABS.has(action),
+    refusalFor: (args) => (args.action === "organize_tabs" || args.action === "bookmark_tabs" ? tooLongToShow(args) : undefined),
     args: z.object({
       action: z.enum(ACTIONS).describe("What to do"),
       url: z.string().min(1).max(4_096).optional().describe("open: absolute http or https URL"),
@@ -141,8 +163,8 @@ export function createUserBrowserTool({ port }: { port: UserBrowserPort }) {
       close: z.boolean().optional().describe("bookmark_tabs: close the tabs after bookmarking"),
     }),
     async preview(args) {
-      if (args.action === "organize_tabs" && args.plan) return `Plan for your browser tabs: ${describePlan(args.plan)}\nA snapshot is saved first; undo_tabs restores it.`
-      if (args.action === "bookmark_tabs") return `Bookmark ${args.tabIds?.length ?? 0} tab(s) into ${args.folder ?? "?"}${args.close ? " and close them" : ""}.`
+      if (args.action === "organize_tabs" && args.plan) return `Plan for your browser tabs (numbers are the ids of the tab list):\n${describePlan(args.plan)}\nA snapshot is saved first; undo_tabs restores it.`
+      if (args.action === "bookmark_tabs") return `Bookmark ${args.tabIds?.length ?? 0} tab(s) into ${args.folder ?? "?"}${args.close ? " and close them" : ""}: ${idList(args.tabIds ?? [])}`
       if (args.action === "undo_tabs") return "Restore the tabs as they were before the last organize or closing bookmark."
       return undefined
     },

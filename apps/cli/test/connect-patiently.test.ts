@@ -115,3 +115,14 @@ describe("what the start says while it waits", () => {
     expect(connecting.slice(0, leaveAt)).not.toContain("process.stderr.write(")
   })
 })
+
+test("a note longer than the terminal is cut to its row, so it never wraps and scrolls the frame that is on screen", async () => {
+  const { startNoteWriter } = await import("../src/connect-patiently")
+  const written: string[] = []
+  const stream = { isTTY: true, rows: 10, columns: 30, write: (text: string) => void written.push(text) }
+  startNoteWriter({ handingOver: true, out: stream, err: stream }).say("the daemon did not answer (no reply to hello within 15 s);\ntrying again")
+  const text = written[0]!.replace(/\x1b(?:[78]|\[[\d;]*[A-Za-z])/g, "")
+  expect(text.length).toBeLessThan(30)
+  expect(text).toStartWith(" the daemon did not answer")
+  expect(text).not.toContain("\n")
+})

@@ -20,8 +20,10 @@ export const SNAPSHOT_TTL_MS = 10 * 60_000
 const FAILURE_BACKOFF_MS = 5 * 60_000
 const CAPTURE_TIMEOUT_MS = 5_000
 const CAPTURE_LIMIT_BYTES = 4 * 1024 * 1024
-/** Functions beyond this size are left out: sourcing them would cost more than the login shell saves. */
+/** Functions beyond this size are not recorded (sourcing them would cost more than the login shell saves): such a shell keeps `-l`. */
 const MAX_FUNCTION_BYTES = 96 * 1024
+/** A file handed to a command stays this long after its last use, so the command has sourced it before it goes. */
+const RETIRE_MS = 60_000
 const SEPARATOR = "\0@@mendcode-functions@@\0"
 /** Variables a shell sets for its own run; never carried over. */
 const SKIPPED = new Set(["PWD", "OLDPWD", "SHLVL", "_", "PS1", "PS2", "PS4", "RANDOM", "SECONDS", "LINENO", "TERM_SESSION_ID"])
@@ -52,27 +54,33 @@ export function captureScript(shell: string): string {
 export const snapshotSupported = ({ shell, platform = process.platform }: { shell: string; platform?: string }) => platform !== "win32" && shellFamily(shell) === "posix" && !/(?:^|[\\/])(?:fish|nu|csh|tcsh)$/.test(shell)
 
 /**
- * The text of a snapshot: an `export` line for each variable the login shell added or changed against `base`, then its functions.
- * Undefined when the capture is not in the shape this expects (the caller then keeps the login shell).
+ * The text of a snapshot: an `export` line for each variable the login shell added or changed against `base`, an `unset` for each it removed,
+ * then its functions. Undefined when the capture is not in the shape this expects, or its functions are too large to carry (the caller then
+ * keeps the login shell).
  */
 export function renderSnapshot({ raw, base }: { raw: string; base: Readonly<Record<string, string | undefined>> }): { text: string; variables: number; functions: number } | undefined {
   const split = raw.indexOf(SEPARATOR)
   const environment = split < 0 ? raw : raw.slice(0, split)
   const functions = split < 0 ? "" : raw.slice(split + SEPARATOR.length)
   const lines: string[] = []
+  const present = new Set<string>()
+  const carried = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !SKIPPED.has(name) && !VOLATILE.test(name)
   for (const entry of environment.split("\0")) {
     const equals = entry.indexOf("=")
     if (equals <= 0) continue
     const name = entry.slice(0, equals)
     const value = entry.slice(equals + 1)
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || SKIPPED.has(name) || VOLATILE.test(name)) continue
-    if (base[name] === value) continue
+    present.add(name)
+    if (!carried(name) || base[name] === value) continue
     lines.push(`export ${name}=${quote(value)}`)
   }
   // Without PATH the capture did not run a shell's environment at all.
   if (!environment.includes("\0PATH=") && !environment.startsWith("PATH=")) return undefined
-  const keepFunctions = functions.trim() !== "" && Buffer.byteLength(functions) <= MAX_FUNCTION_BYTES
-  const text = `# mendcode shell snapshot\n${lines.join("\n")}\n${keepFunctions ? `${functions.trimEnd()}\n` : ""}`
+  if (Buffer.byteLength(functions) > MAX_FUNCTION_BYTES) return undefined
+  const keepFunctions = functions.trim() !== ""
+  // What the profile removed is removed here too: the command starts from the environment the login shell started from.
+  const removed = Object.keys(base).filter((name) => base[name] !== undefined && !present.has(name) && carried(name)).map((name) => `unset ${name}`)
+  const text = `# mendcode shell snapshot\n${[...lines, ...removed].join("\n")}\n${keepFunctions ? `${functions.trimEnd()}\n` : ""}`
   return { text, variables: lines.length, functions: keepFunctions ? (functions.match(/^\S+ \(\)/gm) ?? []).length : 0 }
 }
 
@@ -91,7 +99,9 @@ export function snapshotKey({ shell, environment, home = homedir(), files = [...
 
 let directory: string | undefined
 let counter = 0
-const kept = new Map<string, { at: number; snapshot: Snapshot | undefined; failed?: boolean }>()
+const kept = new Map<string, { at: number; used: number; snapshot: Snapshot | undefined; failed?: boolean }>()
+/** Files a newer capture of the same environment replaced, with when they were last handed out. */
+let replaced: Array<{ path: string; used: number }> = []
 const running = new Map<string, Promise<Snapshot | undefined>>()
 let exitHook = false
 const written = new Set<string>()
@@ -152,18 +162,26 @@ export async function ensureSnapshot({ shell, environment, now = Date.now }: { s
   if (!snapshotSupported({ shell })) return undefined
   const key = snapshotKey({ shell, environment })
   const hit = kept.get(key)
-  if (hit && now() - hit.at < (hit.failed ? FAILURE_BACKOFF_MS : SNAPSHOT_TTL_MS)) return hit.snapshot
+  if (hit && now() - hit.at < (hit.failed ? FAILURE_BACKOFF_MS : SNAPSHOT_TTL_MS)) { hit.used = now(); return hit.snapshot }
   const pending = running.get(key)
   if (pending) return pending
   const task = capture({ shell, environment }).then((snapshot) => {
-    const old = [...kept.entries()].filter(([name, entry]) => name !== key && entry.snapshot && entry.snapshot.shell === shell)
-    kept.set(key, { at: now(), snapshot, ...(snapshot ? {} : { failed: true }) })
-    // Only the newest snapshot of a shell stays on disk.
-    for (const [name, entry] of old) {
-      try { unlinkSync(entry.snapshot!.path) } catch { /* already gone */ }
-      written.delete(entry.snapshot!.path)
-      kept.delete(name)
+    const at = now()
+    const before = kept.get(key)
+    if (before?.snapshot) replaced.push({ path: before.snapshot.path, used: before.used })
+    kept.set(key, { at, used: at, snapshot, ...(snapshot ? {} : { failed: true }) })
+    // Another session may have been handed one of these a moment ago and not have sourced it yet: only what has rested goes.
+    for (const [name, entry] of [...kept]) {
+      if (name === key || at - entry.used < RETIRE_MS) continue
+      if (entry.snapshot) replaced.push({ path: entry.snapshot.path, used: entry.used })
+      if (entry.snapshot || at - entry.at >= FAILURE_BACKOFF_MS) kept.delete(name)
     }
+    replaced = replaced.filter((file) => {
+      if (at - file.used < RETIRE_MS) return true
+      try { unlinkSync(file.path) } catch { /* already gone */ }
+      written.delete(file.path)
+      return false
+    })
     return snapshot
   }).finally(() => running.delete(key))
   running.set(key, task)
@@ -173,6 +191,7 @@ export async function ensureSnapshot({ shell, environment, now = Date.now }: { s
 /** Test hook: forget every snapshot and remove its file. */
 export function resetSnapshots() {
   removeWritten()
+  replaced = []
   kept.clear()
   running.clear()
 }

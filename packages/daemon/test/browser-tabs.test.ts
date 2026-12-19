@@ -15,6 +15,7 @@ function fakeBrowser({ organizeTabs, tabs, groups = [] }: { organizeTabs: boolea
   let nextTab = 1000
   let nextGroup = 500
   let nextBookmark = 10
+  let nextWindow = 100
   const state = {
     tabs: tabs.map((tab, position) => ({ windowId: 1, index: position, pinned: false, groupId: -1, title: `Title ${tab.id}`, ...tab })) as FakeTab[],
     groups: [...groups],
@@ -42,6 +43,16 @@ function fakeBrowser({ organizeTabs, tabs, groups = [] }: { organizeTabs: boolea
       local: {
         get: async (key: string) => ({ [key]: state.store[key] }),
         set: async (values: Record<string, unknown>) => void Object.assign(state.store, structuredClone(values)),
+        remove: async (key: string) => void delete state.store[key],
+      },
+    },
+    windows: {
+      create: async ({ tabId }: { tabId: number }) => {
+        const tab = find(tabId)
+        tab.windowId = ++nextWindow
+        tab.index = 0
+        reindex()
+        return { id: tab.windowId }
       },
     },
     tabs: {
@@ -78,6 +89,7 @@ function fakeBrowser({ organizeTabs, tabs, groups = [] }: { organizeTabs: boolea
       },
       move: async (id: number, { index, windowId }: { index: number; windowId?: number }) => {
         const tab = find(id)
+        if (windowId !== undefined && !state.tabs.some((item) => item.windowId === windowId)) throw new Error(`No window with id: ${windowId}`)
         if (windowId !== undefined) tab.windowId = windowId
         const others = state.tabs.filter((item) => item.windowId === tab.windowId && item !== tab).sort((a, b) => a.index - b.index)
         others.splice(Math.min(index, others.length), 0, tab)
@@ -164,6 +176,20 @@ describe("tool arguments", () => {
     expect(text).toContain('"Docs"')
     expect(text).toContain("close 1 tab(s): 4")
   })
+
+  test("the approval names every tab a plan touches and where each goes; a plan too long to show whole is refused", async () => {
+    const tool = createUserBrowserTool({ port: { run: async () => ({ ok: true, text: "" }) } })
+    const close = [...Array.from({ length: 60 }, (_, index) => index + 1), 90]
+    const text = await tool.preview!({ action: "organize_tabs", plan: { groups: [{ groupId: 7, tabIds: [70, 72], collapsed: true }], move: [{ tabId: 80, index: 3, windowId: 2 }], pin: [81], close } }, {} as never)
+    expect(text).toContain("close 61 tab(s): 1-60, 90")
+    expect(text).toContain("add to group 7 (untitled), collapsed: 2 tab(s): 70, 72")
+    expect(text).toContain("80 to position 3 of window 2")
+    expect(text).toContain("pin 1 tab(s): 81")
+    expect(await tool.preview!({ action: "bookmark_tabs", tabIds: [4, 5, 9], folder: "A", close: true }, {} as never)).toContain("4-5, 9")
+    const scattered = Array.from({ length: 2_000 }, (_, index) => index * 1_000_003)
+    expect(tool.refusalFor!({ action: "organize_tabs", plan: { close: scattered } })).toContain("split it")
+    expect(tool.refusalFor!({ action: "organize_tabs", plan: { close } })).toBeUndefined()
+  })
 })
 
 describe("bridge side", () => {
@@ -206,7 +232,7 @@ describe("extension files", () => {
   test("the manifest asks for bookmarks and sessions, bumps the version and is valid JSON", () => {
     const parsed = JSON.parse(manifest.replace("__KEY__", "k")) as { version: string; permissions: string[] }
     expect(parsed.permissions).toEqual(expect.arrayContaining(["tabs", "tabGroups", "bookmarks", "sessions"]))
-    expect(parsed.version).toBe("0.2.0")
+    expect(parsed.version).toBe("0.2.1")
   })
 
   test("the popup has the switch, off until the user sets it", () => {
@@ -251,6 +277,12 @@ describe("listing", () => {
     expect(data.tabs[0].pinned).toBe(true)
     expect(data.duplicates).toEqual([[2, 3]])
     expect(Object.keys(data.tabs[0]).sort()).toEqual(["active", "groupId", "index", "pinned", "tabId", "title", "url", "windowId"])
+  })
+
+  test("two long URLs that differ only past the shown part are not duplicates", async () => {
+    const long = `https://example.com/${"a".repeat(400)}`
+    const { extension } = fakeBrowser({ organizeTabs: true, tabs: [{ id: 1, url: `${long}?page=1` }, { id: 2, url: `${long}?page=2` }, { id: 3, url: `${long}?page=2` }] })
+    expect((await extension.performTabs!({ op: "all_tabs" })).duplicates).toEqual([[2, 3]])
   })
 
   test("long URLs are clipped", async () => {
@@ -343,6 +375,25 @@ describe("organize and undo", () => {
     await extension.performTabs!({ op: "undo_tabs" })
     expect(state.created).toEqual(["https://news.example.org/"])
     expect(state.tabs.some((tab) => tab.url === "https://news.example.org/")).toBe(true)
+  })
+
+  test("a window closed with its tabs is opened again on undo, with all of them in it", async () => {
+    const { state, extension } = fakeBrowser({ organizeTabs: true, tabs: [...sample(), { id: 6, url: "https://example.net/two", windowId: 2, index: 1 }] })
+    await extension.performTabs!({ op: "organize_tabs", plan: { close: [5, 6] } })
+    expect(state.tabs.some((tab) => tab.windowId === 2)).toBe(false)
+    const undone = await extension.performTabs!({ op: "undo_tabs" })
+    expect(undone.misplaced).toBeUndefined()
+    const second = state.tabs.filter((tab) => tab.windowId !== 1).sort((a, b) => a.index - b.index)
+    expect(second.map((tab) => tab.url)).toEqual(["https://example.net/", "https://example.net/two"])
+    expect(new Set(second.map((tab) => tab.windowId)).size).toBe(1)
+  })
+
+  test("a snapshot is used once: a second undo opens nothing", async () => {
+    const { state, extension } = fakeBrowser({ organizeTabs: true, tabs: sample() })
+    await extension.performTabs!({ op: "organize_tabs", plan: { close: [4] } })
+    await extension.performTabs!({ op: "undo_tabs" })
+    await expect(extension.performTabs!({ op: "undo_tabs" })).rejects.toThrow("nothing to undo")
+    expect(state.tabs).toHaveLength(5)
   })
 
   test("undo with no snapshot says so", async () => {

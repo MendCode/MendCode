@@ -13,16 +13,20 @@ export function createPorts(ctx: AppContext) {
   const hubOf = (sessionId: string) => [...state.sessions, ...state.paletteSessions].find((listed) => listed.sessionId === sessionId)?.hub
   const reason = (message: string) => message.replace(/^\[[A-Z]+\]:\s*/, "")
 
-  async function ask(op: "list" | "open" | "close", port?: number) {
-    return input.send({ type: "sync.control", input: { action: "ports", op, sessionId: state.sessionId as SessionId, ...(port ? { port } : {}) } } as never)
+  async function ask(op: "list" | "open" | "close", port?: number, sessionId = state.sessionId) {
+    return input.send({ type: "sync.control", input: { action: "ports", op, sessionId: sessionId as SessionId, ...(port ? { port } : {}) } } as never)
   }
 
-  /** Forwards `port` and answers the local port, or says why not. */
+  /** Forwards `port` of the chat on screen and answers the local port, or says why not; undefined too when that chat was left meanwhile. */
   async function forward(port: number): Promise<number | undefined> {
-    const reply = await ask("open", port)
-    if (!reply.ok) { fail(`not forwarded: ${reason(reply.error.message)}`); return undefined }
+    const sessionId = state.sessionId
+    const reply = await ask("open", port, sessionId)
+    const left = state.sessionId !== sessionId
+    if (!reply.ok) { if (!left) fail(`not forwarded: ${reason(reply.error.message)}`); return undefined }
     const result = reply.result as { localPort: number; hub: string; reused?: boolean }
-    forwardedChats.add(state.sessionId)
+    // The forward belongs to the chat that asked. One left while the hub answered had nothing to close yet, so it is closed now.
+    if (left) { void ask("close", port, sessionId).catch(() => undefined); return undefined }
+    forwardedChats.add(sessionId)
     if (!result.reused) say(`${result.hub}:${port} -> localhost:${result.localPort}`, "success")
     requestFrame()
     return result.localPort
@@ -46,10 +50,11 @@ export function createPorts(ctx: AppContext) {
       if (!hub) { say("this chat runs on this machine: its localhost is yours, nothing to forward"); return true }
       if (parsed.op === "open") { await forward(parsed.port); return true }
       if (parsed.op === "close") {
-        const reply = await ask("close", parsed.port)
+        const sessionId = state.sessionId
+        const reply = await ask("close", parsed.port, sessionId)
         if (!reply.ok) { fail(reason(reply.error.message)); return true }
         const closed = (reply.result as { closed?: number } | undefined)?.closed ?? 0
-        if (parsed.port === undefined) forwardedChats.delete(state.sessionId)
+        if (parsed.port === undefined) forwardedChats.delete(sessionId)
         say(closed ? `closed ${closed} forward${closed === 1 ? "" : "s"}` : "no forward was open")
         requestFrame()
         return true

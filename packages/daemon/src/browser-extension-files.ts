@@ -8,7 +8,7 @@ export const manifest = String.raw`{
   "manifest_version": 3,
   "name": "MendCode",
   "description": "Lets MendCode work in its own tab group, in background tabs, on sites you allow, and (if you turn it on) organize your tabs.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "key": "__KEY__",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "tabGroups", "scripting", "nativeMessaging", "storage", "alarms", "bookmarks", "sessions"],

@@ -147,6 +147,16 @@ describe("replacing a running executable", () => {
     expect(readdirSync(box.installDir)).toEqual(["mendcode.exe"])
   })
 
+  test("a new file a scanner holds for a moment is waited for, and the upgrade goes through", async () => {
+    const box = sandbox()
+    writeFileSync(box.exe, "previous")
+    let busy = 2
+    const fs: UpgradeFs = { ...nodeFs, rename: async (from, to) => { if (from.endsWith(".new") && busy-- > 0) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }); await nodeFs.rename(from, to) } }
+    await installWindowsBinary({ fs, target: box.exe, bytes: encoder.encode("next"), sha256: digest("next") })
+    expect(text(box.exe)).toBe("next")
+    expect(text(`${box.exe}.old`)).toBe("previous")
+  })
+
   test("when the previous executable cannot be put back either, the error says where it is", async () => {
     const box = sandbox()
     writeFileSync(box.exe, "previous")

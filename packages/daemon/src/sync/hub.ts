@@ -215,7 +215,22 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     feedTimer = setTimeout(() => { feedTimer = undefined; for (const check of [...feeds]) check() }, FEED_COALESCE_MS)
     ;(feedTimer as { unref?(): void }).unref?.()
   }
+  let closed = false
+  /** The hub is turned off: every wait ends and no timer is left, so nothing reads the sync tables after they are dropped. */
+  function close() {
+    closed = true
+    for (const entry of [...tails.values()]) entry.end()
+    feeds.clear()
+    clearTimeout(feedTimer)
+    clearInterval(feedProbe)
+    feedTimer = undefined
+    feedProbe = undefined
+    for (const entry of pending.values()) clearTimeout(entry.timer)
+    pending.clear()
+    hubPorts?.stop()
+  }
   function listenFeed(check: () => void) {
+    if (closed) return () => {}
     feeds.add(check)
     if (!feedProbe) { feedProbe = setInterval(feedChanged, FEED_PROBE_MS); (feedProbe as { unref?(): void }).unref?.() }
     return () => { feeds.delete(check); if (!feeds.size) { clearInterval(feedProbe); feedProbe = undefined } }
@@ -290,6 +305,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     /** `oneReply`: the pages share one answer frame, so a page that would take it past the frame's room waits for the next ask (a pushed tail sends a frame per page). */
     const collect = (oneReply = true) => {
       const out: Array<{ sessionId: SessionId; from: number; events: SessionEvent[]; hasMore: boolean; lastSeq: number }> = []
+      if (closed) return out
       let bytes = 0
       for (const [sessionId, after] of cursors) {
         const head = state.sessionHead(sessionId)
@@ -508,6 +524,6 @@ export function createHub(ports: SyncPorts, state: SyncState) {
   }
   /** Whether a device that is connected now has the chat open: it answers the chat's approvals, so the chat is not unattended. */
   const attended = (sessionId: SessionId) => { for (const [holder, ids] of attending) if (ids.has(sessionId) && connected(holder)) return true; return false }
-  return { guard, handle, remote, attended, stopPorts: () => hubPorts?.stop(), leases: () => [...leases.values()].filter(live), health: () => health.note() }
+  return { guard, handle, remote, attended, close, leases: () => [...leases.values()].filter(live), health: () => health.note() }
 }
 export type Hub = ReturnType<typeof createHub>

@@ -45,6 +45,8 @@ export type SyncRunFacts = {
   taskParent(taskId: string): string | undefined
   /** The root chat above a session (itself for a root), or undefined when the session is unknown. */
   rootOf(sessionId: string): string | undefined
+  /** The chat a fork was made from: where a merge goes when it names no other. */
+  forkedFrom(sessionId: string): string | undefined
 }
 
 /** Whether a chat is one a device may follow on the hub: a root chat, not held by a device. */
@@ -105,7 +107,10 @@ export function syncRunRefusal(input: SyncRunFacts): string | undefined {
   // A window kept "always" is written to the machine's settings, not to the chat.
   if (command.type === "session.context-window" && command.always) return "[SYNC]: a device sets the context window of one chat on this machine; making it the default for every chat is done on this machine"
   // A merge joins two chats of this machine: both must be ones a device may follow.
-  if (command.type === "session.merge" && command.intoSessionId && (!input.sessionDirectory(command.intoSessionId) || !input.isRoot(command.intoSessionId))) return "[SYNC]: no such chat on this machine"
+  if (command.type === "session.merge") {
+    const into = command.intoSessionId ?? input.forkedFrom(command.sessionId)
+    if (!deviceMayFollow(input, command.sessionId) || into !== undefined && !deviceMayFollow(input, into)) return "[SYNC]: no such chat on this machine"
+  }
   if (command.type === "session.compact" && command.model) return "[SYNC]: a compaction from a device runs on the model of the chat on this machine and cannot pick another"
   if (command.type === "user.submit" && command.selection?.agent) return "[SYNC]: a prompt from a device cannot pick an agent"
   if (command.type === "user.submit" && command.selection?.model) return "[SYNC]: a prompt from a device runs on the model of the chat on this machine and cannot pick another"
