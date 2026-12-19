@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -86,6 +87,19 @@ describe("session.tree", () => {
     const branchId = (branch.ok ? branch.result!.sessionId : "") as SessionId
     expect(await h.client.send({ type: "session.delete", sessionId: h.sessionId })).toMatchObject({ ok: true })
     expect((await tree(h, branchId)).map((node) => node.sessionId)).toEqual([branchId])
+  })
+
+  test("a chat with no sub-agents reads none of the data directory's task records", async () => {
+    const h = await boot()
+    await say(h, "only message")
+    // Another chat's task record that does not parse: a tree that read every record would fail on it.
+    const other = await h.client.send({ type: "session.create", directory: h.dir, title: "elsewhere" })
+    const otherId = (other.ok ? other.result!.sessionId : "") as SessionId
+    const db = new Database(path.join(h.dir, "mendd.db"))
+    db.query("INSERT INTO child_tasks VALUES (?, ?)").run(otherId, JSON.stringify({ parentId: "ses_01M3K99AR430RP1AGHZQN64R74", unreadable: true }))
+    db.close()
+    expect(await h.client.send({ type: "session.tree", sessionId: h.sessionId })).toMatchObject({ ok: true })
+    expect((await tree(h)).map((node) => node.sessionId)).toEqual([h.sessionId])
   })
 })
 

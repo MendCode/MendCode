@@ -34,6 +34,29 @@ describe("goals store", () => {
     store.close()
   })
 
+  test("the goal plan is kept with the goal and cleared with null; a database from before plans gains the column on open", () => {
+    const { store, session, dir } = open()
+    const goalId = ids("goal")
+    store.goals.insert({ goalId, sessionId: session, objective: "ship" })
+    expect(store.goals.current(session)?.plan).toBeUndefined()
+    store.goals.update(goalId, { plan: "{\"steps\":[]}" })
+    expect(store.goals.current(session)?.plan).toBe("{\"steps\":[]}")
+    store.goals.update(goalId, { plan: null })
+    expect(store.goals.current(session)?.plan).toBeUndefined()
+    store.goals.update(goalId, { plan: "{\"kept\":true}" })
+    store.close()
+    // An older build's table has no plan column: opening adds it and the goals read as before.
+    const { Database } = require("bun:sqlite") as typeof import("bun:sqlite")
+    const raw = new Database(path.join(dir, "mendd.db"))
+    raw.run("ALTER TABLE goals DROP COLUMN plan")
+    raw.close()
+    const reopened = openStore({ dir })
+    expect(reopened.goals.current(session)?.goal.objective).toBe("ship")
+    reopened.goals.update(goalId, { plan: "{\"again\":true}" })
+    expect(reopened.goals.current(session)?.plan).toBe("{\"again\":true}")
+    reopened.close()
+  })
+
   test("a replacement keeps the old row as history; clear supersedes without deleting", () => {
     const { store, session, tick } = open()
     const first = ids("goal")

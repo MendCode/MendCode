@@ -649,6 +649,18 @@ export function createClient(options: {
     async memoryControl(directory: string, input: import("@mendcode/protocol").MemoryControlInput) {
       return request({ id: ids("command"), clientId, type: "memory.control", directory, input }, true)
     },
+    /** The read-only memory view (status, preview): open to a session's shell, never writes. */
+    async memoryInspect(directory: string, input: import("@mendcode/protocol").MemoryInspectInput) {
+      return request({ id: ids("command"), clientId, type: "memory.inspect", directory, input }, true)
+    },
+    /** The saved memories that apply to a task, ranked, with the reason for each, within a token budget. Read-only. */
+    async memoryRecall(directory: string, input: import("@mendcode/protocol").MemoryRecallInput) {
+      return request({ id: ids("command"), clientId, type: "memory.recall", directory, input }, true)
+    },
+    /** Proposes a learning for the session's project. It always lands Pending, with the package, session and evidence on it. */
+    async memoryContribute(sessionId: SessionId, input: import("@mendcode/protocol").MemoryContributeInput) {
+      return request({ id: ids("command"), clientId, type: "memory.contribute", sessionId, input }, true)
+    },
     async dreamControl(directory: string, input: import("@mendcode/protocol").DreamControlInput) {
       return request({ id: ids("command"), clientId, type: "dream.control", directory, input }, true)
     },

@@ -15,6 +15,8 @@ export type ShellPolicy = {
   prefix?: string | undefined
   /** POSIX shells only: start the shell with `-l`. */
   login?: boolean | undefined
+  /** POSIX shells only: a file of the login shell's environment and functions, sourced in place of `-l` (shell-snapshot.ts). */
+  snapshot?: string | undefined
 }
 
 const CORE_NAMES = [

@@ -32,7 +32,7 @@ export const AGENT_OPEN_COMMANDS = [
   "mcp.resource.read", "mcp.prompts.list", "mcp.prompt.get", "formatter.status", "lsp.query",
   // memory, loops, workflows: reading
   "memory.list", "memory.search", "memory.graph", "memory.categories", "memory.workspaces", "memory.browse", "memory.sharing.status",
-  "memory.assistant.get", "memory.extraction.list", "evolution.list", "dream.list",
+  "memory.assistant.get", "memory.extraction.list", "memory.inspect", "memory.recall", "evolution.list", "dream.list",
   "loop.list", "loop.templates", "loop.snapshot", "loop.events", "loop.artifacts", "loop.receipt", "loop.export",
   "workflow.list", "workflow.get", "workflow.preview", "workflow.definitions", "workflow.saved", "workflow.revision.get", "workflow.events", "workflow.artifacts",
   "workflow.receipt", "workflow.export",
@@ -50,6 +50,8 @@ export const AGENT_CAPPED_COMMANDS = [
   "session.permission.set", "session.run.configure", "session.model.set", "session.agent.set",
   "attachment.add", "attachment.put", "attachment.paste", "attachment.upload", "attachment.stage",
   "session.delete", "session.archive", "session.rename",
+  // A learning proposed for the session's project: Pending only, rate-limited per session, and only for a session within the caller's authority.
+  "memory.contribute",
 ] as const satisfies readonly CommandType[]
 
 export type AgentCommandClass = "open" | "capped" | "owner"
@@ -92,7 +94,7 @@ export function agentRefusal({ what, ask, instead }: { what: string; ask?: strin
  * Installed profiles (also called packages or plugins) are changed from a session with the `profiles` tool, which asks the user to
  * approve on a card; the shell command is refused. The refusal names that way so it is not a dead end.
  */
-export const PROFILES_INSTEAD = "To do it now, call the profiles tool (find it with tool_search; actions: list, enable, disable, remove, install): the user approves on a card and only their Approve applies it, in every permission mode. Enabling or disabling applies at once: no /reload and no restart. If the tool is not offered, tell the user to open /profiles."
-export const PROFILES_ASK = "approve the change on the profiles tool's card, or to run it from their own terminal or /profiles"
+export const PROFILES_INSTEAD = "Now call the profiles tool (find it with tool_search; actions: list, enable, disable, remove, install, which takes a folder path as sourceId, replace=true updates): the user approves on a card; only their Approve applies it, in any permission mode. It applies at once: no /reload and no restart. If it is not offered, tell the user to open /profiles."
+export const PROFILES_ASK = "approve the change on the profiles tool's card, or to make it in /profiles"
 /** The refusal text parts for a daemon command type: the profiles way for `profiles.*`, the default otherwise. */
 export const agentRefusalFor = (type: string): { ask?: string; instead?: string } => type.startsWith("profiles.") ? { ask: PROFILES_ASK, instead: PROFILES_INSTEAD } : {}

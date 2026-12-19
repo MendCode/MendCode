@@ -44,6 +44,13 @@ export type SidebarProjects = (typeof SIDEBAR_PROJECTS)[number]
 export const SIDEBAR_PROJECTS_FROM = ["you", "all"] as const
 export const SIDEBAR_NEW_CHATS = ["button", "row"] as const
 export type SidebarNewChat = (typeof SIDEBAR_NEW_CHATS)[number]
+/**
+ * How the left list draws (view/sidebar-quiet.ts): `quiet` gives the eye an anchor (project names strong, sessions readable, ages
+ * and counts muted in one right column, `+` only on the selected row, the open session filled, projects not used lately folded);
+ * `classic` is the look it had before.
+ */
+export const SIDEBAR_STYLES = ["quiet", "classic"] as const
+export type SidebarStyle = (typeof SIDEBAR_STYLES)[number]
 export type { SidebarProjectsFrom } from "./sidebar-projects"
 import type { SidebarProjectsFrom } from "./sidebar-projects"
 export const MAX_HIDDEN_PROJECTS = 200
@@ -205,7 +212,7 @@ export type TuiProfile = {
   scrollbarGlyphs: string
   /** The "jump to latest" button drawn while the view is off the bottom. */
   jumpHint: "right" | "center" | "left" | "off"
-  /** Its text; `{n}` is the rows that arrived while scrolled up, `{key}` the End hint. Empty is the default text. */
+  /** Its text; `{n}` is the messages and tool calls that arrived while scrolled up, `{key}` the End hint. Empty is the default text. */
   jumpText: string
   /** Seconds an info or success notice stays (a warning 1.6 times as long); 0 keeps every notice until dismissed. */
   toastSeconds: number
@@ -422,7 +429,7 @@ export type TuiProfile = {
   placeholderText: string
   /** The left session list's first row ("Sessions" and the focus key); off gives the row to the sessions. */
   sidebarHeader: boolean
-  /** The Active button's live count and spinner (the sessions working now); off keeps it a still dot with no number, the switch itself still works. */
+  /** The Active button's live count and its colored mark (the sessions working or waiting now); off keeps it a muted dot with no number, the switch itself still works. */
   sidebarWorking: boolean
   /** The buttons on the left list's top row, in order (`newChat,active`; each `token|icon|label`; `none` hides the row): see docs/sidebar.md "The button row". */
   sidebarButtons: string
@@ -432,6 +439,8 @@ export type TuiProfile = {
   sidebarNewChat: SidebarNewChat
   /** The words on that button or row; empty keeps `New chat`. */
   sidebarNewChatLabel: string
+  /** How the left list draws: `quiet` (clear hierarchy, quiet projects folded) or the `classic` look. */
+  sidebarStyle: SidebarStyle
   /** The running sub-agents and background commands listed over the prompt; off leaves them to /tasks and ctrl+t. */
   showTasks: boolean
   /** Opt-in Jobs panel in the balanced/full dock; minimal draws no dock. */
@@ -483,6 +492,8 @@ export type TuiProfile = {
   images: ImageMode
   /** Images the session produced or received (read image, screenshot, generated, pasted) are drawn in the transcript when `images` finds a protocol. */
   transcriptImages: boolean
+  /** An image waiting in the prompt shows in a card over it: after a paste, and while the cursor or the mouse is on its token. */
+  imagePreview: boolean
   /** URLs and file paths in the transcript are OSC 8 hyperlinks (terminals that ignore them show plain text). */
   hyperlinks: boolean
   /** The editor a file path link opens: a `file://` link for the system's default, an editor's URI scheme, or none (no file links). */
@@ -499,6 +510,8 @@ export type TuiProfile = {
   wheelLines: number
   /** A right click pastes the clipboard into the prompt (reads the local clipboard; off by default). */
   rightClickPaste: boolean
+  /** `:name:` becomes its emoji in the prompt, and `:` plus two letters offers the matching names (on by default). */
+  emojiShortcodes: boolean
   /** The terminal's alternate screen. Off keeps the chat inline so finished output lands in the terminal's scrollback (next launch; `--no-alt-screen` does it for one run). */
   altScreen: boolean
   /** Screen-reader mode: the chat stays inline (no alternate screen), no animation, no mouse reporting, plain text output (docs/accessibility.md; the screen and mouse part applies at the next launch, `--accessible` does it for one run). */
@@ -710,6 +723,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarActiveOnly: false,
   sidebarNewChat: "button",
   sidebarNewChatLabel: "",
+  sidebarStyle: "quiet",
   showTasks: true,
   dockJobs: false,
   usageClock: true,
@@ -739,6 +753,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarSections: "",
   images: "auto",
   transcriptImages: true,
+  imagePreview: true,
   hyperlinks: true,
   fileOpener: "file",
   pathClick: "auto",
@@ -747,6 +762,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   viewerFocus: false,
   wheelLines: 3,
   rightClickPaste: false,
+  emojiShortcodes: true,
   altScreen: true,
   accessible: false,
   glyphs: "auto",
@@ -1106,6 +1122,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     sidebarActiveOnly: bool("sidebarActiveOnly"),
     sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
     sidebarNewChatLabel: oneLine(source.sidebarNewChatLabel, 24),
+    sidebarStyle: oneOf(SIDEBAR_STYLES, source.sidebarStyle) ?? DEFAULT_TUI_PROFILE.sidebarStyle,
     showTasks: bool("showTasks"),
     dockJobs: bool("dockJobs"),
     usageClock: bool("usageClock"),
@@ -1134,6 +1151,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     sidebarSections: normalizeSidebarSections(source.sidebarSections),
     images: oneOf(IMAGE_MODES, source.images) ?? DEFAULT_TUI_PROFILE.images,
     transcriptImages: bool("transcriptImages"),
+    imagePreview: bool("imagePreview"),
     hyperlinks: bool("hyperlinks"),
     fileOpener: oneOf(FILE_OPENERS, source.fileOpener) ?? DEFAULT_TUI_PROFILE.fileOpener,
     pathClick: oneOf(["auto", "panel", "editor"] as const, source.pathClick) ?? DEFAULT_TUI_PROFILE.pathClick,
@@ -1143,6 +1161,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     viewerFocus: bool("viewerFocus"),
     wheelLines: typeof source.wheelLines === "number" && Number.isFinite(source.wheelLines) ? Math.max(1, Math.min(20, Math.floor(source.wheelLines))) : DEFAULT_TUI_PROFILE.wheelLines,
     rightClickPaste: bool("rightClickPaste"),
+    emojiShortcodes: bool("emojiShortcodes"),
     altScreen: bool("altScreen"),
     accessible: bool("accessible"),
     glyphs: oneOf(GLYPH_CHOICES, source.glyphs) ?? "auto",

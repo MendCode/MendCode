@@ -10,6 +10,7 @@ export default defineTool({
   name: "ls",
   description: "List a directory: at most 1000 entries, directories first with a trailing slash. Skips node_modules and .git.",
   permission: "read",
+  concurrent: true,
   args: z.object({ path: z.string().optional().describe("Directory (default: project root)") }),
   async execute({ path }, context) {
     const abs = path ? resolvePath({ cwd: context.cwd, path }) : context.cwd

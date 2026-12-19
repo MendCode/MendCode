@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 
@@ -8,6 +8,17 @@ export const DATA_DIR_NAME = ".mendcode"
 export const LEGACY_DATA_DIR_NAME = ".mendcode-v2"
 /** Where data that `~/.mendcode` held from MendCode v1 is set aside, never deleted. */
 export const V1_ASIDE_NAME = ".mendcode-v1"
+/** Where a daemon whose start failed writes why (one short file, replaced at each failure), relative to its data directory: a detached daemon's stderr goes nowhere, so the terminal that started it reads this. */
+export const START_FAILURE_FILE = "logs/daemon-start-failure.txt"
+
+/** Writes why a daemon's start failed to `START_FAILURE_FILE` (its message, then when); never throws, it runs on the way out. */
+export function recordStartFailure(dir: string, error: unknown) {
+  try {
+    const file = path.join(dir, START_FAILURE_FILE)
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, `${(error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 500)}\npid ${process.pid} at ${new Date().toISOString()}\n`)
+  } catch { /* a read-only or missing data directory: the exit code is still reported */ }
+}
 
 export const defaultDataDir = (home = homedir()) => path.join(home, DATA_DIR_NAME)
 

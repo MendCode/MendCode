@@ -19,11 +19,17 @@ export type ToolContext = {
   cwd: string
   /** The session whose turn runs this call, for tools that record where their result came from (memory). */
   sessionId?: string | undefined
+  /** This call: the same in its `preview` and its `execute`, so a tool can hold what it runs to what the user was shown. */
+  callId?: string | undefined
   /** Frozen by the engine before permission review; never persisted or sent to clients. */
   environment?: Readonly<NodeJS.ProcessEnv>
   shell?: string | undefined
   /** The user typed this call themselves (`!command`): it is theirs, so the agent-origin guard does not apply to it. */
   userInitiated?: boolean | undefined
+  /** Set for `shell_admin` only: the main agent's turn on messages the user typed in their own local terminal. */
+  attended?: boolean | undefined
+  /** `shell_admin`'s elevation runner; tests swap in a fake one. */
+  elevation?: import("./elevated/runner").ElevationLauncher | undefined
   /** Settings `shellCommandPrefix` and `loginShell`: how the shell of the model's commands starts. */
   shellPolicy?: import("./shell-policy").ShellPolicy | undefined
   /** Domain rules for `webfetch` and `websearch` (settings `web`); absent means no rules. */
@@ -141,7 +147,7 @@ export type LoopPort = {
 }
 
 /** What the per-call permission hooks of a tool may look at. */
-export type ToolPermissionContext = { threads?: ThreadPort | undefined; peers?: PeerPort | undefined; bot?: BotPort | undefined; /** The calling session, for a tool whose permission depends on what the user asked in this turn. */ sessionId?: string | undefined }
+export type ToolPermissionContext = { threads?: ThreadPort | undefined; peers?: PeerPort | undefined; bot?: BotPort | undefined; /** The calling session, for a tool whose permission depends on what the user asked in this turn. */ sessionId?: string | undefined; /** The main agent's turn on messages the user typed in their own local terminal (`shell_admin`). */ attended?: boolean | undefined }
 
 export type BotResult = { ok: true; text: string; /** Short facts for the transcript card. */ meta?: Record<string, string | number | boolean> } | { ok: false; message: string }
 export type BotSkillInput = { name: string; description?: string | undefined; body?: string | undefined }
@@ -309,10 +315,12 @@ export type WorkflowPort = {
   /** A bounded receipt of one run, or of this project's recent runs. */
   status(workflowId?: string): Promise<string>
   previewControl?(workflowId: string): Promise<string>
+  /** What a waiting task asks for, as the user sees it before approving it from the starting chat. */
+  previewAnswer?(workflowId: string, taskId: string, callId?: string): Promise<string>
   /** A bounded, redacted page of one run's event or artifact ledger (same project only); `before` pages backwards. */
   ledger?(workflowId: string, kind: "events" | "artifacts", query?: { before?: number | undefined; limit?: number | undefined }): Promise<string>
   save?(plan: unknown, extra?: { definitionId?: string | undefined; name?: string | undefined; description?: string | undefined; source?: import("@mendcode/protocol").WorkflowDefinition["source"] | undefined }): Promise<{ ok: true; receipt: import("@mendcode/protocol").WorkflowRevisionReceipt } | { ok: false; message: string }>
-  control?(workflowId: string, action: "pause" | "resume" | "stop" | "retry" | "delete", extra?: { taskId?: string | undefined; reason?: string | undefined }): Promise<{ ok: true; output: string } | { ok: false; message: string }>
+  control?(workflowId: string, action: "pause" | "resume" | "stop" | "retry" | "delete" | "approve" | "deny", extra?: { taskId?: string | undefined; reason?: string | undefined; /** The call whose `previewAnswer` the user approved: only the request shown there is approved. */ callId?: string | undefined }): Promise<{ ok: true; output: string } | { ok: false; message: string }>
 }
 
 export type ToolResult = {
@@ -376,6 +384,8 @@ export interface Tool<Args extends z.ZodType = z.ZodType> {
   refusalFor?(args: z.infer<Args>, context?: ToolPermissionContext): string | undefined
   /** The tool's own claim that it changes nothing (an MCP server's `readOnlyHint`): a read-only workflow task keeps it, and its approval still applies. */
   readOnlyHint?: boolean
+  /** The calls of one model step that are only reads (no writes, no prompts, no shared state) may run side by side; any other call keeps the order and is a barrier. */
+  concurrent?: true
   /** The lowest tier that offers this tool to the model (docs/tiers.md); absent means every tier. Ignored while no `tier` is set. */
   tier?: import("@mendcode/protocol/wire").Tier
   args: Args

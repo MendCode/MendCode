@@ -91,10 +91,14 @@ function statusText(status: Record<string, unknown>) {
   if (status.mode === "off") return "Sync: off (mendcode sync enable REMOTE)\n"
   if (status.mode === "hub") {
     const leases = (status.leases ?? []) as Array<{ sessionId: string; holder: string; until: number }>
-    return `Sync: this machine is the hub\n${leases.length ? leases.map((lease) => `  ${lease.sessionId}  written on ${lease.holder} (lease until ${time(lease.until)})`).join("\n") : "  no device holds a session"}\n`
+    const disk = typeof status.health === "string" && status.health ? `  WARNING: ${status.health}\n` : ""
+    return `Sync: this machine is the hub\n${disk}${leases.length ? leases.map((lease) => `  ${lease.sessionId}  written on ${lease.holder} (lease until ${time(lease.until)})`).join("\n") : "  no device holds a session"}\n`
   }
   const sessions = (status.sessions ?? []) as Array<{ sessionId: string; title: string; owner: string; state: string; note?: string }>
-  const lines = [`Sync: with ${status.remote} · ${status.connected ? "connected" : "not connected"} · last round ${time(status.lastOkAt)}${status.lastError ? ` · ${status.lastError}` : ""}`]
+  const away = status.away === true && typeof status.since === "number" ? ` · offline since ${time(status.since)}, retrying` : ""
+  const held = typeof status.held === "number" && status.held > 0 ? ` · ${status.held} command${status.held === 1 ? "" : "s"} held, sent when it is back` : ""
+  const lines = [`Sync: with ${status.remote} · ${status.connected ? "connected" : "not connected"}${away} · last round ${time(status.lastOkAt)}${status.lastError ? ` · ${status.lastError}` : ""}${held}`]
+  if (typeof status.health === "string" && status.health) lines.push(`  ${status.remote}: ${status.health}`)
   const follow = status.follow as { at: number; ok: boolean; summary: string } | undefined
   if (follow) lines.push(`  hub follows this machine's configuration: ${follow.at ? `${follow.ok ? "last check" : "failed"} ${time(follow.at)} · ${follow.summary}` : "not checked yet"}`)
   const look = status.look as { groups: string[]; at: number; note?: string } | undefined

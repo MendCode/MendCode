@@ -9,6 +9,7 @@
 import { MAX_FRAME_BYTES, PROTOCOL_VERSION } from "./constants"
 export { DEFAULT_WORKFLOW_SIZE, estimateTokens, IMAGE_TOKENS, sameFolder, WORKFLOW_SESSION_PREFIX, WORKFLOW_SIZE_GUIDE, WORKFLOW_SIZES, type WorkflowSize } from "./constants"
 export { usageContext, type UsageContextInput } from "./usage-context"
+export { usageTokens, type UsageTokenCounts } from "./usage-tokens"
 export * from "./context-forecast"
 export { fileSignature, sameFileVersion, type FileStat } from "./file-signature"
 export * from "./backlog-data"
@@ -39,6 +40,7 @@ export { createIdFactory, ID_PREFIXES } from "./id-factory"
 export { DEFAULT_AREA, AREA_NAME, areaFor, type AreaRule } from "./areas"
 export { findSecrets, redactEventText, redactSecrets, redactSecretsSliced, secretChunks, replaceSecretMarkers, replaceSecrets, secretMarker, type Redaction, type SecretFinding } from "./redact"
 export { DEFAULT_IDLE_COMPACT_AT_TOKENS, IDLE_COMPACT_MARGIN_MS, ANTHROPIC_CACHE_LIFETIME_MS, OPENAI_CACHE_LIFETIME_MS, OPENAI_CACHE_LIFETIME_30M_MS, CHATGPT_CACHE_LIFETIME_MS, CHATGPT_CACHE_LIFETIME_30M_MS, thirtyMinuteCacheModel, ANTHROPIC_CACHE_LIFETIME_1H_MS, CACHE_TTLS, CACHE_TTL_PROVIDER_TYPES, WAIT_CACHE_AFTER, nextWaitCache, type CacheTtl, type WaitCacheState, CACHE_LIFETIME_MINUTES_RANGE, IDLE_COMPACT_OFF_REASONS, IDLE_COMPACT_NOTE, cacheLifetime, observedCacheLifetime, CACHE_HIT_SHARE, CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_GAP_MS, CACHE_SAMPLE_WINDOW_MS, CACHE_SAMPLE_MIN_PROMPT_TOKENS, type CacheSample, type ObservedCacheLifetime, type CacheLifetime, type CacheLifetimeSource, type IdleCompactOffReason } from "./idle-compaction-data"
+export { COMPACTION_MODES, DEFAULT_AHEAD_START_PERCENT, DEFAULT_AHEAD_SWAP_PERCENT, DEFAULT_AHEAD_MAX_TURNS, AHEAD_STARTS_PER_GENERATION, AHEAD_START_RANGE, AHEAD_SWAP_RANGE, AHEAD_MAX_TURNS_RANGE, AHEAD_DISCARD_REASONS, DEFAULT_CLAUDE_AHEAD_START_PERCENT, CLAUDE_COMPACT_RESERVE, compactionMode, autoCompactionOn, aheadPolicy, claudeAheadPolicy, type CompactionMode, type AheadDiscardReason, type AheadConfig, type AheadPolicy, type ClaudeAheadPolicy } from "./compaction-ahead-data"
 export {
   BOT_COLORS,
   BOT_SHAPES,

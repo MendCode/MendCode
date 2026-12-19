@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
-import type { SessionId } from "@mendcode/protocol"
+import { MEMORY_PROFILE_REASON, type SessionId } from "@mendcode/protocol"
+import { createMemoryProfiles } from "./memory-profiles"
 
 /**
  * Session sync's tables (docs/sync.md). They are created the first time sync is turned on, never by the store itself, so a
@@ -64,6 +65,7 @@ function migrateTriggers(db: Database) {
 }
 
 export function createSyncState(db: Database, now: () => number) {
+  const profiles = createMemoryProfiles(db, now)
   db.run(TABLES)
   // A database made before the hub's folder was kept gets its column once.
   if (!db.query<{ name: string }, []>("PRAGMA table_info(sync_sessions)").all().some((column) => column.name === "hub_dir")) db.run("ALTER TABLE sync_sessions ADD COLUMN hub_dir TEXT NOT NULL DEFAULT ''")
@@ -91,6 +93,10 @@ export function createSyncState(db: Database, now: () => number) {
     },
     changes(kind: "session" | "memory", after: number, limit: number): SyncChange[] {
       return db.query<{ id: string; cseq: number; deleted: number; at: number }, [string, number, number]>("SELECT id, cseq, deleted, at FROM sync_changes WHERE kind = ? AND cseq > ? ORDER BY cseq LIMIT ?").all(kind, after, limit).map((row) => ({ id: row.id, cseq: row.cseq, deleted: row.deleted === 1, at: row.at }))
+    },
+    /** The newest change number of a kind (two index lookups, no rows read): what a pushed `feed` compares with a device's cursor. */
+    latestChange(kind: "session" | "memory"): number {
+      return db.query<{ n: number }, [string, string]>("SELECT max(coalesce((SELECT max(cseq) FROM sync_changes WHERE kind = ?), 0), coalesce((SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = ?), 0)) AS n").get(kind, `cseq-${kind}`)!.n
     },
     /** This machine's own record of a memory's last change (a deletion stays here as a tombstone until the other machine has it). */
     changeOf(kind: "memory", id: string): SyncChange | undefined {
@@ -144,6 +150,8 @@ export function createSyncState(db: Database, now: () => number) {
       /** Writes a row as the other machine has it (its own `updated_at`), with its search entry, in one step. */
       put(row: MemoryRecord) {
         db.transaction(() => {
+          const before = db.query<{ text: string; scope: string; profile: string; status: string }, [string]>("SELECT text, scope, profile, status FROM memories WHERE id = ?").get(row.id)
+          if (before && (before.text !== row.text || before.scope !== row.scope || before.profile !== row.profile || before.status !== row.status && row.status !== "saved" && row.reason !== MEMORY_PROFILE_REASON)) profiles.forget(row.id)
           db.query("INSERT OR REPLACE INTO memories(id, scope, directory, text, category, status, source, created_at, updated_at, kind, target_id, reason, profile, session_id, pinned, model_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             .run(row.id, row.scope, row.directory, row.text, row.category, row.status, row.source, row.created_at, row.updated_at, row.kind, row.target_id, row.reason, row.profile, row.session_id, row.pinned, row.model_data)
           db.query("DELETE FROM memories_fts WHERE memory_id = ?").run(row.id)
@@ -152,6 +160,7 @@ export function createSyncState(db: Database, now: () => number) {
       },
       delete(id: string) {
         db.transaction(() => {
+          profiles.forget(id)
           db.query("DELETE FROM memory_links WHERE from_id = ? OR to_id = ?").run(id, id)
           db.query("DELETE FROM memories_fts WHERE memory_id = ?").run(id)
           db.query("DELETE FROM memories WHERE id = ?").run(id)

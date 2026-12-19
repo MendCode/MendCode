@@ -29,6 +29,8 @@ export const FETCH_TIMEOUT_MS = 15_000
 export const DOWNLOAD_TIMEOUT_MS = 300_000
 /** The staged program's `--version` run must finish within this. */
 export const SMOKE_TIMEOUT_MS = 20_000
+/** After the deadline the program is asked to end (SIGTERM); this much later it is killed and the wait ends whatever it still holds open. */
+export const SMOKE_KILL_GRACE_MS = 2_000
 /** A cosign verification reads the Sigstore trust root over the network before it checks the bundle. */
 export const VERIFY_TIMEOUT_MS = 60_000
 /** A release binary bigger than this is refused while downloading. */

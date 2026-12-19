@@ -40,7 +40,7 @@ export type CancelAuthor = { sessionId: SessionId; title: string }
 
 export type Steering = { text: string; label: string; meta: Record<string, string>; /** The user asked for it: it may start although a user cancel left the session held. */ force?: boolean; /** Carries on a turn a daemon shutdown interrupted: it starts ahead of the queue the restart restored (held), which then follows it as it would have followed that turn. */ afterRestart?: boolean }
 
-type QueueEntry = { queueId: QueueId; text: string; displayText?: string; authorityText?: string; attachments: BlobRef[]; messageId?: ItemId; selection?: TurnInput["selection"]; turnOptions?: TurnInput["turnOptions"]; compact?: true; /** With `compact`: started by the daemon in an idle session (`compactIdle`), never queued or persisted. */ idle?: true; instructions?: string; notice?: true; shell?: true; local?: true; steer?: Pick<Steering, "label" | "meta">; /** Per-message override of the queue policy; not persisted (a restored queue is held). */ delivery?: QueueDelivery; /** A notice nobody waits on for a reply (a background task ended): held after a cancel, it goes with the user's next message. Not persisted. */ rides?: true; /** When a `rides` notice arrived, to keep it in order with notices held outside the queue. */ at?: number; /** True once the model was shown what this notice says by another way: it is then dropped unread. Not persisted. */ unless?: () => boolean; /** Sent now on its own (send now, restart, idle steer): no other queued message joins its turn. Not persisted. */ alone?: true }
+type QueueEntry = { queueId: QueueId; text: string; displayText?: string; authorityText?: string; attachments: BlobRef[]; messageId?: ItemId; selection?: TurnInput["selection"]; turnOptions?: TurnInput["turnOptions"]; compact?: true; /** With `compact`: started by the daemon in an idle session (`compactIdle`), never queued or persisted. */ idle?: true; instructions?: string; notice?: true; shell?: true; local?: true; steer?: Pick<Steering, "label" | "meta">; /** Per-message override of the queue policy; not persisted (a restored queue is held). */ delivery?: QueueDelivery; /** A notice nobody waits on for a reply (a background task ended): held after a cancel, it goes with the user's next message. Not persisted. */ rides?: true; /** When a `rides` notice arrived, to keep it in order with notices held outside the queue. */ at?: number; /** True once the model was shown what this notice says by another way: it is then dropped unread. Not persisted. */ unless?: () => boolean; /** Sent now on its own (send now, restart, idle steer): no other queued message joins its turn. Not persisted. */ alone?: true; /** Typed in the user's own local terminal (`TurnInput.authority.attended`). Not persisted: a restored message is not. */ attended?: true }
 type Phase = "turn" | "compaction"
 
 type ActiveTurn = {
@@ -82,7 +82,7 @@ type ActiveTurn = {
 const MAX_AGENT_ITEMS = 500
 
 type Message =
-  | { kind: "command"; command: ActorCommand; authorityText?: string; origin?: SessionOrigin; cancelledBy?: CancelAuthor; reply(result: ActorResult): void }
+  | { kind: "command"; command: ActorCommand; authorityText?: string; origin?: SessionOrigin; cancelledBy?: CancelAuthor; attended?: true; reply(result: ActorResult): void }
   | { kind: "interrupt"; reason: InterruptReason; cause?: InterruptCause; reply(): void }
   | { kind: "pause"; paused: boolean; keepHeld?: boolean; reply(paused: boolean): void }
   | { kind: "restart.release"; reply(released: boolean): void }
@@ -357,7 +357,7 @@ export function createSessionActor(options: SessionActorOptions) {
       text: all.map((part) => part.text).join(JOINED_SEPARATOR),
       attachments: all.flatMap((part) => part.attachments),
       ...(entry.shell && entry.local ? { localShell: true as const } : {}),
-      authority: { sourceId: userItem, text: all.map((part) => part.authorityText ?? part.text).join(JOINED_SEPARATOR), ...(entry.notice || entry.steer ? { synthetic: true } : {}) },
+      authority: { sourceId: userItem, text: all.map((part) => part.authorityText ?? part.text).join(JOINED_SEPARATOR), ...(entry.notice || entry.steer ? { synthetic: true } : all.every((part) => part.attended) ? { attended: true } : {}) },
       ...(entry.selection ? { selection: entry.selection } : {}),
       ...(entry.turnOptions ? { turnOptions: entry.turnOptions } : {}),
       signal: turn.abort.signal,
@@ -617,7 +617,17 @@ export function createSessionActor(options: SessionActorOptions) {
       return
     }
     if (event.type !== "item.completed" || !agentItems.delete(event.itemId)) return
-    emit({ type: "item.completed", sessionId, itemId: event.itemId, status: event.status, ...(event.text !== undefined ? { text: event.text } : {}), ...(event.meta ? { meta: displayMeta(event.meta) } : {}) })
+    // The same result as a sub-agent of a running turn: a write's content and a read picture's card come too.
+    emit({
+      type: "item.completed",
+      sessionId,
+      itemId: event.itemId,
+      status: event.status,
+      ...(event.text !== undefined ? { text: event.text } : {}),
+      ...(event.toolInput !== undefined ? { toolInput: event.toolInput.slice(0, 4000) } : {}),
+      ...(event.attachments?.length ? { attachments: event.attachments } : {}),
+      ...(event.meta ? { meta: displayMeta(event.meta) } : {}),
+    })
   }
 
   function onEngineRequest(turnId: TurnId, request: EngineRequest, resolve: (resolution: EngineResolution) => void) {
@@ -669,7 +679,7 @@ export function createSessionActor(options: SessionActorOptions) {
   const queueFull = (): ActorResult => ({ ok: false, code: "busy", message: `[ACTOR]: the queue already holds ${MAX_QUEUE_ENTRIES} messages; send this one after some of them ran` })
 
   /** `origin`: who sent the message, decided by the daemon from the connection; a caller that names none is the daemon's own work. */
-  function onCommand(command: ActorCommand, authorityText?: string, origin: SessionOrigin = "auto", cancelledBy?: CancelAuthor): ActorResult {
+  function onCommand(command: ActorCommand, authorityText?: string, origin: SessionOrigin = "auto", cancelledBy?: CancelAuthor, attended?: true): ActorResult {
     if (command.sessionId !== sessionId) return { ok: false, code: "unknown_session", message: "[ACTOR]: command for another session" }
     switch (command.type) {
       case "user.submit": {
@@ -692,7 +702,7 @@ export function createSessionActor(options: SessionActorOptions) {
         const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin }))
         if (stored) return stored
         for (const notice of waited) queue.splice(queue.indexOf(notice), 1)
-        const entry: QueueEntry = { queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), ...(delivery ? { delivery } : {}) }
+        const entry: QueueEntry = { queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), ...(delivery ? { delivery } : {}), ...(attended ? { attended } : {}) }
         if (delivery === "steer") placeSteered(entry)
         else if (delivery === "restart") queue.unshift({ ...entry, alone: true })
         else queue.push(entry)
@@ -908,7 +918,7 @@ export function createSessionActor(options: SessionActorOptions) {
         // A command always gets its answer: one that throws is refused instead of leaving its caller waiting.
         let result: ActorResult
         try {
-          result = onCommand(message.command, message.authorityText, message.origin, message.cancelledBy)
+          result = onCommand(message.command, message.authorityText, message.origin, message.cancelledBy, message.attended)
         } catch (error) {
           result = { ok: false, code: "internal", message: `[ACTOR]: ${error instanceof Error ? error.message : String(error)}` }
         }
@@ -1079,8 +1089,9 @@ export function createSessionActor(options: SessionActorOptions) {
 
   return {
     sessionId,
-    handle(command: ActorCommand, authorityText?: string, origin?: SessionOrigin) {
-      return new Promise<ActorResult>((reply) => post({ kind: "command", command, ...(authorityText !== undefined ? { authorityText } : {}), ...(origin ? { origin } : {}), reply }))
+    /** `attended`: the daemon saw it typed in the user's own local terminal (`TurnInput.authority.attended`). */
+    handle(command: ActorCommand, authorityText?: string, origin?: SessionOrigin, attended?: boolean) {
+      return new Promise<ActorResult>((reply) => post({ kind: "command", command, ...(authorityText !== undefined ? { authorityText } : {}), ...(origin ? { origin } : {}), ...(attended ? { attended: true as const } : {}), reply }))
     },
     /** A `turn.cancel` another session asked for (`threads` interrupt): the same cancel and hold, and `turn.cancelled` names that session. */
     cancelFrom(command: Extract<ActorCommand, { type: "turn.cancel" }>, cancelledBy: CancelAuthor) {

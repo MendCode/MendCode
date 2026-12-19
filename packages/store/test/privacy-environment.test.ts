@@ -88,6 +88,30 @@ test("vault scopes, overwrite, remove and persistence without plaintext credenti
   reopened.close()
 })
 
+test("every saved vault change is announced to subscribers (no value passed), and a directory's values leave session scope out", () => {
+  const { store, sessionId } = setup()
+  let changes = 0
+  const stop = store.environment.subscribe(() => void changes++)
+  store.environment.set({ sessionId, directory: "/project", name: "FIXTURE_KEY", value: "global-private-value", scope: "global" })
+  store.environment.set({ sessionId, directory: "/project", name: "FIXTURE_KEY", value: "project-private-value", scope: "project" })
+  store.environment.set({ sessionId, directory: "/project", name: "SESSION_ONLY", value: "session-private-value", scope: "session" })
+  expect(changes).toBe(3)
+  expect(store.environment.directoryValues("/project")).toEqual({ FIXTURE_KEY: "project-private-value" })
+  expect(store.environment.directoryValues("/other")).toEqual({ FIXTURE_KEY: "global-private-value" })
+  store.environment.remove("FIXTURE_KEY", "project", sessionId, "/project")
+  store.environment.drop(sessionId)
+  expect(changes).toBe(5)
+  // A failing subscriber neither undoes nor fails the save.
+  const stopFailing = store.environment.subscribe(() => { throw new Error("subscriber failed") })
+  expect(() => store.environment.set({ sessionId, directory: "/project", name: "OTHER_KEY", value: "x-private", scope: "global" })).not.toThrow()
+  expect(store.environment.directoryValues("/project").OTHER_KEY).toBe("x-private")
+  stopFailing()
+  stop()
+  store.environment.remove("OTHER_KEY", "global", sessionId, "/project")
+  expect(changes).toBe(6)
+  store.close()
+})
+
 test("vault bulk validation is atomic and a missing vault key never becomes an empty vault", () => {
   const { dir, store, sessionId } = setup()
   store.environment.set({ sessionId, directory: "/project", name: "API_KEY", value: "original-private-value", scope: "project" })

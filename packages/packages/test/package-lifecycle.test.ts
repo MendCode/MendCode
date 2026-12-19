@@ -95,6 +95,18 @@ describe("the Trash", () => {
     expect(listTrash({ base: userDir, label: "acme" })).toHaveLength(0)
   })
 
+  test("restore by removal time brings back that copy, not the newest; a time no copy has brings back none", async () => {
+    const { userDir, directory } = roots()
+    const base = Date.now() - 60_000
+    for (const [version, at] of [["1.0.0", base], ["2.0.0", base + 1_000]] as const) {
+      await installPackage({ spec: source(version), scope: "user", userDir, directory })
+      removePackage({ name: "acme", scope: "user", userDir, directory, now: () => at })
+    }
+    expect(() => restorePackage({ name: "acme", scope: "user", userDir, directory, removedAt: base + 5 })).toThrow("nothing to restore")
+    restorePackage({ name: "acme", scope: "user", userDir, directory, removedAt: base })
+    expect(readFileSync(path.join(installed(userDir), "commands", "hi.md"), "utf8")).toBe("hello 1.0.0")
+  })
+
   test("a failed move leaves the profile installed", async () => {
     const { userDir, directory } = roots()
     await installPackage({ spec: source("1.0.0"), scope: "user", userDir, directory })

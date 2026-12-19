@@ -3,6 +3,7 @@ import { SessionOwnedElsewhere } from "./session-owned"
 import type { createSyncState } from "./sync-state"
 import { createLimitCheckpoints } from "./limit-checkpoints"
 import { createContinuityRecords } from "./continuity"
+import { createMemoryProfiles } from "./memory-profiles"
 import { createMemorySharingRecords, sharedMemoryRevision } from "./memory-sharing"
 import { createMessageRevisions } from "./message-revisions"
 import { createTranscriptPrefix } from "./transcript-prefix"
@@ -20,7 +21,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 
 import path from "node:path"
 import {
   DEFAULT_AREA,
+  MEMORY_PROFILE_REASON,
   RENAMED_SETTINGS,
+  createIdFactory,
   currentSettingKeys,
   type MemoryLink,
   type MemoryLinkKind,
@@ -42,6 +45,7 @@ import {
   type ItemId,
   type MemoryEntry,
   type MemoryId,
+  type MemoryProfile,
   type MemoryStatus,
   type PermissionMode,
   type ClientId,
@@ -147,6 +151,15 @@ const MEMORY_SELECT = `SELECT ${memoryColumns()} FROM memories`
 export const MAX_MEMORY_LINKS = 16
 /** The stored profile of a memory: '' for personal, so rows from before profiles belong to personal. */
 const profileKey = (profile: string | undefined) => (profile === undefined ? null : profile === DEFAULT_AREA ? "" : profile)
+
+/** Why a memory was archived: required, one short line. Rows archived before this stay without one. */
+export const MEMORY_ARCHIVE_REASON_MAX = 200
+function archiveReason(reason: string | undefined): string {
+  const text = reason?.replace(/\s+/g, " ").trim() ?? ""
+  if (!text) throw new TypeError("[STORE]: archiving a memory needs a reason")
+  return text.slice(0, MEMORY_ARCHIVE_REASON_MAX)
+}
+const archiveIds = createIdFactory()
 
 function toMemory(row: MemoryRow): MemoryEntry {
   return {
@@ -413,11 +426,17 @@ function migrate(db: Database) {
   if (!columns("evolution_suggestions").has("policy_revision")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN policy_revision TEXT")
   if (!columns("evolution_suggestions").has("receipt")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN receipt TEXT")
   db.run("CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC)")
+  // A start reads the turns and dream runs the previous daemon left open: a handful each, found without reading every row.
+  db.run("CREATE INDEX IF NOT EXISTS sessions_active_turn ON sessions(id) WHERE active_turn IS NOT NULL")
+  db.run("CREATE INDEX IF NOT EXISTS dream_runs_running ON dream_runs(id) WHERE status = 'running'")
+  // The empty-chat check (empty-sessions.ts) starts from the untitled root chats: a few ids, so the start's cleanup and a listing that hides them never read every session.
+  db.run("CREATE INDEX IF NOT EXISTS sessions_blank ON sessions(id) WHERE parent_id IS NULL AND title = ''")
   if (!columns("queue_items").has("authority_text")) db.run("ALTER TABLE queue_items ADD COLUMN authority_text TEXT")
   if (!columns("turn_files").has("after_mode")) db.run("ALTER TABLE turn_files ADD COLUMN after_mode INTEGER")
   if (!columns("turn_files").has("after_skip_reason")) db.run("ALTER TABLE turn_files ADD COLUMN after_skip_reason TEXT")
   if (!columns("prompt_history").has("kind")) db.run("ALTER TABLE prompt_history ADD COLUMN kind TEXT NOT NULL DEFAULT 'sent'")
   if (!columns("undo_stack").has("partial")) db.run("ALTER TABLE undo_stack ADD COLUMN partial TEXT")
+  if (!columns("goals").has("plan")) db.run("ALTER TABLE goals ADD COLUMN plan TEXT")
   clearRecipeCompactionRole(db)
   restoreSessionAges(db)
 }
@@ -482,7 +501,7 @@ function blobRefsOf(event: SessionEvent): BlobRef[] {
  * assigns `seq`, validates, persists and updates projections in one transaction, so pages read
  * precomputed rows instead of scanning history (A8).
  */
-export function openStore(options: { dir: string; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number }) {
+export function openStore(options: { dir: string; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
   mkdirSync(options.dir, { recursive: true })
   const now = options.now ?? Date.now
   const dayOf = options.dayOf ?? localDay
@@ -535,6 +554,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   }
 
   const memorySharing = createMemorySharingRecords(db)
+  const memoryProfiles = createMemoryProfiles(db, now)
   db.run("CREATE TABLE IF NOT EXISTS memory_revision_bases (proposal_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE, revision TEXT NOT NULL) WITHOUT ROWID")
 
   /**
@@ -633,6 +653,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const insights = createUsageInsights({ db, dayOf })
   insights.backfill()
   const usageScopes = createUsageScopes({ db, dayOf, toolBucket })
+  insights.recountTokens()
   const usageCalls = createUsageCalls({ db, dayOf })
   usageCalls.backfill()
   const usageAuxiliary = createUsageAuxiliary({ db, dayOf })
@@ -658,12 +679,13 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const automationLedger = createAutomationLedger(db)
   const workflowJournal = createWorkflowJournal(db)
   // Existing projections can seed available evidence, never reconstruct their missing event history.
+  // Only the ids are read at open (their primary key index): a payload is read and parsed for a run the ledger does not know yet.
   db.transaction(() => {
-    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM workflows").all()) {
+    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM workflows WHERE id IN (SELECT id FROM workflows WHERE id NOT IN (SELECT owner FROM automation_ledger_heads WHERE scope = 'workflow'))").all()) {
       const parsed = WorkflowRun.safeParse(JSON.parse(row.payload))
       if (parsed.success && !automationLedger.known("workflow", parsed.data.workflowId)) automationLedger.workflow(parsed.data, undefined, false)
     }
-    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM loops").all()) {
+    for (const row of db.query<{ payload: string }, []>("SELECT payload FROM loops WHERE id IN (SELECT id FROM loops WHERE id NOT IN (SELECT owner FROM automation_ledger_heads WHERE scope = 'loop'))").all()) {
       const parsed = Loop.safeParse(JSON.parse(row.payload))
       if (parsed.success && !automationLedger.known("loop", parsed.data.loopId)) automationLedger.loop(parsed.data, undefined, false)
     }
@@ -948,7 +970,12 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     } else if (conversion) saveConversion()
   }
   privateDb.start()
-  convertFiles(true)
+  // The header check reads every blob's first bytes: thousands of files in a long-used data directory, seconds on a busy disk.
+  // Deferred, reads already accept either form (blobs.ts `read`); an interrupted conversion has its list and resumes here.
+  let fileCheck: "due" | "running" | "done" = options.deferFileCheck && !conversion ? "due" : "done"
+  let fileChecking: Promise<void> | undefined
+  let closed = false
+  if (fileCheck === "done") convertFiles(true)
   return {
     sessionSink: {
       append: (draft: SessionEventDraft) => {
@@ -1038,6 +1065,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       },
       add(entry: Omit<MemoryEntry, "createdAt" | "updatedAt">) {
         const at = now()
+        if (entry.status === "archived") archiveReason(entry.reason)
         db.transaction(() => {
           db.query("INSERT INTO memories(id, scope, directory, text, category, status, source, created_at, updated_at, kind, target_id, reason, profile, session_id, pinned, model_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
             entry.memoryId,
@@ -1064,15 +1092,18 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           }
         })()
       },
-      update(memoryId: MemoryId, patch: { text?: string; category?: string; status?: MemoryStatus; pinned?: boolean; details?: MemoryEntry["details"] }) {
+      update(memoryId: MemoryId, patch: { text?: string; category?: string; status?: MemoryStatus; pinned?: boolean; details?: MemoryEntry["details"]; reason?: string }) {
         const current = db.query<MemoryRow, [string]>(`${MEMORY_SELECT} WHERE id = ?`).get(memoryId)
         if (!current) return false
+        // Archiving records why; the reason of a memory that is already archived stays as it was.
+        const reason = patch.status === "archived" && current.status !== "archived" ? archiveReason(patch.reason) : current.reason
         const next = { text: patch.text ?? current.text, category: patch.category ?? current.category, status: patch.status ?? current.status, pinned: patch.pinned === undefined ? current.pinned : patch.pinned ? 1 : 0 }
         // Only a saved memory stays pinned: archiving it or returning it to review unpins it.
         if (next.status !== "saved") next.pinned = 0
         db.transaction(() => {
-          db.query("UPDATE memories SET text = ?, category = ?, status = ?, pinned = ?, model_data = ?, updated_at = ? WHERE id = ?").run(next.text, next.category, next.status, next.pinned, patch.details ? JSON.stringify(patch.details) : current.model_data, now(), memoryId)
+          db.query("UPDATE memories SET text = ?, category = ?, status = ?, pinned = ?, reason = ?, model_data = ?, updated_at = ? WHERE id = ?").run(next.text, next.category, next.status, next.pinned, reason, patch.details ? JSON.stringify(patch.details) : current.model_data, now(), memoryId)
           db.query("UPDATE memories_fts SET text = ?, category = ? WHERE memory_id = ?").run(next.text, next.category, memoryId)
+          if (next.text !== current.text || next.status !== current.status && next.status !== "saved" && reason !== MEMORY_PROFILE_REASON) memoryProfiles.forget(memoryId)
         })()
         return true
       },
@@ -1086,7 +1117,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           sessionId: place.scope === "session" ? (place.sessionId ?? null) : null,
           profile: place.scope === "user" ? (profileKey(place.profile) ?? "") : "",
         }
-        return db.query("UPDATE memories SET scope = ?, directory = ?, session_id = ?, profile = ?, updated_at = ? WHERE id = ?").run(place.scope, scoped.directory, scoped.sessionId, scoped.profile, now(), memoryId).changes > 0
+        return db.transaction(() => {
+          memoryProfiles.forget(memoryId)
+          return db.query("UPDATE memories SET scope = ?, directory = ?, session_id = ?, profile = ?, updated_at = ? WHERE id = ?").run(place.scope, scoped.directory, scoped.sessionId, scoped.profile, now(), memoryId).changes > 0
+        })()
       },
       /**
        * Saved memories pinned in one place: a profile (user scope), a directory (project) or a session, not counting
@@ -1099,6 +1133,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       },
       delete(memoryId: MemoryId) {
         return db.transaction(() => {
+          memoryProfiles.forget(memoryId)
           db.query("DELETE FROM memories_fts WHERE memory_id = ?").run(memoryId)
           db.query("DELETE FROM memory_links WHERE from_id = ?1 OR to_id = ?1").run(memoryId)
           return db.query("DELETE FROM memories WHERE id = ?").run(memoryId).changes > 0
@@ -1153,10 +1188,22 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           if (!accept) return { result: "rejected" as const, targetId, kind }
           const target = db.query<MemoryRow, [string]>(`${MEMORY_SELECT} WHERE id = ?`).get(targetId)
           if (!target || target.status !== "saved" || (sharedRevision && sharedMemoryRevision(toMemory(target)) !== sharedRevision) || (baseRevision && sharedMemoryRevision(toMemory(target)) !== baseRevision)) return { result: "stale" as const, targetId, kind }
+          // An archive Dream proposed because a rule carries this memory: without that rule it would only be lost.
+          if (kind === "archive" && proposal.reason === MEMORY_PROFILE_REASON && !memoryProfiles.folds(targetId)) return { result: "stale" as const, targetId, kind }
+          if (kind === "update" || proposal.reason !== MEMORY_PROFILE_REASON) memoryProfiles.forget(targetId)
+          const why = archiveReason(proposal.reason || (kind === "update" ? "Replaced by an accepted update" : "Archive proposal accepted"))
           if (kind === "update") {
-            db.query("UPDATE memories SET text = ?, updated_at = ? WHERE id = ?").run(proposal.text, now(), targetId)
+            // The replaced text stays as an archived memory the kept one supersedes, so the change is traceable in the graph.
+            const at = now()
+            const replacedId = archiveIds("memory")
+            db.query("INSERT INTO memories(id, scope, directory, text, category, status, source, created_at, updated_at, kind, target_id, reason, profile, session_id, pinned, model_data) VALUES (?, ?, ?, ?, ?, 'archived', ?, ?, ?, 'new', NULL, ?, ?, ?, 0, NULL)")
+              .run(replacedId, target.scope, target.directory, target.text, target.category, target.source, target.created_at, at, why, target.profile, target.session_id)
+            db.query("INSERT INTO memories_fts(memory_id, text, category) VALUES (?, ?, ?)").run(replacedId, target.text, target.category)
+            if ((db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM memory_links WHERE from_id = ?1 OR to_id = ?1").get(targetId)?.n ?? 0) < MAX_MEMORY_LINKS)
+              db.query("INSERT INTO memory_links(from_id, to_id, kind, created_at) VALUES (?, ?, 'supersedes', ?)").run(targetId, replacedId, at)
+            db.query("UPDATE memories SET text = ?, updated_at = ? WHERE id = ?").run(proposal.text, at, targetId)
             db.query("UPDATE memories_fts SET text = ? WHERE memory_id = ?").run(proposal.text, targetId)
-          } else db.query("UPDATE memories SET status = 'archived', updated_at = ? WHERE id = ?").run(now(), targetId)
+          } else db.query("UPDATE memories SET status = 'archived', pinned = 0, reason = ?, updated_at = ? WHERE id = ?").run(why, now(), targetId)
           return { result: "applied" as const, targetId, kind }
         })()
       },
@@ -1231,6 +1278,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         const row = db.query<{ started_at: number; ended_at: number | null }, [string]>("SELECT started_at, ended_at FROM dream_runs WHERE directory = ? AND status IN ('done', 'skipped') ORDER BY id DESC LIMIT 1").get(directory)
         return row ? { startedAt: row.started_at, endedAt: row.ended_at ?? row.started_at } : undefined
       },
+      /** When the project's newest completed run (status done: the model read its conversations) started; undefined before the first one. */
+      lastRead(directory: string): number | undefined {
+        return db.query<{ started_at: number }, [string]>("SELECT started_at FROM dream_runs WHERE directory = ? AND status = 'done' ORDER BY id DESC LIMIT 1").get(directory)?.started_at
+      },
       /** One run with its report. */
       get(runId: number): DreamRun | undefined {
         const row = db.query<DreamRunRow, [number]>("SELECT * FROM dream_runs WHERE id = ?").get(runId)
@@ -1260,6 +1311,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         return db.query<{ key: string; value: string }, [string, string, number]>("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").all(prefix, `${prefix}￿`, limit)
       },
     },
+    memoryProfiles,
     limitCheckpoints: createLimitCheckpoints(db, codec),
     /**
      * Per-session digests Dream reads instead of transcripts. `get` returns one only while the session has not changed
@@ -1431,6 +1483,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       /** The chat that started a run, read without parsing the run (a device's question about a hub run; undefined for an unknown run or one started by hand). */
       originOf(workflowId: string): string | undefined {
         return db.query<{ origin: string | null }, [string]>("SELECT json_extract(payload, '$.originSessionId') AS origin FROM workflows WHERE id = ?").get(workflowId)?.origin ?? undefined
+      },
+      /** Whether a run of this folder is still working, from the row's own columns: no run is parsed (busy checks call it per chat, per sync round). */
+      activeIn(directory: string): boolean {
+        return db.query("SELECT 1 FROM workflows WHERE directory = ? AND state IN ('running', 'needs_input', 'verifying') LIMIT 1").get(directory) !== null
       },
       /** Whether any run is not finished: one indexed lookup, so a daemon with no live workflow never loads the service (P6). */
       hasLive(): boolean {
@@ -1754,7 +1810,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const where: string[] = []
       const values: Array<string | number> = []
       if (options.hideEmpty) {
-        const empty = emptySessions.condition("sessions")
+        const empty = emptySessions.condition("sessions", { many: true })
         where.push(`NOT (${empty.sql})`)
         values.push(...empty.params)
       }
@@ -1948,7 +2004,20 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         const target = privacyDatabase.enabled()
         return { enabled: target && pending === 0, target, pending, unreadable: [...blobs.unreadable.keys(), ...privateFiles.unreadable.keys()] }
       },
-      set(enabled: boolean) { beginConversion(enabled); privacyDatabase.set(enabled); convertFiles() },
+      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles() },
+      /** The opening check `deferFileCheck` left for later, a shard directory per turn of the event loop; the full opening conversion runs only when it finds something to act on. */
+      checkFiles(): Promise<void> {
+        if (fileCheck === "running") return fileChecking ?? Promise.resolve()
+        if (fileCheck !== "due") return Promise.resolve()
+        fileCheck = "running"
+        const pass = () => closed || fileCheck !== "running"
+        return fileChecking = (async () => {
+          const found = privateFiles.needsOpeningConversion() || await blobs.needsOpeningConversion(pass)
+          if (pass()) return
+          fileCheck = "done"
+          if (found) convertFiles(true)
+        })()
+      },
     },
     /** A blob the session references (its events carry it): its size and type; undefined for any other hash. */
     sessionBlob(sessionId: SessionId, sha256: string): { bytes: number; mime: string } | undefined {
@@ -1993,7 +2062,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         .query<{ provider: string; model: string; input: number; output: number; calls: number; costMicros: number; costUnknownCalls: number; reasoning: number; cacheRead: number; cacheWrite: number }, [string, string]>(`
           SELECT provider, model, SUM(input) AS input, SUM(output) AS output, SUM(calls) AS calls, SUM(cost_micros) AS costMicros, SUM(cost_unknown_calls) AS costUnknownCalls,
             SUM(reasoning) AS reasoning, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite
-          FROM usage_daily WHERE day BETWEEN ? AND ? GROUP BY provider, model ORDER BY input + output DESC`)
+          FROM usage_daily WHERE day BETWEEN ? AND ? GROUP BY provider, model ORDER BY SUM(input) + SUM(output) + SUM(cache_read) + SUM(cache_write) DESC`)
         .all(range.from, range.to)
     },
     /** Lifetime, peak day, streaks and longest session (all time), with efforts, skills and top sessions for the range. */
@@ -2324,6 +2393,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return { visited: envelopes.visited, removed: 0, complete: envelopes.complete }
     },
     close() {
+      closed = true
       try { db.run("PRAGMA wal_checkpoint(TRUNCATE)") } finally { try { db.close() } finally { lock.release() } }
     },
   }

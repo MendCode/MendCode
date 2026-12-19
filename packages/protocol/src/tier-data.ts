@@ -15,7 +15,7 @@ const RANK: Readonly<Record<Tier, number>> = { minimalist: 0, balanced: 1, full:
 /** True when `tier` includes something that belongs to `needs`. No tier set means no gating: everything behaves as before tiers existed. */
 export const tierIncludes = (tier: Tier | undefined, needs: Tier) => tier === undefined || RANK[tier] >= RANK[needs]
 
-export const FEATURE_IDS = ["slash_menu", "extensions", "profiles", "profile_tools", "hooks", "mcp", "codegraph", "subagents", "script_workflows", "jev", "pets", "pet_generator", "voice", "computer", "browser", "browser_extension", "code_mode", "snip", "worktree_tool", "usage_resume", "threads", "pr_watch", "pr_review", "output_filters", "forecast", "pi", "thread_mcp", "codex_engine", "acp_registry", "storage_compact", "review_order", "session_meta", "fanout", "limit_checkpoint", "graph_context", "handoff", "instruction_includes", "profile_capabilities", "caveman", "webfetch_modes", "tool_discovery", "official_profiles", "orchestration_receipts", "autoresearch", "web_routing", "panel", "panel_orbit", "panel_models", "file_viewer", "memory_ux", "single_process", "lean_tools", "aux_tools", "harness_tools", "plan_tools", "find_tools", "ui_tool", "orientation", "git_hub", "git_actions", "quota_refresh", "idle_compact", "wait_cache", "compact_notice", "backlog", "task_worktree", "task_fork", "task_bare", "cheap_subagents", "claude_compact", "cache_countdown", "one_tree", "advisor", "visible_plan", "graph_autopilot", "memory_auto", "resume_context", "plan_files", "message_threads", "whats_new"] as const
+export const FEATURE_IDS = ["slash_menu", "extensions", "profiles", "profile_tools", "hooks", "mcp", "codegraph", "subagents", "script_workflows", "jev", "pets", "pet_generator", "voice", "computer", "browser", "browser_extension", "code_mode", "snip", "worktree_tool", "usage_resume", "threads", "pr_watch", "pr_review", "output_filters", "forecast", "pi", "thread_mcp", "codex_engine", "acp_registry", "storage_compact", "review_order", "session_meta", "fanout", "limit_checkpoint", "graph_context", "handoff", "instruction_includes", "profile_capabilities", "caveman", "webfetch_modes", "tool_discovery", "official_profiles", "orchestration_receipts", "autoresearch", "web_routing", "panel", "panel_orbit", "panel_models", "file_viewer", "memory_ux", "single_process", "lean_tools", "aux_tools", "harness_tools", "plan_tools", "find_tools", "ui_tool", "orientation", "git_hub", "git_actions", "quota_refresh", "idle_compact", "wait_cache", "compact_notice", "backlog", "task_worktree", "task_fork", "task_bare", "cheap_subagents", "claude_compact", "cache_countdown", "one_tree", "overlap_notes", "syntax_check", "advisor", "visible_plan", "graph_autopilot", "memory_auto", "resume_context", "plan_files", "message_threads", "whats_new", "image_default", "emoji_shortcodes", "custom_emoji"] as const
 export type FeatureId = (typeof FEATURE_IDS)[number]
 
 /** The release channel of the running binary (`channelOfVersion` in @mendcode/upgrade/releases; `local` is a build with no release tag). */
@@ -88,8 +88,8 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   session_meta: { label: "Session lifecycle", tier: "balanced", mode: "tier", cost: ["tools", "calls"], legacy: false, own: "/tier session_meta on", tools: ["session_meta"], safe: true, doc: "docs/sessions.md" },
   // Calls: `/fanout compare` writes the summary of each branch that moved on since its last one.
   fanout: { label: "Fan-out comparison", tier: "full", mode: "tier", cost: ["calls"], legacy: false, own: "/tier fanout on", safe: true, doc: "docs/agents.md" },
-  // Permit: nothing runs until the user lists a provider in `quotaRefresh`; the tier never turns it on, safe mode always turns it off.
-  quota_refresh: { label: "Quota refresh probe", tier: "minimalist", mode: "permit", cost: ["calls"], legacy: true, own: "/customize · quotaRefresh (off until a provider is listed; each probe spends some of the quota it measures)", safe: true, doc: "docs/usage-limit.md" },
+  // Permit: no paid probe runs until the user lists a provider in `quotaRefresh`; the free usage reads (no model call) run while it is on. Safe mode always turns it off.
+  quota_refresh: { label: "Quota refresh probe", tier: "minimalist", mode: "permit", cost: ["calls"], legacy: true, own: "/customize · quotaRefresh (paid probes off until a provider is listed; free usage reads of ChatGPT and Claude Code run by themselves; /tier quota_refresh off stops both)", safe: true, doc: "docs/usage-limit.md" },
   limit_checkpoint: { label: "Pre-limit checkpoint", tier: "balanced", mode: "tier", cost: [], legacy: false, own: "/tier limit_checkpoint off", doc: "docs/usage-limit.md" },
   graph_context: { label: "Graph orientation and impact", tier: "balanced", mode: "permit", cost: ["prompt"], legacy: false, optIn: true, own: "/tier graph_context on (off until then: the model calls the graph tools itself)", doc: "docs/code-graph.md" },
   // MendCode builds the code graph of a real project by itself, keeps it fresh and tells the model in one prompt line to use it first (docs/code-graph.md, "Autopilot"). Nightly, dev and local builds only by default while it is tested; elsewhere `/tier graph_autopilot on`.
@@ -102,7 +102,13 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   plan_files: { label: "Plans kept as Markdown files", tier: "balanced", mode: "tier", cost: [], legacy: false, own: "/tier plan_files off · plan_files_location", doc: "docs/plan-review.md" },
   // Sessions sharing one checkout: a line on a tool result only when it names a file another live session is changing; nothing while a session works alone.
   one_tree: { label: "One tree: sessions sharing a checkout", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "/tier one_tree off", doc: "docs/one-tree.md" },
+  // Calls that ran at the same time in one repository: a line on a result only when the overlap can show in it; same-file edit races refused. Nothing while calls do not overlap.
+  overlap_notes: { label: "Overlap notes: calls at the same time in one repository", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "/tier overlap_notes off", doc: "docs/overlap.md" },
+  // Parses each file an edit tool wrote with the runtime's own parsers; a clean file adds nothing to the result, a broken one a few lines.
+  syntax_check: { label: "Syntax check after every edit", tier: "minimalist", mode: "tier", cost: [], legacy: true, own: "/tier syntax_check off", doc: "docs/syntax-check.md" },
   // Calls: one, only when the user types `/whatsnew` (`/whatsnew all` and `/changelog` call nothing). No tool, no prompt text. Minimalist keeps only the copyable prompt of the release notes.
+  // image_gen found by tool_search with no `image_generation` setting, while a ChatGPT login or an OpenAI key exists. Minimalist keeps it off unless configured.
+  image_default: { label: "image_gen without configuration", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier image_default off · image_generation.enabled", doc: "docs/attachments.md" },
   whats_new: { label: "What's new for you", tier: "balanced", mode: "tier", cost: ["calls"], legacy: true, own: "/whatsnew · /whatsnew all · /tier whats_new off", doc: "docs/whats-new.md" },
   handoff: { label: "Focused session handoff", tier: "balanced", mode: "tier", cost: [], legacy: false, own: "/handoff <goal>", doc: "docs/sessions.md" },
   instruction_includes: { label: "Instruction includes", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "@relative/path in AGENTS.md", doc: "docs/prompt-modes.md" },
@@ -110,9 +116,10 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   caveman: { label: "Caveman prose style", tier: "balanced", mode: "permit", cost: [], legacy: false, own: "/output-style caveman", doc: "docs/prompt-modes.md" },
   webfetch_modes: { label: "PDF and repository fetch", tier: "balanced", mode: "permit", cost: [], legacy: false, own: "webfetch mode", doc: "docs/tools-web.md" },
   tool_discovery: { label: "Deferred MCP tools", tier: "full", mode: "tier", cost: [], legacy: false, own: "experimental.tool_discovery", doc: "docs/tool-discovery.md" },
-  // The two request-size features (docs/tool-discovery.md, "Lean catalogue"): on with any tier, off with none, so an unconfigured install is unchanged.
+  // Request size (docs/tool-discovery.md, "Lean catalogue"): on with any tier, off with none, so an unconfigured install is unchanged.
   lean_tools: { label: "Lean tool catalogue", tier: "minimalist", mode: "tier", cost: ["tools"], legacy: false, own: "/tier lean_tools off", doc: "docs/tool-discovery.md" },
-  harness_tools: { label: "MendCode tools inside Claude Code", tier: "balanced", mode: "tier", cost: ["tools"], legacy: false, own: "/tier harness_tools on", doc: "docs/claude-code.md" },
+  // On without a tier, as the code graph is for native sessions: an external harness gets the same tools. Minimalist keeps it off.
+  harness_tools: { label: "MendCode tools inside Claude Code", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier harness_tools on|off", doc: "docs/claude-code.md" },
   // Off in every tier: these join the request when their situation arises, or with tool_search, instead of riding along in every first request (docs/tool-discovery.md).
   aux_tools: { label: "Auxiliary tools in every request", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, optIn: true, own: "/tier aux_tools on", doc: "docs/tool-discovery.md" },
   plan_tools: { label: "Plan and goal tools in every request", tier: "full", mode: "tier", cost: ["tools"], legacy: true, optIn: true, own: "/tier plan_tools on", doc: "docs/tool-discovery.md" },
@@ -149,6 +156,10 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   jev: { label: "Adaptive reasoning (JEV)", tier: "full", mode: "tier", cost: ["calls"], legacy: false, own: "experimental.reasoning_auto", flag: "reasoning_auto", doc: "docs/reasoning.md" },
   // Permit: the tier only allows it; nothing is consulted until the user picks the advisor model (`/advisor <model>`).
   advisor: { label: "Advisor model", tier: "balanced", mode: "permit", cost: ["tools", "calls"], legacy: true, own: "/advisor <model>", tools: ["advisor"], doc: "docs/advisor.md" },
+  // `:fire:` typed in the prompt becomes the fire emoji and `:` plus two letters lists names; the table loads on the first `:` typed. Terminal only: no tool, no prompt text. The `emojiShortcodes` setting still turns it off where the tier has it.
+  emoji_shortcodes: { label: "Emoji shortcodes in the prompt", tier: "balanced", mode: "tier", cost: ["chrome"], legacy: true, own: "/tier emoji_shortcodes on|off · emojiShortcodes", doc: "docs/emoji.md" },
+  // Your own `:name:` pictures and packs (`mendcode emoji`): the transcript draws them, the prompt lists them, `/emoji` shows them. Off, the terminal never looks at the emoji folder.
+  custom_emoji: { label: "Custom emoji and packs", tier: "full", mode: "tier", cost: ["chrome"], legacy: true, own: "/tier custom_emoji on|off · mendcode emoji", doc: "docs/emoji.md" },
   pets: { label: "Pet companion", tier: "full", mode: "tier", cost: ["chrome"], legacy: true, own: "pet", off: { pet: undefined }, doc: "docs/customize.md" },
   pet_generator: { label: "Experimental pet generator", tier: "full", mode: "permit", cost: ["calls"], legacy: false, own: "/pet new (explicit confirmation)", experimental: true, safe: true, doc: "docs/customize.md" },
   voice: { label: "Voice dictation", tier: "full", mode: "permit", cost: ["calls"], legacy: true, own: "voice.enabled", off: { voice: { enabled: false } }, doc: "docs/voice.md" },
@@ -219,7 +230,7 @@ export const slashTier = (name: string): Tier => (MINIMALIST_SLASH as readonly s
  * Estimated tokens of system prompt plus tool definitions on every request, per tier, for the test pool of tools
  * (packages/daemon/test/tier.test.ts holds each tier to it). Setup and the tutorial quote it as "what it costs in context".
  */
-export const TIER_BASELINE_TOKENS: Readonly<Record<Tier, number>> = { minimalist: 3_500, balanced: 4_800, full: 6_400 }
+export const TIER_BASELINE_TOKENS: Readonly<Record<Tier, number>> = { minimalist: 3_500, balanced: 4_860, full: 6_400 }
 
 /** The slice of Settings the manifest reads; a real Settings object fits. */
 export type TierSettings = {
