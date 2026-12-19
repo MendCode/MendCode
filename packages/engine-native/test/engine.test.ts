@@ -770,7 +770,7 @@ describe("native engine loop", () => {
     const usage = (input: number): ModelEvent => ({ type: "usage", usage: { input, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0 } })
     const { provider, requests } = scriptedProvider([[usage(500), ...stop("small")], [usage(995), ...stop("big")], [...stop("SUMMARY: fixed add()")], stop("next")])
     const history = memoryHistory()
-    const engine = createNativeEngine({ provider, tools: [], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize now", compactAtTokens: 1_000, compaction: () => ({ tail_turns: 0 }) })
+    const engine = createNativeEngine({ provider, tools: [], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "summarize now", compactAtTokens: 1_000, compaction: () => ({ tail_turns: 0, mode: "classic" }) })
     const sessionId = ids("session")
     await engine.runTurn(turn({ text: "one", sessionId }).input)
     expect(engine.needsCompaction(sessionId)).toBe(false)

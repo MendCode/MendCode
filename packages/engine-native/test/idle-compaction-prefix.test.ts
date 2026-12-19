@@ -51,7 +51,7 @@ describe("a manual and an automatic compaction repeat the last main request too"
       const calls = await recordLineage({
         adapter, turns: CONVERSATION, promptCache: "smart",
         // The last call left 4,720 tokens of context: over this threshold, so the automatic compaction is due.
-        engineOptions: kind === "automatic" ? { compactAtTokens: 4_000 } : {},
+        engineOptions: kind === "automatic" ? { compactAtTokens: 4_000, compaction: () => ({ mode: "classic" as const }) } : {},
         after: { steps: [{ text: SUMMARY, usage: { input: 300, output: 60, cacheRead: 4700 } }], run: async (engine, sessionId) => {
           if (kind === "automatic") expect(engine.needsCompaction(sessionId)).toBe(true)
           outcome = await engine.compact({ ...compactInput(sessionId, false), emit: (event) => { if (event.type === "item.started" && event.kind === "compaction") cards.push(event.meta) }, ...(kind === "manual" ? { instructions: "Keep the failing test names." } : {}) })

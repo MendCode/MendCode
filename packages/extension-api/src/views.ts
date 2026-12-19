@@ -527,6 +527,8 @@ export type CompactionCardModel = Readonly<{
   fallbackReason?: string
   /** The summary request repeated the session's last request, which the provider reads from its prompt cache. */
   cachedPrefix?: true
+  /** The summary was written ahead, in the background, and installed with no wait (docs/compaction.md, "Compaction ahead"). */
+  ahead?: true
   /** The resolved card style (`quiet`, `minimal`, `cockpit`...), and whether the stage list and scratchpad rows show. */
   style: string
   presentation: string

@@ -222,6 +222,29 @@ describe("/settings page", () => {
     }
   })
 
+  test("the Compaction rows set the mode and the ahead settings inside one compaction object, keeping the other fields", async () => {
+    const first = SETTINGS_GROUPS.flatMap((group) => group.rows).findIndex((row) => row.id === "compactionMode")
+    const h = await open({ onboarded: true, compaction: { tail_turns: 3, auto: false } }, undefined, 80)
+    await down(h, first)
+    expect(h.text()).toContain("‹ off ›")
+    await h.key(RIGHT)
+    // `auto: false` is the older spelling of off: choosing ahead drops it, and ahead is the default, so no mode is stored.
+    expect(patches(h).at(-1)).toEqual({ type: "settings.set", patch: { compaction: { tail_turns: 3 } } })
+    const fresh = await open({ onboarded: true }, undefined, 80)
+    await down(fresh, first)
+    await fresh.key(RIGHT)
+    expect(patches(fresh).at(-1)).toEqual({ type: "settings.set", patch: { compaction: { mode: "classic" } } })
+    await down(fresh, 1)
+    await fresh.key(LEFT)
+    expect(patches(fresh).at(-1)).toEqual({ type: "settings.set", patch: { compaction: { mode: "classic", ahead_start: 85 } } })
+    await down(fresh, 2)
+    await fresh.key(RIGHT)
+    expect(patches(fresh).at(-1)).toEqual({ type: "settings.set", patch: { compaction: { mode: "classic", ahead_start: 85, ahead_idle: false } } })
+    await down(fresh, 3)
+    await fresh.key(RIGHT)
+    expect(patches(fresh).at(-1)).toEqual({ type: "settings.set", patch: { features: { idle_compact: true } } })
+  })
+
   test("esc closes the page", async () => {
     const h = await open()
     await h.key("\x1b")

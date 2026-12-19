@@ -1,4 +1,5 @@
 import { ContinuitySummary } from "./continuity"
+import { AHEAD_DISCARD_REASONS } from "./compaction-ahead-data"
 import { z } from "zod"
 import { AttachmentDescription, TranscriptMetadata } from "./session-transfer"
 import { PlanReview, PlanReviewReply } from "./plan-review"
@@ -608,6 +609,18 @@ export const ChildrenWaiting = lazySchema(() => z.strictObject({
   children: z.array(z.strictObject({ sessionId: SessionId, title: z.string().max(200) })).max(12),
 }))
 /**
+ * Compaction ahead (docs/compaction.md): the background summary of a session is being written (`writing`), is ready to replace the
+ * history (`ready`), or there is none (`none`, with the reason when one was dropped). Wire only (gseq 0, not stored), local terminals.
+ */
+export const CompactionAhead = lazySchema(() => z.strictObject({
+  ...globalBase,
+  gseq: z.number().int().nonnegative(),
+  type: z.literal("compaction.ahead"),
+  sessionId: SessionId,
+  state: z.enum(["writing", "ready", "none"]),
+  reason: z.enum(AHEAD_DISCARD_REASONS).optional(),
+}))
+/**
  * The code graph of one project directory, for a footer: counts when the index changed, never per request. Sent on the wire only (gseq 0, not stored), and again to a client that connects.
  * `none`: a first build ended without a graph, or a skip no longer holds. `skipped`: the folder is not indexed, and `reason` says why in a few words (`no git repo`).
  */
@@ -662,7 +675,7 @@ export const MflowWaiting = lazySchema(() => z.strictObject({ ...globalBase, typ
 export const TuiControlRequest = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("tui.control.request"), directory: z.string().max(4096), ...TuiRequest.shape }))
 /** An on-device dictation of this terminal, live: the microphone level (0..1) and the transcript so far. Sent only to the terminal that records. */
 export const VoiceLive = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("voice.live"), level: z.number().min(0).max(1).optional(), text: z.string().max(20_000).optional() }))
-export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [VoiceLive, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CodegraphStatus, TuiChanged, AsideChanged, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
+export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [VoiceLive, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CompactionAhead, CodegraphStatus, TuiChanged, AsideChanged, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
 export type GlobalEvent = z.infer<typeof GlobalEvent>
 
 export const ErrorPayload = lazySchema(() => z.strictObject({

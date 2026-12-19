@@ -324,6 +324,8 @@ export type AppState = {
   agentSessions: Map<string, AgentSession>
   /** Sessions another session started that wait for approval, by the launcher (`children.waiting`). */
   childWaiting: Map<string, { launcherTitle: string; total: number; children: Array<{ sessionId: string; title: string }> }>
+  /** Sessions whose summary is being written ahead or is ready (`compaction.ahead`): the context figure says so. */
+  aheadStates: Map<string, "writing" | "ready">
   agentTitles: Map<string, string>
   /** The parent of each sub-agent session a `task.changed` named (the activity push does not carry it): the session pet's `agents` state reads it. */
   agentParents: Map<string, string>

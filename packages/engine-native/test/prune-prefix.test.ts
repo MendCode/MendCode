@@ -16,7 +16,7 @@ const history = (third: Step[], carried = 63_000): Turn[] => [
 
 const inTurn = (calls: Recorded[], index: number) => calls.filter((call) => call.turn === index)
 const consecutive = (calls: Recorded[]) => calls.slice(1).map((call, i) => comparePrefix("responses", calls[i]!.body, call.body))
-const options = { tools: [fileTool("read", BIG)], engineOptions: { compactAtTokens: 100_000 }, promptCache: "smart" as const }
+const options = { tools: [fileTool("read", BIG)], engineOptions: { compactAtTokens: 100_000, compaction: () => ({ mode: "classic" as const }) }, promptCache: "smart" as const }
 
 describe("pruning old tool output never rewrites the prefix inside a turn", () => {
   test("the context crossing the prune point in the middle of a turn leaves the earlier items as they were", async () => {

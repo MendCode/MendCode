@@ -533,7 +533,7 @@ export type DaemonOptions = RemoteListenerOptions & {
   /** `tcp` listens on 127.0.0.1 behind a per-start secret published in `<dir>/mendd.endpoint` (Windows default); `unix` uses `socketPath`. Defaults from the platform and `MENDCODE_V2_LOCAL_TRANSPORT`. */
   localTransport?: LocalTransport
   defaultDirectory?: string
-  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings>; /** Overlap notes (docs/overlap.md): shell and edit calls of every engine that runs its tools here, per repository. */ overlap: import("./repo-overlap").OverlapPort }): EnginePort & { stop?(): void }
+  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** A session's summary written ahead started, is ready or is gone (docs/compaction.md, "Compaction ahead"). */ compactionAhead(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: import("@mendcode/protocol").AheadDiscardReason): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings>; /** Overlap notes (docs/overlap.md): shell and edit calls of every engine that runs its tools here, per repository. */ overlap: import("./repo-overlap").OverlapPort }): EnginePort & { stop?(): void }
   reasoningEvaluator?: import("@mendcode/engine-native").ReasoningEvaluator
   /** Extension diagnostics (load failures, the first error of each extension); defaults to stderr. */
   log?(level: "debug" | "info" | "warn" | "error", message: string): void
@@ -1661,6 +1661,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const rawEngine = options.engine({
     overlap,
     notify: (sessionId, text) => void actorFor(sessionId)?.notify(secrets.mask(sessionId, text)),
+    compactionAhead: (sessionId, state, reason) => aheadChanged(sessionId, state, reason),
     engineAgentEvent: (sessionId, turnId, event) => actorFor(sessionId)?.agentEvent(turnId, event),
     engineBackground: (sessionId, tasks, stop) => {
       const before = new Map((engineTasks.get(sessionId) ?? []).map((task) => [task.id, task.startedAt]))
@@ -3475,17 +3476,37 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     child: (sessionId) => store.tasks.get(sessionId) !== undefined || workflowContext(sessionId) !== undefined,
     // Read when a timer fires or the status is asked, after start has set sync up (it is declared further down).
     elsewhere: (sessionId) => syncHubOf?.(sessionId) !== undefined,
-    idle: (sessionId) => {
-      const snapshot = actors.get(sessionId)?.snapshot()
-      if (snapshot ? snapshot.turnId !== undefined || snapshot.queue.length > 0 || snapshot.paused : store.queueOf(sessionId).length > 0) return false
-      if (live.has(sessionId) || store.pendingRequestsOf(sessionId).length > 0) return false
-      if (background.listAll(sessionId).some((task) => task.status === "running")) return false
-      return !tasks.list(sessionId).some((task) => task.state === "queued" || task.state === "running" || task.state === "needs_input")
-    },
+    idle: sessionIdle,
     history: ({ provider, ttl }) => store.usageCalls.cacheSamples({ provider, ttl: ttl === "1h" ? "1h" : null, since: clock.now() - CACHE_SAMPLE_WINDOW_MS, minPrompt: CACHE_SAMPLE_MIN_PROMPT_TOKENS, limit: CACHE_SAMPLES_MAX }),
     compact: async (sessionId) => (await actorFor(sessionId)?.compactIdle()) ?? false,
   })
   sessionObservers.push(idleCompaction.observe)
+  /** No running turn, nothing queued, not paused, no pending approval or question, no running background or child task. */
+  function sessionIdle(sessionId: SessionId) {
+    const snapshot = actors.get(sessionId)?.snapshot()
+    if (snapshot ? snapshot.turnId !== undefined || snapshot.queue.length > 0 || snapshot.paused : store.queueOf(sessionId).length > 0) return false
+    if (live.has(sessionId) || store.pendingRequestsOf(sessionId).length > 0) return false
+    if (background.listAll(sessionId).some((task) => task.status === "running")) return false
+    return !tasks.list(sessionId).some((task) => task.state === "queued" || task.state === "running" || task.state === "needs_input")
+  }
+  /** Compaction ahead (`compaction-ahead-host.ts`): loaded when the engine first reports a summary written ahead. */
+  let aheadHost: Promise<import("./compaction-ahead-host").AheadHost> | undefined
+  let aheadHostReady: import("./compaction-ahead-host").AheadHost | undefined
+  function aheadChanged(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: import("@mendcode/protocol").AheadDiscardReason) {
+    aheadHost ??= import("./compaction-ahead-host").then(({ createAheadHost }) => {
+      const host = createAheadHost({
+        now: () => clock.now(),
+        settings: () => store.settings.get(),
+        idle: sessionIdle,
+        compact: async (id) => (await actorFor(id)?.compactIdle()) ?? false,
+        // The local clients that show the session.
+        announce: (event) => { for (const connection of connections) if (event.type === "compaction.ahead" && connection.subscriptions.has(event.sessionId) && !connection.remoteAddress && !connection.peer) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event }) },
+      })
+      sessionObservers.push(host.observe)
+      return (aheadHostReady = host)
+    })
+    void aheadHost.then((host) => host.changed(sessionId, state, reason))
+  }
   const runWorkflowTurn = engine.runTurn.bind(engine)
   const routedWorkflowInput = (input: Parameters<typeof engine.runTurn>[0]) => {
     const context = workflowContext(input.sessionId)
@@ -4741,6 +4762,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (!connection.remoteAddress && !connection.peer) for (const status of options.codegraphStatus?.snapshot() ?? []) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: codegraphEvent(status) })
       // Children that wait for approval now, for a terminal that opens while they do.
       if (isHumanTerminal(connection)) for (const waiting of childApprovals?.snapshot() ?? []) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "children.waiting", gseq: 0, at: clock.now(), ...waiting } })
+      // Summaries written ahead that are being written or ready now.
+      if (!connection.remoteAddress && !connection.peer) for (const ahead of aheadHostReady?.snapshot() ?? []) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: ahead })
       // Whether the graph indexes this terminal's folder, so its footer can say a skip before the first turn; measured once, in the background.
       if (!connection.remoteAddress && !connection.peer && connection.directory) void publishGraphGate(connection.directory)
       send(connection, { v: PROTOCOL_VERSION, kind: "global", body: usageToday.snapshot() })

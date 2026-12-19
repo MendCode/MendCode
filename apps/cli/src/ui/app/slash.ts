@@ -863,9 +863,24 @@ export function createSlash(ctx: AppContext, actions: {
         await actions.copyCommand(parsed.args)
         break
       }
-      case "compaction":
-        await actions.openCompaction()
+      case "compaction": {
+        // `/compaction mode ahead|classic|off`; with no words it opens the panel.
+        const [word, mode] = parsed.args.trim().split(/\s+/)
+        if (!word) {
+          await actions.openCompaction()
+          break
+        }
+        if (word !== "mode" || (mode !== "ahead" && mode !== "classic" && mode !== "off")) {
+          fail("usage: /compaction mode ahead|classic|off · /settings Compaction for the rest")
+          break
+        }
+        const { auto: _auto, mode: _mode, ...rest } = state.settingsNow.compaction ?? {}
+        const compaction = mode === "ahead" ? rest : { ...rest, mode }
+        const reply = await input.send({ type: "settings.set", patch: { compaction: Object.keys(compaction).length ? compaction : null } })
+        if (!reply.ok) fail(reply.error.message)
+        else say(`compaction mode ${mode}`, "info")
         break
+      }
       case "compact": {
         // Queued like a message: it runs now if idle, or right after the current turn.
         const busy = state.transcript.activeTurn !== undefined

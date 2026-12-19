@@ -40,6 +40,7 @@ export const HELP_GROUPS: readonly HelpGroup[] = [
     e("recipe", "recipe list|apply NAME", "model recipes"),
     e("prompt", "prompt <command>", "how the system prompt is built"),
     e("cache", "cache <command>", "prompt cache on or off"),
+    e("compaction", "compaction [mode|set|reset]", "how a full context is packed"),
     e("theme", "theme <command>", "themes"),
     e("view", "view list|scaffold SLOT", "screen parts a view can redraw; write a starter"),
     e("tool-design", "tool-design scaffold NAME", "write a tool card design file to edit"),
