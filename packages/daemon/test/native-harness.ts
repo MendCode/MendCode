@@ -50,9 +50,10 @@ export const answer = (text: string, tokens: { input: number; output: number }):
 /**
  * The machine's clock with a way to move it ahead: `jump(ms)` adds to `now` and brings every pending timer that much closer. A wait of
  * the daemon that is seconds or hours long (a usage reset and its grace) is over at once, and everything else keeps real time.
+ * `start` sets where it reads at first, so a test does not depend on the hour or the day it runs.
  */
-export function jumpClock(): Clock & { jump(ms: number): void } {
-  let ahead = 0
+export function jumpClock(start?: number): Clock & { jump(ms: number): void } {
+  let ahead = start === undefined ? 0 : start - Date.now()
   let nextId = 1
   const pending = new Map<number, { at: number; callback: () => void; handle: ReturnType<typeof setTimeout> }>()
   const now = () => Date.now() + ahead
