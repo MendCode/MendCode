@@ -27,22 +27,33 @@ What worktrees cost on disk, and the merged/clean/idle cleanup (`storage --workt
 [light](storage.md#light-worktrees) where the disk can share blocks: files and `node_modules` cloned copy-on-write, so a worktree
 costs only what it changes; `mendcode worktrees add <path>` makes one for a script.
 
+### Create a worktree from the shell
+
+```sh
+mendcode worktrees add ../review --branch review --base HEAD
+```
+
+This creates the worktree locally without starting a daemon. Use a path that does not exist. `--repo DIR` selects another checkout. The base defaults to `HEAD`; omit `--branch` for a detached checkout. Unlike `mendcode worktree create`, this is not a preview.
+
+`mendcode worktrees list` shows why a worktree is kept. `mendcode worktrees size` measures entries marked `?`. Sizes count shared blocks in full, so deleting a worktree may free less space than its listed size.
+
 ## Is my code safe when a worktree is cleaned?
 
-Yes. Automatic cleanup removes a worktree only when all four hold:
+Automatic cleanup checks the following before removing a worktree. A disk cap can shorten the idle period, but it does not bypass the safety checks.
 
 | Condition | Meaning |
 |---|---|
 | Saved | its branch is in your main branch, pushed, or MendCode's own branch for it (that branch stays) |
-| Clean | no uncommitted or untracked files |
+| Clean | no uncommitted or untracked changes and no ignored files other than rebuildable output |
 | Unused | no session, loop, workflow or running process works in it |
 | Idle | untouched for 14 days (`worktreeGcDays`) |
 
 - It runs plain `git worktree remove` and `git branch -d`, never `--force`: git refuses anything unsafe, and an unmerged branch is never deleted.
-- A worktree with changes or unmerged commits stays; only its rebuildable folders (`node_modules`, `target`, `dist` and the like) go once it is idle.
+- A locked worktree or one with unsaved changes stays. A detached commit must already be in the project history or held by a branch, remote ref or tag.
+- Over `worktreeCapGb`, cleanup considers the oldest eligible managed worktrees first, even before the usual idle period ends.
 - When running processes cannot be read, nothing is removed.
 - The daily pass never touches worktrees MendCode did not make, except those right under a repository's `.mend/worktrees`: that folder is for item worktrees, so one your own script made there follows the same rules.
-- `mendcode worktrees gc` only previews; it removes with `--yes`.
+- `mendcode worktrees gc` only previews; it removes with `--yes`. Use `--idle 14d` to choose the age or `--artifacts` to target rebuildable output such as `node_modules`, `target` and `dist` instead of worktrees.
 
 Details in [storage.md](storage.md#what-cleaning-removes).
 
@@ -66,9 +77,7 @@ These are the same two requests `/warp` → New workspace sends. The daemon give
 
 ### Cleanup
 
-These are ordinary daemon-created worktrees, listed in the Worktrees tab. Age-based cleanup (`worktreeGcDays`, `storage --worktrees`) uses the same rules: removal only when merged, clean, unused by any session and idle long enough. No separate cleanup exists.
-
-A workspace holding a session is kept ("a session, loop or workflow works in it"). An unused one is removed after the idle days only when its branch has nothing unmerged.
+These are ordinary daemon-created worktrees, listed in the Worktrees tab. The [same cleanup rules](#is-my-code-safe-when-a-worktree-is-cleaned) apply (`worktreeGcDays`, `storage --worktrees`). A workspace holding a session is kept ("a session, loop or workflow works in it").
 
 ## Move a session with `/warp`
 

@@ -56,7 +56,9 @@ Under a tool are the first 3 lines it printed; click them for up to 12. Output i
 
 While the answer runs, the last row says what it is doing: `Running shell…` or `Retrying (attempt 2): stream stalled`. A provider error that does not recover appears in the panel.
 
-From 110 columns, the side chat takes the whole right bar; the panel's cards come back when it closes. Below that, it opens as a full-width sheet above the prompt, where the mouse does not select or copy.
+From 110 columns, the side chat takes the whole right bar. The panel's cards come back when it closes. Below that, it opens as a full-width sheet above the prompt.
+
+In the sheet, click buttons or tool output as in the right bar. You cannot drag to select text there. Use **copy** under the answer instead. If the sheet is too short to show the actions, press Tab with the input empty.
 
 You can also place it in the [sidebar spec](sidebar.md) as a `sidechat` widget.
 

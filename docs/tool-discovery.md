@@ -84,8 +84,10 @@ With no MCP and no skills, the first request of a fresh session lists:
 
 | Tier | Tools |
 |---|---|
-| Minimalist | `read`, `write`, `edit`, `apply_patch`, `shell`, `glob`, `grep` and `tool_search` |
-| Balanced and full | Those tools, the three graph lookups and `task` |
+| Minimalist | `read`, `write`, `edit`, `apply_patch`, `shell`, `shell_output`, `shell_kill`, `glob`, `grep` and `tool_search` |
+| Balanced and full | Those tools, the three graph lookups, `task`, `task_status`, `todo` and `customize_ui` |
+
+`shell_admin` and `profiles` are never in this list: a session finds them with `tool_search`.
 
 The ChatGPT backend measurements below use gpt-6-luna and provider-reported input tokens for "Reply with the single word ok" (`.agents/evals/harness/first-request.ts`):
 

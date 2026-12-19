@@ -178,19 +178,27 @@ Maintenance stays deterministic and never calls a model; scored and semantic con
 
 ## What the agent sees
 
-The agent does not get every saved memory, only the ones that matter for what you just said. Before each model call, MendCode ranks the memories the session may see (your area's user memories, the project's, and the session's own) and injects them as the `<mendcode_memory>` block, within the retrieval budget (6 000 characters by default) and the configured token/entry caps:
+With `memoryUse` on, the native engine selects memories for your prompt from your area, project and session. The `<mendcode_memory>` block starts with your [profile](#your-profile) when available. The remaining entries compete for space within the retrieval budget (6 000 characters by default) and the configured token and entry caps:
 
 1. **Pinned** memories, always, newest first. They may use up to three times the relevance budget, but remain bounded by the configured overall prompt cap.
 2. Memories that **match the prompt** or are linked to one that does, best first. A match is any distinctive word of the prompt found in a memory's text or category (full-text search; stop words and words under three letters are ignored).
-3. A small share of the rest (at most a quarter of the budget, 1 500 characters), so standing rules and fresh notes still surface.
+3. Your user-scope `constraints`, newest first, even without a match (up to 1 200 characters of the remaining space).
+
+With a prompt, unrelated notes do not fill spare space. Without a prompt, other unmatched memories may take up to a quarter of the budget, at most 1 500 characters.
+
+A previously selected memory can stay for three more turns without a new match. Tool calls within one answer do not use up those turns. Entries that stay keep their order to preserve the prompt cache.
 
 The score of a memory is its match, its recency (half-life of 30 days), its links to matches, a small lift for `preferences`, `constraints` and `security` and for the session's own memories, minus a penalty when another saved memory *supersedes* it. A memory already shown earlier in the session gets a lift too, so the prompt changes only when the ranking clearly does (this keeps the provider's prompt cache useful). When the block leaves memories out it says how many and points to `memory_graph` search.
 
 ### Your profile
 
-Once your area has at least 6 saved user memories, Dream also writes a short **profile**: at most 16 standing rules (1 300 characters) that hold in every project, such as the language to answer in, merged from your user memories. It is written in the same model call as the rest of the run, and only when a user memory was added or changed since the last profile, so a run with nothing new does not rewrite it. Each rule keeps the ids of the memories it folds and the date it was written. Pinned memories are never folded.
+With at least 6 eligible unpinned user memories, [Dream](dream.md#when-dream-updates-your-profile) can write a short **profile** for your area. It combines those memories into at most 16 standing rules (1 300 characters) that apply across the area's projects, such as the language to answer in.
 
-The profile leads the `<mendcode_memory>` block (lines marked `[user/profile]`, about 400 tokens at most), whatever the prompt says. The memories it folds are not shown again on their own, and the rest of the block keeps to 3 600 characters in all instead of 6 000, filled with the memories the prompt matched. Your personal PR reviewer reads the profile first too; the repository's global reviewer never does.
+Dream updates the profile in the same model call as the rest of the run, only when an eligible user memory was added or changed. The profile records the date and the source ids for each rule. Pinned memories are never folded.
+
+The profile leads the `<mendcode_memory>` block (lines marked `[user/profile]`, about 400 tokens at most), whatever the prompt says. Only whole rules fit. A rule left out for lack of room does not hide its source memories.
+
+With a profile, the regular budget is 3 600 characters **including the profile**, instead of 6 000. Your personal PR reviewer reads the profile first too; the repository's global reviewer never does.
 
 Each memory folded for the first time gets a pending **archive** with the reason `consolidated into profile`, decided like any other Dream revision. A memory the profile left out stays in the block on its own. The profile is one row per area in the store (`memory-profile:user:<area>` in `meta`); `store.memoryProfiles.read(area)` returns it.
 
@@ -198,14 +206,14 @@ A rule lasts as long as its memories: when you edit, move, archive or delete one
 
 ### Every engine, the same recall
 
-Recall is the same contract for every engine: the `<mendcode_memory>` block (same selection and limits, `memoryUse` on) is frozen into the text the session starts with, and the `memory` tool searches by prompt for anything beyond it. The block is chosen without the prompt, so its text and order stay stable and the provider's cached prefix holds. A scripted run with no memory gets none.
+The native engine ranks memories against your prompt. External engines get a block chosen without the prompt when their process or session starts. Where available, the `memory` tool can search beyond that block. A scripted run with memory disabled gets none.
 
 | engine | block | tool |
 |---|---|---|
 | native | in the system prompt, ranked per request with a stable order | yes |
 | Claude Code | appended to the system text its process starts with (fixed for that process) | yes, through MendCode's tool bridge |
 | Codex | appended to the system text of the turn's process | yes, through the bridge |
-| pi | appended with `--append-system-prompt` when its process starts (fixed for that process); pi has no MendCode tools, so its recall is the block only | no |
+| pi | appended with `--append-system-prompt` when its process starts (fixed for that process) | yes, through the bridge with `harness_tools` on |
 | ACP agents | leads the first prompt of a new agent session; a resumed agent session already holds it | only agents that take HTTP MCP servers |
 
 Reviews do not depend on the engine: they read the daemon's stored events. They need the daemon's own extractor model (the native daemon).
@@ -379,7 +387,11 @@ The view shows up to 200 memories, the most linked first.
 
 ## Agent tool
 
-`memory` exposes `status`, `categories`, `list`, `search`, `context`, `add`, `update`, `delete` and `propose` through the daemon's `memory.model` command. CRUD writes are explicit approved tool calls; proposals follow category policies. `global` is the area's user scope. Graph `workspace`/`group-view` facts keep that classification in metadata and belong to this project; they do not grant access to other areas. Both model tools use write permission because their action union can mutate memory; read-only peers cannot invoke `memory.model`.
+`memory` exposes `status`, `preview`, `categories`, `list`, `search`, `context`, `add`, `update`, `delete` and `propose` through the daemon's `memory.model` command. `preview` takes an optional `query`. It shows the prompt block without changing what a live session remembers.
+
+Read actions use read permission. Writes follow [memory consent](#memory-consent-and-notices); the native tool treats `propose` as `add`. Read-only peers cannot invoke `memory.model`.
+
+`global` is the area's user scope. Graph `workspace`/`group-view` facts keep that classification in metadata and belong to this project; they do not grant access to other areas.
 
 `memory_graph` exposes `overview`, `search`, `upsert_fact`, `link` and `validate`. Upsert preserves the id and links on edits and explicit scope moves; links default to `related`, with the existing 16-link cap. Validation reports integrity separately from disconnected/isolated health. Tags, multiple category ids, evidence, confidence and sensitivity persist with memories; search includes tags and secondary categories. High-sensitivity entries are excluded from Markdown sharing. Automatic extraction can still run after these tools; normalized duplicates are skipped before writing.
 
@@ -462,6 +474,10 @@ Memory consent and management are available in every tier.
 In default approval mode, an explicit current request such as “me llamo Nora recuerda eso” or “my name is Nora, remember that” authorizes one matching fact. Ambiguous paraphrases still ask.
 
 Consent never extends to later turns, another fact, a sub-agent, expanded context or a synthetic notice; deny rules and plan mode still apply.
+
+This shortcut applies in `ask` mode to one new fact, not an edit by id. A request to translate text, an example, a fenced code block or a negated “remember” does not count as consent.
+
+The **full tier** defaults `memoryRequireApproval` to `false` when `memory_auto` is on. **Full access** is a separate permission mode and does not turn that setting off. An explicit project setting takes precedence over the global setting.
 
 Model-initiated writes use a **Save to memory?** card with plain fact text and muted scope/category chips: Save, Save and don't ask for memory again, Edit text, Reject.
 

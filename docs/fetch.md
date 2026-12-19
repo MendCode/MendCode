@@ -2,7 +2,7 @@ Use `/fetch` to see a neofetch-style card of your project and MendCode. It is in
 
 ## `/fetch`
 
-1. Run `/fetch`. The card floats over the transcript above the prompt, the same way `/btw` does.
+1. Run `/fetch`. The card floats over the transcript above the prompt. Unlike [the side chat](btw.md), it does not take the right panel.
 2. Keep typing in the prompt underneath, or press `esc` to close the card.
 
 ```

@@ -65,7 +65,7 @@ Decisions record `by: model|host`; the new `kept` outcome means left pending for
 
 ## What it reads
 
-Dream does not read whole transcripts. For each of the 12 newest sessions of the project it reads a **digest**. A scheduled or recovered run reads only the sessions that changed since the project's last completed run, because that run already read the others; when none changed, the run is skipped without a model call. A run you start yourself reads all 12.
+Dream reads **digests**, not whole transcripts. A run you start reads the project's 12 newest sessions. A scheduled or recovered run reads only sessions that changed since the project's last completed run. A profile update can still trigger a call without a new conversation.
 
 - the first request and the newest exchange that fits in 3 000 characters (user prompts and final agent answers, never tool output or reasoning);
 - the sentences where you corrected the agent or stated a preference or rule, and mentions of test, typecheck or build results (at most 8 of each, 200 characters each).
@@ -76,7 +76,11 @@ A digest is cached and reused while both the session's last event number and the
 
 Dream is also shown the project's saved memories, as many as fit its share of the prompt. Saved memories that say nearly the same thing (most of their topic words in common) come first and next to each other, whatever their age, and the model merges them: it keeps the clearest, updates it when the others add something and archives the rest, with no conversation needed as evidence.
 
-When your user memories changed since the last [profile](memory.md#your-profile) was written (or there is none yet and at least 6 exist), the same call also rewrites that profile; a run with no new conversation then still makes its one call for the profile alone. The run's notes say how many rules it kept and how many memories it folded.
+### When Dream updates your profile
+
+The first [profile](memory.md#your-profile) needs at least 6 eligible saved user memories in the area. Dream considers unpinned facts, newest first, up to 16,000 characters. Later runs update the profile when one of those facts is new or changed.
+
+The same model call can write up to 16 rules, at most 240 characters each and 1,300 characters in total. The run's notes say how many rules it kept and how many memories it folded.
 
 ## Model and interruptions
 

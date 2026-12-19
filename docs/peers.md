@@ -1,4 +1,4 @@
-Use two agent tools to let sessions talk to each other: within a project freely, and across projects with an approval each time (see [Other projects](#other-projects)). Start with `sessions` to find a conversation, then use `tell` to send a message.
+Use `sessions` to find a conversation, then `tell` to send a message. Messaging [another project](#other-projects) asks for approval each time outside full access. Plan mode refuses it.
 
 ## `sessions`
 

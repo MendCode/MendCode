@@ -70,7 +70,7 @@ mendcode storage --move-dir /old/code=/new/code --offline --dir DATA            
 ```
 
 - Both paths must be absolute. Every stored folder at or under `OLD` moves under `NEW`.
-- Stop the daemon first. The command refuses to combine with `--clean`, `--compact`, `--vacuum` or `--worktrees`.
+- Stop the daemon first. The command refuses to combine with `--clean`, `--compact`, `--vacuum`, `--delta-idle` or `--worktrees`.
 - It keeps a backup of the data it changed, so the preserved copy takes disk space until you remove it.
 
 ## Folded streaming history

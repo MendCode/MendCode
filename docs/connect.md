@@ -5,7 +5,7 @@ Use `/connect` to add an API-key provider or sign in with ChatGPT OAuth, then `/
 ## `/connect`
 
 1. Open `/connect`.
-2. Pick a provider with the arrow keys or `1`-`9`. Numeric shortcuts select the first nine providers; arrows also reach ChatGPT.
+2. Pick a provider with the arrow keys or `1`-`9`. The first three choices are ChatGPT, Claude Code and GitHub Copilot. API keys and endpoints follow.
 3. Press Enter to connect the selected provider.
 
 To search, press `/` and type part of a name or id, such as `free` or `router`. Matches keep their numbers; ↑↓ move among them, Enter connects the selection and Esc ends the search.
@@ -14,13 +14,15 @@ Use an id or name to open a form directly, for example `/connect anthropic`.
 
 | Choice | Asks for |
 |---|---|
+| Claude Code | No key here. Run `claude auth login` on the daemon host, then choose a [Claude Code model](claude-code.md). |
+| GitHub Copilot | [Device login or token](#github-copilot) |
 | OpenAI, Anthropic, OpenRouter, Vercel AI Gateway, Groq, DeepSeek | the API key |
 | Ollama, LM Studio | nothing but the base URL (filled in) and optional model ids |
-| Custom endpoint | name, format (`openai-compatible`, `openai`, `anthropic`), base URL, key and optional model ids |
+| Custom endpoint | name, format (`openai-compatible`, `openai`, `anthropic`, `google`, `azure`, `xai`, `mistral`, `cohere`), base URL, key and optional model ids |
 | ChatGPT | Sign in with ChatGPT in the browser ([setup](setup.md#logins)), using v2's own credential store |
 | OpenCode (free) | nothing: adds your `opencode` CLI as an ACP agent ([below](#opencode-free)) |
 
-OpenAI first opens a method picker (ChatGPT browser/device or API key). `/connect chatgpt` opens its OAuth methods or the saved authorization status. The browser method needs nothing configured; device code is offered only with a configured Codex-style client id (`MENDCODE_OPENAI_OAUTH_CLIENT_ID`). Numeric shortcuts select the first nine providers; arrows also reach ChatGPT.
+OpenAI first opens a method picker (ChatGPT browser/device or API key). `/connect chatgpt` opens its OAuth methods or the saved authorization status. The browser method needs nothing configured; device code is offered only with a configured Codex-style client id (`MENDCODE_OPENAI_OAUTH_CLIENT_ID`).
 
 ### OAuth controls
 
@@ -35,6 +37,10 @@ OpenAI first opens a method picker (ChatGPT browser/device or API key). `/connec
 | Cancelled/failed flow | `e` | Retry. |
 
 Reopening the page reads the saved status. Device codes and URLs are temporary authorization capabilities, not credential reports.
+
+**Signing in from another machine:** run `/connect chatgpt` on the daemon host over SSH, or in a paired terminal with a full token. Open the link in your browser.
+
+If the browser ends at an unreachable `127.0.0.1` page, copy the entire address and paste it into the waiting sign-in screen, not the chat. Keep that address private.
 
 The bordered page uses the shared panel grid, with action hints in its header and a single column below 70 cells.
 
@@ -107,6 +113,13 @@ Available roles:
 - `dream`
 - `aside`
 - `small`
+- `permissionReviewer`
+- `memoryExtractor`, `memoryAssistant`, `memoryConsolidator`
+- `title`, `summary`
+- `workflow`
+- `advisor`
+
+### Favorites and recent models
 
 - `f` stars the model of the focused row. Favorites lead the page, and a `*` marks a starred model wherever it is listed.
 - The last five models you used (chosen on the page, with `/model <id>`, or with F2) are listed under Recent.
@@ -159,7 +172,7 @@ Claude Code has no command that lists models, so there is nothing to refresh. Th
 
 The list uses the provider's preset, filled in by models.dev, or the `models` saved in `providers.json`. The models.dev cache, `<dataDir>/models.dev.json`, refreshes in the background when a week old.
 
-`providers refresh <id>` asks the provider's own list. An empty answer or error keeps the current one. Azure, Vertex and Cloudflare AI Gateway have no list to ask: their models are the ids you configure.
+`mendcode models <id> --refresh` asks for the provider's own list, for example `mendcode models openrouter --refresh`. An empty answer or error keeps the current one. Azure, Vertex and Cloudflare AI Gateway have no list to ask: their models are the ids you configure.
 
 An API provider you connected is also refreshed by itself (see [New models](#new-models)) when its list is the provider's own: never refreshed, or refreshed before. A `models` list you wrote by hand in `providers.json`, or a `models.dev.json` override, is never replaced. Ollama and LM Studio are asked only once you set them up.
 
@@ -171,7 +184,7 @@ MendCode keeps every list current by itself, so a model a provider releases show
 |---|---|
 | A minute after the daemon starts, then every hour | The ChatGPT list, and each API provider whose list is older than 6 hours. |
 | After a failed sweep | The next one in 2 minutes, then 4, 8, …, never later than the hourly one. |
-| `mendcode models --refresh` | Every list now: ChatGPT, then each enabled API provider. `mendcode models <provider> --refresh` asks that one. A list that cannot be refreshed ends with the reason and exit 1. |
+| `mendcode models --refresh` | Refresh enabled API providers and the ChatGPT list now. `mendcode models <provider> --refresh` asks that one. A list that cannot be refreshed ends with the reason and exit 1. |
 
 A new model is listed as the provider describes it: its name, context window and efforts come from the provider's answer. The terminal says it once: `New model available: GPT-6.3 Astra · /model to use it`, with `/model` as its action. A model found while no terminal is open is said when a terminal next lists the models.
 
