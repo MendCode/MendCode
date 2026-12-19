@@ -126,7 +126,8 @@ if [ -n "${SMOKE_UPGRADE_TO:-}" ]; then
   mkdir -p "$CLEAN"
   cp "$EXE" "$CLEAN/mendcode.exe"
   echo "replaced program" >"$CLEAN/mendcode.exe.old"
-  "$CLEAN/mendcode.exe" --version
+  # A command that loads the program: --version and --help answer without it.
+  "$CLEAN/mendcode.exe" --dir "$CLEAN/data" daemon status
   [ -e "$CLEAN/mendcode.exe.old" ] && { echo "mendcode.exe.old was not removed at the next start"; fail=1; }
   end
 fi
