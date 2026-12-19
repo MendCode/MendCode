@@ -91,6 +91,32 @@ describe("footer segments", () => {
     expect(stale.filter((span) => span.text.includes("█") || span.text.includes("98")).map((span) => span.fg)).toEqual(["muted", "muted"])
   })
 
+  test("a provider that reset a window early is marked `reset` for a few minutes, then plain again", () => {
+    const reset = { ...(quota as object), earlyResetAt: NOW - 60_000 } as never
+    expect(text(segmentSpans("quota", input({ quotas: [reset] })))).toStartWith("codex reset 7d")
+    expect(segmentSpans("quota", input({ quotas: [reset] })).find((span) => span.text === "reset ")?.fg).toBe("success")
+    expect(quotaText({ quotas: [reset], now: NOW })).toStartWith("codex reset 7d 17% used")
+    const later = { ...(quota as object), earlyResetAt: NOW - 10 * 60_000 } as never
+    expect(text(segmentSpans("quota", input({ quotas: [later] })))).toStartWith("codex 7d")
+  })
+
+  test("the resets the provider granted show their count and nearest expiry, in the warning colour when one expires within a day", () => {
+    const H = 3_600_000
+    const soon = { ...(quota as object), resetCredits: { available: 2, usableNow: 0, expiresAt: [NOW + 19 * H, NOW + 14 * 24 * H] } } as never
+    const spans = segmentSpans("quota", input({ quotas: [soon] }))
+    expect(text(spans)).toEndWith(" · 2 resets (1 expires in 19h)")
+    expect(spans.find((span) => span.text.startsWith("2 resets"))?.fg).toBe("warning")
+    const later = { ...(quota as object), resetCredits: { available: 1, usableNow: 0, expiresAt: [NOW + 14 * 24 * H] } } as never
+    const quiet = segmentSpans("quota", input({ quotas: [later] }))
+    expect(text(quiet)).toEndWith(" · 1 reset (next expires in 14d)")
+    expect(quiet.find((span) => span.text.startsWith("1 reset"))?.fg).toBe("muted")
+    expect(text(segmentSpans("quota", input({ quotas: [soon], width: 60 })))).toEndWith(" · 2 resets")
+    expect(quotaText({ quotas: [soon], now: NOW })).toEndWith(" · 2 resets (1 expires in 19h)")
+    // All expired, or none granted: nothing is said.
+    const expired = { ...(quota as object), resetCredits: { available: 1, usableNow: 0, expiresAt: [NOW - H] } } as never
+    expect(text(segmentSpans("quota", input({ quotas: [expired] })))).not.toContain(" · 1 reset")
+  })
+
   test("a window that already reset is unknown (n/a): its old number means nothing", () => {
     const ended = { ...(quota as object), windows: [{ id: "x", label: "5h", usedPercent: 60, resetsAt: NOW - 1_000 }], fetchedAt: NOW - 60_000 } as never
     expect(text(segmentSpans("quota", input({ quotas: [ended] })))).toBe("codex 5h n/a")

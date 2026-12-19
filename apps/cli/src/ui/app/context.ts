@@ -774,7 +774,7 @@ export type AppContext = {
   transcriptHooks: TranscriptHooks
   /** The transcript's window onto `state.imageCards`: answers "not shown" until the first image is loaded. */
   transcriptImages: import("../../view/transcript").TranscriptImages
-  quotas: Map<string, Extract<GlobalEvent, { type: "quota.snapshot" }>>
+  quotas: Map<string, import("../../view/footer-quota").ShownQuota>
   /** The code graph's counts per project directory, as the daemon last pushed them (`codegraph.status`); the footer's `codegraph` segment reads it. */
   codegraph: Map<string, Extract<GlobalEvent, { type: "codegraph.status" }>>
   /** The live session stats (docs/customize.md, "Session stats"): every surface and `api.stats()` read this one holder. */

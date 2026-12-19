@@ -129,9 +129,41 @@ A headless `mendcode run` whose turn is paused with a resume armed keeps waiting
 
 ## Quota refresh
 
-A provider's quota windows are known only when a turn on that provider ran. In a session that uses another provider, they age.
+A provider's quota windows are known when a turn on that provider ran, or when MendCode reads the provider's usage page. In a session that uses another provider, a reading ages; the footer shows an old one dimmed with its age (`62% ~25m`), never as current.
 
-**Note:** Quota refresh is off by default, and nothing is sent until you list a provider.
+**Note:** Paid probes are off by default, and none is sent until you list a provider. The free usage reads below run by themselves.
+
+### Free usage reads
+
+Two providers answer with their windows without a model call, so reading them spends no quota. While a terminal is open, MendCode reads them by itself:
+
+| Provider | What is read | How often |
+|---|---|---|
+| `codex` (ChatGPT login, MendCode's engine) | the subscription's usage page, `chatgpt.com/backend-api/wham/usage`, with the login MendCode already uses | every 5 minutes |
+| `claude` (Claude Code) | Claude Code's own `/usage` command, in a throwaway `claude` process with tools, hooks and MCP servers off; Claude Code answers it itself with its own login (no turn, no cost) | every 15 minutes, once a Claude turn ran through MendCode |
+
+A read is skipped when a real turn gave a newer reading. It also runs while the provider is at its limit, since that is when an early reset matters. A failed read waits longer each time and tries again; it never stops for good and never shows a toast. A Claude Code too old to know `/usage` is stopped at its first answer, and the read fails.
+
+`/tier quota_refresh off` and `--safe-mode` stop the free reads too. When you list a provider in `quotaRefresh`, its free read runs first at your interval, and your paid probe runs only when the read fails.
+
+### What each provider tells
+
+| | ChatGPT (`codex`) | Claude Code (`claude`) |
+|---|---|---|
+| Windows and resets | response headers of every turn, and the usage page | `rate_limit_event` of every turn, and `/usage` |
+| Credits | the usage page's balance, when the account has a finite one | not exposed |
+| Early resets you were granted | `wham/rate-limit-reset-credits`: each available reset and when it expires; the usage page's count of those you can apply now | not exposed |
+| When an early reset was applied | not sent by either provider: MendCode sees it in the next reading | same |
+
+The reset credits are read with a GET only. MendCode never applies one: Codex's `…/consume` request is never sent.
+
+The footer names them after the provider's windows: `CODEX 7d 56% ↻5d4h · 2 resets (1 expires in 18h)`. The note is in the warning colour when one expires within a day; otherwise it gives the nearest expiry (`next expires in 14d`). An expired reset is not counted. `mendcode usage --quota` lists them too (`codex resets  2 available · next expires in 18h (soon: 1 within 1d)`), and `--json` gives them under `resetCredits`. A turn's quota headers do not mention resets, so the last listed ones stay with the reading until the next free read.
+
+### Early resets
+
+A provider can reset a window before its time: a bonus reset, or a reset button. No provider sends an event for it, so MendCode compares each reading with the previous one. If the window had not reached its own reset, and its usage fell by 15 points or more or its reset moved an hour or more later, it was reset early.
+
+The terminal then says `codex quota reset early (7d): usage starts over`, and the footer marks the provider with `reset` for 5 minutes. With the free reads, an early reset shows within 5 minutes for ChatGPT and 15 for Claude Code, or at the next turn on that provider.
 
 ### Choose providers and intervals
 
@@ -159,7 +191,7 @@ How much is not measured here: it depends on the provider and your plan. The set
 
 A probe is not a session: it is not stored, not shown in any transcript and not counted in a session's usage.
 
-It uses the credentials MendCode already uses: its ChatGPT login, the `codex` or `claude` you already run. It never reads `~/.codex`, `~/.claude` or `~/.pi`. API-key providers report no windows and are not probed.
+It uses the credentials MendCode's own turns already use: its ChatGPT login, the `codex` or `claude` you already run. It never reads Claude Code's or pi's credentials: `claude` reads its own. API-key providers report no windows and are not probed.
 
 ### When probes run
 
