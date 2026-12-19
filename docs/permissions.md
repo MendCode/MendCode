@@ -597,14 +597,15 @@ The agent runs such a command itself with the `shell_admin` tool (`mendcode docs
    fixed environment, the time limit and the agent's reason. It asks in every permission mode, `full` included, and
    offers no "always allow": a "for this session" answer still covers that one call.
 2. **You approve it in your terminal on this machine.** Remote devices, peers, bot channels and scripts can deny the
-   card but never approve it.
+   card but never approve it. MendCode checks the process that answers: it must be in the foreground of a terminal of
+   this machine, not a background program that says it is one, and not a terminal opened over SSH.
 3. **You sign in in the system's own dialog, never in the chat.**
    - On macOS this is the administrator dialog of `osascript … with administrator privileges`. The password goes to
      macOS, not to osascript or MendCode. Each command uses a new osascript process, so the dialog's five-minute grace
      never carries over to the next command.
    - On Linux with a local desktop it is pkexec and your polkit agent. Without pkexec, MendCode uses `sudo -A -k` with
      a root-owned `SUDO_ASKPASS` program. `-k` neither uses nor leaves a sudo ticket.
-   - Over SSH, or without a display, it is refused. The agent tells you the command and why: run it in your own
+   - Over SSH (macOS too), or on Linux without a display, it is refused. The agent tells you the command and why: run it in your own
      terminal there, or allow that one command with `NOPASSWD` in sudoers so `sudo -n` runs it.
 
 Only the main agent of a turn you typed in your own terminal on this machine can ask. Sub-agents, loops, goal
@@ -624,7 +625,9 @@ continuations, notices, remote devices, peers and bot channels are refused befor
 - Root never writes to a path in a folder of yours. Output comes back on the launcher's own output, as in `shell`:
   head and tail, then `[exit N]`.
 - It stops at its time limit (120 s by default, at most 600 s), when the turn is cancelled, or when MendCode's process
-  goes away. The whole process tree stops, and nothing stays elevated afterwards. On macOS the output arrives when the
+  goes away. The whole process tree stops. What the command left
+  running in the background stops too when it ends; only a program that detaches itself into its own session, such as a
+  service, keeps running. On macOS the output arrives when the
   command ends; on Linux it streams.
 
 ### Threats it covers

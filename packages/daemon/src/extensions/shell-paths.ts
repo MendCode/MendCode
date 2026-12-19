@@ -59,6 +59,9 @@ export function couldBePath(word: string): boolean {
   return word.split(/[\\/]/).every((part) => Buffer.byteLength(part) <= MAX_NAME_BYTES)
 }
 
+/** A word that looks like no path is one all the same when it names something there: a name may hold a line break, and Linux takes longer paths. */
+const isPath = (word: string, cwd: string) => couldBePath(word) || exists(path.resolve(cwd, word))
+
 /**
  * The paths a shell command line names, as the command would see them (relative words follow a `cd` earlier on the line):
  * words with a slash, and plain words that name something in the directory. Flags are skipped, but the value of
@@ -69,9 +72,9 @@ export function shellPaths(command: string, cwd: string): string[] {
   let base = ""
   let previous = ""
   const add = (value: string, always = false) => {
-    if (!couldBePath(value) || value.includes("://") || found.length >= MAX_DERIVED_PATHS) return
+    if (!value || value.includes("://") || found.length >= MAX_DERIVED_PATHS) return
     const named = base && !path.isAbsolute(value) && !value.startsWith("~") ? path.join(base, value) : value
-    if (!couldBePath(named)) return
+    if (!isPath(named, cwd)) return
     if (always || named.includes("/") || exists(path.resolve(cwd, named))) if (!found.includes(named)) found.push(named)
   }
   for (const words of shellCommands(command)) {
@@ -98,7 +101,7 @@ export function shellPaths(command: string, cwd: string): string[] {
  * stops `cat private/a` and `grep -r x private`.
  */
 export function derivedReads(tool: string, args: Record<string, unknown>, cwd: string): string[] {
-  return withDirectorySlash(namedPaths(tool, args, cwd).filter(couldBePath), cwd)
+  return withDirectorySlash(namedPaths(tool, args, cwd).filter((named) => isPath(named, cwd)), cwd)
 }
 
 function namedPaths(tool: string, args: Record<string, unknown>, cwd: string): string[] {

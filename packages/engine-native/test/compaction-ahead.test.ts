@@ -255,6 +255,24 @@ describe("dropped: the compaction at the point writes its own", () => {
     expect(f.changes.at(-1)).toEqual({ state: "none", reason: "failed" })
   })
 
+  test("a compaction role with a model or an effort of its own: nothing is written ahead, and that summariser writes at the point", async () => {
+    for (const own of [{ model: "script-small" }, { model: "script-1", effort: "low" as const }]) {
+      const f = fixture([[usage(950), ...stop("one")], [usage(1_010), ...stop("two")]], {}, { modelFor: (_sessionId, role) => role === "compaction" ? own : { model: "script-1" } })
+      await f.say("hello")
+      await f.say("again")
+      expect(f.changes).toEqual([])
+      expect((await f.afterTurn())?.outcome).toMatchObject({ compacted: true })
+      expect(f.summaries).toEqual([expect.objectContaining(own)])
+    }
+  })
+
+  test("model_changed: the compaction role got a model of its own since", async () => {
+    let own = false
+    const { wroteAgain, changes } = await dropped({}, () => { own = true }, undefined, { modelFor: (_sessionId, role) => ({ model: own && role === "compaction" ? "script-small" : "script-1" }) })
+    expect(wroteAgain).toBe(true)
+    expect(changes).toContainEqual({ state: "none", reason: "model_changed" })
+  })
+
   test("classic: nothing is written ahead, the summary is written at the point", async () => {
     const f = fixture([[usage(950), ...stop("one")], [usage(1_010), ...stop("two")]], { mode: "classic" })
     await f.say("hello")
@@ -276,6 +294,19 @@ describe("idle, cancellation and restarts", () => {
     expect(outcome).toMatchObject({ compacted: true })
     expect(f.summaries).toHaveLength(calls)
     expect(cards).toEqual([expect.objectContaining({ ahead: true })])
+  })
+
+  test("off: a compaction while idle that was asked for before writes and replaces nothing", async () => {
+    const config: CompactionConfig = {}
+    const f = fixture([[usage(920), ...stop("one")]], config)
+    await f.say("hello")
+    await f.reached("ready")
+    const before = await f.stored()
+    config.mode = "off"
+    expect((await f.compact({ idle: true })).outcome).toEqual({ status: "ok" })
+    expect(f.summaries).toHaveLength(1)
+    expect(await f.stored()).toEqual(before)
+    expect(f.changes.at(-1)).toEqual({ state: "none", reason: "mode_changed" })
   })
 
   test("a compaction cancelled while it waits installs nothing; the summary is still used by the next one", async () => {

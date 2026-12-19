@@ -97,6 +97,8 @@ type TurnWatch = {
   output: boolean
   /** The tool calls of the turn, by item: the label they started with. */
   tools: Map<ItemId, string>
+  /** Calls of a sub-agent of this session: work like any other, but its todo list is its own, not the goal's. */
+  subCalls: Set<ItemId>
   /** A tool call succeeded with a call and result the goal had not seen. */
   fresh: boolean
   /** The user's own messages in this turn (the one that started it, or one sent while it ran): they join the goal plan. */
@@ -331,16 +333,20 @@ export function createGoals(options: GoalsOptions) {
 
   function onTurnStarted(sessionId: SessionId, event: Extract<SessionEvent, { type: "turn.started" }>) {
     stopWaiting(runtime(sessionId))
-    runtime(sessionId).turn = { turnId: event.turnId, startedAt: event.at, agentItems: new Set(), output: false, tools: new Map(), fresh: false, userItems: new Set(), advanced: false, heardUser: false }
+    runtime(sessionId).turn = { turnId: event.turnId, startedAt: event.at, agentItems: new Set(), output: false, tools: new Map(), subCalls: new Set(), fresh: false, userItems: new Set(), advanced: false, heardUser: false }
   }
 
   function onItemStarted(sessionId: SessionId, event: Extract<SessionEvent, { type: "item.started" }>) {
     const turn = runtime(sessionId).turn
     if (!turn || turn.turnId !== event.turnId) return
+    // A sub-agent's items come in this session too (Claude Code): its brief is not the user speaking, nor its answer the session's.
+    const ofAgent = typeof event.meta?.agentParent === "string"
     if (event.kind === "tool_call") {
       turn.output = true
+      if (ofAgent) turn.subCalls.add(event.itemId)
       turn.tools.set(event.itemId, typeof event.meta?.tool === "string" ? event.meta.tool : "")
     }
+    if (ofAgent) return
     if (event.kind === "agent_message") turn.agentItems.add(event.itemId)
     if (event.kind !== "user_message") return
     // The first item of a turn is the message that started it: a steering, a notice, a `!command` or the user's own.
@@ -379,7 +385,7 @@ export function createGoals(options: GoalsOptions) {
     }
     const label = turn.tools.get(event.itemId)
     if (label !== undefined) {
-      if (turn.goalId && event.status === "ok" && event.text && TODO_LABEL.test(label)) followTodo(sessionId, turn, event.text)
+      if (turn.goalId && event.status === "ok" && event.text && TODO_LABEL.test(label) && !turn.subCalls.has(event.itemId)) followTodo(sessionId, turn, event.text)
       if (event.status !== "ok" || !turn.goalId) return
       // Some engines report a call with only its title (Codex's file edits and MCP calls): nothing tells a repeat from
       // new work, so it counts as new and only the unattended bound applies.

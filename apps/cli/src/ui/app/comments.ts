@@ -444,13 +444,14 @@ export function createComments(ctx: AppContext, actions: {
     requestFrame()
   }
 
-  /** A message kept to be sent was refused in the end: its comments come back with it. */
-  function unsent(comments: readonly ReplyComment[]) {
-    if (!comments.length) return
-    store.putBack(comments)
+  /** A message kept to be sent was refused in the end: its comments come back with it. False when there is no room beside the ones written since. */
+  function unsent(comments: readonly ReplyComment[]): boolean {
+    if (!comments.length) return true
+    if (!store.putBack(comments)) return false
     store.owner = state.sessionId
     actions.syncDraft()
     requestFrame()
+    return true
   }
 
   // ----- the draft and the session -----------------------------------------------------------------------------------------

@@ -159,6 +159,30 @@ describe("who is on the other end", () => {
     await shellChild.exited
     expect(seen).toMatchObject({ via: "process", sessionId: "ses_real" })
   })
+
+  test("a terminal counts only in its foreground, on this machine and when its process can be read", () => {
+    const at = (processes: Record<number, { name: string; front: boolean }>, tree: Record<number, number> = {}) => createPeerOrigin({ pid: 100, platform: "darwin", native: { ...native(tree), terminalOf: (pid) => processes[pid] } }).atTerminal(7)
+    expect(at({ 7: { name: "mendcode", front: true } }, { 7: 6 })).toBe(true)
+    expect(at({ 7: { name: "script", front: false } })).toBe(false)
+    expect(at({})).toBe(false)
+    expect(at({ 7: { name: "mendcode", front: true }, 6: { name: "zsh", front: false }, 5: { name: "sshd-session", front: false } }, { 7: 6, 6: 5 })).toBe(false)
+    expect(createPeerOrigin({ native: undefined }).atTerminal(7)).toBe(false)
+  })
+
+  test.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a real client in a terminal is told from one without", async () => {
+    const dir = temp("mcev-p-tty-")
+    const socketPath = path.join(dir, "s.sock")
+    // Where the test itself runs over SSH no terminal counts, as it should.
+    const local = !process.env.SSH_CONNECTION
+    const origin = createPeerOrigin()
+    const seen: boolean[] = []
+    const server = Bun.listen({ unix: socketPath, socket: { open(socket) { seen.push(origin.atTerminal((socket as { fd?: number }).fd)); socket.end() }, data() {} } })
+    cleanups.push(() => server.stop(true))
+    const command = [process.execPath, "-e", `await Bun.connect({ unix: ${JSON.stringify(socketPath)}, socket: { data() {}, close() { process.exit(0) } } }); await Bun.sleep(3000)`]
+    await Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).exited
+    await Bun.spawn(command, { terminal: { cols: 80, rows: 24, data() {} } }).exited
+    expect(seen).toEqual([false, local])
+  })
 })
 
 describe.skipIf(process.platform === "win32")("end to end: a real daemon, a real shell tool call, the real CLI", () => {

@@ -183,6 +183,30 @@ describe("the root side runs only what was approved, fenced, and leaves nothing 
     expect(existsSync(marker)).toBe(false)
   }, 20_000)
 
+  test("what the command leaves running when it returns is stopped, also when it ignores the request to end", async () => {
+    const root = realpathSync(temp())
+    const marker = path.join(root, "late")
+    program(root, "leaves", `(trap '' TERM; sleep 4; touch ${marker}) & sleep 0.3; echo returned`)
+    const bound = await bindElevated({ argv: ["./leaves"], cwd: root })
+    if (!bound.ok) throw new Error(bound.error)
+    const outcome = await runElevated({ binding: bound.binding, launcher: fakeLauncher(), timeoutMs: 30_000, signal: idle, prompt: "test" })
+    expect(outcome).toMatchObject({ isError: false, status: "exit" })
+    expect(outcome.output).toContain("returned")
+    await Bun.sleep(4_500)
+    expect(existsSync(marker)).toBe(false)
+  }, 20_000)
+
+  test("a background process that ignores the request to end is stopped at the time limit too", async () => {
+    const root = realpathSync(temp())
+    const marker = path.join(root, "late")
+    program(root, "stubborn", `(trap '' TERM; sleep 5; touch ${marker}) & sleep 30`)
+    const bound = await bindElevated({ argv: ["./stubborn"], cwd: root })
+    if (!bound.ok) throw new Error(bound.error)
+    expect((await runElevated({ binding: bound.binding, launcher: fakeLauncher(), timeoutMs: 1_000, signal: idle, prompt: "test" })).status).toBe("timeout")
+    await Bun.sleep(5_000)
+    expect(existsSync(marker)).toBe(false)
+  }, 20_000)
+
   test("cancelling the turn stops it at once", async () => {
     const root = realpathSync(temp())
     program(root, "slow", "echo started; sleep 30")
@@ -261,6 +285,8 @@ describe("the system's own dialog, or a clear refusal", () => {
     const remote = elevationMethod({ platform: "linux", environment: { SSH_CONNECTION: "1 2 3 4", DISPLAY: "localhost:10" }, usable: () => true })
     expect(remote).toHaveProperty("refusal", expect.stringContaining("remote SSH session"))
     expect((remote as { refusal: string }).refusal).toContain("NOPASSWD")
+    expect(elevationMethod({ platform: "darwin", environment: { SSH_CONNECTION: "1 2 3 4" }, usable: () => true })).toHaveProperty("refusal", expect.stringContaining("remote SSH session"))
+    expect(elevationMethod({ platform: "darwin", environment: { SSH_TTY: "/dev/ttys001" }, usable: () => true })).toHaveProperty("refusal")
     expect(elevationMethod({ platform: "linux", environment: {}, usable: () => true })).toHaveProperty("refusal", expect.stringContaining("no DISPLAY"))
     expect(elevationMethod({ platform: "win32", environment: {}, usable: () => true })).toHaveProperty("refusal")
   })
@@ -317,6 +343,19 @@ describe("shell_admin: one card per call, for the user's own local turn only", (
     expect(result.isError).toBe(true)
     expect(result.output).toContain("changed after the user approved them; nothing ran")
     expect(log).toHaveLength(0)
+  })
+
+  test("the same command asked by another call keeps its own card: each runs only what its card showed", async () => {
+    const root = realpathSync(temp())
+    const file = program(root, "tool", "echo approved")
+    const log: string[][] = []
+    const call = (callId: string) => ({ ...makeContext({ cwd: root }), callId, attended: true, elevation: fakeLauncher(log) })
+    await shellAdmin.preview!(args(root), call("a"))
+    writeFileSync(file, "#!/bin/sh\necho swapped\n")
+    await shellAdmin.preview!(args(root), call("b"))
+    expect((await shellAdmin.execute(args(root), call("a"))).output).toContain("changed after the user approved them; nothing ran")
+    expect(log).toHaveLength(0)
+    expect((await shellAdmin.execute(args(root), call("b"))).output).toContain("swapped")
   })
 
   test("execute refuses an unattended turn even with a card", async () => {

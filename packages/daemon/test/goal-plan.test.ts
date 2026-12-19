@@ -34,6 +34,16 @@ describe("goal plan", () => {
     expect(texts(apart.plan)).toEqual(["pending:Build the main screen", "in_progress:Build the settings screen"])
   })
 
+  test("steps that differ in one word are different work: an open one is never taken for another", () => {
+    const plan = mergeTodo(emptyPlan(), list([" ", "Implement create user endpoint"], [" ", "Implement delete user endpoint"])).plan
+    expect(texts(mergeTodo(plan, list(["x", "Implement create user endpoint"])).plan)).toEqual(["done:Implement create user endpoint", "pending:Implement delete user endpoint"])
+    const long = mergeTodo(emptyPlan(), list([" ", "Migrate accounts, invoices, payments, receipts, taxes and refunds in phase 1"], [" ", "Migrate accounts, invoices, payments, receipts, taxes and refunds in phase 2"])).plan
+    expect(texts(mergeTodo(long, list(["x", "Migrate accounts, invoices, payments, receipts, taxes and refunds in phase 1"])).plan)).toHaveLength(2)
+    // One listed step stands for one old step, also when it could be a rewording of both.
+    const twins = mergeTodo(emptyPlan(), list([" ", "Finish pairing, coverage, receivers, fallback network, docs"], [" ", "Finish pairing, coverage, receivers, fallback network, tests, docs"])).plan
+    expect(mergeTodo(twins, list(["x", "Finish pairing, coverage, receivers, fallback network, tests, docs"])).plan.steps).toHaveLength(2)
+  })
+
   test("past the step bound the finished steps go first, then the oldest left-out ones; the agent's own list stays whole", () => {
     const old = Array.from({ length: GOAL_PLAN_LIMITS.steps }, (_, at) => [" ", `Old step number ${at}`] as [string, string])
     const plan = mergeTodo(emptyPlan(), list(["x", "Done already"], ...old)).plan

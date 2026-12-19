@@ -113,11 +113,13 @@ async function runArm(arm: "core" | "ahead", scratch: string) {
   try {
     const lines = (await Bun.file(record).text()).split("\n").filter(Boolean).map((line) => JSON.parse(line))
     const boundary = lines.findIndex((line) => line.subtype === "compact_boundary")
+    // Without a compaction there is no summary to judge: the first prompt of the record is not one.
+    if (boundary < 0) throw new Error("no compaction")
     const after = lines.slice(boundary + 1).find((line) => line.type === "user" && line.message)
     const content = after?.message?.content
     summary = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: any) => part.text ?? "").join("\n") : ""
     if (process.env.SUMMARY_OUT) await Bun.write(`${process.env.SUMMARY_OUT}-${arm}-record.jsonl`, Bun.file(record))
-  } catch { /* no record: the summary stays empty */ }
+  } catch { /* no record or no compaction: the summary stays empty */ }
   // The temporary project's whole folder in Claude Code's records belongs to this run alone.
   rmSync(path.dirname(record), { recursive: true, force: true })
   const kept = (text: string) => FACTS.filter((fact) => fact.pattern.test(text)).map((fact) => fact.name)
@@ -132,6 +134,10 @@ if (import.meta.main) {
       for (const arm of ARMS) {
         const result = await runArm(arm, scratch)
         const first = result.compactions[0]
+        if (!first || !result.summaryChars) {
+          console.log(JSON.stringify({ run, arm, model: MODEL, inconclusive: first ? "the record holds no summary" : "the conversation never compacted: use a smaller --window" }))
+          continue
+        }
         console.log(JSON.stringify({ run, arm, model: MODEL, compactionMs: first?.durationMs ?? null, stoppedMs: first?.stoppedMs ?? null, preTokens: first?.preTokens ?? null, summaryFacts: `${result.summaryFacts.length}/${FACTS.length}`, answerFacts: `${result.answerFacts.length}/${FACTS.length}`, summaryChars: result.summaryChars, missingInSummary: FACTS.map((fact) => fact.name).filter((name) => !result.summaryFacts.includes(name)), missingInAnswer: FACTS.map((fact) => fact.name).filter((name) => !result.answerFacts.includes(name)) }))
       }
     }

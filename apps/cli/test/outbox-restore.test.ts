@@ -45,6 +45,20 @@ test("a held message keeps its comments: the next one goes without them, and ref
   expect(again.attachments).toEqual([expect.objectContaining({ sha256: image.sha256 })])
 })
 
+test("a refused message whose comments do not fit beside the newer ones drops none: it is kept whole in the prompt history", async () => {
+  const { s, control, reconnect } = await held()
+  for (let n = 1; n <= 9; n++) await comment(s, OPUS, `held ${n}`)
+  await key(s, ENTER)
+  await comment(s, CODEX, "the newer one")
+  control.next = REFUSED
+  await reconnect()
+  const kept = s.h.sentOf("prompt.record").map((command) => (command as unknown as { text: string }).text).find((text) => text.includes("held 1"))
+  for (let n = 1; n <= 9; n++) expect(kept).toContain(`held ${n}`)
+  control.next = { ok: true, result: { queueId: "q1" } } as CommandReply
+  await key(s, ENTER)
+  expect(sentComments(s, submitted(s).length - 1)?.comments.map((entry) => entry.text)).toEqual(["the newer one"])
+})
+
 test("a message written while another is held does not carry the held one's comments, and its own stay when the held one is refused", async () => {
   const { s, control, reconnect } = await held()
   await comment(s, OPUS, "first comment")

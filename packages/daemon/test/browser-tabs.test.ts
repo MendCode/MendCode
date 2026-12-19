@@ -388,6 +388,15 @@ describe("organize and undo", () => {
     expect(new Set(second.map((tab) => tab.windowId)).size).toBe(1)
   })
 
+  test("undo opens again every window that empties while the tabs go back: none is taken for open because it was at the start", async () => {
+    const { state, extension } = fakeBrowser({ organizeTabs: true, tabs: [{ id: 1, url: "https://a.example/", windowId: 1, index: 0 }, { id: 2, url: "https://b.example/", windowId: 2, index: 0 }, { id: 3, url: "https://c.example/", windowId: 3, index: 0 }] })
+    await extension.performTabs!({ op: "organize_tabs", plan: { move: [{ tabId: 1, index: 0, windowId: 2 }, { tabId: 2, index: 0, windowId: 3 }] } })
+    expect(state.tabs.find((tab) => tab.id === 1)!.windowId).toBe(2)
+    const undone = await extension.performTabs!({ op: "undo_tabs" })
+    expect(undone.misplaced).toBeUndefined()
+    expect(new Set(state.tabs.map((tab) => tab.windowId)).size).toBe(3)
+  })
+
   test("a snapshot is used once: a second undo opens nothing", async () => {
     const { state, extension } = fakeBrowser({ organizeTabs: true, tabs: sample() })
     await extension.performTabs!({ op: "organize_tabs", plan: { close: [4] } })
@@ -411,7 +420,7 @@ describe("organize and undo", () => {
       groups: [{ id: 4, windowId: 1, title: "G", color: "blue", collapsed: false }],
     }
     const layout = extension.restoreLayout!(snapshot, new Map([[1, 77], [2, 2]]))
-    expect(layout.moves).toEqual([{ tabId: 77, windowId: 1, index: 0 }, { tabId: 2, windowId: 1, index: 1 }])
+    expect(layout.moves).toEqual([{ tabId: 77, windowId: 1, index: 0, pinned: false }, { tabId: 2, windowId: 1, index: 1, pinned: true }])
     expect(layout.groups).toEqual([{ title: "G", color: "blue", collapsed: false, windowId: 1, tabIds: [77] }])
     expect(layout.pins).toEqual([{ tabId: 77, pinned: false }, { tabId: 2, pinned: true }])
   })

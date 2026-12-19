@@ -1098,13 +1098,22 @@ export function createNativeEngine(options: {
   const promptKey = (cwd: string) => createHash("sha256").update(compactionPromptFor(cwd)).digest("hex").slice(0, 16)
   const modelKey = (choice: ModelChoice | undefined) => choice?.model ?? options.provider.model
 
+  /**
+   * Whether the summariser is not the main call's: the user gave the `compaction` role a model or an effort of its own, or picked a
+   * model for this `/compact`. Its request is its own then, never the main call's again.
+   */
+  const ownSummariser = (sessionId: SessionId, sent: SharedPrefix, picked?: ModelChoice) => {
+    const summariser = picked ?? modelFor(sessionId, "compaction")
+    return modelKey(summariser) !== modelKey(sent.choice) || !picked && fingerprint(summariser) !== fingerprint(modelFor(sessionId, "main"))
+  }
+
   /** After a main call: starts the summary ahead once the context is past the start point (cheap below it: a few comparisons). */
   function considerAhead(sessionId: SessionId, last: SharedPrefix, messages: readonly ModelMessage[]) {
     if (ahead?.has(sessionId) || options.compound?.(sessionId) || options.tasks?.isChild(sessionId)) return
     const tokens = contextTokens.get(sessionId)
     if (tokens === undefined || messages.length < last.sent) return
     const policy = aheadPolicy(compactionConfig(), compactAt(sessionId))
-    if (!policy || tokens < policy.startAt) return
+    if (!policy || tokens < policy.startAt || ownSummariser(sessionId, last)) return
     // The messages the call sent, as it sent them: a request that ends where that one did (no tool call without its result).
     const snapshot = messages.slice(0, last.sent)
     const generation = (checkpointOf(snapshot)?.generation ?? 0) + 1
@@ -1186,6 +1195,11 @@ export function createNativeEngine(options: {
     if (!compactions?.has(input.sessionId)) return undefined
     if (!aheadPolicy(compactionConfig(), compactAt(input.sessionId))) {
       compactions.discard(input.sessionId, "mode_changed")
+      return undefined
+    }
+    const last = lastMain.get(input.sessionId)
+    if (last && ownSummariser(input.sessionId, last)) {
+      compactions.discard(input.sessionId, "model_changed")
       return undefined
     }
     const current = choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId))
@@ -1675,7 +1689,7 @@ export function createNativeEngine(options: {
     if (mode === "plan" && tool.permission !== "read" && !(tool.readOnlyHint && input.workflow?.execution.readOnly)) return { kind: "deny", by: "rule", reason: input.readOnlyRun === true || options.loopRun?.reportOnly(input.sessionId) ? READ_ONLY_RUN_REFUSAL : "plan mode is read-only; investigate, then propose the plan with plan_submit" }
     const pluginPermission = hooks?.has("permission.ask", cwd) ? await hooks.permission?.({ sessionId: input.sessionId, cwd, tool: tool.name, args: structuredClone(call.args as Record<string, unknown>) }) : undefined
     if (pluginPermission?.status === "deny") return { kind: "deny", by: "rule", reason: "plugin permission hook denied the action" }
-    const previewOf = (data: unknown) => tool.preview!(data as never, { cwd, signal: input.signal, ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...botFor(input.sessionId, tool.name) }).catch(() => undefined)
+    const previewOf = (data: unknown) => tool.preview!(data as never, { cwd, callId: itemId, signal: input.signal, ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...botFor(input.sessionId, tool.name) }).catch(() => undefined)
     // `approval: "always"`: the user sees exactly what will run, in every mode and whatever the allow rules or grants say (a tool that runs code the model wrote).
     const always = tool.approval === "always" || parsedPermission.success && tool.approvalFor?.(parsedPermission.data, { ...permissionContext, mode }) === true
     // Reading another session asks once per call, except in full access (the user chose to run unattended) or when the user's own
@@ -2116,7 +2130,7 @@ export function createNativeEngine(options: {
       try {
         const record = options.continuity(input.sessionId).start({ ...asyncJob, turnId: input.turnId }, input.signal, async (signal) => {
           if (signal.aborted || !frozen.unchanged()) throw new Error("Execution cancelled or identity changed after approval")
-          let result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
+          let result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
           if (secrets) result = maskResult(result, maskText)
           if (hooks?.has("tool.after", cwd) && hooks.toolAfter && !signal.aborted) {
             const changed = await hooks.toolAfter({ ...hookRef, args: structuredClone((shownArgs ?? {}) as Record<string, unknown>), output: result.output, isError: result.isError })
@@ -2132,7 +2146,7 @@ export function createNativeEngine(options: {
     if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
     let result: ToolResult
     try {
-      result = await tool.execute(runArgs, { ...storedFiles, cwd, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
+      result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
     } catch (error) {
       void overlap?.end("", false)
       if (!parentItemId) throw error
@@ -2983,6 +2997,11 @@ export function createNativeEngine(options: {
       // skipped, never run at the full input price. A manual or automatic one keeps its own smaller request instead (`sharedOff` says why).
       const last = options.compound?.(input.sessionId) ? undefined : lastMain.get(input.sessionId)
       for (const event of ahead?.takeUsage(input.sessionId) ?? []) input.emit(event)
+      // Automatic compaction may have been turned off after this one was asked for.
+      if (input.idle && !autoCompactionOn(compactionConfig())) {
+        ahead?.discard(input.sessionId, "mode_changed")
+        return { status: "ok" }
+      }
       if (input.idle && !ahead?.has(input.sessionId) && (!last || compactionConfig().strategy === "native")) return { status: "ok" }
       const cwd = options.cwdFor(input.sessionId)
       await hooks?.prepare?.({ sessionId: input.sessionId, cwd })
@@ -3000,13 +3019,9 @@ export function createNativeEngine(options: {
       const config = compactionConfig()
       // The summariser is the main call's model unless the user gave the `compaction` role its own (or picked a model for this `/compact`):
       // that is a choice of another summariser, and its request stays as it was. A compaction while idle always runs on the main call's model.
-      const ownModel = (sent: SharedPrefix) => {
-        const summariser = input.selection?.model ?? modelFor(input.sessionId, "compaction")
-        return (summariser?.model ?? options.provider.model) !== (sent.choice?.model ?? options.provider.model) || !input.selection?.model && fingerprint(summariser) !== fingerprint(modelFor(input.sessionId, "main"))
-      }
       const sentHistory = last && asLastSent(messages, last)
       if (last) await pause()
-      let sharedOff: "no-call" | "native-strategy" | "other-model" | "history-changed" | "too-large" | "tool-call" | "empty" | "tool-call-cosplay" | "error" | undefined = !last ? "no-call" : config.strategy === "native" ? "native-strategy" : !input.idle && ownModel(last) ? "other-model" : !sentHistory ? "history-changed" : undefined
+      let sharedOff: "no-call" | "native-strategy" | "other-model" | "history-changed" | "too-large" | "tool-call" | "empty" | "tool-call-cosplay" | "error" | undefined = !last ? "no-call" : config.strategy === "native" ? "native-strategy" : !input.idle && ownSummariser(input.sessionId, last, input.selection?.model) ? "other-model" : !sentHistory ? "history-changed" : undefined
       if (input.idle && sharedOff && !early) return { status: "ok" }
       const original = await historyFingerprint(messages, pause)
       const previous = checkpointOf(messages)

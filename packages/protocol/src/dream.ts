@@ -152,6 +152,9 @@ export function parseEvolutionWorkflow(content: string): WorkflowPlan {
   return plan
 }
 
+/** Why a memory a profile rule stands for is archived; only while that rule is kept. */
+export const MEMORY_PROFILE_REASON = "consolidated into profile"
+
 /**
  * The consolidated profile of one area's user memories: a short list of standing rules Dream writes and the prompt carries
  * ahead of the relevant memories. `sources` are the memory ids each rule folds; `at` is when Dream wrote it.

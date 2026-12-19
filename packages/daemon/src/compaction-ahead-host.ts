@@ -1,4 +1,4 @@
-import type { AheadDiscardReason } from "@mendcode/protocol/wire"
+import { aheadPolicy, type AheadDiscardReason } from "@mendcode/protocol/wire"
 import type { GlobalEvent, SessionEvent, SessionId, Settings } from "@mendcode/protocol"
 
 /**
@@ -28,7 +28,10 @@ export function createAheadHost(ports: AheadHostPorts) {
   const event = (sessionId: SessionId, state: "writing" | "ready" | "none", reason?: AheadDiscardReason): GlobalEvent => ({ type: "compaction.ahead", gseq: 0, at: ports.now(), sessionId, state, ...(reason ? { reason } : {}) })
 
   function apply(sessionId: SessionId) {
-    if (!waiting.has(sessionId) || ports.settings().compaction?.ahead_idle === false || !ports.idle(sessionId)) return
+    if (!waiting.has(sessionId)) return
+    const config = ports.settings().compaction
+    // The mode may have changed while the summary was written: with `off` or `classic` there is nothing to install.
+    if (config?.ahead_idle === false || !aheadPolicy(config, 100) || !ports.idle(sessionId)) return
     waiting.delete(sessionId)
     void ports.compact(sessionId).then((started) => { if (!started && states.get(sessionId) === "ready") waiting.add(sessionId) }, () => {})
   }

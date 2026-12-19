@@ -151,7 +151,7 @@ export interface McpManager {
   suspend(input: { directory?: string; server: string }): Promise<void>
 }
 
-type Entry = { directory: string; server: string; config: McpServerConfig; client: McpClient; inFlight: number; timer: unknown; tools?: McpToolInfo[]; catalog?: McpCatalog | undefined }
+type Entry = { directory: string; server: string; config: McpServerConfig; client: McpClient; inFlight: number; timer: unknown; /** Replaced while calls ran on it: it ends with the last of them. */ retired?: true; tools?: McpToolInfo[]; catalog?: McpCatalog | undefined }
 /**
  * What a server that stopped for idleness last listed, so the next turn still shows the model its tools (and resources)
  * without spawning it again; a real use (a call, a read, a prompt) starts it as before.
@@ -248,6 +248,7 @@ export function createMcpManager({
       return await run(entry.client)
     } finally {
       entry.inFlight--
+      if (entry.retired && entry.inFlight === 0 && retired.delete(entry)) void entry.client.close().catch(() => undefined)
       if (entries.get(keyOf(entry.directory, entry.server)) === entry && (touch || entry.timer === undefined)) armTimer(entry)
     }
   }
@@ -277,6 +278,9 @@ export function createMcpManager({
     return loaded.servers[server]
   }
 
+  /** Servers whose settings changed while calls ran on them: those calls finish there, and the next call starts the new one. */
+  const retired = new Set<Entry>()
+
   /** Stops what a changed config no longer allows: a server that is gone, disabled, blocked or different from the one running. */
   async function reconcile(directory: string | undefined) {
     const stale: Entry[] = []
@@ -291,6 +295,12 @@ export function createMcpManager({
       if (entries.get(keyOf(entry.directory, entry.server)) !== entry) continue
       entries.delete(keyOf(entry.directory, entry.server))
       clock.clearTimeout(entry.timer)
+      const next = loaded.get(entry.directory)?.servers[entry.server]
+      if (entry.inFlight > 0 && next && next.enabled !== false) {
+        entry.retired = true
+        retired.add(entry)
+        continue
+      }
       await entry.client.close().catch(() => undefined)
     }
   }
@@ -592,7 +602,8 @@ export function createMcpManager({
       disconnected.clear()
       promptCache.clear()
       parked.clear()
-      const all = [...entries.values()]
+      const all = [...entries.values(), ...retired]
+      retired.clear()
       entries.clear()
       for (const entry of all) clock.clearTimeout(entry.timer)
       await Promise.all(all.map((entry) => entry.client.close()))

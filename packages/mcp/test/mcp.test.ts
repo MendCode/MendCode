@@ -317,6 +317,21 @@ describe("manager", () => {
     expect(manager.running()).toHaveLength(1)
     await manager.stop()
   })
+  test("a credential saved while a call runs lets it finish; the next call runs on a server with the new value", async () => {
+    let extra = "a"
+    const manager = newManager({ configLoader: () => ({ servers: { fake: fakeConfig({ env: { EXTRA: extra } }) } as never, errors: [] }) })
+    const pid = async () => Number((await manager.callTool({ directory: PROJ, server: "fake", tool: "pid", args: {} })).text)
+    const before = await pid()
+    const slow = manager.callTool({ directory: PROJ, server: "fake", tool: "slow", args: { ms: 400 } })
+    await Bun.sleep(50)
+    extra = "b"
+    await manager.invalidate(undefined)
+    expect(alive(before)).toBe(true)
+    expect(await pid()).not.toBe(before)
+    expect((await slow).isError).toBeFalsy()
+    await until({ check: () => !alive(before) })
+    await manager.stop()
+  })
   test("stop leaves no child processes and clears timers", async () => {
     const { clock, timers } = fakeClock()
     const manager = createMcpManager({ configLoader: loader({ second: fakeConfig() }), clock })

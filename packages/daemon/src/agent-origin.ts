@@ -17,7 +17,7 @@ export type AgentOrigin = { via: "process" | "terminal-session" | "descendant" |
 const ORIGIN_CAPABILITY = AGENT_ORIGIN_CAPABILITY
 const LIMIT_CAPABILITY = AGENT_LIMIT_CAPABILITY
 
-type Native = { peerPid(fd: number): number | undefined; sessionOf(pid: number): number | undefined; parentOf(pid: number): number | undefined }
+type Native = { peerPid(fd: number): number | undefined; sessionOf(pid: number): number | undefined; parentOf(pid: number): number | undefined; /** The process's name, and whether it is in the foreground of a controlling terminal. */ terminalOf?(pid: number): { name: string; front: boolean } | undefined }
 
 function loadNative(platform: string): Native | undefined {
   if (platform !== "darwin" && platform !== "linux") return undefined
@@ -58,6 +58,22 @@ function loadNative(platform: string): Native | undefined {
         const info = new Uint32Array(34)
         const parent = call.proc_pidinfo!(pid, 3, 0n, ptr(info), 136) === 136 ? info[4]! : 0
         return parent > 1 ? parent : undefined
+      },
+      terminalOf(pid) {
+        if (platform === "linux") {
+          try {
+            const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+            const end = stat.lastIndexOf(")")
+            // After the name: state, parent, process group, session, terminal, the terminal's foreground group.
+            const fields = stat.slice(end + 2).split(" ")
+            return { name: stat.slice(stat.indexOf("(") + 1, end), front: Number(fields[4]) !== 0 && fields[5] === fields[2] }
+          } catch { return undefined }
+        }
+        // The same struct: pbi_comm at byte 48 (16 bytes), then pbi_pgid, pbi_pjobc, e_tdev and e_tpgid from its 26th field on.
+        const info = new Uint32Array(34)
+        if (call.proc_pidinfo!(pid, 3, 0n, ptr(info), 136) !== 136) return undefined
+        const name = Buffer.from(info.buffer, 48, 16).toString("latin1").split("\0")[0]!
+        return { name, front: info[27] !== 0 && info[27] !== 0xffffffff && info[28] === info[25] }
       },
     }
   } catch { return undefined }
@@ -117,6 +133,17 @@ export function createPeerOrigin(options: { pid?: number; platform?: string; des
         if (peer !== undefined && peer < ownLimit) return { via: "limit", pid }
       }
       return undefined
+    },
+    /**
+     * Whether the client on socket `fd` is in the foreground of a terminal of this machine right now, read from its process and not
+     * from what it says: a background script or a service is not, nor is a terminal reached over SSH. Unreadable answers no.
+     */
+    atTerminal(fd: number | undefined): boolean {
+      const os = typeof fd === "number" && fd >= 0 ? load() : undefined
+      const pid = os?.peerPid(fd!)
+      if (!os?.terminalOf || !pid || os.terminalOf(pid)?.front !== true) return false
+      for (let cursor: number | undefined = pid, depth = 0; cursor && depth < 64; cursor = os.parentOf(cursor), depth++) if (/^sshd\b/.test(os.terminalOf(cursor)?.name ?? "")) return false
+      return true
     },
     /** What the client says about itself in `hello`. It can only add the restriction, never lift it. */
     declared(capabilities: readonly string[]): AgentOrigin | undefined {

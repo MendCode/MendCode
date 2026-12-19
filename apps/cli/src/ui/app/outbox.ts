@@ -22,8 +22,8 @@ export type OutboxEntry = {
   whole?: string
   /** Puts the message back into the empty prompt as it was composed: text, pastes, files and images. */
   restore?(): void
-  /** Undoes what holding the message took as sent: its comments and the editor selection wait for the next message again. */
-  unsent?(): void
+  /** Undoes what holding the message took as sent: its comments and the editor selection wait for the next message again. False when the comments found no room. */
+  unsent?(): boolean
   /** Shown in the chat as sent (a chat another machine runs), under this key: no waiting row of its own, the message says it waits. */
   inChat?: { transcript: Pick<import("../../view/transcript").Transcript, "sending">; key: string }
 }

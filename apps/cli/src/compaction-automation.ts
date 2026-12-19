@@ -20,6 +20,8 @@ export function compactionText(settings: Settings): string {
   ].join("\n") + "\n"
 }
 
+const withoutIdle = (settings: Settings) => Object.fromEntries(Object.entries(settings.features ?? {}).filter(([id]) => id !== "idle_compact"))
+
 export function createCompactionAutomation(ctx: Pick<AutomationDeps, "client"> & { result(data: Record<string, unknown>, human: string): number; fail(message: string, exit?: number, code?: string): number }) {
   return async (command: CompactionAutomation) => {
     const read = await ctx.client.send({ type: "settings.get" })
@@ -28,7 +30,7 @@ export function createCompactionAutomation(ctx: Pick<AutomationDeps, "client"> &
     if (command.operation === "status") return ctx.result({ compaction: settings.compaction ?? {}, idle: featureOn(settings, "idle_compact") }, compactionText(settings))
     let patch: Record<string, unknown>
     if (command.operation === "set" && command.key === "idle") patch = { features: { ...settings.features, idle_compact: command.value } }
-    else if (command.operation === "reset" && command.key === "idle") patch = { features: Object.fromEntries(Object.entries(settings.features ?? {}).filter(([id]) => id !== "idle_compact")) }
+    else if (command.operation === "reset" && command.key === "idle") patch = { features: withoutIdle(settings) }
     else {
       const next: Record<string, unknown> = { ...settings.compaction }
       if (command.operation === "mode") {
@@ -42,6 +44,7 @@ export function createCompactionAutomation(ctx: Pick<AutomationDeps, "client"> &
       const checked = CompactionConfig.safeParse(next)
       if (!checked.success) return ctx.fail(`[COMPACTION]: ${checked.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`, 64, "invalid_value")
       patch = { compaction: Object.keys(checked.data).length ? checked.data : null }
+      if (command.operation === "reset" && !command.key) patch.features = withoutIdle(settings)
     }
     const saved = await ctx.client.send({ type: "settings.set", patch })
     if (!saved.ok) return ctx.fail(saved.error.message, 1, saved.error.code)

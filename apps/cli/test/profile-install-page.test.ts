@@ -25,7 +25,7 @@ function folder(name: string, manifest: Record<string, unknown> = {}): string {
 
 const info = (name: string): PackageInfo => ({ name, source: "user", key: `user:${name}`, dir: `/data/packages/${name}`, enabled: true, manifest: { name, version: "1.0.0", description: "x" }, contents: { tools: 0, skills: 1, commands: 0, themes: 0, mcp: false } })
 
-async function harness(options: { installFails?: string; installed?: PackageInfo[] } = {}) {
+async function harness(options: { installFails?: string; installed?: PackageInfo[]; /** A profile whose restore is refused while true. */ refuse?: { restore?: string }; /** Each install waits for this. */ gate?: () => Promise<void> } = {}) {
   let packages = options.installed ?? [info("alpha")]
   let trashed: PackageInfo[] = []
   const sent: Array<Record<string, unknown>> = []
@@ -46,6 +46,7 @@ async function harness(options: { installFails?: string; installed?: PackageInfo
         return { ok: true, result: report() }
       }
       if (command.type === "profiles.restore") {
+        if (options.refuse?.restore === command.name) return { ok: false, error: { message: `${command.name} already exists; remove it first` } }
         const back = trashed.find((item) => item.name === command.name)
         trashed = trashed.filter((item) => item !== back)
         if (back) packages = [...packages, { ...back, enabled: false }]
@@ -56,6 +57,7 @@ async function harness(options: { installFails?: string; installed?: PackageInfo
         return { ok: true, result: report() }
       }
       if (command.type === "profiles.install") {
+        await options.gate?.()
         if (options.installFails) return { ok: false, error: { message: options.installFails } }
         const name = path.basename(String(command.source))
         packages = [...packages.filter((item) => item.name !== name), info(name)]
@@ -203,6 +205,56 @@ describe("remove, undo, trash and update", () => {
     expect(h.sent.filter((command) => command.type === "profiles.restore").map((command) => command.name)).toEqual(["alpha", "beta"])
     expect(h.sent.filter((command) => command.type === "profiles.enable").map((command) => command.key)).toEqual(["user:alpha", "user:beta"])
     expect(h.text().join("\n")).toContain("2 profiles")
+  })
+
+  test("an undo that brings back only some says how many, names the other and tries it again", async () => {
+    const refuse: { restore?: string } = { restore: "beta" }
+    const h = await harness({ installed: two(), refuse })
+    await h.type("/profiles\r")
+    await h.settle()
+    await h.type("vjvdy")
+    await h.settle()
+    await h.type("z")
+    await h.settle()
+    const partial = h.text().join("\n")
+    expect(partial).toContain("user:alpha back from the Trash")
+    expect(partial).toContain("user:beta is still in the Trash")
+    expect(partial).not.toContain("2 profiles back")
+    delete refuse.restore
+    await h.type("z")
+    await h.settle()
+    expect(h.sent.filter((command) => command.type === "profiles.restore").map((command) => command.name)).toEqual(["alpha", "beta", "beta"])
+    expect(h.text().join("\n")).toContain("2 profiles")
+  })
+
+  test("an older copy in the Trash is asked for by when it was removed; the newest of each profile is not", () => {
+    const row = (name: string, removedAt: number) => ({ name, scope: "user" as const, removedAt, daysLeft: 9 })
+    const rows = [row("alpha", 300), row("beta", 200), row("alpha", 100)]
+    const restore = (selected: number) => packagesPageKey({ ...createPackagesPageState(), trash: { selected, rows } }, "\r", []).action
+    expect(restore(0)).toEqual({ type: "restore", name: "alpha", scope: "user" })
+    expect(restore(1)).toEqual({ type: "restore", name: "beta", scope: "user" })
+    expect(restore(2)).toEqual({ type: "restore", name: "alpha", scope: "user", removedAt: 100 })
+  })
+
+  test("an install closed with Escape that ends later leaves the next form as it is", async () => {
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => { open = resolve })
+    const h = await harness({ gate: () => gate })
+    await h.type("/profiles\r")
+    await h.settle()
+    await h.type("i")
+    await h.type(folder("slow"))
+    await h.app.onKey("\r")
+    await h.settle()
+    await h.app.onKey("\r")
+    await h.settle()
+    await h.app.onKey("\x1b")
+    await h.type("i")
+    await h.type("./another")
+    open()
+    await h.settle()
+    expect(h.text().join("\n")).toContain("./another")
+    expect(h.text().join("\n")).toContain("Install a profile")
   })
 
   test("a single d still removes only the selected profile, and any other key cancels", async () => {

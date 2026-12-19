@@ -55,6 +55,7 @@ test("mode, set and reset change only their own fields of the compaction object"
   expect(h.settings().features).toEqual({ idle_compact: true })
   expect(await runAutomation(parsed("compaction", "reset"), h.deps)).toBe(0)
   expect(h.settings().compaction).toBeUndefined()
+  expect(h.settings().features).toEqual({})
 })
 
 test("a value out of range is refused before anything is saved, and a bad word prints the usage", async () => {

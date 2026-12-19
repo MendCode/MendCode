@@ -57,6 +57,10 @@ describe("checkSyntax", () => {
     expect(at("{\n  // \"x\": }\n  \"a\": \"}\",\n  \"b\" 2\n}\n")).toEqual([4, 7])
     expect(at("[\n1, 2")?.[0]).toBe(2)
     expect(at("{\"a\": tru}")).toEqual([1, 7])
+    expect(at(String.raw`{"path":"\q"}`)).toEqual([1, 10])
+    expect(at(String.raw`{"path":"\u12x4"}`)).toEqual([1, 10])
+    expect(at("{\"a\": \"x\ty\"}")).toEqual([1, 9])
+    expect(at("{\"a\": \"open\n}")).toEqual([1, 7])
   })
 
   test("a macro import is never run and is not reported", withDir(async (dir) => {

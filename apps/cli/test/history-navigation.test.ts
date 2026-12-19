@@ -183,4 +183,44 @@ describe("a sub-agent's thread moves the same way", () => {
     expect(h.text().join("\n")).toContain("note 80 of the sub-agent")
     expect(h.text().join("\n")).not.toContain("↓ latest")
   })
+
+  test("opening a sub-agent's thread while Home waits for an earlier page leaves that thread where it opened", async () => {
+    const sessionId = ids("session")
+    const events: SessionEvent[] = []
+    const talk = conversation(sessionId, (event) => void events.push(event))
+    // Enough of the main chat that starting needs no earlier page.
+    for (let n = 1; n <= 40; n++) talk.exchange(`question ${n}`, `answer ${n}`)
+    talk.emit({ type: "turn.started", turnId: "turn_1", queueId: "queue_1" })
+    talk.emit({ type: "item.started", turnId: "turn_1", itemId: "call_a", kind: "tool_call", meta: { tool: "agent Read the notes", subagent: true, agent: "general-purpose", background: false } })
+    for (let n = 1; n <= 80; n++) {
+      talk.emit({ type: "item.started", turnId: "turn_1", itemId: `note_${n}`, kind: "agent_message", meta: { agentParent: "call_a" } })
+      talk.emit({ type: "item.completed", turnId: "turn_1", itemId: `note_${n}`, status: "ok", text: `note ${n} of the sub-agent` })
+    }
+    const held: Array<() => void> = []
+    const h = appHarness({
+      sessionId, width: 110, height: 30, profile: {},
+      events: { loadWindow: async () => window(events, true), loadBefore: () => new Promise<WindowReply>((resolve) => held.push(() => resolve(window([], false)))) },
+      reply: (command) => {
+        if (command.type === "session.get") return { ok: true, result: { session: { sessionId: command.sessionId, directory: "/work" } } } as never
+        if (command.type === "session.children" || command.type === "task.list") return { ok: true, result: { sessions: [], tasks: [] } } as never
+        return undefined
+      },
+    })
+    h.app.applySettings({ onboarded: true })
+    await h.app.start()
+    await Bun.sleep(5)
+    const pressed = h.app.onKey(home)
+    await Bun.sleep(5)
+    expect(held.length).toBeGreaterThan(0)
+    const opened = h.type("\x18\x1b[B")
+    await Bun.sleep(20)
+    expect(h.text().join("\n")).toContain("╭─ sub-agent ")
+    expect(h.text().join("\n")).toContain("note 80 of the sub-agent")
+    for (let turn = 0; turn < 10; turn++) {
+      for (const answer of held.splice(0)) answer()
+      await Bun.sleep(2)
+    }
+    await Promise.all([pressed, opened])
+    expect(h.text().join("\n")).toContain("note 80 of the sub-agent")
+  })
 })

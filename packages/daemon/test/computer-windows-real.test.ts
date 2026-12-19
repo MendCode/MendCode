@@ -31,7 +31,13 @@ class Probe : Form {
 `
 
 const dir = mkdtempSync(path.join(tmpdir(), "mc-cu-windows-"))
-afterAll(() => rmSync(dir, { recursive: true, force: true }))
+// Windows keeps a program's file open for a moment after it ends.
+afterAll(async () => {
+  for (let left = 40; ; left--) {
+    try { return rmSync(dir, { recursive: true, force: true }) } catch (error) { if (left === 0) throw error }
+    await Bun.sleep(100)
+  }
+})
 
 test.skipIf(!real)("a real WinForms app is listed, observed through UI Automation and driven by text, presses, pointer and keys", async () => {
   const csc = frameworkCompiler()
@@ -51,7 +57,8 @@ test.skipIf(!real)("a real WinForms app is listed, observed through UI Automatio
     expect(String(report.tree)).toContain("SecureTextField (secure)")
     expect(String(report.tree)).not.toContain("Secret")
     expect(code.result).toBe(true)
-    expect(String(code.afterTyping)).toContain("!")
+    expect(String(code.afterTyping)).toContain("!é")
+    expect(String(code.secretKey)).toContain("secure or unknown field")
     expect(code.clicks).toBe(true)
     expect(String(code.afterKeys).length).toBe(String(code.afterTyping).length - 1)
     expect(report.capture).toMatchObject({ width: expect.any(Number), height: expect.any(Number), keyboardControlAvailable: true })

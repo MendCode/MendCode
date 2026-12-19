@@ -26,7 +26,7 @@ export async function driveProbe(input: { dir: string; platform: "linux" | "win3
       const trim = (value) => JSON.stringify(value).slice(0, 600)
       try { out.batch = trim(await tools.batch({ steps: [{ action: 'setValue', name: 'Name', value: 'hello' }, { action: 'press', name: 'Add' }] })) } catch (error) { out.batch = 'error: ' + error.message }
       out.result = (await tools.waitFor({ name: 'Result: hello', timeoutMs: 3000 })).matched
-      try { out.typed = trim(await tools.typeText({ name: 'Name', value: '!' })) } catch (error) { out.typed = 'error: ' + error.message }
+      try { out.typed = trim(await tools.typeText({ name: 'Name', value: '!é' })) } catch (error) { out.typed = 'error: ' + error.message }
       let look = await tools.observe({})
       out.afterTyping = (look.nodes.find((node) => node.name === 'Name') || {}).value
       try { out.click = trim(await tools.click({ name: 'Clicks: 0' })) } catch (error) { out.click = 'error: ' + error.message }
@@ -35,6 +35,11 @@ export async function driveProbe(input: { dir: string; platform: "linux" | "win3
       try { out.backspace = trim(await tools.key({ name: 'Name', key: 'backspace' })) } catch (error) { out.backspace = 'error: ' + error.message }
       look = await tools.observe({})
       out.afterKeys = (look.nodes.find((node) => node.name === 'Name') || {}).value
+      // Tab moves the focus to the password: a key named for the window would land in it, so it is refused.
+      try { out.toSecret = trim(await tools.key({ name: 'Name', key: 'tab' })) } catch (error) { out.toSecret = 'error: ' + error.message }
+      look = await tools.observe({})
+      try { out.secretKey = trim(await tools.key({ revision: look.revision, nodeID: look.nodes[0].id, key: 'home' })) } catch (error) { out.secretKey = 'error: ' + error.message }
+      try { out.back = trim(await tools.key({ name: 'Name', key: 'end' })) } catch (error) { out.back = 'error: ' + error.message }
       out.windows = trim(await tools.windows({}))
       return out
     `

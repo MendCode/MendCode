@@ -55,4 +55,12 @@ describe("the paths a tool call reaches, asked of read rules", () => {
     expect(derivedReads("shell", { command: "cat 'a\nb' notes.txt" }, cwd)).toEqual(["notes.txt"])
     expect(derivedReads("read", { paths: [{ path: `${"x".repeat(256)}/y` }, { path: "notes.txt" }] }, cwd)).toEqual(["notes.txt"])
   })
+
+  test.skipIf(process.platform === "win32")("a file whose name holds a line break is still asked about, in a command and in a tool's arguments", () => {
+    const cwd = project(["private/a\nb", "private/c\rd"])
+    expect(derivedReads("shell", { command: "cat 'private/a\nb'" }, cwd)).toEqual(["private/a\nb"])
+    expect(derivedReads("shell", { command: "cd private && cat 'a\nb'" }, cwd)).toContain("private/a\nb")
+    expect(derivedReads("read", { paths: [{ path: "private/a\nb" }] }, cwd)).toEqual(["private/a\nb"])
+    expect(derivedReads("grep", { pattern: "x", path: "private/c\rd" }, cwd)).toEqual(["private/c\rd"])
+  })
 })

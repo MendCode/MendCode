@@ -269,13 +269,13 @@ export function removePackage(input: { name: string; scope: ExtensionSource; use
   return true
 }
 
-/** Puts the newest trashed copy of `name` back where it was installed. Throws when there is none or the name is taken. */
-export function restorePackage(input: { name: string; scope: ExtensionSource; userDir: string; directory: string }): { dir: string; removedAt: number } {
+/** Puts the newest trashed copy of `name`, or the one removed at `removedAt`, back where it was installed. Throws when there is none or the name is taken. */
+export function restorePackage(input: { name: string; scope: ExtensionSource; userDir: string; directory: string; removedAt?: number | undefined }): { dir: string; removedAt: number } {
   if (!PACKAGE_NAME.test(input.name)) throw new PackageError(`invalid package name: ${input.name}`)
   const dir = path.join(packagesRoot({ source: input.scope, userDir: input.userDir, directory: input.directory }), input.name)
   let restored: ReturnType<typeof restoreFromTrash>
   try {
-    restored = restoreFromTrash({ base: scopeBase({ source: input.scope, userDir: input.userDir, directory: input.directory }), label: input.name, target: dir })
+    restored = restoreFromTrash({ base: scopeBase({ source: input.scope, userDir: input.userDir, directory: input.directory }), label: input.name, target: dir, at: input.removedAt })
   } catch (error) {
     throw new PackageError(error instanceof Error ? error.message : "cannot restore")
   }
