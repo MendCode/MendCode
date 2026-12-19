@@ -1,6 +1,7 @@
 import type { TaskRecord } from "@mendcode/protocol"
 import type { Line, Span } from "../ui/theme"
 import { runSpans } from "./agents-strip"
+import { modelLabel } from "./model-label"
 import { panelGrid } from "./deck"
 import { appearancePage } from "./appearance-layout"
 import { taskUsage } from "./task-usage"
@@ -18,7 +19,7 @@ export function taskFacts(task: TaskRecord, width: number): Line[] {
   const files = task.worktree?.changed?.length ? task.worktree.changed : task.stats?.files ?? []
   const shownFiles = files.length ? `${files.length}${files.length >= 20 ? "+" : ""} file${files.length === 1 ? "" : "s"} · ${files.join(", ")}` : ""
   return [
-    ...(task.run ? [[label("Model"), ...runSpans(task.run, () => task.run!.name ?? task.run!.model, "·")]] : []),
+    ...(task.run ? [[label("Model"), ...runSpans(task.run, (id) => modelLabel(id, { models: [{ id: task.run!.model, ...(task.run!.name ? { name: task.run!.name } : {}) }] }), "·")]] : []),
     ...(task.stats ? [[label("Usage"), { text: taskUsage(task.stats), fg: "body" as const }]] : []),
     ...(shownFiles ? [[label("Files"), { text: truncateEnd(shownFiles, room), fg: "body" as const }]] : []),
     ...(task.worktree ? [[label("Worktree"), { text: truncateEnd(task.worktree.path, room), fg: "body" as const }], ...(task.worktree.branch ? [[label("Branch"), { text: truncateEnd(`${task.worktree.branch}${task.worktree.commit ? ` @ ${task.worktree.commit}` : ""} · not merged`, room), fg: "body" as const }]] : [])] : []),

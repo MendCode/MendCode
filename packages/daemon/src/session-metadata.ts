@@ -60,8 +60,8 @@ export function createSessionMetadata(input: {
     const id = event.sessionId
     const info = input.store.sessionInfo(id)
     if (!info || info.parentId) return
-    const turns = input.store.turns.list(id).filter((turn) => turn.itemId && turn.status === "completed" && !turn.notice && !turn.shell && !turn.reverted)
-    const count = turns.length
+    // Counted and read in SQL: every finished turn passes here, and a long session must not read all its turns for it.
+    const count = input.store.turns.answeredCount(id)
     if (!count) return
     const titleBefore = info.title
     const generated = input.store.meta.get(`session.title.generated:${id}`)
@@ -74,7 +74,7 @@ export function createSessionMetadata(input: {
     const refresh = (early || Math.floor(count / 15) > Math.floor(titledAt / 15)) && (!generated || generated === titleBefore) && !manual
     const config = configOf(id, "title")
     if (!initial && !refresh || config?.disable) return
-    const human = turns.slice(-15).map((turn) => {
+    const human = input.store.turns.answeredLast(id, 15).map((turn) => {
       const item = input.store.readAfter(id, turn.seq - 1, 10).find((event) => event.type === "item.completed" && event.itemId === turn.itemId)
       return item?.type === "item.completed" ? item.text ?? turn.preview : turn.preview
     })

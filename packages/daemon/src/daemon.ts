@@ -310,6 +310,50 @@ const LOOP_READS: ReadonlySet<string> = new Set(["loop.list", "loop.templates", 
 export const MAX_CLIENT_BACKLOG_BYTES = 4 * 1024 * 1024
 const REPLAY_PAGE = 500
 const RECENT_COMMANDS = 1_000
+/** A reply above this many bytes (an attachment chunk, a page of events) is kept for retries in the byte-bounded part only. */
+export const RECENT_LARGE_REPLY_BYTES = 16 * 1024
+/** Bytes of large replies kept for retries: always at least the newest, since a frame is at most `MAX_FRAME_BYTES`. */
+export const RECENT_LARGE_BUDGET_BYTES = 1024 * 1024
+
+/**
+ * The answers to recent commands, by command, so a client that retries one (after a reconnect) gets the same answer instead of
+ * running it twice. Small answers (acks, ids) are kept by count. Large ones are kept within a byte budget of their own: a terminal
+ * hosting its daemon reads every picture it shows in 96 KB chunks and pages of history up to 256 KB, and keeping the last thousand
+ * of those held hundreds of MB of base64 text for the rest of the session. Only reads answer that large, and a read run again is
+ * harmless, so a large answer that left is no loss; a small one is never pushed out by them.
+ */
+export function createRecentReplies<T>({ count = RECENT_COMMANDS, largeBytes = RECENT_LARGE_REPLY_BYTES, budget = RECENT_LARGE_BUDGET_BYTES }: { count?: number; largeBytes?: number; budget?: number } = {}) {
+  const small = new Map<string, T>()
+  const large = new Map<string, { frame: T; bytes: number }>()
+  let largeTotal = 0
+  function forget(key: string) {
+    small.delete(key)
+    const old = large.get(key)
+    if (old) { large.delete(key); largeTotal -= old.bytes }
+  }
+  return {
+    set(key: string, frame: T, bytes: number) {
+      forget(key)
+      if (bytes <= largeBytes) {
+        small.set(key, frame)
+        if (small.size > count) small.delete(small.keys().next().value!)
+        return
+      }
+      large.set(key, { frame, bytes })
+      largeTotal += bytes
+      for (const [oldest, entry] of large) {
+        if (largeTotal <= budget || oldest === key) break
+        large.delete(oldest)
+        largeTotal -= entry.bytes
+      }
+    },
+    get(key: string): T | undefined {
+      return small.get(key) ?? large.get(key)?.frame
+    },
+    get size() { return small.size + large.size },
+    get largeBytes() { return largeTotal },
+  }
+}
 /** `storage.clean` without an age and without the retentionDays setting. */
 const DEFAULT_RETENTION_DAYS = 90
 /** Minutes a background sub-agent's approval waits for the user before it is rejected as timed out (`subagentApprovalTimeout`; 0 never). */
@@ -459,6 +503,8 @@ export type DaemonOptions = RemoteListenerOptions & {
   extensionBreakerThreshold?: number
   /** Home folder whose `.agents` and `.claude` skills, commands and agents are read; none when unset (tests stay hermetic). */
   foreignHome?: string
+  /** The folder every Today chat is made in (docs/today.md), whatever folder the terminal is in; the user's home when unset. */
+  todayDirectory?: string
   /** Whether extensions load at all; defaults to `MENDCODE_EXTENSIONS !== "0"`. */
   extensionsEnabled?: boolean
   /** Whether shell command hooks (`hooks.json`) run at all; defaults to `MENDCODE_HOOKS !== "0"`. */
@@ -604,6 +650,8 @@ export async function startDaemon(options: DaemonOptions) {
   const storeWarnings: string[] = []
   let warnStore = (message: string) => { storeWarnings.push(message) }
   const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true })
+  // Session sync loads near the end of start: a device's copies of hub chats refuse local writes from here on, the restart's own repairs included.
+  if (existsSync(path.join(options.dir, "sync.json"))) store.guardMirrors()
   // Saved loops need recovery at launch. Finish their import before arming any startup timers;
   // an empty store leaves the scheduler module unevaluated until a loop is used.
   const configuredLoops = store.loops.all().length ? await import("@mendcode/loops") : undefined
@@ -639,7 +687,7 @@ export async function startDaemon(options: DaemonOptions) {
   const idleGc = createIdleGc({ clock, busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0 })
   /** A session with something in flight that a restart or a reload would drop: a turn, or a compaction (which has no turn of its own). */
   const actorWorking = (actor: SessionActor) => { const now = actor.snapshot(); return Boolean(now.turnId) || now.foreground === "compacting" }
-  const recentCommands = new Map<string, Frame>()
+  const recentCommands = createRecentReplies<Frame>()
   const serverEventObservers = new Set<(event: import("@mendcode/protocol").RestServerEvent) => void>()
   const disposingDirectories = new Set<string>()
   let disposingGlobal = false
@@ -1059,6 +1107,15 @@ export async function startDaemon(options: DaemonOptions) {
     } catch { return none }
   })()
   const isTodaySession = (sessionId: SessionId) => todayPrefs().sessions.some((entry) => entry.sessionId === sessionId)
+  /** Where Today chats live: the user's home, never the project a terminal has open. Resolved on first use. */
+  let todayFolder: string | undefined
+  const todayDirectory = () => (todayFolder ??= canonicalDir(options.todayDirectory ?? homedir()))
+  /**
+   * A listed session that is a Today chat made in Today's folder: lists show it under Today instead of a project. Only a session
+   * in that folder asks, so `today.json` is read when such a session is listed and never for the others; older Today chats made in
+   * a project folder keep listing under that project.
+   */
+  const todayMark = (sessionId: SessionId, directory: string): { today?: true } => (directory === todayDirectory() && isTodaySession(sessionId) ? { today: true } : {})
   /** What a Today rule says of a memory proposed in `directory` with `category`: the most specific rule wins (project and kind, project, kind). */
   function todayMemoryRule(directory: string | undefined, category: string): "accept" | "decline" | undefined {
     const rules = todayPrefs().rules
@@ -1846,7 +1903,8 @@ export async function startDaemon(options: DaemonOptions) {
   /** The global events a sync token hears: the live tail of a session, a workflow run and a sub-agent changing (each filtered below), and the daemon's own lifecycle notice. */
   const SYNC_PEER_GLOBALS = new Set<string>(["sync.tail", "sync.inbox", "workflow.changed", "task.changed", "server.lifecycle"])
   const LOCAL_TERMINAL_GLOBALS = new Set<string>(["voice.live", "extension.feedback", "children.waiting", "tui.control.request", "mflow.waiting"])
-  function send(connection: Connection, frame: Frame) {
+  /** `encoded`: the frame already encoded by the caller (a reply, measured before it is sent); only an unfiltered ack or error passes it. */
+  function send(connection: Connection, frame: Frame, encoded?: string) {
     // A bot hears only the sessions it subscribed to: the daemon's broadcasts (other projects, settings, quota) are not for it.
     if (connection.peer?.scope === "bot" && frame.kind === "global") return
     // A sync device follows a hub through `sync.tail` pushes and the two progress events below; nothing else the daemon broadcasts (loop prompts, settings, usage, other sessions' activity) is for it.
@@ -1864,7 +1922,7 @@ export async function startDaemon(options: DaemonOptions) {
       frame = { ...frame, body: rest }
     }
     if (connection.response) return connection.response(frame)
-    const bytes = encoder.encode(encodeFrame(frame))
+    const bytes = encoder.encode(encoded ?? encodeFrame(frame))
     connection.pending.push(bytes)
     connection.backlog += bytes.byteLength
     flush(connection)
@@ -2819,6 +2877,7 @@ export async function startDaemon(options: DaemonOptions) {
         publishActivity(sessionId, state)
         if (state === "idle") { queueMicrotask(() => maybeEvict(sessionId)); idleGc.idle() }
       },
+      onError: (error, kind) => logLine("warn", `[DAEMON]: session ${sessionId}: ${kind} refused: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`),
       onLiveOutput: (turnId, output, estimated) => liveTokens.push(sessionId, turnId, output, estimated),
       onPause: () => publishActivity(sessionId, actors.get(sessionId)?.snapshot().foreground ?? "idle", true),
     })
@@ -2935,6 +2994,9 @@ export async function startDaemon(options: DaemonOptions) {
   /** A turn that was running when the previous daemon died is closed as interrupted, never re-run (FC-37, I15). */
   function recoverInterruptedTurns() {
     for (const { sessionId } of store.sessionsWithActiveTurn()) {
+      // A copy of a hub chat: its turn runs (or ended) on the hub, and the hub's own end arrives with the next copy. An end written
+      // here would take the seq the hub's next event needs and stop the copy for good.
+      if (store.writeRefusal(sessionId, "turn.interrupted")) continue
       const events = lastTurnEvents(sessionId)
       const started = events?.[0]
       if (started?.type !== "turn.started") continue
@@ -3174,6 +3236,8 @@ export async function startDaemon(options: DaemonOptions) {
     provider: (id) => options.providers?.list(true).find((provider) => provider.id === id),
     packs: (sessionId) => engineTakesSteer(sessionId),
     child: (sessionId) => store.tasks.get(sessionId) !== undefined || workflowContext(sessionId) !== undefined,
+    // Read when a timer fires or the status is asked, after start has set sync up (it is declared further down).
+    elsewhere: (sessionId) => syncHubOf?.(sessionId) !== undefined,
     idle: (sessionId) => {
       const snapshot = actors.get(sessionId)?.snapshot()
       if (snapshot ? snapshot.turnId !== undefined || snapshot.queue.length > 0 || snapshot.paused : store.queueOf(sessionId).length > 0) return false
@@ -3841,7 +3905,9 @@ export async function startDaemon(options: DaemonOptions) {
       if (!straysSwept) { straysSwept = true; store.removeStrayBlobs() }
       const pruned = store.pruneSettledEvents(20)
       const sealed = store.sealSettledTurns(50)
-      return { complete: pruned.complete && sealed.complete }
+      // Global events from before each one was kept only until the next (a data folder from an older build).
+      const globals = store.pruneGlobalEvents(500)
+      return { complete: pruned.complete && sealed.complete && globals.complete }
     },
     warn: error => logLine("warn", `[DAEMON]: pruning settled session snapshots failed: ${error instanceof Error ? error.message : String(error)}`),
   })
@@ -3919,12 +3985,16 @@ export async function startDaemon(options: DaemonOptions) {
       ? { v: PROTOCOL_VERSION, kind: "ack", id: commandId as never, ...(result.result ? { result: result.result } : {}) }
       : { v: PROTOCOL_VERSION, kind: "error", id: commandId as never, error: { code: result.code, message: result.message } }
     // A reply the client would reject as oversized must become an explicit error, never a silent timeout.
-    const size = Buffer.byteLength(encodeFrame(frame))
-    if (size > MAX_FRAME_BYTES)
+    let encoded: string | undefined = encodeFrame(frame)
+    let size = Buffer.byteLength(encoded)
+    if (size > MAX_FRAME_BYTES) {
       frame = { v: PROTOCOL_VERSION, kind: "error", id: commandId as never, error: { code: "internal", message: `[DAEMON]: reply of ${size} bytes exceeds the ${MAX_FRAME_BYTES}-byte frame limit` } }
-    recentCommands.set(cacheKey(connection, commandId), frame)
-    if (recentCommands.size > RECENT_COMMANDS) recentCommands.delete(recentCommands.keys().next().value!)
-    send(connection, frame)
+      encoded = undefined
+      size = 0
+    }
+    recentCommands.set(cacheKey(connection, commandId), frame, size)
+    // The frame measured above is the one written: it is not encoded a second time.
+    send(connection, frame, encoded)
   }
 
   function subscribe(connection: Connection, sessionId: SessionId, afterSeq: number) {
@@ -4084,7 +4154,7 @@ export async function startDaemon(options: DaemonOptions) {
       sessionScopes.get(id)?.dispose()
       sessionScopes.delete(id)
     },
-    deleteSession: (id) => void removeSession(id),
+    deleteSession: (id) => removeSession(id) !== "busy",
     applySettings: async (patch) => {
       const before = store.settings.get()
       await settingsSaved(before, store.settings.set(patch), patch)
@@ -5460,10 +5530,13 @@ export async function startDaemon(options: DaemonOptions) {
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[TODAY]: Today is local only: it reads and decides memories" })
         try {
           await loadToday()
-          const directory = command.directory ?? options.defaultDirectory ?? homedir()
+          // Every Today chat is made in Today's own folder (the home), whatever folder the terminal is in: `command.directory`, which
+          // older terminals still send, does not move it. A chat of this day made in a project folder before is left there, and a
+          // new one is made here.
+          const directory = todayDirectory()
           // A plain session with no model and no agent of its own: its turns run on the default model of any new session (the main role).
           const opened = await todayService().open({
-            alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt,
+            alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt && store.sessionDirectory(sessionId as SessionId) === directory,
             turns: (sessionId) => store.turns.list(sessionId as SessionId).length,
             create: async (title) => {
               const id = ids("session")
@@ -6623,7 +6696,7 @@ export async function startDaemon(options: DaemonOptions) {
         const listed = sessionAutomation.list(command)
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
         const heads = connection.peer?.readOnly ? new Map() : store.drafts.heads(listed.map((summary) => summary.sessionId))
-        const sessions = listed.map((summary) => ({ ...summary, ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
+        const sessions = listed.map((summary) => ({ ...summary, ...todayMark(summary.sessionId, summary.directory), ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
         return reply(connection, command.id, { ok: true, result: { sessions } })
       }
       case "session.get":

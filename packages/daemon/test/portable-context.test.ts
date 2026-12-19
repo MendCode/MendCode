@@ -131,6 +131,28 @@ describe("engine switch", () => {
     expect(rebuilt).toContain("first request")
   })
 
+  test("a turn on the engine that saw the last one reads no whole list of the session's turns for its handoff", async () => {
+    const h = await boot()
+    const session = await h.open("gpt-6-luna")
+    for (const text of ["one", "two", "three"]) await h.say(session, text)
+    const turns = h.store().turns
+    const list = turns.list
+    const wholeReads: string[] = []
+    turns.list = (sessionId) => {
+      const stack = new Error().stack ?? ""
+      if (stack.includes("src/portable-context")) wholeReads.push(stack)
+      return list(sessionId)
+    }
+    try {
+      await h.say(session, "four")
+      await h.say(session, "five")
+    } finally {
+      turns.list = list
+    }
+    expect(h.seen.at(-1)!.text).toBe("five")
+    expect(wholeReads).toEqual([])
+  })
+
   test("another ACP agent is a switch too, and staying on the same engine hands nothing", async () => {
     const h = await boot()
     const session = await h.open("claude-opus")

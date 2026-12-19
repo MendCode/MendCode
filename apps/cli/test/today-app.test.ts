@@ -18,7 +18,7 @@ afterEach(() => {
 /** An answer that is a `Failure` comes back as the daemon's error. */
 class Failure { constructor(readonly message: string) {} }
 
-function harness(answers: Record<string, unknown>) {
+function harness(answers: Record<string, unknown>, directory = "/work/app") {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-today-app-"))
   dirs.push(dataDir)
   const frames: Line[][] = []
@@ -27,7 +27,7 @@ function harness(answers: Record<string, unknown>) {
   const app = createApp({
     sessionId: ids("session"),
     screen,
-    directory: "/work/app",
+    directory,
     dataDir,
     exit() {},
     schedule: (fn) => fn(),
@@ -56,7 +56,8 @@ describe("/today in the app", () => {
     const today = ids("session")
     const h = harness({ "today.open": { sessionId: today, fresh: true, kickoff: "Brief me for today." } })
     await h.run("/today")
-    expect(h.sent.find((command) => command.type === "today.open")).toMatchObject({ directory: "/work/app" })
+    // The terminal runs in a project, but it does not send its folder: the daemon makes the chat in the home folder.
+    expect(h.sent.find((command) => command.type === "today.open")).not.toHaveProperty("directory")
     expect(h.sent.filter((command) => command.type === "user.submit")).toMatchObject([{ sessionId: today, text: "Brief me for today.", attachments: [] }])
     // The chat is the page: the old tabs are gone and the prompt is there to talk to it.
     const order = h.sent.map((command) => command.type)
@@ -72,6 +73,13 @@ describe("/today in the app", () => {
     await h.run("/today")
     expect(h.sent.filter((command) => command.type === "today.open")).toHaveLength(1)
     expect(h.sent.some((command) => command.type === "user.submit")).toBe(false)
+  })
+
+  test("a second /today from another folder asks for the same chat, without naming either folder", async () => {
+    const today = ids("session")
+    const h = harness({ "today.open": { sessionId: today, fresh: false } }, "/work/other")
+    await h.run("/today")
+    expect(h.sent.filter((command) => command.type === "today.open")).toEqual([expect.not.objectContaining({ directory: expect.anything() })])
   })
 
   test("a refusal is said in the terminal and nothing is sent to a session", async () => {

@@ -434,7 +434,7 @@ export function createSidebarBots(ctx: AppContext) {
     const activeOnly = state.tuiProfile.sidebarActiveOnly
     return {
       ...(heldUntil() !== undefined ? { hold } : {}),
-      sessions: (activeOnly ? sessions().filter(isActiveSession) : sessions()) as never,
+      sessions: (activeOnly ? sessions().filter((session) => isActiveSession(session, now())) : sessions()) as never,
       activeOnly,
       current: state.sessionId,
       directory: openedDirectory(),

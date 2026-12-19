@@ -13,7 +13,7 @@ const FIRE_IN = LIFETIME - IDLE_COMPACT_MARGIN_MS
 /** The scheduler on a virtual clock, with every condition a switch the test flips. Nothing sleeps. */
 function setup(overrides: { settings?: Partial<Settings>; providers?: Record<string, { type?: string; baseUrl?: string }>; history?: CacheSample[] } = {}) {
   const clock = createVirtualClock(START)
-  const state = { enabled: true, packs: true, child: false, idle: true, started: true, settings: (overrides.settings ?? {}) as Partial<Settings> }
+  const state = { enabled: true, packs: true, child: false, elsewhere: false, idle: true, started: true, settings: (overrides.settings ?? {}) as Partial<Settings> }
   const compacted: SessionId[] = []
   let seq = 0
   const idle = createIdleCompaction({
@@ -24,6 +24,7 @@ function setup(overrides: { settings?: Partial<Settings>; providers?: Record<str
     ...(overrides.history ? { history: () => overrides.history! } : {}),
     packs: () => state.packs,
     child: () => state.child,
+    elsewhere: () => state.elsewhere,
     idle: () => state.idle,
     compact: async (sessionId) => { if (state.started) compacted.push(sessionId); return state.started },
   })
@@ -98,6 +99,16 @@ describe("compaction while idle: what prevents it", () => {
   test("compaction.strategy native: whether that endpoint reads the cache is not known", () => prevented(() => {}, "native-strategy", { settings: { compaction: { strategy: "native" } } }))
   test("an engine that packs its own context (Claude Code, Codex, pi, ACP)", () => prevented((s) => { s.state.packs = false }, "engine-managed"))
   test("a sub-agent's or a workflow's session", () => prevented((s) => { s.state.child = true }, "child-session"))
+  test("a sync device's copy of a hub chat: the hub compacts it, never this machine", () => prevented((s) => { s.state.elsewhere = true }, "hub-chat"))
+  test("a call armed before the chat became a hub copy never compacts here when its timer fires", async () => {
+    const s = setup()
+    s.call()
+    expect(s.idle.status(SESSION)).toMatchObject({ scheduled: true })
+    s.state.elsewhere = true
+    s.clock.advance(FIRE_IN)
+    await Promise.resolve()
+    expect(s.compacted).toEqual([])
+  })
   test("context below the threshold", () => prevented(() => {}, "below-threshold", undefined, DEFAULT_IDLE_COMPACT_AT_TOKENS - 1))
   test("context below the user's own threshold", () => prevented(() => {}, "below-threshold", { settings: { idleCompactAtTokens: 300_000 } }, 250_000))
   test("a running turn, a queued message, a pending approval or a running background task (not idle)", () => prevented((s) => { s.state.idle = false }, "busy"))

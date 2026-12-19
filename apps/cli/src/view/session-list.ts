@@ -93,8 +93,14 @@ export function groupSessions(sessions: SessionSummary[], filter: string, curren
   const currentDirectory = view.directory ?? sessions.find((session) => session.sessionId === currentSessionId)?.directory
   const byDirectory = new Map<string, SessionSummary[]>()
   const byBot = new Map<string, SessionSummary[]>()
+  const byToday = new Map<string, SessionSummary[]>()
   for (const session of selectSessions(sessions, filter, view, currentDirectory)) {
     if (!archived && session.archivedAt !== undefined) continue
+    // A Today chat (docs/today.md) lives in Today's own folder and lists under Today, every day's together, not under a project.
+    if (session.today) {
+      byToday.set(session.directory, [...(byToday.get(session.directory) ?? []), session])
+      continue
+    }
     const bot = view.scope === "project" ? undefined : view.bots?.[session.sessionId]
     if (bot !== undefined) {
       byBot.set(bot, [...(byBot.get(bot) ?? []), session])
@@ -113,7 +119,9 @@ export function groupSessions(sessions: SessionSummary[], filter: string, curren
   const bots = [...byBot.entries()]
     .map(([directory, group]): SessionGroup => ({ directory, section: "Bots", sessions: sortSessions(group, sort) }))
     .sort((a, b) => sort === "name" ? a.directory.localeCompare(b.directory) : newest(b.sessions) - newest(a.sessions))
-  return [...bots, ...projects.flatMap((project) => ["Pinned", "Active", "Settled"].map((section) => ({ ...project, section, sessions: project.sessions.filter((session) => (session.archivedAt !== undefined ? "Settled" : session.lifecycle?.pinnedAt !== undefined ? "Pinned" : "Active") === section) })).filter((group) => group.sessions.length))]
+  // Today comes after the bots, as one group headed `Today · <its folder>`, newest day first.
+  const todays = [...byToday.entries()].map(([directory, group]): SessionGroup => ({ directory, section: "Today", sessions: sortSessions(group, sort) }))
+  return [...bots, ...todays, ...projects.flatMap((project) => ["Pinned", "Active", "Settled"].map((section) => ({ ...project, section, sessions: project.sessions.filter((session) => (session.archivedAt !== undefined ? "Settled" : session.lifecycle?.pinnedAt !== undefined ? "Pinned" : "Active") === section) })).filter((group) => group.sessions.length))]
 }
 
 /** The selection order: every visible session, group by group. */

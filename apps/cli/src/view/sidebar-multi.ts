@@ -166,8 +166,11 @@ const STATE_WORD: Record<BotState, string> = { working: "working", idle: "idle",
 const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
 /** A row that works or waits for you: its header counts it while it is not drawn, and it keeps its project listed. */
 const busyMark = (value: SessionMark) => value === "running" || waitsOnYou(value)
-/** A session the Active view lists: working, or waiting for you to approve, answer or review. */
-export const isActiveSession = (session: { archivedAt?: number | undefined }) => session.archivedAt === undefined && busyMark(sessionMark(session as never, false))
+/** How long a session that stopped working stays in the Active view, drawn idle: a chat that just answered is still one you are using. */
+export const ACTIVE_RECENT_MS = 2 * 60 * 60 * 1000
+/** A session the Active view lists: working, waiting for you to approve, answer or review, or active within the last ACTIVE_RECENT_MS. */
+export const isActiveSession = (session: { archivedAt?: number | undefined; updatedAt?: number | undefined }, now = Date.now()) =>
+  session.archivedAt === undefined && (busyMark(sessionMark(session as never, false)) || (session.updatedAt !== undefined && now - session.updatedAt < ACTIVE_RECENT_MS))
 /** The most sessions a project shows in the Active view: every active session lists, the preview cut is for the full list. */
 export const ACTIVE_PREVIEW = 200
 
@@ -629,7 +632,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       sessionRows(loose, "")
     }
   }
-  if (input.activeOnly && !input.icons && !input.sessions.some(isActiveSession)) {
+  if (input.activeOnly && !input.icons && !input.sessions.some((session) => isActiveSession(session, input.now))) {
+    // Recent idle sessions count as active too, so this shows only when none worked lately either.
     blankBetween()
     push([{ text: "Nothing is working or waiting", fg: "muted" }])
   }

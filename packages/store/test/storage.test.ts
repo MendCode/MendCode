@@ -198,8 +198,34 @@ describe("storage clean", () => {
     expect(next.gseq).toBe(newest.gseq + 1)
     store.close()
     const db = new Database(path.join(dir, "mendd.db"), { readonly: true })
-    expect(db.query<{ gseq: number }, []>("SELECT gseq FROM global_events ORDER BY gseq").all().map((row) => row.gseq)).toEqual([settings.gseq, newest.gseq, next.gseq])
+    // The newest outlived the cleaning (the gseq kept counting); a later event replaces it, as every event replaces the one before.
+    expect(db.query<{ gseq: number }, []>("SELECT gseq FROM global_events ORDER BY gseq").all().map((row) => row.gseq)).toEqual([settings.gseq, next.gseq])
     db.close()
+  })
+
+  test("a global event is kept until the next one; settings changes stay, and rows an older build kept go in idle batches", () => {
+    const { store, dir } = open()
+    const settings = store.globalSink.append({ type: "settings.changed", settings: store.settings.get() })
+    for (let revision = 0; revision < 50; revision++) store.globalSink.append({ type: "extensions.changed", revision })
+    const last = store.globalSink.append({ type: "extensions.changed", revision: 50 })
+    const rows = () => {
+      const db = new Database(path.join(dir, "mendd.db"), { readonly: true })
+      try { return db.query<{ gseq: number }, []>("SELECT gseq FROM global_events ORDER BY gseq").all().map((row) => row.gseq) } finally { db.close() }
+    }
+    expect(rows()).toEqual([settings.gseq, last.gseq])
+    store.close()
+    // Rows an older build kept: every event it wrote.
+    const raw = new Database(path.join(dir, "mendd.db"))
+    for (let gseq = last.gseq + 1; gseq <= last.gseq + 1_200; gseq++) raw.query("INSERT INTO global_events(gseq, type, at, payload) VALUES (?, 'workflow.changed', 0, '{}')").run(gseq)
+    raw.close()
+    const reopened = openStore({ dir })
+    expect(reopened.pruneGlobalEvents(500)).toEqual({ removed: 500, complete: false })
+    expect(reopened.pruneGlobalEvents(500)).toEqual({ removed: 500, complete: false })
+    expect(reopened.pruneGlobalEvents(500)).toEqual({ removed: 200, complete: true })
+    const next = reopened.globalSink.append({ type: "extensions.changed", revision: 51 })
+    expect(next.gseq).toBe(last.gseq + 1_201)
+    reopened.close()
+    expect(rows()).toEqual([settings.gseq, next.gseq])
   })
 
   test("never removes a session with a queued message", () => {

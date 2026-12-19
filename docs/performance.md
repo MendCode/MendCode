@@ -544,11 +544,68 @@ Resident growth over the 100 calls +21.3 to +10.0 MB, peak footprint 83.7 to 70.
 
 Files have no backpressure, so a command that writes more than 256 MB to one stream is stopped (a runaway `yes` would otherwise fill the temporary directory until its timeout). Interactive PTY sessions and background tasks are unchanged.
 
-### Still open
+### Fixed, daemon and solo terminal: a long chat with many pictures
 
-the transcript keeps every loaded event and block of the history it has scrolled through (`history`, `all`, `byItem`); at 10,000 messages that is about 20 MB of heap after a deep scroll, kept until the session changes.
+the daemon kept the last 1,000 replies for retried commands, and a terminal that hosts it reads every picture in 96 KB chunks (about 128 KB of base64 per reply) and history in pages up to 256 KB: hundreds of those stayed for the rest of the session. Replies over 16 KB are now kept within 1 MiB of their own (`createRecentReplies` in `packages/daemon/src/daemon.ts`), so they never push out the answer of a command that changed something, and a reply is encoded once instead of twice. The terminal kept 32 pictures drawn at their cells' size whatever their size (about 2.5 MB each with Retina cells); it now keeps a screen of pixels and two of the largest pictures (`apps/cli/src/ui/app/image-cards.ts`), so pictures on screen are never decoded again and those far away are.
 
-Dropping far pages would need the paging protocol to refetch them.
+Measured on a seeded solo session of 5,000 messages, a long tool output per turn and 150 distinct 1440x900 PNG screenshots, Ghostty's kitty protocol, 16x34 cells, reading 300 pages up at 120 ms a page (13 pictures drawn), then back down and streaming 600 deltas with a frame each (from source, medians of 3 alternating rounds, before / after): footprint at the end 202 / 154 MB, JS heap 123 / 60 MB, RSS 547 / 511 MB, CPU per delta 3.85 / 3.86 ms at the bottom and 4.40 / 4.26 ms after reading back, stream frame p95 10.4 / 9.7 ms. A 2-message session costs the same per delta (3.97 ms), so streaming does not grow with the history. `bun scripts/perf.ts --mode solo --messages 0` on the compiled builds (5 alternating rounds) is unchanged, as is the binary (73,275,488 bytes).
+
+### Fixed, daemon: a session that runs for hours
+
+A soak in one process (`startDaemon` with the native engine on a scripted provider, one session, every turn a tool call and a streamed
+answer, compaction at 8,000 tokens so the history stays bounded as a real long session's does) showed the JS heap, object counts, open
+files and child processes flat over 4,000 turns (also with 10 or 30 sessions, the `shell` tool, a sub-agent per turn, and 3,000 clients
+connecting and leaving), but the CPU of a turn rising with the number of turns: work at each turn read every turn of the session.
+
+- The handoff check before a turn (`unseen`, `packages/daemon/src/portable-context.ts`) read the whole turn list twice per turn; it now reads
+  only the turns after the one the engine saw (`turns.after`). The title check after a turn (`session-metadata.ts`) counts in SQL and reads
+  the last 15 turns only when a title is due (`turns.answeredCount`, `turns.answeredLast`).
+- A compaction rewrote the history marks of every turn of the session and copied each into its forks (`dropMarks`); it now touches only the
+  turns that still hold a mark, those since the previous compaction.
+- The file-snapshot pruning at each turn start (`pruneFiles`, `pruneCalls` in `packages/store/src/turns.ts`) scanned every turn of the session
+  for undone ones and built a temporary index of the whole turn list; it now looks up each kept row's turn by key.
+- `global_events` kept every daemon-wide event for ever although only the settings history and the newest gseq are read back: a workflow's
+  updates (2.5 to 10 KB each) and quota snapshots grew one data folder by 226 MB in ten weeks. Each event is now kept until the next one;
+  rows older builds left are removed in idle batches of 500 (`pruneGlobalEvents`).
+
+Before / after (medians of 3 alternating rounds, from source, base `da48e809`): store work of a turn in a session that edits a file every turn
+0.66 / 0.45 ms at 100 turns, 1.60 / 0.46 ms at 2,000, 3.21 / 0.56 ms at 5,000; handoff checks of a turn 3.73 / 0.05 ms at 2,000 turns and
+9.85 / 0.05 ms at 5,000; title check 1.87 / 0.65 ms and 4.82 / 1.57 ms; a compaction 11.1 / 0.93 ms and 27.7 / 1.42 ms. The whole soak,
+CPU of a turn between turns 1,500 and 2,000: 15.1 / 11.0 ms. 20,000 workflow updates: data folder 54.3 / 2.2 MB (the empty store is
+2.2 MB). `perf-attrib` on the compiled builds (3 rounds): nothing rose; footprint at ready 58.0 / 57.3 MB, after a reply 59.5 / 59.3 MB,
+disk per session 2,095 / 2,097 B, binary unchanged (73,275,488 bytes). The daemon and a terminal sitting idle used 0.35 % CPU together
+over 60 s, mostly start-up work finishing; nothing polls.
+
+### Measured, solo terminal: long and long-running sessions (2026-12-04)
+
+A terminal that follows a chat at its bottom holds a bounded transcript: back within a screen of the bottom, and at every turn's end
+while following, `release` (`apps/cli/src/view/transcript.ts`, since 5b929cbd5) lets go of everything above the newest 600 blocks
+once more than 1,000 are loaded, and the laid-out rows of at most `ROWS_CACHE_BLOCKS` (600) blocks stay. Measured with a probe
+that hosts the daemon (as `perf-client.ts --solo` does) and streams events into the app with a frame after every few, from source,
+120x40:
+
+- 4,000 synthetic turns (a prompt, 12 reasoning deltas, three 120-line shell outputs, a 40-delta answer with code, a usage record),
+  sampled every 500: JS heap 45.5, 46.6, 46.8, 46.4, 48.9, 49.4, 48.5, 44.6 MB; footprint 151 to 135 MB; CPU per turn 37 to 39 ms
+  from turn 1,000 on. Loaded blocks stay between 600 and 1,000.
+- A real two-hour Claude Code session (31,461 events: 7,706 tool calls, 4,105 reasoning items, 162 pictures, 80 compactions)
+  replayed three times in a row as live events: JS heap 42 to 66 MB and footprint 136 to 139 MB the whole way, the same after the
+  third pass as after the first. The resident size climbs slowly while the footprint does not (pages the allocator freed and the
+  system has not taken back); judge by the footprint.
+- Reading far up is what holds memory: paging to the top of a 1,500-turn session (10,500 blocks) holds about 7 KB of heap per
+  block (105 MB of heap), mostly the text of the blocks; back at the bottom it is released (38 MB of heap after the next frames).
+  Dropping the newest blocks while the reader stays far up would need the paging protocol to fetch newer pages again on the way
+  down, with live events held meanwhile; not done.
+
+### Fixed, client: the sub-agent list on every frame
+
+the Agents strip asks the transcript for its sub-agents on every frame (`sessionChildren`), and `agentThreads` filtered every
+shown block to find them, so each key and redraw cost more the further the reader had paged back (the largest single function of
+a typed key at the top of a 10,500-block transcript, about 20% of its samples). The calls are now kept by the transcript's
+`revision`. Per call, 6,000 blocks, the terminal's JIT settings (no DFG/FTL), 3 alternating rounds: 81 / 0.07 us; full JIT,
+5 rounds: 15.4 / 0.1 us at 6,000 blocks and 3.6 / 0.07 us at 1,000. A typed key at the top of 5,600 loaded blocks (5 alternating
+rounds, medians): p50 1.27 / 1.21 ms, p95 4.06 / 3.25 ms (the machine was shared, so the spread is wide). Following a live chat
+for 1,500 synthetic turns (3 alternating rounds): JS heap 47.2 / 47.5 MB, CPU per turn 38.4 / 39.1 ms, footprint 131 / 137 MB,
+all within the spread of the runs (footprint 127 to 184 MB).
 
 ### A 60 MB `bun --compile` binary starts at 42 MB RSS before any of our code runs (a plain `bun` process
 

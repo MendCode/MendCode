@@ -54,6 +54,7 @@ export function idleCompactionLine(idle: NonNullable<NonNullable<RecentContextRe
     "native-strategy": "off: compaction.strategy is native",
     "engine-managed": "off: this engine packs its own context",
     "child-session": "off: a sub-agent's session",
+    "hub-chat": "off: this chat runs on its sync hub",
     "no-call": "not scheduled: no model call since the daemon started",
     "below-threshold": `not scheduled: context below ${count(idle.atTokens)} tokens`,
     "unknown-lifetime": `off: nobody states how long ${idle.provider ?? "the provider"} keeps the prompt cache (cacheLifetimeMinutes)`,

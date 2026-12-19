@@ -601,8 +601,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       "SELECT e.seq, e.type, e.at, e.payload FROM events e WHERE e.session_id = ? AND e.type = 'usage.recorded' AND NOT EXISTS (SELECT 1 FROM turns_read t WHERE t.session_id = e.session_id AND t.turn_id = json_extract(e.payload, '$.turnId') AND t.reverted = 1) ORDER BY e.seq DESC LIMIT ?",
     ),
     revertedTurn: db.query<{ one: number }, [string, string]>("SELECT 1 AS one FROM turns_read WHERE session_id = ? AND turn_id = ? AND reverted = 1"),
-    maxGseq: db.query<{ gseq: number | null }, []>("SELECT MAX(gseq) AS gseq FROM global_events"),
+    newestGlobal: db.query<{ gseq: number; type: string }, []>("SELECT gseq, type FROM global_events ORDER BY gseq DESC LIMIT 1"),
     insertGlobal: db.query("INSERT INTO global_events(gseq, type, at, payload) VALUES (?, ?, ?, ?)"),
+    dropGlobal: db.query("DELETE FROM global_events WHERE gseq = ?"),
     upsertUsage: db.query(`
       INSERT INTO usage_daily(day, provider, model, input, output, reasoning, cache_read, cache_write, cost_micros, cost_unknown_calls, calls)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
@@ -708,7 +709,14 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   }
   const secrets = createSecrets({ db, dir: options.dir, now })
 
-  let gseq = q.maxGseq.get()?.gseq ?? 0
+  const newestGlobal = q.newestGlobal.get()
+  let gseq = newestGlobal?.gseq ?? 0
+  /**
+   * The global event this store kept last, other than a settings change. Global events are read back only as the newest gseq and
+   * the settings history (`usageCalls.settingsHistory`): each one is kept until the next arrives, so a workflow's or a quota's
+   * updates through a night do not pile up rows nobody reads. Rows from before are removed while idle (`pruneGlobalEvents`).
+   */
+  let keptGlobal = newestGlobal && newestGlobal.type !== "settings.changed" ? newestGlobal.gseq : undefined
 
   /** Items started but not completed, per session. Bounded: a session's entry is dropped when its turn ends or it is deleted. */
   const openItems = new Map<string, Map<string, { kind: string; at: number; tool?: string }>>()
@@ -824,6 +832,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     const event = GlobalEvent.parse({ ...draft, gseq: gseq + 1, at: now() })
     q.insertGlobal.run(event.gseq, event.type, event.at, JSON.stringify(event))
     gseq = event.gseq
+    if (event.type !== "settings.changed") {
+      if (keptGlobal !== undefined) q.dropGlobal.run(keptGlobal)
+      keptGlobal = event.gseq
+    }
     if (event.type === "quota.snapshot") q.upsertQuota.run(event.provider, event.fetchedAt, JSON.stringify(event))
     return event
   })
@@ -955,6 +967,20 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return factory(db, now)
     },
     closeSyncState() { writeGuard = undefined },
+    /**
+     * A device's daemon start, before session sync has loaded: the copies of the hub's chats refuse every local write from the
+     * first one (a restart's own repairs included) until sync installs its guard. A data dir that never synced reads nothing.
+     */
+    guardMirrors() {
+      if (writeGuard) return
+      // Read once at start: prepared here and finalized, never kept in the statement cache.
+      const once = <T>(sql: string) => { const statement = db.prepare<T, []>(sql); try { return statement.all() } finally { statement.finalize() } }
+      if (!once("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_sessions'").length) return
+      const mirrors = new Set(once<{ session_id: string }>("SELECT session_id FROM sync_sessions WHERE role = 'mirror'").map((row) => row.session_id))
+      if (mirrors.size) writeGuard = (sessionId) => mirrors.has(sessionId) ? "[SYNC]: this session is a copy of the sync hub's chat; nothing is written to it here" : undefined
+    },
+    /** Why a local write of `type` to the session would be refused now (session sync), or undefined. */
+    writeRefusal: (sessionId: SessionId, type: string) => writeGuard?.(sessionId, type),
     automationLedger,
     messages,
     /** Revision, model history and history marks commit together; no half-edited conversation. */
@@ -1632,6 +1658,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     /** Per-turn projection (timeline, undo targets, fork points), snapshots of the files a turn changed and the undo stack. */
     turns: {
       list: turns.list,
+      after: turns.after,
+      answeredCount: turns.answeredCount,
+      answeredLast: turns.answeredLast,
       covering: turns.covering,
       get: turns.get,
       byItem: turns.byItem,
@@ -2249,6 +2278,12 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     /** Deletes the foreground and queue snapshots a settled session superseded (transient-events.ts); the daemon calls it when idle. */
     pruneSettledEvents(limit = 20) {
       return transientEvents.prune(limit)
+    },
+    /** Deletes up to `limit` global events no reader needs (all but the settings history and the newest); the daemon calls it when idle. */
+    pruneGlobalEvents(limit = 500): { removed: number; complete: boolean } {
+      // Idle upkeep only: the statement is declared here, not with the store's per-event queries.
+      const removed = db.query("DELETE FROM global_events WHERE gseq IN (SELECT gseq FROM global_events WHERE type != 'settings.changed' AND gseq < ? ORDER BY gseq LIMIT ?)").run(gseq, limit).changes
+      return { removed, complete: removed < limit }
     },
     /** Moves settled turns into blocks (sealed-turns.ts), after the snapshot pruning; the daemon calls it when idle. */
     sealSettledTurns(limit = 50) {

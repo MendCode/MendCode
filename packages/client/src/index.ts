@@ -342,8 +342,16 @@ export function createClient(options: {
       const configured = await request({ type: "trace.configure", enabled: true, id: ids("command"), clientId })
       if (!configured.ok) throw new Error("[CLIENT]: tracing requires a local daemon with trace support")
     }
+    // A connection that closes during the handshake (the daemon cut a client too far behind while it replayed a subscription) is
+    // not live: going on would mark it live with no socket, and every command after would fail with "not connected", for good.
+    const opened = socket
+    const stillOpen = () => { if (closed || !socket || socket !== opened) throw new Error("[CLIENT]: connection closed") }
+    stillOpen()
+    for (const [sessionId, afterSeq] of cursors) {
+      await request({ id: ids("command"), clientId, type: "client.subscribe", sessionId, afterSeq })
+      stillOpen()
+    }
     attempt = 0
-    for (const [sessionId, afterSeq] of cursors) await request({ id: ids("command"), clientId, type: "client.subscribe", sessionId, afterSeq })
     live = true
     established = true
     for (const waiting of [...pending.values()]) if (!waiting.sent) transmit(waiting)

@@ -97,7 +97,7 @@ async function screen(files: Record<string, string>, profile: Partial<TuiProfile
   for (const [name, source] of Object.entries(files)) layout.write(`data/extensions/${name}.ts`, source)
   writeTuiProfile(layout.dataDir, { ...DEFAULT_TUI_PROFILE, sidebarProjects: "all", ...profile })
   const sessions = [
-    { sessionId: "ses_aaaaaaaaaaaaaaaaaaaaaaaaaa", title: "Chrome", directory: layout.project, createdAt: 1_799_999_000_000, updatedAt: 1_799_999_900_000, lastSeq: 9, state: "idle", queued: 0 },
+    { sessionId: "ses_aaaaaaaaaaaaaaaaaaaaaaaaaa", title: "Chrome", directory: layout.project, createdAt: 1_799_980_000_000, updatedAt: 1_799_990_000_000, lastSeq: 9, state: "idle", queued: 0 },
     { sessionId: "ses_bbbbbbbbbbbbbbbbbbbbbbbbbb", title: "Working one", directory: layout.project, createdAt: 1_799_999_000_000, updatedAt: 1_799_999_950_000, lastSeq: 9, state: sessionState, queued: 0 },
   ]
   const clock = { at: 1_800_000_000_000 }

@@ -1515,8 +1515,8 @@ export const LoopUpdate = lazySchema(() => z.strictObject({
 export const LoopInterpret = lazySchema(() => z.strictObject({ ...base, type: z.literal("loop.interpret"), text: z.string().min(1).max(2_000), directory: z.string().min(1).max(4096).optional() }))
 
 /**
- * `/today` (docs/today.md): the Today chat of this day, made in `directory` (the daemon's default folder without one) when none was
- * opened yet today. It is a plain session on the default model of a new session; the daemon gives its turns Today's instructions
+ * `/today` (docs/today.md): the Today chat of this day, made in the user's home folder when none was opened yet today, whatever
+ * folder the terminal is in; `directory` is accepted from older terminals and ignored. It is a plain session on the default model of a new session; the daemon gives its turns Today's instructions
  * and tool. Local only. Ack: `{ sessionId, fresh, kickoff? }`: `kickoff` is the first message a client submits (`user.submit`) for a
  * chat with no turn yet, so the session's own model writes the brief.
  */

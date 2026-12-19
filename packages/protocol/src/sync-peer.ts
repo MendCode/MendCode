@@ -98,9 +98,9 @@ export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
 ]))
 export type SyncPeerInput = z.infer<typeof SyncPeerInput>
 
-/** This machine's own sync, local clients only: status, reload of `sync.json`, and moving a session's lease. */
+/** This machine's own sync, local clients only: status, reload of `sync.json`, moving a session's lease, and copying a stopped hub chat afresh. */
 export const SyncControlInput = lazySchema(() => z.discriminatedUnion("action", [
   z.strictObject({ action: z.enum(["status", "reload", "now", "hub-off"]) }),
-  z.strictObject({ action: z.enum(["take", "release", "handoff"]), sessionId: SessionId }),
+  z.strictObject({ action: z.enum(["take", "release", "handoff", "repair"]), sessionId: SessionId }),
 ]))
 export type SyncControlInput = z.infer<typeof SyncControlInput>

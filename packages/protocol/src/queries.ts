@@ -74,6 +74,8 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   /** Set on a copy of a chat the sync hub owns and runs (docs/sync.md): the hub's name, and the folder it has there (`directory` is the mapped local one). */
   hub: z.string().max(64).optional(),
   hubDirectory: z.string().max(4096).optional(),
+  /** A Today chat (docs/today.md), made in Today's own folder: lists show it under Today, not under a project. Only `session.list` sets it. */
+  today: z.literal(true).optional(),
   /** True when the user gave the session its title (`session.rename`), not the first message. */
   named: z.boolean().optional(),
   /** The session's unsent draft; only `session.list` fills it, and not for a read-only token (which cannot call `draft.get` either). A list labels an untitled session with it. */

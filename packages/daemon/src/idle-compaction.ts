@@ -29,6 +29,8 @@ export type IdleCompactionPorts = {
   packs(sessionId: SessionId): boolean
   /** A sub-agent's or a workflow's own session: it is not resumed by a person. */
   child(sessionId: SessionId): boolean
+  /** A copy of a chat another machine runs (session sync): that machine compacts it, never this one. */
+  elsewhere?(sessionId: SessionId): boolean
   /** No running turn, nothing queued, no pending approval or question, no background task whose notice is expected. */
   idle(sessionId: SessionId): boolean
   /** What the cache did in the provider's recent calls, newest first, read once per provider when its first call is seen. Without it the samples start empty. */
@@ -111,6 +113,7 @@ export function createIdleCompaction(ports: IdleCompactionPorts) {
     const { compaction } = ports.settings()
     if (compaction?.auto === false) return "auto-off"
     if (compaction?.strategy === "native") return "native-strategy"
+    if (ports.elsewhere?.(sessionId)) return "hub-chat"
     if (!ports.packs(sessionId)) return "engine-managed"
     if (ports.child(sessionId)) return "child-session"
     if (!entry) return "no-call"

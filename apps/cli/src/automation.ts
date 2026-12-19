@@ -21,6 +21,7 @@ import { backlogChangeText, backlogCount, backlogLines, parseBacklogWords } from
 import type { BacklogReport } from "@mendcode/protocol/wire"
 import { parsePromptAutomation, type PromptAutomation } from "./prompt-automation"
 import { parseSession, sessionDirectories, type SessionAutomation } from "./session-args"
+import { activeTurnFromEnd } from "./active-turn"
 import { sessionHuman, sessionModelPrefix, sessionSelection } from "./session-output"
 import { parseGlobalOptions } from "./global-options"
 import { composeLongText } from "./long-text"
@@ -1707,7 +1708,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
       if (!reply.ok) return fail(reply.message)
       const outcome = reply.result as { paused?: boolean; cancelledTurn?: boolean; cancelledChildren?: number }
       const children = outcome.cancelledChildren ?? 0
-      return result({ sessionId: command.id, action, ...reply.result }, action === "pause" ? `Paused ${command.id}: the running turn finishes, then nothing starts until resume\n` : action === "resume" ? `Resumed ${command.id}\n` : `Stopped ${command.id}: ${outcome.cancelledTurn ? "turn cancelled" : "no running turn"}, ${children} sub-agent${children === 1 ? "" : "s"} cancelled\n`)
+      return result({ sessionId: command.id, action, ...reply.result }, action === "pause" ? `Paused ${command.id}: the running turn finishes, then nothing starts until resume\n` : action === "resume" ? `Resumed ${command.id}\n` : `Stopped ${command.id}: ${outcome.cancelledTurn ? "turn cancelled" : "no running turn"}, ${children} sub-agent${children === 1 ? "" : "s"} cancelled${outcome.cancelledTurn ? "; queued messages wait for session resume" : ""}\n`)
     }
 
     case "session.archive": {
@@ -1807,14 +1808,25 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     }
 
     case "session.cancel": {
-      const loaded = await history(command.id, 0)
-      if ("error" in loaded) return fail(loaded.error)
-      deps.listen(undefined)
-      const { activeTurn } = foldSession(loaded.events)
+      // The running turn is read from the end of the log; replaying a long session whole could get this client cut off.
+      const found = await activeTurnFromEnd(async (before) => {
+        const reply = await daemon({ type: "session.events", sessionId: command.id as SessionId, ...(before ? { before } : {}), limit: 500 })
+        if (!reply.ok) return { ok: false, code: reply.code, message: reply.code === "unknown_session" ? `unknown session ${command.id}` : reply.message }
+        const window = reply.result as { events?: SessionEvent[]; firstSeq?: number; more?: boolean }
+        return { ok: true, events: window.events ?? [], firstSeq: window.firstSeq ?? 0, more: window.more === true }
+      })
+      if ("error" in found) return fail(found.error)
+      let activeTurn = found.turnId
+      if (found.unknown) {
+        const loaded = await history(command.id, 0)
+        if ("error" in loaded) return fail(loaded.error)
+        deps.listen(undefined)
+        activeTurn = foldSession(loaded.events).activeTurn
+      }
       if (!activeTurn) return result({ sessionId: command.id, cancelled: false }, "no active turn\n")
       const reply = await daemon({ type: "turn.cancel", sessionId: command.id as SessionId, turnId: activeTurn as never })
       if (!reply.ok) return fail(reply.message)
-      return result({ sessionId: command.id, turnId: activeTurn, cancelled: true }, `cancelled ${activeTurn}\n`)
+      return result({ sessionId: command.id, turnId: activeTurn, cancelled: true }, `cancelled ${activeTurn}; queued messages wait for session resume\n`)
     }
 
     case "memory.list": {

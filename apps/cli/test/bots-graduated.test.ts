@@ -21,7 +21,7 @@ function botApp({ agentFile = false, settings = {}, profile = {}, hermesHome, ru
   const chat = ids("session")
   const sessions: SessionSummary[] = [
     { sessionId: current, title: "Plain chat", directory: "/work/app", createdAt: NOW, updatedAt: NOW - MINUTE, lastSeq: 0, state: running ? "generating" : "idle", queued: 0 },
-    { sessionId: chat, title: "Review the diff", directory: "/work/app", createdAt: NOW, updatedAt: NOW - 2 * MINUTE, lastSeq: 0, state: "idle", queued: 0, agent: "calm" },
+    { sessionId: chat, title: "Review the diff", directory: "/work/app", createdAt: NOW - 4 * 60 * MINUTE, updatedAt: NOW - 3 * 60 * MINUTE, lastSeq: 0, state: "idle", queued: 0, agent: "calm" },
     ...others,
   ]
   const report = { bots: [{ name: "calm", description: "A calm reviewer", identity: { shape: "circle", color: "success", origin: "mendcode" }, file: "/d/agents/calm.md", state: "idle", projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: chat, title: "Review the diff", status: "idle", updatedAt: NOW }] }] }], external: [], problems: [] }

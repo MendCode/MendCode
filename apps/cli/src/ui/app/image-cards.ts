@@ -14,6 +14,13 @@ export const IMAGE_MAX_COLS = 72
 export const IMAGE_MAX_ROWS = 16
 /** Pictures drawn at their cells' size kept for redrawing (a screenshot is about 2 MB at the largest), sizes known, and jobs running at once. */
 const KEEP_SCALED = 32
+/**
+ * Pixels of the pictures drawn at their cells' size kept beyond those on screen: two of the largest. The pictures on screen never
+ * cover more than the screen, so a screen of pixels plus this keeps every one on screen (a picture is never decoded again while it
+ * shows); the pictures scrolled far away go and are decoded again if the reader comes back to them. Kept by count alone, 32 Retina
+ * screenshots held about 80 MB for the rest of a long session.
+ */
+const KEEP_SCALED_SPARE = 2
 const KEEP_SIZES = 1024
 const PARALLEL_JOBS = 3
 /** Attachments whose whole bytes came with the first chunk, and the first chunks of bigger ones, held until they are drawn. */
@@ -66,9 +73,32 @@ export function createImageCards(ctx: AppContext, { host: hostOption }: { /** fa
     },
   }
 
+  /** Bytes the drawn pictures in `scaled` hold. */
+  let scaledBytes = 0
+  /** The bytes of drawn pictures kept: the screen's pixels and `KEEP_SCALED_SPARE` of the largest pictures. */
+  function scaledBudget() {
+    const { width, height } = input.screen.size ?? { width: 0, height: 0 }
+    const largest = IMAGE_MAX_COLS * IMAGE_MAX_ROWS * cell().width * cell().height * 4
+    return width * height * cell().width * cell().height * 4 + KEEP_SCALED_SPARE * largest
+  }
+
+  function dropScaled(key: string) {
+    const image = scaled.get(key)
+    if (!image) return
+    scaled.delete(key)
+    scaledBytes -= image.rgba.byteLength
+  }
+
   function keepScaled(key: string, image: PetImage) {
+    dropScaled(key)
     scaled.set(key, image)
-    if (scaled.size > KEEP_SCALED) scaled.delete(scaled.keys().next().value!)
+    scaledBytes += image.rgba.byteLength
+    const budget = scaledBudget()
+    // Oldest first: the pictures on screen were just placed (`place` moves them last), so they are the ones kept.
+    for (const oldest of scaled.keys()) {
+      if (oldest === key || (scaled.size <= KEEP_SCALED && scaledBytes <= budget)) break
+      dropScaled(oldest)
+    }
   }
 
   /** A chart painted at the pixels of its cells; nothing to load, so it is there the first time it is asked for. */
@@ -235,10 +265,11 @@ export function createImageCards(ctx: AppContext, { host: hostOption }: { /** fa
   function invalidate() {
     epoch++
     scaled.clear()
+    scaledBytes = 0
     generation++
   }
 
-  return { images, ensure, place, invalidate, get loaded() { return [...entries.values()].filter((entry) => entry.status === "ready").length }, get idle() { return running === 0 && waiting.length === 0 } }
+  return { images, ensure, place, invalidate, get loaded() { return [...entries.values()].filter((entry) => entry.status === "ready").length }, get idle() { return running === 0 && waiting.length === 0 }, get kept() { return { pictures: scaled.size, bytes: scaledBytes } } }
 }
 
 export type ImageCards = ReturnType<typeof createImageCards>
