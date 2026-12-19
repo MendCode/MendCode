@@ -13,6 +13,7 @@ const RULES: [RegExp, string][] = [
   [/target changed|exited|expired or stopped|was not found in this session|No running app/i, "Start a new session (computer_session apps lists the running apps)."],
   [/Foreground application changed|needs .* in front/i, "Use an accessibility action (press, setValue) that works in the background, or ask the user to bring the app forward."],
   [/Node does not support|Unexpected \w+ for|Invalid native action input|Not a (?:writable text|text input) node|Unsupported/i, "Use an action the node lists in its [actions]; for a button prefer press over click."],
+  [/window was minimized/i, "Restore it with tools.selectWindow({windowID}) (tools.windows({}) lists it), observe, then act."],
   [/covers|obscured|outside the visible part|no screen bounds|hit-test/i, "Do not repeat the click: press the node (accessibility action), scroll it into view, or press the container it sits in."],
   [/no node named|nodes that do/i, "Pick one of the listed nodes, or observe again and use a node ID."],
   [/stale|does not belong to the current observation|node changed|observe again|capture again|Capture is missing/i, "Observe again, then act on the new revision."],

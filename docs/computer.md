@@ -193,7 +193,7 @@ Stop with `computer_session { action: "stop", computerSessionID }`. Stopping nev
 |---|---|
 | Ownership and storage | Owner-bound, memory-only |
 | Session cap | 64 |
-| Expiry | Ten minutes or 60 seconds idle |
+| Expiry | Ten minutes or 3 minutes idle |
 | Target binding | Approved process ID, bundle ID and window, not being the foreground app |
 
 If that process exits or its bundle ID differs, the session stops ("Computer target changed") rather than redirecting its authority. Another app coming to the front does not stop it.
@@ -207,7 +207,7 @@ taking their focus, and its window may be behind others. Every operation reaches
 | --- | --- |
 | Read from the app's accessibility tree | `computer_observe`, `observe`, `waitFor`, `windows` |
 | Performed on the element itself | `press` (AXPress), `setValue` (AXSetValue; the caret is not moved), `selectWindow` (restores a minimized window and makes it the app's main window) |
-| Events posted to the app's own process at the node, naming the app's window under the point | `click`, `typeText`, `key`, `scroll`, `drag` |
+| Events posted to the app's own process at the node; a click or scroll names the app's window under the point and the point inside that window, as agent-desktop stamps its PID-targeted clicks | `click`, `typeText`, `key`, `scroll`, `drag` |
 | Asked of the app through LaunchServices, without activating it | `reopen` (what a click on the app's Dock icon does) |
 
 Only the legacy `computer_key` needs the app in front. `selectWindow` raises the window only while the app is in front. The approved process, bundle ID and window are checked on every call.
@@ -297,7 +297,7 @@ When the session's own window closes, the session follows the app to the window 
 
 #### Screenshots
 
-A screenshot is taken only when asked for. `screenshot: true` attaches a capture of just the observed window, at most 1280 pixels on its long edge. A tree that stays poor (a webview or custom-drawn content) brings that window capture by itself, but only after a capture has already worked in the session, so no permission is ever asked for unasked.
+A screenshot is taken only when asked for. `screenshot: true` attaches a capture of just the observed window, at most 1280 pixels on its long edge. On macOS the observation carries the window's system number (`windowNumber`) and the capture is of that window itself (`screencapture -l`): it shows the window where it is now, also behind other windows, without bringing it forward. On Linux and Windows the capture is of the window's bounds, read again right before the capture. A tree that stays poor (a webview or custom-drawn content) brings that window capture by itself, but only after a capture has already worked in the session, so no permission is ever asked for unasked.
 
 ### Observation performance
 
@@ -373,7 +373,7 @@ Modifiers: `command`, `shift`, `option`, `control`.
 Only use actions advertised by the node. Mutations require:
 
 - Control mode.
-- A revision observed within 15 seconds.
+- A revision observed within 2 minutes. Because every node is checked against the live app right before the action (below), the age only bounds how long the model may take; an older revision is refused and the model observes again.
 - The approved process, bundle ID and window.
 - A non-secure live handle.
 
@@ -393,7 +393,14 @@ A node scrolled out of its scroll area or window is brought into view with AXScr
 
 Otherwise, a plain click presses it when it is pressable, and other pointer input is refused with a request to scroll. A node without bounds is not on screen (a page element scrolled away): press it, or scroll.
 
-Positions are tied to the observation. Each observation keeps the window's size and the backing scale of its display (2 on a Retina screen). Before a `click`, `drag` or `scroll` (alone or in a batch) the window is read again; if its size or scale changed, nothing is sent and the action fails with `WINDOW_CHANGED`, saying the old and new size and asking to observe again. A window that only moved passes, because the helper reads each node's live position anyway. `press`, `setValue`, `typeText` and `key` do not depend on a position and skip the check. There is no action that takes raw coordinates: pointer input always goes to a node's centre, so a point outside the window cannot be asked for; the capture's preview pixels are never an input.
+Actions resolve against the app as it is when they run, not against the observation. A node ID names the element itself, and its position and size are not part of its identity, so a window that moved, was resized or went to another display since the observation keeps every node. Right before an action the helper checks that the element is still there, in the session's window, with the same role, name, identifier and enabled state. A `click`, `drag` or `scroll` then reads the node's live bounds, hit-tests its centre, and stamps the posted event with the app's window under that point and the point inside it (macOS). The result reports a window that changed since the observation (`windowChanged: "moved"`, `"resized"` or `"rescaled"`), so the model knows the positions it saw are old. `press`, `setValue`, `typeText` and `key` never read the window.
+
+Two refusals are left, both before anything is sent and both safe to retry:
+
+- `STALE_REF`: the node is not the element that was observed any more (the app removed, renamed, disabled or rebuilt it). Observe again and act on the new revision; the session stays open.
+- `WINDOW_CHANGED`: the window was minimized after the observation, so a pointer action has nothing on screen to land on. Restore it with `tools.selectWindow`, observe, then act.
+
+There is no action that takes raw coordinates: pointer input always goes to a node's centre, so a point outside the window cannot be asked for; the capture's preview pixels are never an input.
 
 ### Held keys and buttons
 
@@ -440,7 +447,7 @@ Every failed action says whether its input can have reached the app, in agent-de
 
 | Failure point | Result | Audit |
 |---|---|---|
-| Before anything was sent: stale observation, changed node, covered center or focus that cannot be set | `(not delivered: nothing reached the app; observe again before retrying)` | `failed` |
+| Before anything was sent: stale observation, `STALE_REF` (changed node), `WINDOW_CHANGED` (window minimized), covered center or focus that cannot be set | `(not delivered: nothing reached the app; observe again before retrying)` | `failed` |
 | After the helper began an effect (an AX action or value, a posted event, a window raise, a launch), or cancellation, timeout or helper exit during one | `(delivery unknown: …)` | `unknown` |
 
 **Warning:** Never automatically retry an unknown action.
@@ -487,7 +494,7 @@ if (!result.ok) return result.steps // Each step: outcome, delivery, retry and t
 return await tools.waitFor({ role: "AXTextField", value: "example" })
 ```
 
-- **Checked first.** Every step is checked against the observation (revision under 15 seconds old, the node exists, is not
+- **Checked first.** Every step is checked against the observation (revision under 2 minutes old, the node exists, is not
   secure and advertises the action, the fields fit the action) before the first is sent; one bad step refuses the whole
   batch with nothing delivered. Steps carry no revision of their own. The whole batch is at most 120 KB of input.
 - **Re-resolved per step.** Right before each step the helper revalidates that step's retained node as for a single
