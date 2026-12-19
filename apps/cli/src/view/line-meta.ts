@@ -27,7 +27,7 @@ export function carryFold(from: Line, to: Line): Line {
 }
 
 /** A `copy` button drawn in a row: the cells `[from, to)` answer a click, and `text` is what they put on the clipboard (`label` says what, for the notice). */
-export type CopyRegion = { from: number; to: number; text: string; label: string; /** A button that opens `text` (an image file) instead of copying it: in the system's viewer, or shown in its folder. */ open?: "image" | "folder" }
+export type CopyRegion = { from: number; to: number; text: string; label: string; /** A button that opens `text` instead of copying it: an image file in the system's viewer or its folder, or a child session (`child`, its id). */ open?: "image" | "folder" | "child" }
 const copies = new WeakMap<Line, readonly CopyRegion[]>()
 
 export const markCopy = (row: Line, regions: readonly CopyRegion[]) => void (regions.length && copies.set(row, regions))

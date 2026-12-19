@@ -63,6 +63,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "label", group: "session", aliases: [], summary: "Bookmark the latest message" },
   { name: "recap", group: "context", aliases: [], summary: "Summarize this session" },
   { name: "changelog", group: "more", aliases: [], summary: "Show MendCode changes" },
+  { name: "emoji", group: "more", feature: "custom_emoji", aliases: [], summary: "Show your custom emoji" },
   { name: "whatsnew", group: "more", feature: "whats_new", aliases: [], summary: "Show changes that fit how you work" },
   { name: "export", group: "session", aliases: [], summary: "Export the transcript" },
   { name: "import", group: "session", aliases: [], summary: "Import a Claude Code or Codex session" },
@@ -72,7 +73,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "language", group: "look", aliases: [], summary: "Choose the language replies are in" },
   { name: "experimental", group: "setup", aliases: [], summary: "Toggle experimental features" },
   { name: "tier", group: "setup", aliases: [], summary: "Choose a feature tier" },
-  { name: "graph", group: "setup", feature: "codegraph", aliases: [], summary: "Set code graph indexing: on, off or auto" },
+  { name: "graph", group: "setup", feature: "codegraph", aliases: [], summary: "Set code graph indexing: on, off, auto, scope" },
   { name: "debug-config", group: "setup", aliases: [], summary: "Inspect config layers and warnings" },
   { name: "cd", group: "setup", aliases: [], summary: "Move this session to another directory" },
   { name: "pwd", group: "setup", aliases: [], summary: "Show this session's directory" },
@@ -109,6 +110,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "privacy", group: "context", aliases: [], summary: "Toggle optional local chat encryption" },
   { name: "secrets", group: "context", aliases: [], summary: "Manage pasted secrets" },
   { name: "ps", group: "agents", aliases: [], summary: "Show or stop background commands" },
+  { name: "ports", group: "agents", aliases: [], summary: "Show and forward a hub chat's ports" },
   { name: "approvals", group: "agents", aliases: [], summary: "Jump to children waiting for approval" },
   { name: "tasks", group: "agents", feature: "subagents", aliases: [], summary: "Browse child sessions" },
   { name: "relaunch", group: "agents", aliases: [], summary: "Start again the sub-agents esc stopped" },
@@ -142,7 +144,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "acp", group: "setup", aliases: [], summary: "Configure ACP agents" },
   { name: "mcps", group: "setup", feature: "mcp", aliases: ["mcp"], summary: "Manage MCP servers" },
   { name: "tools", group: "setup", aliases: [], summary: "Manage custom tools" },
-  { name: "profiles", group: "setup", feature: "profiles", aliases: [], hiddenAliases: ["packages", "pkg", "plugins", "plugin"], summary: "Manage profiles" },
+  { name: "profiles", group: "setup", feature: "profiles", aliases: [], hiddenAliases: ["profile", "packages", "pkg", "plugins", "plugin"], summary: "Manage profiles: install, update, restore" },
   { name: "footer", group: "look", aliases: [], summary: "Customize footer segments" },
   { name: "theme", group: "look", aliases: ["themes"], summary: "Pick a theme" },
   { name: "pet", group: "look", feature: "pets", aliases: [], summary: "Choose a pet" },
@@ -204,7 +206,7 @@ export function runsOnSelect(command: SlashCommand) {
   return command.custom !== true && command.ext !== true && !ARGUMENT_COMMANDS.has(command.name)
 }
 
-const OPTIONAL_ARGUMENTS = new Set(["bot", "limit","daemon", "pr", "context-window", "rename", "view", "agent", "model", "permissions", "fork", "recap", "export", "import", "sandbox", "add-dir", "fast", "autoflow", "advisor", "output-style", "language", "experimental", "tier", "sidebar", "find", "stash", "copy", "diagram", "mcp", "mcps", "footer", "theme", "pet", "mascot", "prompt-chrome", "presentation", "message-rendering", "submit-scroll", "timestamps", "scrollbar", "jump-to-latest", "activity", "comments", "prompt-mode", "username", "queue", "compound", "release-channel", "tsm", "mflow", "remote-control", "vim", "multiline", "prompt-history", "backlog", "whatsnew"])
+const OPTIONAL_ARGUMENTS = new Set(["ports", "bot", "limit","daemon", "pr", "context-window", "rename", "view", "agent", "model", "permissions", "fork", "recap", "export", "import", "sandbox", "add-dir", "fast", "autoflow", "advisor", "output-style", "language", "experimental", "tier", "sidebar", "find", "stash", "copy", "diagram", "mcp", "mcps", "footer", "theme", "pet", "mascot", "prompt-chrome", "presentation", "message-rendering", "submit-scroll", "timestamps", "scrollbar", "jump-to-latest", "activity", "comments", "prompt-mode", "username", "queue", "compound", "release-channel", "tsm", "mflow", "remote-control", "vim", "multiline", "prompt-history", "backlog", "whatsnew"])
 export function takesArguments(command: SlashCommand) {
   return command.name === "panel" || !runsOnSelect(command) || OPTIONAL_ARGUMENTS.has(command.name)
 }

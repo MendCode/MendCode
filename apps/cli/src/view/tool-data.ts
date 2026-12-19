@@ -22,7 +22,8 @@ export type ReadRows = {
 
 export function parseRead(text: string): ReadRows {
   const clean = text.replace(ANSI, "")
-  if (/^(Image|PDF) read successfully/.test(clean)) return { rows: [], first: 0, last: 0, more: 0, capped: false, kind: clean.startsWith("PDF") ? "pdf" : "image", numbered: false }
+  // Claude Code's read of a picture is its image alone, which its engine writes as `[image]`.
+  if (/^(Image|PDF) read successfully|^\[image\](\n|$)/.test(clean)) return { rows: [], first: 0, last: 0, more: 0, capped: false, kind: clean.startsWith("PDF") ? "pdf" : "image", numbered: false }
   if (/^<path>.*<\/path>\n<type>directory<\/type>/.test(clean)) return { rows: [], first: 0, last: 0, more: 0, capped: false, kind: "directory", numbered: false }
   const rows: ReadRows["rows"] = []
   const lines = clean.split("\n")

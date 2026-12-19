@@ -27,13 +27,26 @@ export function formatPaddedElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`
 }
 
-const TIME = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" })
-const DATE = new Intl.DateTimeFormat("en-US", { month: "numeric", day: "numeric", year: "numeric" })
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
+
+/**
+ * `3:45 PM`, local time, as `Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" })` writes it (with a plain space).
+ * Written out by hand: a formatter made at load set up ICU's date data on every start of the terminal, before its first frame.
+ */
+export function clockTime(date: Date) {
+  const hours = date.getHours()
+  return `${hours % 12 || 12}:${String(date.getMinutes()).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`
+}
+
+/** `Oct 9`, local time (en-US, short month). */
+export function shortDay(date: Date) {
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}`
+}
 
 /** Today → `3:45 PM`; another day → `3:45 PM · 9/27/2026`. An unknown time (0) is empty. */
 export function todayTimeOrDateTime(at: number, now: number) {
   if (!(at > 0)) return ""
   const date = new Date(at)
-  const time = TIME.format(date).replace(/[  ]/g, " ")
-  return date.toDateString() === new Date(now).toDateString() ? time : `${time} · ${DATE.format(date)}`
+  const time = clockTime(date)
+  return date.toDateString() === new Date(now).toDateString() ? time : `${time} · ${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`
 }

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
-import { CANCEL_GRACE_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
+import { CANCEL_GRACE_MS, OFFLINE_CEILING_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
 
 const ids = createIdFactory()
 
@@ -221,6 +224,47 @@ test("One tree hears Bash output and file writes through a PostToolUse hook, and
   const answers = fake.written.filter((message) => message.type === "control_response")
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "hook-1", response: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "[one tree] apps/art.ts is «Pets»'s" } } } })
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "hook-2", response: {} } })
+  h.engine.stop()
+})
+
+test("overlap notes: a Bash or edit call starts on PreToolUse and ends on PostToolUse, whose line goes back as context; a refused edit is denied", async () => {
+  const hook = (id: string, callback: string, input: Record<string, unknown>) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: callback, input: { cwd: "/repo", ...input } } })
+  const fake = fakeClaude({ onUser(api) {
+    api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+    api.push(hook("pre-1", "mendcode-overlap", { hook_event_name: "PreToolUse", tool_use_id: "tu-1", tool_name: "Bash", tool_input: { command: "git diff" } }))
+    api.push(hook("pre-2", "mendcode-overlap", { hook_event_name: "PreToolUse", tool_use_id: "tu-2", agent_id: "astra-4", tool_name: "Edit", tool_input: { file_path: "/repo/a.ts" } }))
+    setTimeout(() => api.push(hook("post-1", "mendcode-one-tree", { hook_event_name: "PostToolUse", tool_use_id: "tu-1", tool_name: "Bash", tool_input: { command: "git diff" }, tool_response: { stdout: "diff --git a/a.ts b/a.ts", stderr: "" } })), 2)
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const begun: unknown[] = []
+  const ended: string[] = []
+  const h = engineWith([fake], { overlap: { begin: async (call: { tool: string; agent?: string }) => (begun.push(call), call.agent ? { refuse: "[overlap] Not applied: a.ts is being edited", end: async () => undefined } : { end: async (output?: string) => (ended.push(output ?? ""), { line: "[overlap] a.ts changed meanwhile", detail: [] }) }) } })
+  expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+  expect(fake.written[0].request.hooks.PreToolUse).toContainEqual({ matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hookCallbackIds: ["mendcode-overlap"] })
+  expect(begun).toMatchObject([{ cwd: "/repo", tool: "shell", command: "git diff" }, { cwd: "/repo", tool: "edit", agent: "astra-4", files: ["/repo/a.ts"] }])
+  expect(ended).toEqual(["diff --git a/a.ts b/a.ts\n"])
+  const answers = fake.written.filter((message) => message.type === "control_response")
+  expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "pre-2", response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "[overlap] Not applied: a.ts is being edited" } } } })
+  expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "post-1", response: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "[overlap] a.ts changed meanwhile" } } } })
+  h.engine.stop()
+})
+
+test("overlap notes: a failed edit, a sub-agent's too, ends with its error result, so the next try does not race it", async () => {
+  const hook = (id: string, toolUseId: string) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: "mendcode-overlap", input: { cwd: "/repo", hook_event_name: "PreToolUse", tool_use_id: toolUseId, tool_name: "Edit", tool_input: { file_path: "/repo/a.ts" } } } })
+  const failed = (toolUseId: string, parent?: string) => ({ type: "user", ...(parent ? { parent_tool_use_id: parent } : {}), message: { content: [{ type: "tool_result", tool_use_id: toolUseId, is_error: true, content: "old text not found" }] } })
+  const ended: string[] = []
+  let before: string[] = []
+  const fake = fakeClaude({ onUser(api) {
+    api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+    api.push(hook("pre-1", "tu-1"))
+    api.push(hook("pre-2", "tu-2"))
+    setTimeout(() => { api.push(failed("tu-1")); api.push(failed("tu-2", "toolu-agent")) }, 4)
+    setTimeout(() => { before = [...ended]; api.push(result()) }, 12)
+  } })
+  let calls = 0
+  const h = engineWith([fake], { overlap: { begin: async () => { const name = `call ${++calls}`; return { end: async (_output?: string, ok?: boolean) => { ended.push(`${name} ${ok}`); return undefined } } } } })
+  expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+  expect(before).toEqual(["call 1 false", "call 2 false"])
   h.engine.stop()
 })
 
@@ -733,6 +777,43 @@ describe("claude engine turns", () => {
     engine.stop()
   })
 
+  test("compaction ahead: a process with a known window gets the hooks module and its points; classic mode or no window gets neither", async () => {
+    const answer = (api: FakeApi) => {
+      api.push({ type: "system", subtype: "init", session_id: "cc-ahead" })
+      streamText(api, 0, "ok")
+      api.push(result({ session_id: "cc-ahead" }))
+    }
+    const dir = mkdtempSync(path.join(tmpdir(), "mendcode-claude-ahead-engine-"))
+    try {
+      let mode: "ahead" | "classic" = "ahead"
+      let window: string | undefined = "272000"
+      const { engine, spawned } = engineWith([fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer })], {
+        env: () => (window ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window } : undefined),
+        ahead: { dir, config: () => ({ mode }), prompt: () => "## Goal" },
+      })
+      const sessions = [0, 1, 2].map(() => turnInput())
+      await engine.runTurn(sessions[0]!.input)
+      const first = spawned[0] as { args: string[]; env?: Record<string, string> }
+      const plugin = first.args[first.args.indexOf("--plugin-dir") + 1]!
+      expect(plugin.startsWith(dir)).toBe(true)
+      expect(await Bun.file(path.join(plugin, "hooks", "register.js")).exists()).toBe(true)
+      expect(first.env).toMatchObject({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "272000", MENDCODE_AHEAD_AT: String(Math.floor((272_000 - 33_000) * 0.8)), MENDCODE_AHEAD_POINT: "239000" })
+      expect(await Bun.file(first.env!.MENDCODE_AHEAD_PROMPT_FILE!).text()).toBe("## Goal")
+      mode = "classic"
+      await engine.runTurn(sessions[1]!.input)
+      mode = "ahead"
+      window = undefined
+      await engine.runTurn(sessions[2]!.input)
+      for (const later of spawned.slice(1) as Array<{ args: string[]; env?: Record<string, string> }>) {
+        expect(later.args).not.toContain("--plugin-dir")
+        expect(later.env?.MENDCODE_AHEAD_AT).toBeUndefined()
+      }
+      engine.stop()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("the process environment is asked for with the session and the model it starts on (the sub-agent model follows it)", async () => {
     const answer = (api: FakeApi) => {
       api.push({ type: "system", subtype: "init", session_id: "cc-sub" })
@@ -851,6 +932,81 @@ describe("claude engine turns", () => {
     expect(await first).toEqual({ status: "ok" })
     const next = turnInput({ sessionId })
     expect(await engine.runTurn(next.input)).toEqual({ status: "ok" })
+    expect(next.events.filter((event) => event.type === "item.delta").map((event) => (event as any).text).join("")).toBe("second answer")
+    engine.stop()
+  })
+
+  test("a turn cancelled while Claude Code runs nothing does not swallow the next turn's answer", async () => {
+    const clock = createVirtualClock(1_000)
+    const controller = new AbortController()
+    let turns = 0
+    const fake: ReturnType<typeof fakeClaude> = fakeClaude({
+      onUser(api) {
+        const uuid = fake.written.filter((message) => message.type === "user").at(-1)!.uuid
+        turns++
+        // The first message is done at once, never started, with no `result` to come.
+        if (turns === 1) return api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "queued" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+        streamText(api, 0, "second answer")
+        api.push(result())
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      },
+      // Claude Code answers the interrupt; with nothing running, no `result` follows.
+      onControl() { return {} },
+    })
+    const { engine } = engineWith([fake], { clock, stall: false })
+    const sessionId = ids("session")
+    // A slash command is never taken for a dropped message, so the turn stays open with nothing running in Claude Code.
+    const first = engine.runTurn(turnInput({ sessionId, signal: controller.signal, text: "/context" }).input)
+    await Bun.sleep(5)
+    controller.abort()
+    await Bun.sleep(5)
+    clock.advance(CANCEL_GRACE_MS)
+    expect(await first).toEqual({ status: "ok" })
+    const next = turnInput({ sessionId })
+    let outcome: unknown
+    const running = engine.runTurn(next.input).then((value) => (outcome = value))
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
+    expect(next.events.filter((event) => event.type === "item.delta").map((event) => (event as any).text).join("")).toBe("second answer")
+    engine.stop()
+  })
+
+  test("the tail of a cancelled turn is dropped only until Claude Code starts the next turn's message", async () => {
+    const clock = createVirtualClock(1_000)
+    const controller = new AbortController()
+    let turns = 0
+    const fake: ReturnType<typeof fakeClaude> = fakeClaude({
+      onUser(api) {
+        const uuid = fake.written.filter((message) => message.type === "user").at(-1)!.uuid
+        turns++
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "queued" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+        if (turns === 1) {
+          api.push({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, parent_tool_use_id: null })
+          return
+        }
+        // The cancelled turn's end never came; the next message starts and is answered.
+        streamText(api, 0, "second answer")
+        api.push(result())
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      },
+      onControl() { return {} },
+    })
+    const { engine } = engineWith([fake], { clock, stall: false })
+    const sessionId = ids("session")
+    const first = engine.runTurn(turnInput({ sessionId, signal: controller.signal }).input)
+    await Bun.sleep(5)
+    controller.abort()
+    await Bun.sleep(5)
+    clock.advance(CANCEL_GRACE_MS)
+    expect(await first).toEqual({ status: "ok" })
+    const next = turnInput({ sessionId })
+    let outcome: unknown
+    const running = engine.runTurn(next.input).then((value) => (outcome = value))
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
     expect(next.events.filter((event) => event.type === "item.delta").map((event) => (event as any).text).join("")).toBe("second answer")
     engine.stop()
   })
@@ -1543,8 +1699,8 @@ describe("claude compaction spend", () => {
     const resumed = { ...compactResult, usage: { input_tokens: 2_745, output_tokens: 16_543, cache_read_input_tokens: 2_228_317, cache_creation_input_tokens: 110_428 }, modelUsage: { "claude-opus-5-5": { inputTokens: 481_309, outputTokens: 3_141_144, cacheReadInputTokens: 751_689_027, cacheCreationInputTokens: 11_895_150 } } }
     const mark: { spend?: unknown } = {}
     expect(turnUsage(mark, [{ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto" } }, resumed])).toMatchObject({ input: 2_745, output: 16_543, cacheRead: 2_228_317, cacheWrite: 110_428 })
-    // The mark is set from that result, so the process's next compaction is counted from there.
-    expect(mark.spend).toEqual({ input: 481_309, output: 3_141_144, cacheRead: 751_689_027, cacheWrite: 11_895_150 })
+    // The mark is set from that result, so the process's next turn is counted from there.
+    expect(mark.spend).toEqual({ "claude-opus-5-5": { input: 481_309, output: 3_141_144, reasoning: 0, cacheRead: 751_689_027, cacheWrite: 11_895_150 } })
   })
 
   test("a turn that compacts records the session's whole spend only for a new conversation's process, never a resumed one's", async () => {
@@ -1612,12 +1768,13 @@ describe("claude compaction spend", () => {
     h.engine.stop()
   })
 
-  test("a turn without compaction keeps Claude Code's own figures, and a first result has no gap to add", () => {
+  test("a resumed process's first result has no mark to count from; the next one counts the running total's whole growth", () => {
     expect(turnUsage({}, [{ type: "system", subtype: "compact_boundary" }, hello])).toMatchObject({ input: 2, output: 23, cacheWrite: 37_283 })
     const mark = {}
     turnUsage(mark, [hello])
+    // The main thread spent 10 and 5; the rest of the growth is calls `result.usage` leaves out (sub-agents), counted all the same.
     const later = { ...compactResult, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }
-    expect(turnUsage(mark, [later])).toMatchObject({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0 })
+    expect(turnUsage(mark, [later])).toMatchObject({ input: 1_998, output: 835, cacheRead: 24_863, cacheWrite: 12_442 })
   })
 })
 
@@ -1966,6 +2123,85 @@ describe("claude engine background tasks", () => {
     ])
     expect(late[0]!.event).toMatchObject({ meta: { tool: "read: /work/app/Cargo.toml" } })
     expect(late[3]!.event).toMatchObject({ text: "T7 done", meta: { agentEnd: true } })
+    h.engine.stop()
+  })
+
+  test("a background agent whose process dies after its turn ends interrupted with the reason, and the session's background list empties", async () => {
+    const fake = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_agent", "Agent", { description: "Audit quotes", subagent_type: "general-purpose", prompt: "audit", run_in_background: true })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Async agent launched successfully. agentId: a0d1" }] } })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a0d1", task_type: "local_agent", description: "Audit quotes" }] })
+        streamText(api, 1, "launched")
+        api.push(result())
+      },
+    })
+    const late: Array<{ turnId: string; event: EngineEvent }> = []
+    const reported: unknown[][] = []
+    const h = engineWith([fake], { notify: () => {}, onAgentEvent: (_sessionId, turnId, event) => void late.push({ turnId, event }), onBackground: (_sessionId, tasks) => void reported.push(tasks) })
+    const first = turnInput()
+    expect(await h.engine.runTurn(first.input)).toEqual({ status: "ok" })
+    const call = first.events.find((event) => event.type === "item.started" && event.meta?.subagent === true)
+    if (call?.type !== "item.started") throw new Error("no agent call")
+    // The process is killed (no task notification ever comes): the agent ends under its turn, and nothing is left running.
+    fake.api.exit("Killed: 9")
+    await Bun.sleep(10)
+    const end = late.find((entry) => entry.event.type === "item.completed" && entry.event.meta?.agentEnd === true)
+    expect(end?.turnId).toBe(first.input.turnId)
+    expect(end?.event).toMatchObject({ status: "interrupted", meta: { agentParent: call.itemId, agentEnd: true, stoppedBy: "engine", endReason: "engine exited" } })
+    expect(reported.at(-1)).toEqual([])
+    expect(h.engine.busy()).toBe(false)
+    h.engine.stop()
+  })
+
+  test("a killed process whose output a child still holds open is taken as ended once its exit grace passes: its background agent ends too", async () => {
+    const clock = createVirtualClock()
+    const fake = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_agent", "Agent", { description: "Audit quotes", subagent_type: "general-purpose", prompt: "audit", run_in_background: true })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Async agent launched successfully. agentId: a0d1" }] } })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a0d1", task_type: "local_agent", description: "Audit quotes" }] })
+        api.push(result())
+      },
+    })
+    // The process exits, but its records never end (a grandchild inherited its stdout).
+    let kill!: () => void
+    const exited = new Promise<number>((resolve) => (kill = () => resolve(137)))
+    const held = { ...fake, transport: { ...fake.transport, exited } }
+    const late: EngineEvent[] = []
+    const closes: string[] = []
+    const h = engineWith([held], { clock, notify: () => {}, onAgentEvent: (_sessionId, _turnId, event) => void late.push(event), onClose: (_sessionId, reason) => void closes.push(reason) })
+    expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+    kill()
+    await Bun.sleep(5)
+    expect(closes).toEqual([])
+    clock.advance(5_000)
+    await Bun.sleep(5)
+    expect(closes).toEqual(["process exited"])
+    expect(late.find((event) => event.type === "item.completed" && event.meta?.agentEnd === true)).toMatchObject({ status: "interrupted", meta: { endReason: "engine exited" } })
+    expect(h.engine.busy()).toBe(false)
+    h.engine.stop()
+  })
+
+  test("a background agent of a turn its process dies in ends interrupted inside that turn", async () => {
+    const fake = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_agent", "Agent", { description: "Audit quotes", subagent_type: "general-purpose", prompt: "audit", run_in_background: true })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Async agent launched successfully. agentId: a0d1" }] } })
+        queueMicrotask(() => api.exit("Killed: 9"))
+      },
+    })
+    const late: Array<{ turnId: string; event: EngineEvent }> = []
+    const h = engineWith([fake], { notify: () => {}, onAgentEvent: (_sessionId, turnId, event) => void late.push({ turnId, event }) })
+    const first = turnInput()
+    expect(await h.engine.runTurn(first.input)).toMatchObject({ status: "error", code: "claude_exited" })
+    const call = first.events.find((event) => event.type === "item.started" && event.meta?.subagent === true)
+    if (call?.type !== "item.started") throw new Error("no agent call")
+    expect(first.events.find((event) => event.type === "item.completed" && event.meta?.agentEnd === true)).toMatchObject({ status: "interrupted", meta: { agentParent: call.itemId, stoppedBy: "engine", endReason: "engine exited" } })
+    expect(late).toEqual([])
     h.engine.stop()
   })
 
@@ -2536,6 +2772,81 @@ describe("claude engine background tasks", () => {
     h.engine.stop()
   })
 
+  test("an /env save reaches a running Claude Code process's next Bash command without a restart; a removal unsets it; nothing stays on disk", async () => {
+    const answer = (api: any) => {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      streamText(api, 0, "ok")
+      api.push(result())
+    }
+    const folder = mkdtempSync(path.join(tmpdir(), "mend-claude-env-test-"))
+    const updates = path.join(folder, "updates")
+    let environment: { values: Record<string, string>; note: string } | undefined
+    let listener: (() => void) | undefined
+    const h = engineWith([fakeClaude({ onUser: answer })], { environment: () => environment, environmentDir: updates, onEnvironmentChange: (next) => { listener = next; return () => void (listener = undefined) } })
+    // What Claude Code does before each Bash command: source CLAUDE_ENV_FILE in the shell that runs it.
+    const bash = (env: Record<string, string>, command: string) => {
+      const run = Bun.spawnSync(["/bin/sh", "-c", `. "$CLAUDE_ENV_FILE"; ${command}`], { env: { PATH: "/usr/bin:/bin", ...env } })
+      return run.stdout.toString()
+    }
+    try {
+      // The session was open before the credential existed: its process started with none.
+      const first = turnInput()
+      expect(await h.engine.runTurn(first.input)).toEqual({ status: "ok" })
+      const env = (h.spawned[0] as any).env as Record<string, string>
+      expect(env.CLAUDE_ENV_FILE).toStartWith(updates)
+      expect(bash(env, `printf '%s' "\${FIXTURE_TOKEN-unset}"`)).toBe("unset")
+      // Saved while the process runs: its next command has it, with quotes and newlines intact, and the process was not replaced.
+      environment = { values: { FIXTURE_TOKEN: "pk.fixture'with\"quotes $HOME\nline" }, note: "names" }
+      listener!()
+      expect(bash(env, `printf '%s' "$FIXTURE_TOKEN"`)).toBe("pk.fixture'with\"quotes $HOME\nline")
+      expect(h.spawned).toHaveLength(1)
+      // Removed again: the process is back to what it started with, so its next command has no value and no update file is left.
+      environment = undefined
+      listener!()
+      expect(bash(env, `printf '%s' "\${FIXTURE_TOKEN-unset}"`)).toBe("unset")
+      expect(existsSync(env.MENDCODE_ENV_DELTA!)).toBe(false)
+      // Every file the updates folder holds is private to the user.
+      environment = { values: { FIXTURE_TOKEN: "pk.second" }, note: "names" }
+      listener!()
+      expect(statSync(env.MENDCODE_ENV_DELTA!).mode & 0o077).toBe(0)
+      expect(statSync(updates).mode & 0o077).toBe(0)
+      h.engine.stop()
+      expect(listener).toBeUndefined()
+      expect(existsSync(updates)).toBe(false)
+    } finally {
+      h.engine.stop()
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  test("a credential the process started with and the user removed is unset in its next command", async () => {
+    const answer = (api: any) => {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      streamText(api, 0, "ok")
+      api.push(result())
+    }
+    const folder = mkdtempSync(path.join(tmpdir(), "mend-claude-env-test-"))
+    let environment: { values: Record<string, string>; note: string } | undefined = { values: { OLD_TOKEN: "old-fixture", KEPT_TOKEN: "kept-fixture" }, note: "names" }
+    let listener: (() => void) | undefined
+    const h = engineWith([fakeClaude({ onUser: answer })], { environment: () => environment, environmentDir: path.join(folder, "updates"), onEnvironmentChange: (next) => { listener = next; return () => {} } })
+    try {
+      expect(await h.engine.runTurn(turnInput().input)).toEqual({ status: "ok" })
+      const env = (h.spawned[0] as any).env as Record<string, string>
+      const bash = (command: string) => Bun.spawnSync(["/bin/sh", "-c", `. "$CLAUDE_ENV_FILE"; ${command}`], { env: { PATH: "/usr/bin:/bin", ...env } }).stdout.toString()
+      expect(bash(`printf '%s' "$OLD_TOKEN"`)).toBe("old-fixture")
+      environment = { values: { KEPT_TOKEN: "kept-fixture" }, note: "names" }
+      listener!()
+      expect(bash(`printf '%s|%s' "\${OLD_TOKEN-unset}" "$KEPT_TOKEN"`)).toBe("unset|kept-fixture")
+      // Back to what the process started with: no update file is left.
+      environment = { values: { OLD_TOKEN: "old-fixture", KEPT_TOKEN: "kept-fixture" }, note: "names" }
+      listener!()
+      expect(existsSync(env.MENDCODE_ENV_DELTA!)).toBe(false)
+    } finally {
+      h.engine.stop()
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
   test("an undo cuts Claude Code's own conversation before the undone message, named by the uuid its turn gave it", async () => {
     const answer = (api: any) => {
       api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
@@ -2942,6 +3253,46 @@ describe("claude engine network failures", () => {
     h.engine.stop()
   })
 
+  test("network failures that go on past the ceiling while the API answers are a stuck engine: one restart, then the turn fails", async () => {
+    const clock = createVirtualClock(1_000)
+    // While the API answers, each wait ends at the first probe (5 s), so five minutes take some sixty attempts.
+    const fakes = Array.from({ length: 100 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: Connection error.")) } }))
+    const h = engineWith(fakes, { clock, sleep: async (ms) => void clock.advance(ms), probe: async () => true })
+    const turn = turnInput()
+    const outcome = await h.engine.runTurn(turn.input) as { status: string; code?: string; message?: string }
+    expect(outcome).toMatchObject({ status: "error", code: "claude_stalled" })
+    expect(outcome.message).toContain("restarted once")
+    expect(h.spawned.length).toBeLessThan(100)
+    expect(clock.now() - 1_000).toBeGreaterThanOrEqual(OFFLINE_CEILING_MS)
+    const retrying = turn.events.filter((event) => event.type === "retrying") as Array<{ offline?: boolean; message: string }>
+    expect(retrying.at(-1)!.offline).toBeUndefined()
+    expect(retrying.at(-1)!.message).toContain("restarting Claude Code once")
+    h.engine.stop()
+  })
+
+  test("a real outage (the probe fails too) is still waited out past the ceiling", async () => {
+    const clock = createVirtualClock(1_000)
+    let online = false
+    const offline = Array.from({ length: 30 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); if (online) { streamText(api, 0, "back"); api.push(result()) } else api.push(failed("API Error: Connection error.")) } }))
+    let slept = 0
+    const h = engineWith(offline, { clock, sleep: async (ms) => { clock.advance(ms); slept += ms; if (slept > 10 * 60_000) online = true }, probe: async () => online })
+    const turn = turnInput()
+    expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+    expect(turn.events.filter((event) => event.type === "retrying").every((event) => (event as { offline?: boolean }).offline === true)).toBe(true)
+    h.engine.stop()
+  })
+
+  test("a network outage does not spend the provider-failure retries that come after it", async () => {
+    const offline = Array.from({ length: 4 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)")) } }))
+    const overloaded = Array.from({ length: 2 }, () => fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(failed("API Error: 503 overloaded")) } }))
+    const back = fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); streamText(api, 0, "back"); api.push(result()) } })
+    const h = engineWith([...offline, ...overloaded, back], { ...instant, retries: 2 })
+    const turn = turnInput()
+    expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+    expect(h.spawned).toHaveLength(7)
+    h.engine.stop()
+  })
+
   test("transientFailure tells network, provider and real errors apart", () => {
     expect(transientFailure("[CLAUDE]: API Error: Can't reach the API server (ENOTFOUND)")).toBe("network")
     expect(transientFailure("[CLAUDE]: API Error: 529 overloaded_error")).toBe("transient")
@@ -3018,6 +3369,87 @@ describe("claude engine processes that stop making progress", () => {
     await running
     expect(outcome).toEqual({ status: "ok" })
     expect(h.spawned).toHaveLength(1)
+    h.engine.stop()
+  })
+
+  /**
+   * Processes of one Claude Code session that act as Claude Code 2.1.351 does: a message whose uuid the session already holds is
+   * reported `completed` at once and never answered; any other is queued, started, answered by `answer` (nothing: it hangs) and completed.
+   */
+  function dedupingSession(answers: Array<((api: FakeApi) => void) | undefined>) {
+    const held = new Set<string>()
+    return answers.map((answer, index) => {
+      const fake: ReturnType<typeof fakeClaude> = fakeClaude({ pid: 400 + index, onUser(api) {
+        const uuid = fake.written.filter((message) => message.type === "user").at(-1)!.uuid as string
+        if (held.has(uuid)) return api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+        held.add(uuid)
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "queued" })
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+        init(api)
+        if (!answer) return
+        answer(api)
+        api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      } })
+      return fake
+    })
+  }
+  const userUuids = (fakes: Array<ReturnType<typeof fakeClaude>>) => fakes.flatMap((fake) => fake.written.filter((message) => message.type === "user").map((message) => message.uuid as string))
+
+  test("a hung turn resumes under a uuid of its own, so Claude Code answers the resume instead of dropping it as one it already holds", async () => {
+    const clock = createVirtualClock(1_000)
+    const fakes = dedupingSession([undefined, (api) => { streamText(api, 0, "back"); api.push(result()) }])
+    const h = engineWith(fakes, { clock, sleep: async () => {}, probe: async () => true, sockets: async () => false })
+    const turn = turnInput()
+    let outcome: unknown
+    const running = h.engine.runTurn(turn.input).then((value) => (outcome = value))
+    await flush()
+    await advance(clock, 3 * 60_000)
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
+    const [first, resume] = userUuids(fakes)
+    expect(first).toBe(messageUuid(turn.input.turnId))
+    expect(resume).not.toBe(first)
+    h.engine.stop()
+  })
+
+  test("a turn whose message Claude Code drops is sent once more under a fresh uuid, at once, without waiting for the stall check", async () => {
+    const clock = createVirtualClock(1_000)
+    // The session already holds the turn's uuid (an earlier process took it), so the first process drops it.
+    const fakes = dedupingSession([(api) => api.push(result()), undefined, (api) => { streamText(api, 0, "answered"); api.push(result()) }])
+    const h = engineWith(fakes.slice(1), { clock, sleep: async () => {}, probe: async () => true })
+    const warm = turnInput()
+    // Seed the held uuid through the first fake's session.
+    fakes[0]!.transport.write(JSON.stringify({ type: "user", uuid: messageUuid(warm.input.turnId), message: { role: "user", content: [] } }))
+    await flush()
+    let outcome: unknown
+    const running = h.engine.runTurn(warm.input).then((value) => (outcome = value))
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toEqual({ status: "ok" })
+    expect(warm.events).toContainEqual(expect.objectContaining({ type: "retrying", attempt: 1 }))
+    expect(warm.events.some((event) => event.type === "retrying" && (event as { offline?: boolean }).offline)).toBe(false)
+    const sent = fakes[2]!.written.find((message) => message.type === "user")
+    expect(sent.message.content.map((part: any) => part.text).join("")).toBe("hello")
+    expect(sent.uuid).not.toBe(messageUuid(warm.input.turnId))
+    h.engine.stop()
+  })
+
+  test("a process that is stuck again after its one restart ends the turn as failed, with a clear message and never as offline", async () => {
+    const clock = createVirtualClock(1_000)
+    const fakes = dedupingSession([undefined, undefined, (api) => api.push(result())])
+    const h = engineWith(fakes, { clock, sleep: async () => {}, probe: async () => true, sockets: async () => false })
+    const turn = turnInput()
+    let outcome: any
+    const running = h.engine.runTurn(turn.input).then((value) => (outcome = value))
+    await flush()
+    await advance(clock, 10 * 60_000)
+    await Promise.race([running, Bun.sleep(200)])
+    expect(outcome).toMatchObject({ status: "error", code: "claude_stalled" })
+    expect(outcome.message).toContain("restarted once and is still stuck")
+    expect(h.spawned).toHaveLength(2)
+    const retrying = turn.events.filter((event) => event.type === "retrying") as Array<{ offline?: boolean; message: string }>
+    expect(retrying).toHaveLength(1)
+    expect(retrying[0]!.offline).toBeUndefined()
+    expect(retrying[0]!.message).toContain("restarting Claude Code once")
     h.engine.stop()
   })
 

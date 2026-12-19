@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import "@mendcode/protocol/zod-config"
-import { dataDirFromEnv, defaultDataDirNow, isDefaultDataDir, mendEnv, sameDir } from "@mendcode/program/data-dir"
+import { dataDirFromEnv, defaultDataDirNow, isDefaultDataDir, mendEnv, recordStartFailure, sameDir } from "@mendcode/program/data-dir"
 import { engineEnvironment } from "./engine-environment"
 import { instructionControls, projectSources } from "./project-control"
 import { remoteInstructions } from "./remote-instructions"
@@ -8,6 +8,7 @@ import { createWebfetchResources } from "./webfetch-resources"
 import { installNetworkPolicy } from "./network-policy"
 import { sweepHostMcpDirs } from "./host-mcp-sweep"
 import { createMemoryAppender, systemWithLimits } from "./run-limits"
+import { placeLine } from "./chat-place"
 import { fullMemoryTier, memorySettings } from "./memory-config"
 import packageJson from "../../../apps/cli/package.json"
 import { otlpFromEnvironment } from "./tracing"
@@ -18,11 +19,11 @@ import { dropHostSessionEnv, droppedEnvLog, parseDroppedEnv, restartWithoutHostS
 import { completeToolPath } from "./tool-path"
 import { claudeStatus, codexStatus } from "./harness-status"
 import { createProviderMetadataAuth } from "./provider-metadata-auth"
-import { homedir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import {
   CHATGPT_CODEX_BASE_URL,
-  CHATGPT_PLAN_BASE_URL,
+  CHATGPT_PLAN_ROUTE,
   chatgptQuota,
   codexSubscriptionHeaders,
   importedChatgptLogin,
@@ -61,8 +62,8 @@ import {
 } from "@mendcode/engine-native"
 import { createModelsDev } from "./models-dev"
 import { acpAgentName } from "./acp-registry"
-import { BUILTIN_TOOLS, sandboxPolicy, canonicalDir, shellSession, createToolDefine, createWebSearchTool, loopTool, worktreeTool, prWatchTool, createComputerTools, browserTool, createUserBrowserTool, type Tool, aiConfigTool, agentProcesses } from "@mendcode/tools"
-import { createDaemonImageGenTool } from "./image-generation"
+import { BUILTIN_TOOLS, sandboxPolicy, canonicalDir, shellSession, createToolDefine, createWebSearchTool, loopTool, worktreeTool, prWatchTool, createComputerTools, browserTool, createUserBrowserTool, type Tool, aiConfigTool, agentProcesses, imageSetupProblem } from "@mendcode/tools"
+import { createDaemonImageGenTool, imageGenImplicit, imageGenSearchHint } from "./image-generation"
 import { ptyAvailable } from "./pty-native"
 import { createAcpAgents } from "../../engine-acp/src/agents"
 import { connectorAgents, connectorBot, lazyHermesConnector } from "./bot-connector-agents"
@@ -86,8 +87,8 @@ import { packagesTool } from "./packages-tool"
 import { sessionMetaTool } from "./session-meta-tool"
 import { todayTool } from "./today-tool"
 import { createLazyCodegraph } from "./lazy-codegraph"
-import { GRAPH_TOOL_PATTERNS, graphIndexMode } from "./graph-gate"
-import { filteredCatalog, modelAllowed, oncePerTurn } from "./models"
+import { graphIndexMode, graphScope, hiddenGraphTools } from "./graph-gate"
+import { CatalogRefreshError, filteredCatalog, modelAllowed, oncePerTurn } from "./models"
 import { createToolOutputs, toolOutputSettings } from "./tool-output"
 import { createOneTree } from "./one-tree"
 import { createSessionTranscripts } from "./session-transcripts"
@@ -104,7 +105,7 @@ import { realClock } from "@mendcode/kernel"
 import { computeBuildId } from "@mendcode/build-id"
 import { remoteListenerConfig, validateRemoteListener } from "./remote"
 import { startDaemon } from "./daemon"
-import { claudeCodeProbe, codexAppServerProbe, nativeCodexProbe, quotaProbeDir } from "./quota-probes"
+import { claudeCodeProbe, codexAppServerProbe, freeProbe, nativeCodexProbe, quotaProbeDir } from "./quota-probes"
 import { createCodegraphStatus } from "./codegraph-status"
 import { systemPartsWith, type PromptFiles } from "./extensions"
 import { promptContextParts, promptFileOverrides } from "./prompt-context"
@@ -202,7 +203,7 @@ validateRemoteListener(remoteOptions)
 // Code graph tools index lazily on first use; `MENDCODE_CODEGRAPH=0` leaves them out entirely.
 const codegraphStatus = createCodegraphStatus()
 // One indexer for the tools and for the Galaxy panel's code mode (`codegraph.overview`), so both read the same graph of a project.
-const graph = process.env.MENDCODE_CODEGRAPH === "0" ? undefined : createLazyCodegraph({ cacheDir: path.join(dir, "codegraph"), publish: codegraphStatus.publish, mode: (cwd) => graphIndexMode(extractionSettings(), cwd), enabled: () => featureOn(extractionSettings(), "graph_autopilot", { safeMode }) && featureOn(extractionSettings(), "codegraph", { safeMode }), searchOn: () => featureOn(extractionSettings(), "codegraph", { safeMode }), overviewHost: true, log: logLine })
+const graph = process.env.MENDCODE_CODEGRAPH === "0" ? undefined : createLazyCodegraph({ cacheDir: path.join(dir, "codegraph"), publish: codegraphStatus.publish, mode: (cwd) => graphIndexMode(extractionSettings(), cwd), scope: (cwd) => graphScope(extractionSettings(), cwd), enabled: () => featureOn(extractionSettings(), "graph_autopilot", { safeMode }) && featureOn(extractionSettings(), "codegraph", { safeMode }), searchOn: () => featureOn(extractionSettings(), "codegraph", { safeMode }), overviewHost: true, log: logLine })
 /** The graph's answer for a text search (docs/code-graph.md, "Graph answers in a text search"); absent with `MENDCODE_CODEGRAPH=0`. */
 const searchHint = graph?.searchHint
 // Which folders are indexed (docs/code-graph.md): `auto` a git repository under the size limit, or the project's `/graph on|off`.
@@ -210,15 +211,9 @@ const codeGate = graph?.gate
 // Builds the graph of a real project by itself and keeps it fresh (feature `graph_autopilot`, nightly/dev/local by default); the same gate decides where.
 const graphAutopilot = graph?.autopilot
 const codeGraphTools = graph?.tools ?? []
-/** The graph tools leave the model's list in a folder the gate skips; the footer is told once. Unknown yet (a size not measured): listed. */
-const hiddenGraphTools = (directory: string): readonly string[] => {
-  if (!codeGate || !featureOn(extractionSettings(), "codegraph", { safeMode })) return []
-  const verdict = codeGate.peek({ cwd: directory, mode: graphIndexMode(extractionSettings(), directory) })
-  if (!verdict || verdict.index) return []
-  const last = codegraphStatus.get(directory)
-  if (last?.state !== "skipped" || last.reason !== verdict.reason) codegraphStatus.publish({ cwd: directory, state: "skipped", reason: verdict.reason })
-  return GRAPH_TOOL_PATTERNS
-}
+/** The graph tools leave the model's list only in a folder the gate skips (graph-gate.ts); a large or still indexing project keeps them. */
+const graphToolsHidden = (directory: string): readonly string[] =>
+  !codeGate || !featureOn(extractionSettings(), "codegraph", { safeMode }) ? [] : hiddenGraphTools({ gate: codeGate, mode: graphIndexMode(extractionSettings(), directory), status: codegraphStatus, directory })
 const socketPath = arg("socket") ?? path.join(dir, "mendd.sock")
 /** native = MendCode's own loop on the user's ChatGPT subscription; codex = Codex app-server; faux = offline test engine. */
 const engineName = arg("engine") ?? mendEnv(process.env, "ENGINE") ?? "native"
@@ -261,7 +256,9 @@ const userBrowserPort: import("@mendcode/tools").UserBrowserPort = {
     return (await loadUserBrowser()).port().run(input, signal)
   },
 }
-const mcp = createLazyMcp({ configLoader: createMcpConfigLoader({ userDir: dir, layers: (directory) => layersFor(directory), allowed: mcpAllowed, trustedDirs: () => extractionSettings().trustedToolDirs, extensionServers: (directory) => extensionMcpServers(directory) }), load: async (configLoader) => { const { createMcpManager, createMcpAuth } = await import("@mendcode/mcp"); return createMcpManager({ configLoader, auth: createMcpAuth({ dir }) }) } })
+/** The `/env` credentials an MCP server's `env` and `headers` may use; set once the store is open (the engine is built). */
+let mcpCredentials: ((directory: string) => Record<string, string>) | undefined
+const mcp = createLazyMcp({ configLoader: createMcpConfigLoader({ userDir: dir, layers: (directory) => layersFor(directory), allowed: mcpAllowed, trustedDirs: () => extractionSettings().trustedToolDirs, extensionServers: (directory) => extensionMcpServers(directory), credentials: (directory) => mcpCredentials?.(directory) ?? {} }), load: async (configLoader) => { const { createMcpManager, createMcpAuth } = await import("@mendcode/mcp"); return createMcpManager({ configLoader, auth: createMcpAuth({ dir }) }) } })
 /** Language servers are lazy, provisioned only from offline caches, and stopped after 5 idle minutes. */
 /**
  * After a write: a configured formatter finishes first (4 s limit per file). Diagnostics come only from a language server that is already
@@ -318,9 +315,20 @@ function ownLoginsOnly() {
   return !settings.onboarded && !settings.models?.main?.model && !sessionsUsed()
 }
 /** A login `subscriptionHeaders` can use: MendCode's own (/connect chatgpt) or, without `ownLogins`, the Codex CLI's. Only whether it exists; nothing is read. */
-const subscriptionLogin = () => providerAuth.chatgpt.status().source === "v2" || (!ownLoginsOnly() && existsSync(path.join(process.env.CODEX_HOME ?? path.join(homedir(), ".codex"), "auth.json")))
-/** A login the subscription backend's own endpoints (search, images) take; a Sign in with ChatGPT login only reaches api.openai.com's Responses. */
-const subscriptionBackend = () => subscriptionLogin() && providerAuth.chatgpt.route() !== "plan"
+const codexCliLogin = () => !ownLoginsOnly() && existsSync(path.join(process.env.CODEX_HOME ?? path.join(homedir(), ".codex"), "auth.json"))
+const subscriptionLogin = () => providerAuth.chatgpt.status().source === "v2" || codexCliLogin()
+/**
+ * A login the subscription backend's own endpoints (search, images) take. A Sign in with ChatGPT login only reaches api.openai.com's
+ * Responses, so under it those endpoints use the Codex CLI's login when `ownLogins` allows it.
+ */
+const planRoute = () => providerAuth.chatgpt.route() === "plan"
+const subscriptionBackend = () => (planRoute() ? codexCliLogin() : subscriptionLogin())
+const backendHeaders = async () => {
+  if (!planRoute()) return subscriptionHeaders()
+  // Asked at every request: `ownLogins` may have been turned on since the tool was made.
+  if (ownLoginsOnly()) throw new Error("[AUTH]: search and images need MendCode's own ChatGPT login with /connect chatgpt or an API key: a Sign in with ChatGPT login does not reach them (MendCode does not use the Codex CLI's login)")
+  return codexSubscriptionHeaders()()
+}
 /** The models the ChatGPT account can use, asked of the subscription backend with that same login and kept in `<dir>/chatgpt-models.json` (docs/connect.md#where-each-list-comes-from). */
 const chatgptModels = createChatgptModelCatalog({ dir, headers: subscriptionHeaders, signedIn: subscriptionLogin, planAccount: () => providerAuth.chatgpt.planAccount(), latestClientVersion: () => latestCodexRelease(), log: (message) => logLine(`[MODELS]: ${message}`) })
 const codexModels = () => chatgptModels.list()
@@ -352,13 +360,55 @@ let virtualModelFallback: (model: string) => string = (model) => model
 /** Codex as its own harness on MendCode's engine: the per-user `codex_engine` feature (any tier), or its thread bridge (full tier). */
 const codexHarnessOn = () => engineName === "native" && (featureOn(extractionSettings(), "codex_engine", { safeMode }) || threadMcpEnabled(extractionSettings(), "codex", safeMode))
 const realModels = (readOnly?: boolean): ModelInfo[] => [...codexModels(), ...(engineName === "native" ? providerService.models(readOnly) : []), ...(claudeProbed && claudeDetection.installed() ? claudeModels() : []), ...(engineName === "native" ? acpAgents.models() : []), ...(piEnabled() ? piConfig.models() : []), ...(codexHarnessOn() ? codexModels().map((model) => ({ ...model, id: `codex:${model.id}`, name: `${model.name} · Codex`, engine: "codex" as const })) : [])]
+/** The subscription among the sources of new models, by the name the log and an error give it. */
+const CHATGPT_SOURCE = "ChatGPT"
 const modelCatalog: ModelCatalog = filteredCatalog({
   selectable: engineName === "native",
   list: oncePerTurn((readOnly) => { const real = realModels(readOnly); return engineName === "native" ? [...real, ...extensionVirtualModels(real)] : real }),
-  refresh: async () => { await Promise.all([claudeProbed ? claudeDetection.refresh() : undefined, chatgptModels.settle()]) },
+  refresh: async (fresh) => {
+    // Asked for by name (`mendcode models --refresh`): a list that could not be refreshed is an error, not the kept one called fresh.
+    if (fresh && (await (await loadModelDiscovery()).refresh()).includes(CHATGPT_SOURCE)) throw new CatalogRefreshError(`${CHATGPT_SOURCE} model list not refreshed: ${chatgptModels.status().error ?? "no answer"}`)
+    await Promise.all([claudeProbed ? claudeDetection.refresh() : undefined, chatgptModels.settle()])
+    // A terminal asks for the list at start and on /model: the new models no terminal was told of yet are said now.
+    modelDiscovery?.flush()
+  },
   discover: chatgptModels.discover,
   defaults: { model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort },
 }, () => extractionSettings())
+/** How often the free usage reads run by themselves while a terminal is open (docs/usage-limit.md, "Free usage reads"). */
+const FREE_CODEX_READ_MINUTES = 5
+const FREE_CLAUDE_READ_MINUTES = 15
+/** The free reads follow the `quota_refresh` feature: `/tier quota_refresh off` and `--safe-mode` stop them too. */
+const quotaReadsOn = () => featureOn(extractionSettings(), "quota_refresh", { safeMode })
+/** Whether a Claude reading was ever stored here (a Claude turn ran through MendCode); bound to the store once the engine is built. */
+let claudeQuotaSeen: () => boolean = () => false
+/** Says one line in the open terminals; bound to the daemon's broadcast once the engine is built. */
+let announceModels: (text: string) => void = () => undefined
+/**
+ * New models show by themselves (docs/connect.md#new-models): a sweep a minute after start, then hourly, asks the ChatGPT subscription
+ * and each API provider whose list is its own. Loaded by its first sweep, never at start.
+ */
+let modelDiscovery: import("./model-discovery").ModelDiscovery | undefined
+let discoveryLoading: Promise<import("./model-discovery").ModelDiscovery> | undefined
+const loadModelDiscovery = () => (discoveryLoading ??= import("./model-discovery").then(({ createModelDiscovery, PROVIDER_TTL_MS }) => modelDiscovery = createModelDiscovery({
+  dir,
+  sources: () => engineName !== "native" ? [] : [
+    ...(subscriptionLogin() ? [{ name: CHATGPT_SOURCE, refresh: async () => { await chatgptModels.discover(); return chatgptModels.status().error === undefined } }] : []),
+    ...(providerService.autoRefreshable?.() ?? []).filter((provider) => (provider.refreshedAt ?? 0) + PROVIDER_TTL_MS <= Date.now()).map((provider) => ({
+      name: provider.id,
+      refresh: async () => {
+        const done = await providerService.refresh(provider.id)
+        if (!done.ok) throw new Error(done.message)
+        return true
+      },
+    })),
+  ],
+  models: () => modelCatalog.list(true),
+  notify: (text) => announceModels(text),
+  log: (message) => logLine(`[MODELS]: ${message}`),
+})))
+// The first sweep a minute after start, well after the first frame; it arms the next one itself.
+setTimeout(() => void loadModelDiscovery().then((discovery) => discovery.start(0)), 60_000).unref?.()
 let stopClaude: (() => void) | undefined
 let stopAcp: (() => void) | undefined
 
@@ -370,17 +420,12 @@ let stopAcp: (() => void) | undefined
 const CHATGPT_HEADER_TIMEOUT_MS = 10_000
 /** After the headers the backend sends `response.created` in the same second; a body with no byte for this long is retried at once. Later silence keeps the stream's own 120 s limit. */
 const CHATGPT_FIRST_EVENT_TIMEOUT_MS = 20_000
-/**
- * Fields Sign in with ChatGPT refuses on `api.openai.com/v1` (developers.openai.com/siwc/token-sharing-open-source/preview-limitations);
- * `service_tier` too, an override the route names as unsupported.
- */
-const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id", "service_tier"] as const
 /** The ChatGPT login's provider: a Sign in with ChatGPT login is spent on api.openai.com, a Codex-style one on the subscription backend; chosen per call. */
 function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void }): import("@mendcode/engine-native").ModelProvider {
   const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
-  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, serviceTier: () => extractionSettings().serviceTier === "fast" ? "priority" : undefined })
-  // No hosted image generation, no native compaction, no client tool search on this route; the conversation id header is the backend's, not the API's.
-  const plan = createResponsesProvider({ ...common, baseUrl: CHATGPT_PLAN_BASE_URL, hostedTools: ["web_search"], nativeCompaction: false, clientToolSearch: false, routingHeader: false, unsupportedFields: CHATGPT_PLAN_UNSUPPORTED })
+  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, serviceTier: () => extractionSettings().serviceTier === "fast" ? "priority" : undefined })
+  // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
+  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE })
   const pick = () => providerAuth.chatgpt.route() === "plan" ? plan : codex
   return {
     id: common.id,
@@ -449,7 +494,7 @@ const dreamComplete = (prompt: string, signal: AbortSignal, model?: ModelChoice)
  * The system prompt as named parts, so the engine can both join them and report each one's size. `memory` is the memory block for this
  * prompt; `tools` is the call's catalogue, named in one line (`capabilities-index`) where the prompt mode carries it.
  */
-function systemParts(root: string, memory: string, prompts: PromptFiles, modelID?: string, contextFiles = true, skillsListed = true, tools?: ToolCatalog): SystemPart[] {
+function systemParts(root: string, memory: string, prompts: PromptFiles, modelID?: string, contextFiles = true, skillsListed = true, tools?: ToolCatalog, sessionId?: import("@mendcode/protocol").SessionId): SystemPart[] {
   // A session without the skill tool (a PR review child) is not shown skills it cannot load.
   const skillBlock = skillsListed ? skills.block(root) : ""
   // SYSTEM.md replaces the packaged prompt, APPEND_SYSTEM.md follows as a part of its own; the project's files win over the user's.
@@ -474,7 +519,10 @@ function systemParts(root: string, memory: string, prompts: PromptFiles, modelID
   // `/output-style` is the user's explicit tone choice, so it applies in every prompt mode; `default` adds nothing.
   const chosenStyle = extractionSettings().outputStyle
   const style = outputStyleText(chosenStyle === "caveman" && !featureOn(extractionSettings(), "caveman") ? undefined : chosenStyle)
-  return style ? [...parts, { id: "style", label: "output style", text: style }] : parts
+  const withStyle = style ? [...parts, { id: "style", label: "output style", text: style }] : parts
+  // One line, only for a chat a device prompted (chat-place.ts): whose localhost its answers mean.
+  const where = placeLine(sessionId)
+  return where ? [...withStyle, { id: "place", label: "where it runs", text: where }] : withStyle
 }
 
 // Only the selected engine's package is loaded (P5): codex and faux are not needed by a native daemon.
@@ -484,6 +532,10 @@ const createFauxEngine = engineName !== "native" && engineName !== "codex" ? (aw
 const otlp = otlpFromEnvironment(process.env)
 /** The home whose other programs this daemon may read: the user's for the default data directory, a given one for tests, none for a private `--dir`. */
 const foreignRoot = process.env.MENDCODE_FOREIGN_HOME || (atDefaultDir ? homedir() : undefined)
+// `--after-pid N`: a terminal on a newer build asked daemon N to stop and started this one at the same time. Everything above
+// (the runtime, the modules, the prompts) loaded while N stopped; the store is opened the moment N lets go of the data directory.
+const afterPid = Number(arg("after-pid"))
+if (Number.isSafeInteger(afterPid) && afterPid > 1 && !hosting.active) await (await import("@mendcode/program/handover")).waitForHandover(dir, afterPid)
 export const daemon = await startDaemon({
   acpChats: {
     known: (agent) => acpAgents.get(agent) !== undefined,
@@ -523,23 +575,43 @@ export const daemon = await startDaemon({
   ...(graphAutopilot ? { graphAutopilot } : {}),
   ...(graph ? { codeOverview: graph.overview } : {}),
   ...(codeGate ? { codeGate } : {}),
-  // Quota refresh (docs/usage-limit.md): how each provider's windows can be asked for. Nothing runs unless the user's `quotaRefresh` lists the provider.
+  // Quota refresh (docs/usage-limit.md): how each provider's windows can be asked for. A paid probe runs only for a provider the user's
+  // `quotaRefresh` lists; the free reads (ChatGPT's usage page, Claude Code's `/usage`) run by themselves while a terminal is open.
   quotaRefresh: {
     probes: engineName === "native"
       ? {
-          codex: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders }), models: () => codexModels(), now: Date.now }),
-          claude: async (input) => {
-            await claudeDetection.refresh()
-            if (!claudeDetection.installed()) throw new Error("[PROBE]: Claude Code is not installed")
-            await claudeCodeProbe({ bin: claudeBin, dataDir: dir })(input)
-          },
+          codex: freeProbe({
+            read: async (signal) => (await import("@mendcode/engine-native/chatgpt-usage")).readChatgptUsage({ headers: subscriptionHeaders, signal }),
+            // The usage page belongs to the subscription backend: a Sign in with ChatGPT login has none.
+            everyMinutes: () => quotaReadsOn() && subscriptionLogin() && !planRoute() ? FREE_CODEX_READ_MINUTES : undefined,
+            paid: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders }), models: () => codexModels(), now: Date.now }),
+          }),
+          claude: freeProbe({
+            read: async (signal) => {
+              await claudeDetection.refresh()
+              if (!claudeDetection.installed()) throw new Error("[PROBE]: Claude Code is not installed")
+              const [{ readClaudeUsage }, { claudeUsageQuota }] = await Promise.all([import("@mendcode/engine-claude"), import("./claude-usage")])
+              const quota = claudeUsageQuota(await readClaudeUsage({ bin: claudeBin, cwd: quotaProbeDir(dir), signal }), Date.now())
+              if (!quota) throw new Error("[PROBE]: Claude Code's /usage named no window")
+              return quota
+            },
+            // Only for someone who uses Claude here: a Claude Code that is installed but never used through MendCode is not started.
+            everyMinutes: () => quotaReadsOn() && claudeDetection.installed() && claudeQuotaSeen() ? FREE_CLAUDE_READ_MINUTES : undefined,
+            paid: async (input) => {
+              await claudeDetection.refresh()
+              if (!claudeDetection.installed()) throw new Error("[PROBE]: Claude Code is not installed")
+              await claudeCodeProbe({ bin: claudeBin, dataDir: dir })(input)
+            },
+          }),
         }
       : engineName === "codex" ? { codex: codexAppServerProbe({ bin: process.env.MENDCODE_CODEX_BIN || "codex", dataDir: dir }) } : {},
   },
   // `/tier computer on` (features.computer) switches it on while the daemon runs; the environment variable still does at start.
   computer: { enabled: process.env.MENDCODE_COMPUTER === "1" ? true : () => extractionSettings().features?.computer === true },
   browser: { enabled: process.env.MENDCODE_BROWSER === "1", ...(process.env.MENDCODE_BROWSER_PATH ? { executable: process.env.MENDCODE_BROWSER_PATH } : {}) },
-  engine: ({ notify, engineBackground, engineAgentEvent, trace, continuity, tasks, clock, store, grants, runLimits, sessionRules, emitGlobal, secrets, memory, background, interactive, workflows, peers, threads, packages, sessionMeta, loops, bot, today, loopRun, worktrees, prWatch, prReview, goals, review, customTools, extensionLayers, agents, plans, extensions, skills: skillLoader, recall, computer, browser, harness, compound, budget, auxiliary, aiConfig, inlineShell, reasoning, settingsWrite }) => {
+  engine: ({ notify, compactionAhead, engineBackground, engineAgentEvent, trace, continuity, tasks, clock, store, grants, runLimits, sessionRules, emitGlobal, secrets, memory, background, interactive, workflows, peers, threads, packages, sessionMeta, loops, bot, today, loopRun, worktrees, prWatch, prReview, goals, review, customTools, extensionLayers, agents, plans, extensions, skills: skillLoader, recall, computer, browser, harness, compound, budget, auxiliary, aiConfig, inlineShell, reasoning, settingsWrite, overlap }) => {
+    claudeQuotaSeen = () => store.latestQuota().some((quota) => quota.provider === "claude")
+    announceModels = (text) => emitGlobal({ type: "extension.feedback", extension: "models", text: text.slice(0, 300), level: "info", action: { label: "/model", command: "/model" } })
     extensionProviders = () => extensions.transportProviders()
     extensionMcpServers = (directory) => extensions.mcpServers(directory)
     extensionVirtualModels = (real) => extensions.virtualModels(real)
@@ -589,12 +661,14 @@ export const daemon = await startDaemon({
       const line = await (replyLanguageLine ??= import("./reply-language").then(({ createReplyLanguage }) => createReplyLanguage()))
       const language = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
       // `fanout` in the message, or automatic workflows: the model is told to write a workflow script, and it starts without a prompt.
-      const workflows = store.settings.get().workflows
+      // Only where the tier offers `workflow_script` (`fanoutOffered`): minimalist is never told to use a tool it lacks.
+      const settings = store.settings.get()
+      const workflows = settings.workflows
       if (!workflows?.auto && !/fanout|ultracode/i.test(text)) {
         noteFanout(sessionId, false)
         return language
       }
-      const trigger = await import("./workflow-trigger").then((module) => ({ module, why: module.fanoutTrigger(text, workflows) }))
+      const trigger = await import("./workflow-trigger").then((module) => ({ module, why: module.fanoutOffered(settings, { safeMode }) ? module.fanoutTrigger(text, workflows) : undefined }))
       noteFanout(sessionId, trigger.why !== undefined)
       return trigger.why ? `${language} ${trigger.module.fanoutNote({ trigger: trigger.why, size: workflows?.size })}` : language
     }
@@ -606,19 +680,29 @@ export const daemon = await startDaemon({
     // No search key: the subscription's own search endpoint answers with the login the engine already uses (MENDCODE_WEB_SEARCH=0 turns it off).
     const subscriptionSearch = process.env.MENDCODE_WEB_SEARCH === "0" ? undefined : {
       baseUrl: CHATGPT_CODEX_BASE_URL,
-      headers: subscriptionHeaders,
+      headers: backendHeaders,
       model: () => NATIVE_DEFAULTS.model,
       available: subscriptionBackend,
     }
     const keyedTools = [createWebSearchTool(subscriptionSearch ? { subscription: subscriptionSearch } : {})].filter((tool): tool is Tool => tool !== undefined)
     // A Claude Code session (`host`) has no image tool of its own: the ChatGPT login or an OpenAI key makes image_gen work there unconfigured,
     // as the hosted `image_generation` does for a native session. MENDCODE_IMAGE_GEN=0 turns both off.
-    const imageGenTool = (host = false) => createDaemonImageGenTool({ dir, settings: () => store.settings.get(), provider: routedProvider(), models: () => modelCatalog.list(), credentials: (id) => providerService.imageTransport?.(id), subscriptionHeaders, ...(host ? { implicit: () => process.env.MENDCODE_IMAGE_GEN !== "0" && (subscriptionBackend() || providerService.imageTransport?.("openai") !== undefined) } : {}) })
+    const imageCredential = () => subscriptionBackend() || providerService.imageTransport?.("openai") !== undefined
+    const imageTierAllows = () => featureOn(store.settings.get(), "image_default", { safeMode })
+    // Native sessions get it where the tier includes `image_default`; a Claude Code session (`host`) always does. Either way only with a credential.
+    const imageGenTool = (host = false) => createDaemonImageGenTool({ dir, settings: () => store.settings.get(), provider: routedProvider(), models: () => modelCatalog.list(), credentials: (id) => providerService.imageTransport?.(id), subscriptionHeaders: backendHeaders, subscription: subscriptionBackend, implicit: () => imageGenImplicit({ settings: store.settings.get(), host, safeMode, credential: imageCredential() }) })
+    const imageProblem = (cfg: Parameters<typeof imageSetupProblem>[0]["settings"]) => imageSetupProblem({ settings: cfg, credentials: (id) => providerService.imageTransport?.(id), subscription: subscriptionBackend() })
+    const imageSearchHint = (query: string) => {
+      const settings = store.settings.get()
+      const cfg = settings.image_generation
+      const problem = cfg?.enabled === true ? imageProblem(cfg) : undefined
+      return imageGenSearchHint({ query, settings, tierAllows: imageTierAllows(), credential: imageCredential(), ...(problem ? { problem } : {}) })
+    }
     const builtinTools = [...BUILTIN_TOOLS, ...keyedTools, diagnosticsTool, questionTool, todoTool, createSkillTool(skills, { docs: `${PROGRAM_NAME} docs skills` }), createRememberTool(memory.propose, memory), createMemoryGraphTool(memory), createToolDefine({ userDir: dir }), workflowStartTool, workflowScriptTool, workflowStatusTool, createSidebarTool(dir, (directory, widgets) => emitGlobal({ type: "sidebar.changed", ...(directory ? { directory } : {}), widgets })), sessionsTool, tellTool, threadsTool, ...BOT_TOOLS, packagesTool, sessionMetaTool, todayTool, loopTool, worktreeTool, prWatchTool, ...codeGraphTools, lspTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool, aiConfigTool]
     // Extensions tell an override from a clash, and `api.builtinTool` wraps, by these.
     builtinTools.push(createCustomizeUiTool(dir, extensions.reload, emitGlobal))
     builtinTools.push(createExtendTool({ dir, extensions: { reload: extensions.reload, report: extensions.report, routeInput: extensions.routeInput, checkTool: extensionToolCheck(extensions) } }))
-    builtinTools.push(createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), models: (patch) => unusableRoles(patch, store.settings.get().models, modelCatalog), write: settingsWrite }))
+    builtinTools.push(createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), models: (patch) => unusableRoles(patch, store.settings.get().models, modelCatalog), imageProblem: (cfg) => imageProblem(cfg), write: settingsWrite }))
     builtinTools.push(createMemoryTool(memory))
     // `review_config` (pr_review): the PR reviewer's config, `global` or `personal`, never guessed; its modules load on its first call.
     // Listed only while the reviewer is on (the tier permits it and `experimental.pr_review` is set), like the daemon's `pr.review`.
@@ -629,7 +713,7 @@ export const daemon = await startDaemon({
     // Interactive sessions need a pseudo-terminal: macOS and Linux under Bun, Windows only with MENDCODE_CONPTY=1. Elsewhere the model only sees `shell`.
     if (ptyAvailable()) builtinTools.push(shellSession)
     // Registered wherever they can work; the feature `computer` (off until `/tier computer on`) keeps them out of the model's tool list.
-    if (process.platform === "darwin" || process.env.MENDCODE_COMPUTER === "1") builtinTools.push(...createComputerTools())
+    if (process.platform === "darwin" || process.platform === "linux" || process.platform === "win32" || process.env.MENDCODE_COMPUTER === "1") builtinTools.push(...createComputerTools())
     if (process.env.MENDCODE_BROWSER === "1") builtinTools.push(browserTool)
     if (process.platform !== "win32") builtinTools.push(createUserBrowserTool({ port: userBrowserPort }))
     // An installed extension reconnects as soon as the browser runs: the bridge listens from the start then.
@@ -643,6 +727,10 @@ export const daemon = await startDaemon({
     const toolOutputs = createToolOutputs(dir, Date.now, store.writeStoredFile)
     // `/env` credentials for the engines that run their own tools; `engineEnvironment: false` keeps them native-only.
     const credentialsFor = (sessionId: Parameters<typeof store.sessionModel>[0]) => engineEnvironment({ enabled: store.settings.get().engineEnvironment !== false, values: () => secrets.environment?.(sessionId) ?? {} })
+    // MCP servers read `${NAME}` from `/env` when they start; a save drops the read configs, so the next start (and a running server whose
+    // values changed, at its next use) gets the current ones. Nothing is loaded for it: a manager not yet started only forgets configs.
+    mcpCredentials = (directory) => store.environment.directoryValues(directory)
+    store.environment.subscribe(() => void mcp.invalidate(undefined).catch(() => undefined))
     // What an engine with its own system prompt (Claude Code, Codex, pi, ACP) is told after it: what MendCode draws and where its
     // docs are. Read on the first such engine's start only (P5). The minimal prompt mode adds nothing to any engine's prompt.
     // An engine with a todo or plan tool of its own (all but pi) is told that its list is pinned too, while `visible_plan` is on.
@@ -657,7 +745,7 @@ export const daemon = await startDaemon({
     }
     // Claude Code, Codex, pi and ACP agents take the same `<mendcode_memory>` block as a native session, appended once to the system text their process
     // starts with (no prompt, so the choice and its order stay put and their cached prefix holds). Their `memory` tool still searches by prompt.
-    const memoryAppender = createMemoryAppender({ block: (input) => memorySelector.block(input), noMemory: (sessionId) => runLimits.get(sessionId)?.noMemory === true })
+    const memoryAppender = createMemoryAppender({ block: (input) => memorySelector.block(input), noMemory: (sessionId) => runLimits.get(sessionId)?.noMemory === true, place: placeLine })
     const withMemory = memoryAppender.forSession
     /** The engines that start one process per session and ask for its appended text with the session id (Claude Code, pi, ACP agents). */
     const withMemoryFor = memoryAppender.perSession
@@ -718,9 +806,13 @@ export const daemon = await startDaemon({
               waitingForMcp: harness.waiting,
               subagentContext: (sessionId) => harness.instructions(sessionId),
               oneTree: oneTree.note,
+              overlap,
               // A Grep or a Bash grep/rg for identifiers the code graph knows gets its answer as the call's context (its sub-agents' calls too).
               ...(searchHint ? { searchHint } : {}),
               replyLanguage,
+              // Compaction ahead (`compaction.mode`): Claude Code's summary is written in the background and swapped in when it compacts,
+              // with the same prompt as a native compaction (COMPACTION.md over the packaged one).
+              ahead: { dir: path.join(dir, "claude-ahead"), config: () => store.settings.get().compaction, prompt: (root) => extensions.prompts.read(root).compaction ?? compactionPrompt },
               // Smart mode decides as it does natively: Claude's tool names become the native ones the rules know.
               smart: ({ sessionId, tool, permission, args, cwd: root }) => {
                 const record = (args ?? {}) as Record<string, unknown>
@@ -775,6 +867,10 @@ export const daemon = await startDaemon({
                 return { ...cache, ...subagent, ...compact, ...limited, ...leanEnv, ...background }
               },
               environment: credentialsFor,
+              // An `/env` save reaches a running Claude Code's next Bash command. Its private updates folder is in the user's temporary
+              // folder, one per data directory (never in a copy of the data directory); the next daemon empties what a crash left there.
+              onEnvironmentChange: (listener) => store.environment.subscribe(listener),
+              environmentDir: path.join(tmpdir(), `mendcode-claude-env-${Bun.hash(dir).toString(36)}`),
               readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
               ...(process.env.MENDCODE_CLAUDE_TRACE
                 ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_CLAUDE_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }
@@ -928,6 +1024,7 @@ export const daemon = await startDaemon({
           toolOutput: () => toolOutputSettings(store.settings.get(), safeMode),
           saveToolOutput: toolOutputs.save,
           cacheConfig: (sessionId) => cacheConfigFor(store.settings.get(), store.sessionDirectory(sessionId) ?? process.cwd()),
+          toolSearchHint: imageSearchHint,
           projectTools: async (root, sessionId, scope) => {
             const image = imageGenTool(scope?.host === true)
             const mcpOn = mcpAllowed()
@@ -935,7 +1032,10 @@ export const daemon = await startDaemon({
           },
           afterWrite,
           lateWriteNotes: afterWrite.late,
+          // Feature `syntax_check` (docs/syntax-check.md): on in every tier; `/tier syntax_check off` turns it off.
+          syntaxCheck: () => featureOn(store.settings.get(), "syntax_check", { safeMode }),
           oneTree: oneTree.note,
+          overlap,
           // A `grep` or a shell grep/rg for identifiers the code graph knows carries its answer above the search's own output.
           ...(searchHint ? { searchHint } : {}),
           // The subscription backend runs web search itself: no API key, no local process. MENDCODE_WEB_SEARCH=0 turns it off.
@@ -948,6 +1048,7 @@ export const daemon = await startDaemon({
             return globalTrigger(settings, process.env, modelContextOf(settings, model ? findModel(modelCatalog.list(), model) : undefined)?.compactAt).tokens
           },
           compaction: () => store.settings.get().compaction,
+          compactionAhead,
           transcript: (input) => transcripts.save(input),
           pause: breathe,
           readStoredFile: store.readStoredFile,
@@ -966,14 +1067,14 @@ export const daemon = await startDaemon({
           },
           runLimits: (sessionId) => runLimits.get(sessionId),
           replyLanguage,
-          hiddenTools: (directory) => (prReviewOn() ? hiddenGraphTools(directory) : [...hiddenGraphTools(directory), "review_config", "pr_review"]),
+          hiddenTools: (directory) => (prReviewOn() ? graphToolsHidden(directory) : [...graphToolsHidden(directory), "review_config", "pr_review"]),
           system: (root, context) => {
             const limits = context ? runLimits.get(context.sessionId) : undefined
-            return systemWithLimits(joinSystemParts(systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools)), limits)
+            return systemWithLimits(joinSystemParts(systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools, context?.sessionId)), limits)
           },
           systemParts: (root, context) => {
             const limits = context ? runLimits.get(context.sessionId) : undefined
-            const parts = systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools)
+            const parts = systemParts(root, limits?.noMemory ? "" : memoryFor(root, context), extensions.prompts, context ? mainModel(context.sessionId).model : undefined, limits?.noContextFiles !== true, !limits?.excludeTools?.includes("skill"), context?.tools, context?.sessionId)
             return limits?.systemPrompt !== undefined || limits?.appendSystemPrompt ? [{ id: "run", label: "scripted run prompt", text: systemWithLimits(joinSystemParts(parts), limits) }] : parts
           },
         }),
@@ -1047,6 +1148,13 @@ export const daemon = await startDaemon({
           environment: credentialsFor,
           // pi has no todo or plan tool of its own: it is not told of a pinned list.
           appendSystem: withMemoryFor(await harnessSystem(false)),
+          // MendCode's native tools (code graph, memory, settings...) as Claude Code and Codex get them (`harness_tools`): pi has no MCP client,
+          // so a bridge extension registers them from the same loopback server; their instructions join the appended prompt.
+          host: async (sessionId) => {
+            const [server] = harness.servers(sessionId)
+            const token = /^Bearer (.+)$/.exec(server?.headers.find((header) => header.name === "Authorization")?.value ?? "")?.[1]
+            return server && token ? { url: server.url, token, instructions: await harness.instructions(sessionId, "pi") } : undefined
+          },
           replyLanguage,
           projectTrusted: (root) => (store.settings.get().trustedToolDirs ?? []).some((entry) => canonicalDir(entry) === canonicalDir(root)),
           sandbox: sessionSandbox,
@@ -1112,9 +1220,9 @@ export const daemon = await startDaemon({
   ...(engineName === "native" ? { providers: providerService, providerAuth } : {}),
   ...(engineName === "native" ? { claudeComplete: (request: { system: string; prompt: string; signal: AbortSignal; model: import("@mendcode/protocol").ModelChoice }) => runClaudeAdvisor({ bin: claudeBin, cwd: quotaProbeDir(dir), ...request }) } : {}),
   ...(engineName === "native" ? { dream: { complete: dreamComplete }, complete, setupComplete: completeWithUsage,
-    extractMemory: async (job, signal, onUsage) => {
+    extractMemory: async (job, signal, onUsage, saved) => {
       const fullMemory = fullMemoryTier(extractionSettings())
-      const result = await dreamComplete(memoryExtractionPrompt(wellFormed(job.text), fullMemory), signal, resolveModel({ role: "memoryExtractor", roles: rolesFor(extractionSettings(), job.directory), catalog: modelCatalog }))
+      const result = await dreamComplete(memoryExtractionPrompt(wellFormed(job.text), fullMemory, saved), signal, resolveModel({ role: "memoryExtractor", roles: rolesFor(extractionSettings(), job.directory), catalog: modelCatalog }))
       if (typeof result !== "string" && result.usage) onUsage?.(result.usage)
       const text = typeof result === "string" ? result : result.text
       const parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""))
@@ -1148,6 +1256,11 @@ export const daemon = await startDaemon({
     userBrowser?.stop()
     void Promise.allSettled([mcp.stop(), lsp.stop(), formatter.stop()]).finally(() => hosting.active ? hosting.onStopped?.() : process.exit(0))
   },
+}).catch((error: unknown) => {
+  // A detached daemon's stderr goes nowhere: why it could not start (the data directory held by another process, a broken
+  // store) is left where the terminal that started it reads it (launcher.ts `startFailureDetail`).
+  if (!hosting.active) recordStartFailure(dir, error)
+  throw error
 })
 daemonReady = daemon
 // A host owns the terminal and the signals; only a process that is the daemon prints the ready line and exits on SIGINT/SIGTERM.
