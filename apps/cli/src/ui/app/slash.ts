@@ -160,7 +160,8 @@ export function createSlash(ctx: AppContext, actions: {
   renameSession(title: string): Promise<void>
   titleCommand(args: string): Promise<void>
   pinCommand(args: string): Promise<void>
-  settleCommand(args: string): Promise<void>
+  tuckCommand(args: string): Promise<void>
+  snoozeCommand(args: string): Promise<void>
   prMetadata(args: string): Promise<boolean>
   fanoutCommand(args: string): Promise<void>
   forkCommand: ReturnType<typeof createSession>["forkCommand"]
@@ -918,7 +919,8 @@ export function createSlash(ctx: AppContext, actions: {
         break
       case "title": await actions.titleCommand(parsed.args); break
       case "pin": await actions.pinCommand(parsed.args); break
-      case "settle": await actions.settleCommand(parsed.args); break
+      case "tuck": await actions.tuckCommand(parsed.args); break
+      case "snooze": await actions.snoozeCommand(parsed.args); break
       case "fanout": await actions.fanoutCommand(parsed.args); break
       case "timeline":
         await actions.sessionTree.open({ filter: "messages" })

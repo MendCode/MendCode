@@ -1,7 +1,7 @@
 import type { TuiActions } from "@mendcode/extension-api"
 import { EDIT_ACTIONS, EDIT_KEYS, type EditAction } from "../view/editor-actions"
-import { CMD_K } from "./keyboard-protocol"
-import { keyText, preferChord } from "./key-labels"
+import { CMD_K, CMD_LETTER, CMD_SHIFT_L, CMD_SHIFT_S, CMD_Z } from "./keyboard-protocol"
+import { keyText, preferChord, reaches } from "./key-labels"
 
 /**
  * v1's leader chords and function keys (config/keybinds.ts), limited to actions MendCode has. `ctrl+x` arms the
@@ -18,7 +18,7 @@ export type KeyAction =
   // The prompt editor (docs/editor.md): undo/redo, stash, the external editor and copying the last answer.
   | "edit.undo" | "edit.redo" | "stash.push" | "stash.pop" | "editor.open" | "message.copy" | "drafts.restore"
   // Session history (docs/sessions.md) and the layout: undo/redo of a whole message, the timeline, export, the sidebar and the dock's note.
-  | "message.undo" | "message.redo" | "session.timeline" | "session.export" | "sidebar.toggle" | "panel.toggle" | "scratch.edit"
+  | "message.undo" | "message.redo" | "session.timeline" | "session.tuck" | "session.snooze" | "session.tuck-undo" | "session.export" | "sidebar.toggle" | "panel.toggle" | "scratch.edit"
   // The left list's search (`/` in the focused list): sessions, projects and bots by name.
   | "sidebar.search" | "sidebar.active"
   // The "Go to" window over every chat, bot, project and device (docs/sidebar.md).
@@ -47,13 +47,15 @@ export type KeyAction =
   // The open file (docs/file-viewer.md): switch the right slot between the file and the panel, close the file, and open a path from the transcript.
   | "file.switch" | "file.close" | "file.open"
 
+/** Compatibility action for saved bindings; the list handles w directly. */
+export const RETIRED_ACTION = "sidebar.active" satisfies KeyAction
 /** Every action a key can run by name, in the order `docs/extensions-tui.md` lists them. */
 export const KEY_ACTIONS: readonly KeyAction[] = [
   ...EDIT_ACTIONS.map((name) => `edit.${name}` as const), "model.previous", "model.favorite.next", "model.favorite.previous", "agent.next", "agent.previous", "agent.picker", "stash.list", "terminal.suspend", "scrollbar.toggle", "username.toggle", "terminal-title.toggle", "tips.toggle", "thinking.toggle", "sticky-prompt.toggle",
   "new", "sessions", "model", "theme", "compact", "quit", "agents", "help", "usage", "changes", "dock", "model.next", "effort.next",
   "palette", "tools.expand", "permission.next", "view.next", "queue.send", "queue.drop", "queue.flip", "image.paste", "scroll.top", "scroll.bottom", "scroll.up", "scroll.down",
   "edit.undo", "edit.redo", "stash.push", "stash.pop", "editor.open", "message.copy", "drafts.restore",
-  "message.undo", "message.redo", "session.timeline", "session.export", "sidebar.toggle", "sidebar.search", "sidebar.active", "goto.open", "panel.toggle", "scratch.edit", "diagram.open", "messages.open",
+  "message.undo", "message.redo", "session.timeline", "session.tuck", "session.snooze", "session.tuck-undo", "session.export", "sidebar.toggle", "sidebar.search", "goto.open", "panel.toggle", "scratch.edit", "diagram.open", "messages.open",
   "session.history", "variant.list", "extensions.open", "scroll.line-up", "scroll.line-down", "scroll.half-up", "scroll.half-down", "message.next", "message.previous", "message.last-user", "messages.conceal",
   "session.child.first", "session.child.next", "session.child.previous", "session.parent", "transcript.find", "voice.toggle", "details.toggle", "block.copy",
   "effort.previous", "history.search", "queue.edit", "shortcuts.toggle", "backtrack.open", "history.previous", "history.next",
@@ -95,8 +97,6 @@ export const LEADER_CHORDS: Readonly<Record<string, KeyAction>> = {
   b: "sidebar.toggle",
   // The left list's search (`<`, toward the list; every letter is taken).
   "<": "sidebar.search",
-  // The list's Active switch (A for active): only the sessions working or waiting, until switched back.
-  A: "sidebar.active",
   B: "panel.toggle",
   s: "scratch.edit",
   // The last diagram of the session, full screen.
@@ -148,6 +148,11 @@ export const DIRECT_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x1b[12;2~": "model.previous", "\x1b[1;2Q": "model.previous", "\x1a": "terminal.suspend",
   "\x14": "dock", // ctrl+t
   [CMD_K]: "goto.open", // cmd+k, where the terminal hands it over; ctrl+k does the same on an empty prompt with nothing queued (ui/app/keys.ts)
+  "\x1bt": "session.tuck", "\x1b[116;3u": "session.tuck", // one column of the left hand: alt+t tucks the chat away, alt+g gets it back, alt+v leaves it for later; one press, in every terminal
+  "\x1bg": "session.tuck-undo", "\x1b[103;3u": "session.tuck-undo",
+  "\x1bv": "session.snooze", "\x1b[118;3u": "session.snooze",
+  [CMD_SHIFT_S]: "session.tuck", // the app's own keys, cmd+shift+s and cmd+shift+l, where the terminal hands them over
+  [CMD_SHIFT_L]: "session.snooze",
   "\x06": "transcript.find", // ctrl+f (the arrow keys still move the prompt cursor)
   "\x1bOQ": "model.next", // F2
   "\x1b[12~": "model.next",
@@ -175,6 +180,7 @@ export const DIRECT_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x1bo": "file.open", // alt+o: open a file path of the transcript
   "\x1bx": "file.close", // alt+x: close the open file
   "\x1f": "edit.undo", // ctrl+_ (also ctrl+/ in most terminals): v1's input_undo
+  [CMD_Z]: "edit.undo", // cmd+z, where the terminal hands it over
   "\x19": "edit.redo", // ctrl+y: v1's input_redo
 }
 
@@ -337,10 +343,13 @@ export const ACTION_LABEL: Readonly<Record<KeyAction, string>> = {
   "message.undo": "undo the last message",
   "message.redo": "redo the undone message",
   "session.timeline": "timeline",
+  "session.tuck": "tuck the chat away and open the next one",
+  "session.snooze": "leave the chat for later",
+  "session.tuck-undo": "take back the last chat tucked away or left for later",
   "session.export": "export the session",
   "sidebar.toggle": "toggle the sidebar",
   "sidebar.search": "search the session list (sessions, projects, bots)",
-  "sidebar.active": "list only the active sessions (working or waiting), or all",
+  "sidebar.active": "toggle active chats and bots",
   "goto.open": "go to a chat, bot, project or device",
   "panel.toggle": "toggle the right panel",
   "scratch.edit": "edit the scratch note",
@@ -400,7 +409,8 @@ export function keyName(seq: string): string | undefined {
   if (letter) return `${modifier(letter[2]!)}+${letter[1] === "13" ? "enter" : String.fromCharCode(Number(letter[1]))}`
   const tilde = /^\x1b\[(3|12);([2-7])~$/.exec(seq)
   if (tilde) return `${modifier(tilde[2]!)}+${tilde[1] === "3" ? "delete" : "f2"}`
-  if (seq === CMD_K) return "cmd+k"
+  const cmd = CMD_LETTER.exec(seq)
+  if (cmd) return `cmd+${cmd[2] === "10" ? "shift+" : ""}${String.fromCharCode(Number(cmd[1]))}`
   if (seq === "\x1b[1;2Q") return "shift+f2"
   if (/^\x1b[\x01-\x1a]$/.test(seq)) return `ctrl+alt+${String.fromCharCode(seq.charCodeAt(1) + 96)}`
   const modified = /^\x1b\[(\d+);7u$/.exec(seq)
@@ -423,6 +433,24 @@ function boundLabel(bound: Bound) {
   return "action" in bound ? actionLabel(bound.action) : `extension ${bound.owner}`
 }
 
+/** A ⌘ key as shipped that this terminal has not shown to hand over: the help leaves it out. One the user bound always shows. */
+export const keptByTerminal = (seq: string, bound: Bound) => !reaches(seq) && "action" in bound && bound.action === DIRECT_KEYS[seq]
+
+/** While the notice of a chat put away is fresh, the keys that undo or suspend are its own: a text undo and a suspended terminal wait for the next press. */
+const TAKES_BACK: readonly string[] = ["session.tuck-undo", "terminal.suspend", "edit.undo"] satisfies KeyAction[]
+const heldAction = (bindings: Bindings, key: string): string | undefined => {
+  const bound = bindings.direct.get(key)
+  return bound ? "action" in bound ? bound.action : undefined : bindings.inline.get(key)
+}
+export const takesBack = (bindings: Bindings, key: string): boolean => TAKES_BACK.includes(heldAction(bindings, key) ?? "")
+/** The key the notice names for it: one the person bound to the undo, then the shipped one, then ⌘Z where it has reached the app, then the one that suspends. */
+export function takeBackKey(bindings: Bindings): string | undefined {
+  const seqs = [...bindings.direct.keys(), ...bindings.inline.keys()].filter((seq) => takesBack(bindings, seq) && reaches(seq))
+  const rank = (seq: string) => seq === CMD_Z ? 0.5 : TAKES_BACK.indexOf(heldAction(bindings, seq)!) + (DIRECT_KEYS[seq] === "session.tuck-undo" ? 0.25 : 0)
+  const seq = seqs.sort((a, b) => rank(a) - rank(b))[0]
+  return seq === undefined ? undefined : keyText(describe(seq))
+}
+
 /** `ctrl+x n  new session`… for /help and the leader hint, in a stable order; `bindings` are the effective ones. */
 export function keymapHelp(bindings: Bindings = DEFAULT_BINDINGS): Array<{ keys: string; label: string }> {
   const chords = new Map<string, { keys: string; label: string }>()
@@ -433,7 +461,7 @@ export function keymapHelp(bindings: Bindings = DEFAULT_BINDINGS): Array<{ keys:
   // F2 arrives as two sequences: one row per distinct name and meaning.
   const direct = new Map<string, { keys: string; label: string }>()
   // ⌘K as shipped is in the help's own "Go to" row, which names it only once this terminal has sent it (`goToKey`).
-  for (const [seq, bound] of bindings.direct) if (seq !== CMD_K || boundLabel(bound) !== ACTION_LABEL["goto.open"]) direct.set(`${describe(seq)}\0${boundLabel(bound)}`, { keys: keyText("label" in bound ? bound.label : describe(seq)), label: boundLabel(bound) })
+  for (const [seq, bound] of bindings.direct) if ((seq !== CMD_K || boundLabel(bound) !== ACTION_LABEL["goto.open"]) && !keptByTerminal(seq, bound)) direct.set(`${describe(seq)}\0${boundLabel(bound)}`, { keys: keyText("label" in bound ? bound.label : describe(seq)), label: boundLabel(bound) })
   return [...chords.values(), ...direct.values()]
 }
 

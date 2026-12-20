@@ -23,7 +23,10 @@ export function planModeNotice(input: { from: PermissionMode; to: PermissionMode
   }
   if (input.from === "plan" && input.to !== "plan") {
     const model = label(input.buildModel)
-    return `Plan mode off: ${input.agent ?? "build"}${model ? ` runs on ${model}` : ""} · ${MODE_NAME[input.to]}`
+    // Back to normal names no agent; one the user chose is named.
+    const agent = input.agent && input.agent !== "build" ? input.agent : undefined
+    const runs = [agent, model ? `runs on ${model}` : undefined].filter(Boolean).join(" ")
+    return `Plan mode off${runs ? `: ${runs}` : ""} · ${MODE_NAME[input.to]}`
   }
   return undefined
 }

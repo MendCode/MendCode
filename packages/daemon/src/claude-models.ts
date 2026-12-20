@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
-import { fileSignature, modelContextOf, REASONING_EFFORTS, type ModelChoice, type ModelInfo, type ReasoningEffort, type Settings } from "@mendcode/protocol"
+import { autoCompactionOn, CLAUDE_COMPACT_RESERVE, fileSignature, modelContextOf, REASONING_EFFORTS, stepCeiling, type ModelChoice, type ModelInfo, type ReasoningEffort, type Settings } from "@mendcode/protocol"
 
 /** Claude Code's user settings, where `effortLevel` names the level its sessions run at when none is asked for. */
 export const CLAUDE_SETTINGS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"), "settings.json")
@@ -69,15 +69,26 @@ export const CLAUDE_COMPACT_WINDOW = 200_000
  * `CLAUDE_COMPACT_WINDOW`. Claude Code compacts a summary's room before that window. Nothing with the feature off, or when the
  * daemon's own environment already sets the variable.
  */
-export function claudeCompactEnv(input: { model: string | undefined; settings: Pick<Settings, "compactAtTokens" | "compaction" | "modelContext">; on: boolean; environment?: NodeJS.ProcessEnv }): Record<string, string> | undefined {
+export function claudeCompactPolicy(input: { model: string | undefined; settings: Pick<Settings, "compactAtTokens" | "compaction" | "modelContext">; on: boolean; environment?: NodeJS.ProcessEnv; sessionWindow?: number | undefined; reportedWindow?: number | undefined }) {
   const environment = input.environment ?? process.env
   if (!input.on || environment.CLAUDE_CODE_AUTO_COMPACT_WINDOW) return undefined
   const info = CLAUDE_MODELS.find((model) => model.id === input.model || model.id === `claude-${input.model}`)
   const fromEnvironment = Number(environment.MENDCODE_COMPACT_AT_TOKENS)
   // A global point set for long-window models only lowers Claude Code's window; a per-model point or the environment can raise it.
   const global = input.settings.compactAtTokens ?? input.settings.compaction?.token_limit
-  const tokens = (fromEnvironment > 0 ? fromEnvironment : undefined) ?? modelContextOf(input.settings, info)?.compactAt ?? Math.min(global ?? CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_WINDOW)
-  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(Math.round(tokens)) }
+  const setting = modelContextOf(input.settings, info)
+  const window = Math.round((fromEnvironment > 0 ? fromEnvironment : undefined) ?? setting?.compactAt ?? Math.min(global ?? CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_WINDOW))
+  const config = input.settings.compaction
+  const point = window - CLAUDE_COMPACT_RESERVE
+  if (!autoCompactionOn(config) || point <= 0) return { window, point: window, auto: false }
+  const hard = input.sessionWindow ?? setting?.window ?? input.reportedWindow ?? info?.contextWindow
+  const ceiling = stepCeiling(point, hard, Math.max(18_000, config?.reserved ?? 20_000), config?.max_summary_tokens)
+  return { window: ceiling ? ceiling + CLAUDE_COMPACT_RESERVE : window, point, auto: !!ceiling }
+}
+
+export function claudeCompactEnv(input: Parameters<typeof claudeCompactPolicy>[0]) {
+  const policy = claudeCompactPolicy(input)
+  return policy ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(policy.window) } : undefined
 }
 
 export type ClaudeDetection = {

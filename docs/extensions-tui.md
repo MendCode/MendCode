@@ -94,7 +94,7 @@ export default {
 }
 ```
 
-The writing tool `customize_ui` uses the normal tool permission gate: plan mode cannot write, and approval/denial follows the active permission policy. Its model-visible schema includes every customize key and its API description includes the terminal contract. Actions:
+The writing tool `customize_ui` uses the normal tool permission gate: plan mode cannot write, and approval/denial follows the active permission policy. The model is shown a short description and one flat schema; `keys` returns the customize keys with their values, and the terminal contract is in `mendcode docs extensions`. Actions:
 
 - `{action: "settings", values: {userIcon: "◆", messageMeta: "off"}}` applies a validated `/customize` patch and reloads.
 - `{action: "write", file: "look.ts", content: "export default ..."}` writes a complete user module.
@@ -450,7 +450,7 @@ Save bindings in `<data dir>/keybindings.json` as `{ "<key>": "<action>" | null 
 
 The file is also read at startup and whenever [`/keymap`](editor.md#keymap-editor) changes it. Invalid entries are reported once and skipped; the rest apply. With no file the defaults are unchanged.
 
-Keys (case-insensitive): `ctrl+<letter>`, `ctrl+space`, `ctrl+\`, `ctrl+]`, `ctrl+^`, `ctrl+_`, `alt+<char>` (`opt+<char>` and `option+<char>` are the same key, for a Mac keyboard; hints name it by the platform, the file's name is `alt`), `f1`…`f12`, `up down left right home end pgup pgdn insert delete`, `shift+tab`, `leader+<char>` (the chord after `ctrl+x`), or a raw sequence such as `"\u0007"`. Reserved (refused): `ctrl+c` (quit/clear), `ctrl+x` (leader), `enter`, `esc`, `tab`, `backspace`, `ctrl+j`, `ctrl+m`, `ctrl+i`, `ctrl+h`.
+Keys (case-insensitive): `ctrl+<letter>`, `ctrl+space`, `ctrl+\`, `ctrl+]`, `ctrl+^`, `ctrl+_`, `alt+<char>` (`opt+<char>` and `option+<char>` are the same key, for a Mac keyboard; hints name it by the platform, the file's name is `alt`), `f1`…`f12`, `up down left right home end pgup pgdn insert delete`, `shift+tab`, `leader+<char>` (the chord after `ctrl+x`), `cmd+<letter>` and `cmd+shift+<letter>` (only where the terminal hands them over; not `cmd+v`), or a raw sequence such as `"\u0007"`. Reserved (refused): `ctrl+c` (quit/clear), `ctrl+x` (leader), `enter`, `esc`, `tab`, `backspace`, `ctrl+j`, `ctrl+m`, `ctrl+i`, `ctrl+h`.
 
 Actions:
 
@@ -481,7 +481,7 @@ Actions:
 | `image.paste` | `ctrl+v` |
 | `scroll.top` / `scroll.bottom` | `home` / `end` |
 | `scroll.up` / `scroll.down` | `pgup` / `pgdn` |
-| `edit.undo` / `edit.redo` | `ctrl+_` (also `ctrl+/` in most terminals) / `ctrl+y` |
+| `edit.undo` / `edit.redo` | `ctrl+_` (also `ctrl+/` in most terminals, and `cmd+z` where the terminal hands it over) / `ctrl+y` |
 | `editor.open` | `ctrl+x e` (edit the prompt in `$EDITOR`) |
 | `message.copy` | `ctrl+x y` (copy the last answer) |
 | `drafts.restore` | `ctrl+r` (bring back the newest unsent draft of an earlier session) |
@@ -492,7 +492,9 @@ Actions:
 | `session.export` | `ctrl+x x` |
 | `sidebar.toggle` | `ctrl+x b` (same as `/sidebar`) |
 | `sidebar.search` | `ctrl+x <` (search the left list's sessions, projects and bots; `/` in the focused list does the same; see `sidebar.md`) |
-| `sidebar.active` | `ctrl+x A` (the left list shows only the sessions working, waiting or active in the last two hours, or all of them again; the Active button on the left list's top row does the same; see `sidebar.md`) |
+| `session.tuck` / `session.snooze` | `alt+t` / `alt+v`, and `cmd+shift+s` / `cmd+shift+l` where the terminal hands them over (tuck the open chat away, or ask until when it waits in Later; see `sidebar.md`) |
+| `session.tuck-undo` | `alt+g` (takes the last one back at any time; while its notice is new the keys of `terminal.suspend` and `edit.undo` do it) |
+| `sidebar.active` | `w` in the list toggles Active for chats and bots |
 | `scratch.edit` | `ctrl+x s` (the dock's scratch note) |
 | `diagram.open` | `ctrl+x i` (the last Mermaid diagram of the session, full screen; same as `/diagram`) |
 | `messages.open` | `ctrl+x k` (Message Actions: copy, revert or fork a message; same as `/messages`; a plain click on the transcript never opens it) |
@@ -634,7 +636,7 @@ An id no loaded extension has produces a toast: `unknown action: <id>`.
 
 ### Add a sidebar button
 
-`api.sidebarButton(id, render)` puts a button on the left list's top row, beside New chat and Active. Name it in the profile's `sidebarButtons` as `ext:<id>` (the row is `newChat,active` by default, so nothing appears until you add it). `render()` runs only while the row is drawn and returns what the button shows now, or `undefined` to leave it out:
+`api.sidebarButton(id, render)` puts a button on the left list's top row, beside New chat. Name it in the profile's `sidebarButtons` as `ext:<id>` (the row is `newChat` by default, so nothing appears until you add it). `render()` runs only while the row is drawn and returns what the button shows now, or `undefined` to leave it out:
 
 | Field | Meaning |
 |---|---|
@@ -657,7 +659,7 @@ export default {
 }
 ```
 
-With `"sidebarButtons": "newChat,active,ext:deploy"` the row reads `+ New chat      ⠋ 3   ▶ Deploy`. See [sidebar](sidebar.md#the-button-row).
+With `"sidebarButtons": "newChat,ext:deploy"` the row reads `+ New chat          ▶ Deploy`. See [sidebar](sidebar.md#the-button-row).
 
 ### Add to the built-in lists
 

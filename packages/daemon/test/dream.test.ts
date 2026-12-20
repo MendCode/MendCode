@@ -5,7 +5,7 @@ import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { createVirtualClock } from "@mendcode/kernel"
-import type { DreamRun, MemoryEntry, SessionId } from "@mendcode/protocol"
+import { createIdFactory, type DreamRun, type MemoryEntry, type SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -52,8 +52,15 @@ describe("dream in the daemon", () => {
     await until(() => daemon.store.readAfter(sessionId, 0).some((e) => e.type === "turn.completed"))
     expect(await client.send({ type: "dream.run", directory: "/repo" })).toMatchObject({ ok: true })
     expect(await client.send({ type: "dream.run", directory: "/repo" })).toMatchObject({ ok: false, error: { code: "busy" } })
+    await until(() => runs.some(r => r.progress?.phase === "model"))
+    const status = await client.send({ type: "memory.inspect", directory: "/repo", input: { operation: "status" } })
+    expect(status.ok && status.result?.dream).toMatchObject({ status: "running", progress: { phase: "model", attempt: 1 } })
+    expect(JSON.stringify(status)).not.toContain("how do we release?")
+    const open = await client.send({ type: "dream.list", directory: "/repo" })
+    expect(open.ok && (open.result?.runs as DreamRun[])[0]?.progress?.phase).toBe("model")
     release()
     await until(() => runs.some((r) => r.status === "done"))
+    expect(runs.at(-1)?.progress).toBeUndefined()
     expect(prompt).toContain("user: how do we release?")
     expect(runs.at(-1)).toMatchObject({ status: "done", proposed: 1, directory: "/repo" })
     const listed = await client.send({ type: "memory.list", directory: "/repo", status: "pending" })
@@ -218,6 +225,59 @@ describe("dream revisions in the daemon", () => {
     const saved = await h.list("saved")
     expect(saved.map((m) => m.text).sort()).toEqual(["Deploys go through Heroku", "Package manager is npm"])
     expect(h.changes.filter((c) => c.change === "added")).toHaveLength(4)
+  })
+
+  test("repeats are merged into the one that stays, past the limit of other revisions; an unlike one and the user's own wait", async () => {
+    let reply = {}
+    const h = await boot(() => JSON.stringify(reply))
+    await h.client.send({ type: "settings.set", patch: { memoryRequireApproval: false } })
+    const seed = (text: string, source: "agent" | "user" = "agent") => {
+      const memoryId = createIdFactory()("memory")
+      h.daemon.store.memories.add({ memoryId, scope: "project", directory: "/repo", text, category: "preferences", status: "saved", source })
+      return memoryId
+    }
+    const keep = seed("Run the linter before each commit")
+    const same = ["Always run the linter before a commit", "Before each commit, run the linter", "The linter runs before each commit", "Linter first, then commit", "Run linter before commit, please", "Before a commit the linter has to run"].map((text) => seed(text))
+    const other = seed("Deploys go through Heroku")
+    const own = seed("Run the linter before any commit", "user")
+    reply = { updates: [{ id: keep, text: "Run the linter before each commit, also for docs", why: "adds docs" }], archives: [...same, other, own].map((id) => ({ id, keep, why: "repeat" })) }
+    await h.dream()
+    expect((await h.list("saved")).map((m) => m.text).sort()).toEqual(["Deploys go through Heroku", "Run the linter before any commit", "Run the linter before each commit, also for docs"])
+    expect((await h.list("pending")).map((m) => m.targetId as string).sort()).toEqual([other, own].sort())
+    const archived = await h.list("archived")
+    for (const id of same) expect(archived.map((m) => m.memoryId)).toContain(id)
+    expect(h.daemon.store.memories.links([keep, same[0]!])).toMatchObject([{ from: keep, to: same[0]!, kind: "supersedes" }])
+    expect(h.runs.at(-1)!.notes).toContain("6 repeated memories merged")
+  })
+
+  test("with approval on, a repeat waits like any other revision", async () => {
+    let reply = {}
+    const h = await boot(() => JSON.stringify(reply))
+    await h.client.send({ type: "settings.set", patch: { memoryRequireApproval: true } })
+    const keep = await h.add("Run the linter before each commit")
+    const repeat = await h.add("Always run the linter before a commit")
+    reply = { archives: [{ id: repeat, keep, why: "repeat" }] }
+    await h.dream()
+    expect(await h.list("saved")).toHaveLength(2)
+    expect(await h.list("pending")).toHaveLength(1)
+  })
+
+  test("a run connects the memories it names and, with no help, the saved ones about the same topic", async () => {
+    let reply = {}
+    const h = await boot(() => JSON.stringify(reply))
+    const seed = (text: string) => {
+      const memoryId = createIdFactory()("memory")
+      h.daemon.store.memories.add({ memoryId, scope: "project", directory: "/repo", text, category: "architecture", status: "saved", source: "agent" })
+      return memoryId
+    }
+    const [rule, why] = [seed("Invoices are numbered by the billing service"), seed("Accountants reject gaps in a series")]
+    const [backup, restore] = [seed("The nightly backup of the database goes to the vault"), seed("Restoring the database starts from the nightly backup")]
+    reply = { links: [{ from: why, to: rule, kind: "supports" }, { from: rule, to: "memory_unknown", kind: "related" }, { from: rule, to: rule, kind: "related" }] }
+    await h.dream()
+    const links = () => h.daemon.store.memories.links([rule, why, backup, restore])
+    await until(() => links().length === 2)
+    expect(links()).toContainEqual(expect.objectContaining({ from: why, to: rule, kind: "supports" }))
+    expect(links()).toContainEqual(expect.objectContaining({ kind: "related", from: [backup, restore].sort()[0]!, to: [backup, restore].sort()[1]! }))
   })
 
   test("accepting an update rewrites the saved memory and accepting an archive retires it; both emit memory.changed", async () => {

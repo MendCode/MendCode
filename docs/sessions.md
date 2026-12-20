@@ -17,13 +17,17 @@ Enable own-thread metadata with `/tier session_meta on` (balanced); legacy setti
 
 The session widget, list and prompt chip show the PR. `#N` attaches only that saved PR as untrusted context, without network discovery.
 
-### Pin and settle a session
+### Pin a session
 
-`/pin [on|off]` persists a pin; Ctrl+B toggles a row's pin. Sidebar and picker group Pinned, Active and Settled rows; Ctrl+O includes settled rows in the picker.
+`/pin [on|off]` persists a pin; Ctrl+B toggles a row's pin. Sidebar and picker group Pinned, Active and Tucked away rows; Ctrl+O includes the tucked ones in the picker.
 
-`/settle [reason]` archives without deleting history, dismisses a usage pause and offers `/settle undo`. Manual settlement refuses running/queued work; an agent's request waits for its work to finish. Undo restores the thread and disables its automatic rules.
+### Tuck away and Later
 
-`/settle rules inactive N`, `/settle rules pr` and `/settle rules off` configure optional per-thread rules. They run on local listing/foreground idle, skip pinned/busy threads and use saved PR state; `/settle check` explicitly refreshes it. Defaults never auto-settle.
+`/tuck [reason]` (`/archive` and `/settle` do the same) takes a chat and the ones it started out of the list without deleting anything or stopping work that runs. `/snooze 2h` (or `tomorrow`, `monday 9:00`, `someday`) does it until a time. `alt+g`, or `/tuck undo`, takes the last one back, and writing in such a chat brings it back by itself. What opens next, the keys and what brings a chat back are in [the left list](sidebar.md#tuck-away-and-later).
+
+`/tuck rules inactive N`, `/tuck rules pr` and `/tuck rules off` set optional rules for one chat. They run on local listing/foreground idle, skip pinned/busy threads and use saved PR state; `/tuck check` explicitly refreshes it. By default no rule is set. An agent that puts its own chat away with `session_meta` waits for its work to finish.
+
+For a client, `session.place { items: [{ sessionId, place: "list" | "later" | "tucked", until? }], family?, reason? }` moves up to 2,000 chats in one command and answers `{ moved, working, waiting }`: `moved` holds each chat that changed with the place it had, so sending it back as `items` is the undo, `working` counts the ones whose turn goes on and `waiting` the ones that already waited for an answer, which only a new question brings back. `until` is the time in milliseconds, null for no hour. `session.list { place, limit, offset, counts }` pages one group and counts both; its rows and `session.activity` carry `launchedBy` (the chat that started it), `later { until }` and `backAt` (when it last came back by itself). `session.list { families: true }` adds the sub-agents of the listed chats that work, wait or were used in the last day, after the chats and outside `limit`.
 
 ### Compare work across models
 
@@ -388,6 +392,24 @@ Whatever the policy and engine, ordinary messages waiting together when the sess
 A run stops at the first entry that keeps its own boundary: a shell command, a system notice, a compaction, a different model/agent selection or turn options.
 
 A message sent now on its own (`queue.promote`, `delivery: "restart"`, steering an idle session) and a compaction's follow-up start alone; the messages behind them join the turn after. `turn.started` carries the first `queueId` and the others in `joinedQueueIds` (at most 63); `session send --wait`, REST waits, app-server `turn/start`, ACP, channels, loops and workflows match either.
+
+### Answers while it works
+
+Write while a turn runs and you get a short answer right away, under your message with a `↳`, without stopping the work. Ask how it goes and it says what is done and what comes next; ask for something new and it says it is noted and when the agent gets to it.
+
+Your message still goes to the agent as described above. The short answer is only for you: it never enters the chat's history or the agent's context, it is not stored, and only the terminals open at that moment show it.
+
+It costs one small call, of about 1,000 tokens at most: the task, its latest steps, its todo list and your message. The chat is not read again. The model is the `summary` role's, then `small`, then the cheaper peer of the chat's model, at its lowest effort; a Claude Code chat with none set uses Haiku on your Claude login.
+
+No call is made when it would add nothing:
+
+- the agent answers within a moment, or the turn ends;
+- you send several messages in a row: they get one answer, under the last one;
+- the message is a command, or comes from a script, another agent or the daemon.
+
+If the call fails or takes more than 20 seconds, nothing shows and your message waits for the agent as usual. A chat that runs on a sync hub gets no short answers here.
+
+On in balanced and full, off in minimalist and without a tier. `/tier quick_replies off` turns it off. `/usage` counts the calls as `quickReply`. Wire: global event `quick.reply { sessionId, queueId, message, sentAt, text }`.
 
 ### Managing the queue (any terminal)
 
@@ -1253,7 +1275,7 @@ under its parent (`session.list { directory, roots: false }`). A folder inside i
 folder like any other: started in `~`, the list shows the sessions started in `~`, not every project under it. Ctrl+L switches
 to **all projects** (the top sessions of every folder, grouped by folder) and back; row two shows the scope as a toggle
 (`● this folder · all projects ^L`; a click on either option picks it too) next to the counters that are not zero (sessions or matches, working, needing approval,
-settled shown, sort, named only, message search). In all projects the chats of a bot are not listed under their folder: they form one `Bots · name` group per bot above the folders, as in the sidebar, and the bot's name finds them. The [Today](today.md) chats, which live in your home folder, form one `Today · ~` group under the bots, every day's together, instead of mixing with the other chats started in `~`.
+tucked away shown, sort, named only, message search). In all projects the chats of a bot are not listed under their folder: they form one `Bots · name` group per bot above the folders, as in the sidebar, and the bot's name finds them. The [Today](today.md) chats, which live in your home folder, form one `Today · ~` group under the bots, every day's together, instead of mixing with the other chats started in `~`.
 
 The page has a search row on top (`/ Search sessions, folders or ids`). Typing searches at once; `/` only focuses the row, so
 a query never starts with it (`/glass` searches `glass`, a slash inside a path is kept). Esc clears the query, then goes back.

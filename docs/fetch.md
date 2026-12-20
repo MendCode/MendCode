@@ -2,7 +2,7 @@ Use `/fetch` to see a neofetch-style card of your project and MendCode. It is in
 
 ## `/fetch`
 
-1. Run `/fetch`. The card floats over the transcript above the prompt. Unlike [the side chat](btw.md), it does not take the right panel.
+1. Run `/fetch`. The card floats over the transcript above the prompt.
 2. Keep typing in the prompt underneath, or press `esc` to close the card.
 
 ```
@@ -60,5 +60,5 @@ The logo needs room next to the rows. What you see depends on the available spac
 | File | Holds |
 | --- | --- |
 | `apps/cli/src/view/fetch-info.ts` | Branch and language gathering; the file system and clock are injected |
-| `apps/cli/src/view/fetch-card.ts` | The logo, rows and card layout (the `/btw` card's shape) |
+| `apps/cli/src/view/fetch-card.ts` | The logo, rows and card layout  |
 | `apps/cli/test/fetch.test.ts` | Temp-dir tests for the gathering, card widths and the open/close flow |

@@ -21,6 +21,7 @@ import { ReviewSnapshot } from "./review"
 import { TuiRequest } from "./tui-actions"
 import { lazySchema } from "./lazy"
 import { SessionDraft, SessionLifecycle } from "./session-lifecycle"
+import { SessionLater } from "./session-place"
 
 const InlineText = z.string().max(MAX_INLINE_TEXT)
 
@@ -520,6 +521,12 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   sharing: z.boolean().optional(),
   /** Null explicitly clears the archive timestamp; omitted by older daemons. */
   archivedAt: z.number().int().nonnegative().nullable().optional(),
+  /** The session that started this one, as `session.list` carries it. */
+  launchedBy: SessionId.optional(),
+  /** The chat's snooze while it waits in Later; null says it has none; omitted by older daemons. */
+  later: SessionLater.nullable().optional(),
+  /** When it came back by itself, as `session.list` carries it; null clears it. */
+  backAt: z.number().int().nonnegative().nullable().optional(),
   /** The session's unsent draft, so other terminals can label an untitled session; null says it was cleared; omitted by older daemons and for peers. */
   draft: SessionDraft.nullable().optional(),
   /** Set on a copy of a chat the sync hub owns and runs: the hub's name and its folder of the chat, as `session.list` carries them, so a terminal that was open before the copy appeared labels it. */
@@ -589,6 +596,8 @@ export const McpChanged = lazySchema(() => z.strictObject({
 }))
 
 export const AsideChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("aside.changed"), gseq: z.number().int().nonnegative(), sessionId: SessionId, thread: AsideThread }))
+/** A short answer to a message typed while a turn runs (feature `quick_replies`): never stored and never part of the model's context; `message` and `sentAt` say which message it stands under. */
+export const QuickReply = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("quick.reply"), gseq: z.number().int().nonnegative(), sessionId: SessionId, queueId: QueueId, message: z.string().max(200), sentAt: z.number().int().nonnegative(), text: z.string().max(1_000) }))
 export const SidebarChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("sidebar.changed"), directory: z.string().optional(), widgets: SidebarSpec }))
 
 export const TuiChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("tui.changed"), profile: TuiProfilePatch }))
@@ -675,7 +684,7 @@ export const MflowWaiting = lazySchema(() => z.strictObject({ ...globalBase, typ
 export const TuiControlRequest = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("tui.control.request"), directory: z.string().max(4096), ...TuiRequest.shape }))
 /** An on-device dictation of this terminal, live: the microphone level (0..1) and the transcript so far. Sent only to the terminal that records. */
 export const VoiceLive = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("voice.live"), level: z.number().min(0).max(1).optional(), text: z.string().max(20_000).optional() }))
-export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [VoiceLive, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CompactionAhead, CodegraphStatus, TuiChanged, AsideChanged, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
+export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [VoiceLive, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CompactionAhead, CodegraphStatus, TuiChanged, AsideChanged, QuickReply, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
 export type GlobalEvent = z.infer<typeof GlobalEvent>
 
 export const ErrorPayload = lazySchema(() => z.strictObject({

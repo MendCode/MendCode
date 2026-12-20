@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import type { CommandInput, CommandReply } from "@mendcode/client"
 import type { SessionSummary } from "@mendcode/protocol"
-import { DEFAULT_TUI_PROFILE, readTuiProfile, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
+import { DEFAULT_TUI_PROFILE, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
 import { SIDEBAR_WIDTH } from "../src/view/sidebar"
 import { appHarness, cleanTemps, conversation, ids, NOW, tempDir } from "./session-ui-harness"
 
@@ -217,86 +217,16 @@ describe("past the lists held here", () => {
   })
 })
 
-describe("the Active button", () => {
-  const rowOf = (h: App, needle: string) => side(h).findIndex((line) => line.includes(needle))
-  /** A click waits out the list's click guard (a row that just changed drops it), then lands on the row showing `needle`. */
-  const click = async (h: App, needle: string) => {
-    h.clock.at += 400
-    h.app.render()
-    await h.type(`\x1b[<0;9;${rowOf(h, needle) + 1}M`)
-  }
-  /** A click on the Active button: the last cells of the New chat row, left of the rule. */
-  const clickActive = async (h: App) => {
-    h.clock.at += 400
-    h.app.render()
-    const row = rowOf(h, "New chat")
-    await h.type(`\x1b[<0;${side(h)[row]!.indexOf("│") - 2};${row + 1}M`)
-  }
-
-  test("a click lists only the working sessions, and the list stays that way while one opens and the prompt types", async () => {
-    const h = searchApp({ working: ["Client reconnect", "Other project"] })
-    await until(h, "Docs pass")
-    // One row of buttons: New chat, and on its right the Active button with how many work or wait, not yet lit (it does not say Active).
-    expect(side(h)[rowOf(h, "New chat")]).toMatch(/\+ New chat +. 2 +│/)
-    expect(sidebarText(h)).not.toContain("All  Active")
-    await clickActive(h)
-    h.app.render()
-    expect(side(h)[rowOf(h, "New chat")]).toMatch(/\+ New chat +. Active 2 +│/)
+describe("a saved Active view", () => {
+  test("only matching chats show until w restores the whole list", async () => {
+    const h = searchApp({ working: ["Client reconnect"], profile: { sidebarActiveOnly: true, sidebarButtons: "newChat,active" } })
+    h.clock.at += 3 * 60 * MINUTE
+    await until(h, "Client reconnect")
+    expect(sidebarText(h)).not.toContain("Docs pass")
     expect(sidebarText(h)).toContain("Client reconnect")
-    expect(sidebarText(h)).toContain("Other project")
-    expect(sidebarText(h)).not.toContain("Docs pass")
-    expect(sidebarText(h)).not.toContain("scout")
-    // The prompt keeps the keyboard: letters reach the draft, not the list.
-    await h.type("hello")
-    expect(h.text().join("\n")).toContain("hello")
-    expect(sidebarText(h)).not.toContain("Docs pass")
-    // Opening a session from the list keeps the view.
-    await click(h, "Client reconnect")
-    await Bun.sleep(20)
-    h.app.render()
-    expect(h.subscriptions.at(-1)?.sessionId).toBe(h.ids.second)
-    expect(sidebarText(h)).not.toContain("Docs pass")
-    await clickActive(h)
-    h.app.render()
-    expect(sidebarText(h)).toContain("Docs pass")
-  })
-
-  test("the choice is saved in the profile and survives a restart", async () => {
-    const h = searchApp({ working: ["Client reconnect"] })
-    await until(h, "Docs pass")
-    await clickActive(h)
-    expect(readTuiProfile(h.dataDir).sidebarActiveOnly).toBe(true)
-    const again = searchApp({ working: ["Client reconnect"], profile: { sidebarActiveOnly: true } })
-    await until(again, "Client reconnect")
-    expect(sidebarText(again)).not.toContain("Docs pass")
-  })
-
-  test("w in the focused list and ctrl+x A from the chat flip it; a session that stops leaves the list at once", async () => {
-    const h = searchApp({ working: ["Client reconnect"] })
-    await until(h, "Docs pass")
-    await h.type("\x18A")
-    h.app.render()
-    expect(sidebarText(h)).not.toContain("Docs pass")
-    await h.type("\x18A")
-    h.app.render()
-    expect(sidebarText(h)).toContain("Docs pass")
+    expect(sidebarText(h)).toContain("Active")
     await h.type(LEFT)
     await h.type("w")
-    h.app.render()
-    expect(sidebarText(h)).not.toContain("Docs pass")
-    await h.type("w")
-    h.app.render()
-    expect(sidebarText(h)).toContain("Docs pass")
-  })
-
-  test("with nothing active it says so, and the switch stays to go back", async () => {
-    const h = searchApp({ profile: { sidebarActiveOnly: true } })
-    // Hours later: nothing works, and nothing worked lately either.
-    h.clock.at += 3 * 60 * MINUTE
-    await until(h, "Nothing is working or waiting")
-    expect(sidebarText(h)).toContain("Active")
-    expect(sidebarText(h)).not.toContain("Docs pass")
-    await clickActive(h)
     h.app.render()
     expect(sidebarText(h)).toContain("Docs pass")
   })

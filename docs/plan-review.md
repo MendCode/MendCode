@@ -55,7 +55,7 @@ Applying a plan (Enter, or Ctrl+O after comments or edits) takes **full access**
 
 1. Check `Access  full access` in the Review panel before pressing the key.
 2. Press `m` to cycle to `auto edits` or `ask before edits` (the old behavior).
-3. Apply the plan. Leaving plan mode says where the session landed: `Plan mode off: build runs on <model> · full access`.
+3. Apply the plan. Leaving plan mode says where the session landed: `Plan mode off: runs on <model> · full access`.
 
 The reply carries the choice as `permission: "full" | "edits" | "ask"`.
 
@@ -76,7 +76,7 @@ Accepting without implementation, editing, rejecting, closing and planning-only 
 | `/plan <text>` | enter plan mode, or stay in it when already there, and send `<text>` as the message |
 | Shift+Tab, the `plan` agent, a `plan_review` call | enter plan mode |
 
-Every way of entering announces `Plan mode: read-only · <plan model> plans · you review first` in a toast. The footer shows `Plan · <plan model>`: the mode is named once.
+Every way of entering announces `Plan mode: read-only · <plan model> plans · you review first` in a toast. The footer shows `Plan · <plan model>`: the mode is named once. Shift+Tab leaves it.
 
 ### Which model plans
 
@@ -86,7 +86,7 @@ Claude Code, Codex, pi and ACP agents plan on the session's model; the notice an
 
 Those engines get one short line after your message on every plan-mode turn: the session is read-only and the plan goes to you for review. On the first turn after it, they are told plan mode ended; turns outside plan mode add nothing.
 
-Leaving plan mode, whichever way, says `Plan mode off: build runs on <model>`, with the model asked again from the daemon. Nothing is added to the screen outside plan mode.
+Leaving plan mode, whichever way, says `Plan mode off: runs on <model>`, with the model asked again from the daemon; an agent you chose is named (`Plan mode off: reviewer runs on <model>`). Nothing is added to the screen outside plan mode.
 
 ### When a plain reply becomes a review
 
@@ -103,12 +103,12 @@ Claude Code's `ExitPlanMode` opens the same page. Codex sessions have no plan to
 
 ### Choose the implementation agent
 
-`settings.set { patch: { planExitAgent: "executor" } }` chooses the default destination: `build` when unset.
+`settings.set { patch: { planExitAgent: "executor" } }` sets the default destination. With no destination chosen or configured, the chat stays on its bot if that is still available; otherwise it uses `build`.
 
 - An unknown, hidden, subagent-only or untrusted configured destination falls back to `build`, as in v1.
 - An explicit invalid destination is refused without consuming the request.
 
-Applying revalidates the destination, persists the selected agent and switches its prompt, model and tool restrictions for the next model call. The original read-only agent's permission cap remains binding.
+Applying revalidates the destination, persists the selected agent and switches its prompt, model and tool restrictions for the next model call. Approval never gives more access than the session had: when its own agent has a tighter `permission` than the destination, the session stays on that agent, and a read-only one answers with the plan instead of implementing it.
 
 ### Accept a planning-only packet
 

@@ -16,10 +16,10 @@ const text = (line: Line) => line.map((span) => span.text).join("")
 const button = (id: string, over: Partial<ButtonView> = {}): ButtonView => ({ id, icon: "+", label: id, lit: false, ...over })
 
 describe("sidebarButtons, the profile's list of buttons", () => {
-  test("the default is New chat and Active, so a profile saved before the key existed shows what it showed", () => {
+  test("the default is New chat and Active, and a saved profile keeps its text and its other keys", () => {
     expect(DEFAULT_TUI_PROFILE.sidebarButtons).toBe("newChat,active")
     expect(TUI_DEFAULTS.sidebarButtons).toBe(DEFAULT_TUI_PROFILE.sidebarButtons)
-    const old = normalizeTuiProfile({ sidebarWorking: false, sidebarActiveOnly: true, sidebarNewChat: "row", sidebarNewChatLabel: "Start" })
+    const old = normalizeTuiProfile({ sidebarButtons: "newChat,active", sidebarWorking: false, sidebarActiveOnly: true, sidebarNewChat: "row", sidebarNewChatLabel: "Start" })
     expect(old).toMatchObject({ sidebarButtons: "newChat,active", sidebarWorking: false, sidebarActiveOnly: true, sidebarNewChat: "row", sidebarNewChatLabel: "Start" })
   })
 
@@ -33,7 +33,7 @@ describe("sidebarButtons, the profile's list of buttons", () => {
     expect(normalizeSidebarButtons(7)).toBe("newChat,active")
   })
 
-  test("tokens are the list's own two, an extension's, or any key action; anything else is refused", () => {
+  test("tokens are the list's own, an extension's, or any key action; anything else is refused", () => {
     for (const ok of ["newChat,active", "ext:deploy", "command:usage", "page:review", "modal:branches", "action:deploy.run", "sessions", "sidebar.search", "none", "usage|dot|Usage"]) expect(sidebarButtonsProblems(ok)).toEqual([])
     for (const bad of ["New chat", "ext:Bad", "command:", "a,b,c,d,e,f,g", "x|toolongicon!|y", "x|a|a label that is far too long", 3]) expect(sidebarButtonsProblems(bad).length).toBe(1)
     expect(tuiProblems({ sidebarButtons: "newChat,wat is this" }).length).toBe(1)
@@ -53,13 +53,13 @@ describe("the row of buttons", () => {
     expect(spans[2]!.from - spans[1]!.to).toBe(1)
   })
 
-  test("a button looks the same in every state it can be in: filled at rest, primary under the keyboard, and lit says so without color", () => {
-    const fill = (picked: string | undefined, lit: boolean, ascii = false) => layoutButtons({ buttons: [button("a", { lit, ...(lit ? { litLabel: "Active" } : {}) })], picked, width: 20, ascii, quiet: false }).line
+  test("a button looks the same in every state it can be in: filled at rest, primary under the keyboard, and lit says so without color alone", () => {
+    const fill = (picked: string | undefined, lit: boolean, ascii = false) => layoutButtons({ buttons: [button("a", { lit })], picked, width: 20, ascii, quiet: false }).line
     expect(fill(undefined, false).every((span) => span.bg === "element")).toBe(true)
     expect(fill("a", false).every((span) => span.bg === "primary")).toBe(true)
-    // Lit: the words change, the text is underlined, and in ASCII the edges become brackets, so a monochrome terminal still tells the two apart.
-    expect(text(fill(undefined, true))).toBe(" + Active ")
-    expect(text(fill(undefined, true, true))).toBe("[+ Active]")
+    // Lit: the text is underlined, and in ASCII the edges become brackets, so a monochrome terminal still tells the two apart.
+    expect(text(fill(undefined, true))).toBe(" + a ")
+    expect(text(fill(undefined, true, true))).toBe("[+ a]")
     expect(fill(undefined, true).some((span) => span.underline === true)).toBe(true)
     expect(fill(undefined, false).some((span) => span.underline === true)).toBe(false)
   })
@@ -140,8 +140,8 @@ const DEPLOY = `
 describe("a button an extension adds", () => {
   test("ext:<id> in sidebarButtons draws it with its icon, words and number; a click runs its action, as a key bound to it would", async () => {
     const h = await screen({ deploy: extension("deploy", DEPLOY) }, { sidebarButtons: "newChat,active,ext:deploy" })
-    expect(topRow(h)).toMatch(/\+ New chat .*\S+ +▶ Deploy 2 +│/)
-    const col = topRow(h).indexOf("Deploy")
+    expect(topRow(h)).toMatch(/\+ New chat +● Active 1 +▶ 2 +│/)
+    const col = topRow(h).indexOf("▶")
     await clickAt(h, col)
     expect(h.text()).toContain("deploy-ran")
   })
@@ -149,7 +149,7 @@ describe("a button an extension adds", () => {
   test("it is left out of the row while nothing registered it or it is not named, and the other buttons keep their places", async () => {
     const absent = await screen({}, { sidebarButtons: "newChat,ext:deploy,active" })
     expect(topRow(absent)).not.toContain("Deploy")
-    expect(topRow(absent)).toMatch(/\+ New chat +. 1 +│/)
+    expect(topRow(absent)).toMatch(/\+ New chat +● Active 1 +│/)
     const unnamed = await screen({ deploy: extension("deploy", DEPLOY) })
     expect(topRow(unnamed)).not.toContain("Deploy")
   })
@@ -190,24 +190,10 @@ describe("the buttons the profile lists", () => {
     expect(h.text()).toMatch(/usage/i)
   })
 
-  test("the Active button is lit and says Active only while the list shows the active sessions, and a click flips it", async () => {
-    const h = await screen({})
-    const before = topRow(h)
-    expect(before).not.toContain("Active")
-    const col = before.indexOf("│") - 3
-    await clickAt(h, col)
-    await render(h)
-    expect(topRow(h)).toMatch(/Active/)
+  test("a profile saved with the Active button and the list filtered by it draws both buttons and hides idle chats", async () => {
+    const h = await screen({}, { sidebarButtons: "newChat,active", sidebarActiveOnly: true })
+    expect(topRow(h)).toMatch(/\+ New chat +● Active 1 +│/)
     expect(side(h).join("\n")).not.toContain("Chrome")
-    await clickAt(h, topRow(h).indexOf("│") - 3)
-    await render(h)
-    expect(topRow(h)).not.toContain("Active")
-    expect(side(h).join("\n")).toContain("Chrome")
-  })
-
-  test("with sidebarWorking off the Active button is a still dot with no number, and still switches", async () => {
-    const h = await screen({}, { sidebarWorking: false })
-    expect(topRow(h)).toMatch(/\+ New chat +● +│/)
   })
 })
 

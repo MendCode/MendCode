@@ -1,4 +1,4 @@
-import type { ColorName, Glyphs, Line, Span } from "../ui/theme"
+import type { Glyphs, Line, Span } from "../ui/theme"
 import { onColor } from "./panel-box"
 import { lineWidth } from "./wrap"
 
@@ -11,14 +11,10 @@ export type ButtonView = {
   /** The row id the keyboard stops on and a click reports. */
   id: string
   icon: string
-  /** The color of the icon while the button is neither focused nor quiet (a spinner in the primary color, a question mark in the warning one). */
-  iconFg?: ColorName | undefined
   /** The words after the icon; shown while the row has room. */
   label?: string | undefined
-  /** The words instead of `label` while the button is lit (the Active button names itself only when it is on). */
-  litLabel?: string | undefined
   count?: number | undefined
-  /** The button is on (the Active switch while the list shows only active sessions). */
+  /** The button is on (an extension's `lit`). */
   lit: boolean
 }
 
@@ -37,15 +33,14 @@ export function resolveButtonIcon(icon: string, marks: Glyphs, ascii: boolean | 
 
 /** One button as spans. `compact` drops the label, keeping the icon and the count. */
 function drawButton(button: ButtonView, { picked, ascii, quiet }: Look, compact: boolean): Line {
-  const label = compact ? undefined : button.lit ? button.litLabel ?? button.label : button.label
+  const label = compact ? undefined : button.label
   const edge = (side: "[" | "]") => quiet ? "" : ascii && button.lit ? side : " "
   const style: Omit<Span, "text"> = quiet
     ? picked ? { fg: "text", bold: true, underline: true } : button.lit ? { fg: "primary", bold: true, underline: true } : { fg: "muted" }
     : picked ? { ...onColor("primary"), bold: true } : button.lit ? { bg: "element", fg: "primary", bold: true, underline: true } : { bg: "element", fg: "text", bold: true }
-  const iconStyle: Omit<Span, "text"> = button.iconFg && !picked && !quiet ? { ...style, fg: button.iconFg } : style
   return [
     { text: edge("["), ...style },
-    { text: button.icon, ...iconStyle },
+    { text: button.icon, ...style },
     ...(label ? [{ text: ` ${label}`, ...style }] : []),
     ...(button.count !== undefined ? [{ text: ` ${button.count}`, ...style }] : []),
     { text: edge("]"), ...style },

@@ -27,7 +27,7 @@ import { createSession } from "./app/session"
 import { createSessionNav } from "./app/session-nav"
 import { createSessionTree } from "./app/session-tree"
 import { createTranscriptActions } from "./app/transcript-actions"
-import { appliedLook, readSessionLook, switchSessionLook } from "./app/session-look"
+import { appliedLook, readSessionLook, startNewChatPanel, switchSessionLook } from "./app/session-look"
 import { createScratch } from "./app/scratch"
 import { createGoal } from "./app/goal"
 import { createUsageLimit } from "./app/usage-limit"
@@ -54,6 +54,7 @@ import { createStatsHub } from "../view/session-stats"
 import { usageSnapshot } from "../view/usage-snapshot"
 import { liveStatsInput } from "./app/stats"
 import { createAside } from "./app/aside"
+import { createQuickReplies } from "./app/quick-replies"
 import { createSetup } from "./app/setup"
 import { createAgentPicker } from "./app/agent-picker"
 import { createThemePicker } from "./app/theme-picker"
@@ -343,6 +344,7 @@ export function createApp(input: AppInput) {
     diagramView: undefined!,
     diagramMemo: undefined,
     sideChats: new Map(),
+    quickReplies: createQuickReplies(),
     rightScroll: 0,
     rightFocus: false,
     rightChatArea: undefined,
@@ -474,7 +476,7 @@ export function createApp(input: AppInput) {
     return { shells, agents }
   }
   /** A transcript with every option the app gives it; a chat switch makes its own through this, so views and model names keep applying. */
-  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, commandOf: (text) => slashMenu.command(text)?.end, frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
+  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, commandOf: (text) => slashMenu.command(text)?.end, quickReply: (message) => appState.quickReplies.under(message), frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
   appState.transcript = newTranscript()
   // Page states are created when the page first opens (its module loads lazily, see lazy-pages.ts).
   appState.contextState = {}
@@ -512,7 +514,7 @@ export function createApp(input: AppInput) {
     return open?.hub !== undefined && appState.sessionId ? { sessionId: appState.sessionId, directory: open.directory } : undefined
   }
   // What key hints call Alt: Option on a Mac. The platform is the caller's (main.ts passes process.platform; a test that passes none gets canonical `alt`).
-  configureKeyLabels({ setting: appState.tuiProfile.altLabel, platform: input.platform, altWorks: false, cmdKWorks: false })
+  configureKeyLabels({ setting: appState.tuiProfile.altLabel, platform: input.platform, altWorks: false, cmdKeys: [] })
   appState.customizeState = undefined!
   appState.settingsPageState = undefined!
   appState.extensionsState = undefined!
@@ -708,7 +710,7 @@ export function createApp(input: AppInput) {
     recoverMissingSession: () => recoverMissingSession(),
   })
   const { loadStorage, storageAction } = createStorage(ctx)
-  const { openAcp, acpKey } = createAcp(ctx)
+  const { openAcp, openAcpRegistry, acpKey } = createAcp(ctx)
   const { ideCommand, ideKey, syncIde, prepareIdeContext } = createIde(ctx)
   const peerCommands = createPeerCommands(ctx)
   const { openMarketplace, openAssets, catalogKey, catalogRows } = createPackageCatalogPages(ctx, { loadPackages: () => loadPackages() })
@@ -760,6 +762,7 @@ export function createApp(input: AppInput) {
   const subagents = createSubagents(ctx, { switchSession: (id) => switchSession(id), loadPage: (name) => loadPage(name), loadWorkflows: () => loadWorkflows(), loadEarlier })
   const { releaseBackgroundWriter, forkSession, rewind, navigateMessage, renameSession, jumpTo, forkAt, forkCommand, mergeFork, switchSession, changeSession, searchSessions, reloadSessions, openSessions, loadTitle, loadBranch, recoverMissingSession, verifySession } = createSession(ctx, {
     resetAudio: audio.reset,
+    chatPlace: () => chatPlace(),
     openWithTasks: (also) => openWithTasks(also),
     agentShellsForChat,
     newTranscript,
@@ -796,7 +799,15 @@ export function createApp(input: AppInput) {
   let todayController: Promise<ReturnType<typeof import("./app/today").createToday>> | undefined
   const loadToday = () => (todayController ??= import("./app/today").then((module) => module.createToday(ctx, { switchSession: (sessionId) => switchSession(sessionId) })))
   const today = { command: async (args: string) => (await loadToday()).command(args) }
-  const { titleCommand, pinCommand, settleCommand, prMetadata } = createSessionLifecycle(ctx, reloadSessions)
+  const { titleCommand, pinCommand, tuckCommand, snoozeCommand, chatPlace, prMetadata } = createSessionLifecycle(ctx, reloadSessions, {
+    switchSession: (id) => switchSession(id),
+    openNew: async (id) => {
+      const stayed = await placeNewSession(id)
+      await switchSession(id)
+      startNewChatPanel(ctx)
+      if (stayed) say(stayed, "info")
+    },
+  })
   const { fanoutCommand } = createFanout(ctx, { switchSession, openChanges: async () => { await loadPage("changes"); ctx.state.page = "changes"; await loadChanges() } })
   const { openMessageActions, copyCommand, exportSession, transcriptActionsKey } = createTranscriptActions(ctx, { chipped, loadPage: () => loadPage("transcriptActions"), sessionTitle: (...args) => sessionTitle(...args), rewind, forkAt, copyAnswer })
   const sessionTree = createSessionTree(ctx, { loadPage: (...args) => loadPage(...args), sessionTitle: (...args) => sessionTitle(...args), switchSession: (id) => switchSession(id), jumpTo: (entry) => jumpTo(entry), forkAt: (entry) => forkAt(entry), mergeFork: (id) => mergeFork(id), openMessageActions: (...args) => openMessageActions(...args) })
@@ -844,8 +855,8 @@ export function createApp(input: AppInput) {
     else await runSlash("/tools")
     requestFrame()
   }, (patch, panel) => changeProfile(patch, { session: true, panel }), (action) => sideAct(action))
-  const { askAside, openFetch, scrollAside, asideKey, loadAside, sideAct } = createAside(ctx)
-  const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
+  const { askAside, openFetch, scrollAside, asideKey, asideCard, typedAside, loadAside, sideAct } = createAside(ctx, { commandName: () => slashMenu.command()?.command.name, questionHeld: () => questionHeld() })
+  const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, openAcpRegistry, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
   const { openConnect, connectAction, loadProviders, providersAction } = createProviders(ctx, { takeModels, loadPage: (...args) => loadPage(...args), runSlash: (...args) => runSlash(...args), returnFromConnect })
   /** Effective keys: the defaults, `keybindings.json`, then `api.key` of extensions. */
   appState.bindings = input.bindings ?? (keybindingFile.entries.length > 0 || keybindingFile.contexts || keybindingFile.mouse ? buildBindings({ file: keybindingFile.entries, ...(keybindingFile.contexts ? { contexts: keybindingFile.contexts } : {}), ...(keybindingFile.mouse ? { mouse: keybindingFile.mouse } : {}) }).bindings : DEFAULT_BINDINGS)
@@ -955,7 +966,7 @@ export function createApp(input: AppInput) {
     prCommand,
     openReviews: reviews.open,
     openReviewJob: reviews.openJob,
-    titleCommand, pinCommand, settleCommand, prMetadata, fanoutCommand,
+    titleCommand, pinCommand, tuckCommand, snoozeCommand, prMetadata, fanoutCommand,
     openWorkflows,
     workflowCommand,
     askAside,
@@ -1107,6 +1118,7 @@ export function createApp(input: AppInput) {
   const find = createFind(ctx, { chatWidth: () => transcriptWidth() })
   const inline = createInline(ctx)
   const { onKey, runKeyAction } = createKeys(ctx, {
+    chatPlace,
     changeProfile: (patch) => changeProfile(patch),
     openPathInView: () => filePick.run(),
     changesClick,
@@ -1280,6 +1292,8 @@ export function createApp(input: AppInput) {
     fileOpen,
     rightRows: rightBar.rightRows,
     chatRows: (...args) => chatRows(...args),
+    asideCard,
+    typedAside,
     sidebarRows: (...args) => sidebarRows(...args),
     memoryPageData,
     memoryDirectory,
@@ -1315,6 +1329,7 @@ export function createApp(input: AppInput) {
     compactionLive,
     statusRow: (...args) => statusRow(...args),
     statusRows: (...args) => statusRows(...args),
+    modeTag: (...args) => modeTag(...args),
     suggestionPool,
     requestPanel: (...args) => requestPanel(...args),
     questionHeld: () => questionHeld(),
@@ -1328,7 +1343,7 @@ export function createApp(input: AppInput) {
     transcriptWidth: () => transcriptWidth(),
     promptStatusLine: (...args) => promptStatusLine(...args),
   })
-  const { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts } = createChrome(ctx, {
+  const { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, modeTag, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts } = createChrome(ctx, {
     loadBranch,
     ensureScratch,
     secretTail,

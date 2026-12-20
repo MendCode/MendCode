@@ -7,7 +7,6 @@ import { botsHidden, botsShown, customizeShowsBots } from "../src/ui/app/bots-ga
 import { probeBots } from "../src/ui/app/bots-probe"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
 import { SIDEBAR_WIDTH } from "../src/view/sidebar"
-import { CLICK_GUARD_MS } from "../src/view/sidebar-window"
 import { appHarness, cleanTemps, conversation, ids, NOW, tempDir } from "./session-ui-harness"
 
 afterAll(cleanTemps)
@@ -171,40 +170,10 @@ describe("the sidebar's New chat button and working chip", () => {
     await until(row, () => sidebarText(row).includes("New chat…"))
   })
 
-  test("a chip counts the sessions working now, only when some work; a click or w shows just those, and the same again gives the list back", async () => {
-    const quiet = botApp({ agentFile: true })
-    await quiet.app.start()
-    await until(quiet, () => sidebarText(quiet).includes("New chat"))
-    expect(sidebarText(quiet).split("\n").find((row) => row.includes("New chat"))).not.toMatch(/\d\s*│$/)
-    const busy = botApp({ agentFile: true, running: true })
-    await busy.app.start()
-    await until(busy, () => /New chat.* 1\s*│/.test(sidebarText(busy)))
-    const row = busy.text().findIndex((line) => line.includes("New chat"))
-    const col = busy.text()[row]!.indexOf("1", busy.text()[row]!.indexOf("New chat"))
-    // The list has stood still longer than the click guard, as it has by the time a hand reaches it.
-    busy.clock.at += CLICK_GUARD_MS + 50
-    busy.app.render()
-    await busy.type(`\x1b[<0;${col + 1};${row + 1}M`)
-    await until(busy, () => sidebarText(busy).includes("Plain chat"))
-    expect(sidebarText(busy)).not.toContain("Review the diff")
-    // The same chip flips it back: the view is a switch, not a search to leave with Esc.
-    busy.clock.at += CLICK_GUARD_MS + 50
-    busy.app.render()
-    const again = busy.text().findIndex((line) => line.includes("New chat"))
-    await busy.type(`\x1b[<0;${col + 1};${again + 1}M`)
-    await until(busy, () => sidebarText(busy).includes("Review the diff") || sidebarText(busy).includes("Bots"))
-    // The keyboard: the list takes focus with the arrow toward it, then w.
-    await busy.type("\x1b[D")
-    await busy.type("w")
-    await until(busy, () => !sidebarText(busy).includes("Review the diff"))
-    await busy.type("w")
-    await until(busy, () => sidebarText(busy).includes("Review the diff") || sidebarText(busy).includes("Bots"))
-  })
-
-  test("sidebarWorking off leaves the button alone", async () => {
-    const h = botApp({ agentFile: true, running: true, profile: { sidebarWorking: false } })
+  test("New chat stays beside Active and its working session count", async () => {
+    const h = botApp({ agentFile: true, running: true })
     await h.app.start()
     await until(h, () => sidebarText(h).includes("New chat"))
-    expect(sidebarText(h).split("\n").find((row) => row.includes("New chat"))).not.toMatch(/\d\s*│$/)
+    expect(sidebarText(h).split("\n").find((row) => row.includes("New chat"))).toMatch(/\+ New chat\s+● Active 1\s*│$/)
   })
 })

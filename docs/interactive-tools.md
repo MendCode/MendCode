@@ -97,6 +97,8 @@ The sweep timer exists only while a session is running. The daemon does not evic
 
 On the Claude engine, Claude Code's own Bash stops a background command at its `timeout`, capped by `BASH_MAX_TIMEOUT_MS`. MendCode starts `claude` with that variable at its largest value (about 24.8 days), or at `processLimits.lifetimeMinutes` when set, unless `BASH_MAX_TIMEOUT_MS` is already in the daemon's environment. `BASH_DEFAULT_TIMEOUT_MS` is untouched.
 
+A command that hangs never ends, so it sends no exit notice. When nothing a command started has used CPU or begun a new process for 5 minutes, its chat gets one notice that names the stuck program and its pid. MendCode does not stop it: the agent or you decide. `processLimits.quietMinutes` changes the minutes; 0 turns the notice off. This covers `shell` and Claude Code's Bash, its sub-agents' included, on macOS and Linux; commands that Codex, pi or an ACP agent run are not watched. Commands that wait on purpose are left alone: `sleep` and polling loops, watch modes, and programs with a TCP socket (servers, `ssh`, downloads), so a hung network transfer is not noticed.
+
 Compaction keeps background commands: the registry lives in the daemon, and the summary lists running ones with their ids. `shell_output` and `shell_kill` stay listed while the chat owns any. A daemon restart still ends them.
 
 ### Availability and transcript

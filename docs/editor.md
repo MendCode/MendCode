@@ -16,7 +16,7 @@ What the prompt does beyond typing, ported from v1: undo and redo, a stash for p
 
 | action | default key | does |
 |---|---|---|
-| `edit.undo` | `ctrl+_` (also `ctrl+/` in most terminals) | step back one edit (v1's `input_undo`) |
+| `edit.undo` | `ctrl+_` (also `ctrl+/` in most terminals, and `cmd+z` where the terminal hands it over) | step back one edit (v1's `input_undo`) |
 | `edit.redo` | `ctrl+y` | step forward again (v1's `input_redo`) |
 | `stash.push` | `ctrl+x p` | park the prompt and clear it |
 | `stash.pop` | `ctrl+x o` | bring the newest stash back |
@@ -315,7 +315,7 @@ A prompt over 16,000 characters is kept as a capped entry: its first 15,920 char
 
 `!` on an empty prompt switches to shell mode and runs the line as your own shell command, without a model call; its output joins the conversation for the next answer. `!!command` (a second `!` at the start of the line) runs it the same way but keeps the command and its output out of the model's history: the card in the transcript reads `$ command  local · not sent to the model`. Native engine only, like `!`; the output still sits in the session's event log and exports. `user.shell` takes `local: true` for it.
 
-`ctrl+z` suspends the client on Unix: raw mode and the alternate screen are restored after `fg`. It is rebindable as `terminal.suspend`.
+`ctrl+z` pressed twice suspends the client on Unix (the first press only says so, and a window opened without a shell, which could never bring it back, is not suspended): raw mode and the alternate screen are restored after `fg`. It is rebindable as `terminal.suspend`. Right after a chat is [tucked away or left for later](sidebar.md#tuck-away-and-later) it undoes that instead, until another key is pressed.
 
 Shift+arrows select graphemes; typing or deletion replaces the selection in one undo step. Home/End reach the buffer ends; Shift+Home/End select to them. Ctrl+A/E reach logical line boundaries, Ctrl+Shift+A/E select to them. Alt+A/E use wrapped visual lines; Alt+Shift+A/E select. Alt+B/F and Alt/Control+Left/Right move by word; Alt+Shift+B/F or Left/Right select words. Ctrl+Shift+D deletes the logical line, Ctrl+K/U delete to its end/start, Ctrl+D/Delete/Shift+Delete delete forward, Alt+D or Alt/Control+Delete delete the next word, Ctrl+W deletes the previous word. Shift/Control/Alt+Enter and Ctrl+J insert newlines when the terminal sends distinct encodings.
 

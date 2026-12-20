@@ -19,6 +19,8 @@ export type ToolContext = {
   cwd: string
   /** The session whose turn runs this call, for tools that record where their result came from (memory). */
   sessionId?: string | undefined
+  /** The user approved this very call on its card. */
+  userApproved?: boolean | undefined
   /** This call: the same in its `preview` and its `execute`, so a tool can hold what it runs to what the user was shown. */
   callId?: string | undefined
   /** Frozen by the engine before permission review; never persisted or sent to clients. */
@@ -389,6 +391,8 @@ export interface Tool<Args extends z.ZodType = z.ZodType> {
   /** The lowest tier that offers this tool to the model (docs/tiers.md); absent means every tier. Ignored while no `tier` is set. */
   tier?: import("@mendcode/protocol/wire").Tier
   args: Args
+  /** The schema the model is shown when `args` (which still validates every call) costs too much to send: the same keys, flatter. */
+  listedArgs?: z.ZodType
   execute(args: z.infer<Args>, context: ToolContext): Promise<ToolResult>
   /**
    * Optional read-only preview of what `execute` would change, shown to the user inside the approval

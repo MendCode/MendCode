@@ -29,6 +29,7 @@ export const FULL_MEMORY_DEFAULTS = {
   memoryMaxEntries: 100,
   memoryReviewEveryTurns: 6,
   memoryReviewDailyCap: 30,
+  dreamAt: "03:00",
 } as const satisfies Partial<Settings>
 
 /** Categories nightly consolidation may save by itself; the other tiers keep the four standing-rule ones. */
@@ -76,6 +77,15 @@ export function effectiveMemoryLine(settings: Settings, directory?: string): str
 
 /** Whether the full tier's extras (scores in the extractor prompt, nightly Dream defaults) apply. */
 export const fullMemoryTier = (settings: Settings): boolean => settings.tier === "full" && featureOn(settings, "memory_auto")
+
+/** The local time the daily Dream runs at ("HH:MM"): the one that was set, else 03:00 in full; undefined when it does not run. */
+export function dreamTime(settings: Settings): string | undefined {
+  const at = memorySettings(settings).dreamAt
+  return at === "off" ? undefined : at
+}
+
+/** What to save to turn the daily Dream off: full runs it without a time set, so there it takes an explicit "off". */
+export const dreamOff = (settings: Settings): "off" | null => fullMemoryTier(settings) ? "off" : null
 
 /** The categories consolidation may apply by itself for these (already effective) settings. */
 export const consolidationCategories = (settings: Settings): readonly string[] => fullMemoryTier(settings) ? FULL_CONSOLIDATION_CATEGORIES : STANDING_CONSOLIDATION_CATEGORIES

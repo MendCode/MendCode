@@ -281,7 +281,7 @@ The left session list, `height` rows by 38 cells. Action: `open` with `arg` = a 
 
 ### sidebar.top
 
-The left list's top row of buttons (New chat and Active, or the ones `sidebarButtons` lists): returning lines replaces the whole row. Input: `label` (its words, `sidebarNewChatLabel` or `New chat`), `style` (`button` or `row`, the profile's `sidebarNewChat`), `working` and `waiting` (the sessions that work, and that wait for you), `spinner`, `selected` (the keyboard is on the row) and `showWorking` (the profile keeps the live count), `active` (the sessions working or waiting) and `activeOnly` (the list shows only those). One line of `width` cells. The whole row opens the folder picker; a span with the action `working` (no `arg`) is the Active button: a click on it switches the list between all and active sessions. To add a button beside the built-in ones instead of drawing the row, use [`api.sidebarButton`](extensions-tui.md#add-a-sidebar-button). Return `undefined` to keep the built-in row. Only the list that holds the New chat row asks for it: the full list (all projects, bots, or an extension's sections).
+The left list's top row of buttons (New chat, or the ones `sidebarButtons` lists): returning lines replaces the whole row. Input: `label` (its words, `sidebarNewChatLabel` or `New chat`), `style` (`button` or `row`, the profile's `sidebarNewChat`), `working` and `waiting` (the sessions that work, and that wait for you), `spinner`, `selected` (the keyboard is on the row) and `showWorking` (the profile keeps the live count), `active` (the sessions working or waiting) and `activeOnly` (whether the Active filter is on). One line of `width` cells. The whole row opens [Go to](sidebar.md#go-to); a span with the action `working` (no `arg`) marks the count and does the same. To add a button beside the built-in ones instead of drawing the row, use [`api.sidebarButton`](extensions-tui.md#add-a-sidebar-button). Return `undefined` to keep the built-in row. Only the list that holds the New chat row asks for it: the full list (all projects, bots, or an extension's sections).
 
 ### sidebar:&lt;id&gt;
 
@@ -295,7 +295,7 @@ Three kinds share one slot. Return `undefined` for kinds you do not draw.
 |---|---|
 | `kind: "toast"` | `variant`, `title?`, `message`; return equal-width rows that float at the top right |
 | `kind: "limit"` | `view` (`state`, `provider?`, `message`, `resetsAt?`) and `chips` (`action`, `label`) |
-| `kind: "queue"` | `previews`, `delivery`, `held`, `heldBy?` (`cancel`, `restart` or `interrupt`: what ended the last turn), `paused`, `mode?`, `shell` |
+| `kind: "queue"` | `previews`, `delivery`, `held`, `heldBy?` (`cancel`, `restart` or `interrupt`: what ended the last turn), `paused`, `mode?`, `shell`, `replies?` (`at`, `text`: the short answer to a waiting message) |
 
 | Action | Does |
 |---|---|

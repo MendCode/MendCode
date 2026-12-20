@@ -45,11 +45,16 @@ describe("key names", () => {
       expect(parsed.ok).toBe(false)
       if (!parsed.ok) expect(parsed.error).toContain("reserved")
     }
-    for (const unknown of ["banana", "ctrl+1", "alt+", "leader+", "leader+ab", "f13", "ctrl+", ""]) expect(parseKeySpec(unknown).ok).toBe(false)
+    expect(parseKeySpec("cmd+shift+s")).toEqual({ ok: true, target: { kind: "direct", seqs: ["\x1b[115;10u"], label: "cmd+shift+s" } })
+    expect(parseKeySpec("cmd+z")).toMatchObject({ target: { seqs: ["\x1b[122;9u"] } })
+    for (const refused of ["leader+ctrl+x", "cmd+v", "cmd+1"]) expect(parseKeySpec(refused).ok).toBe(false)
+    for (const unknown of ["banana","ctrl+1", "alt+", "leader+", "leader+ab", "f13", "ctrl+", ""]) expect(parseKeySpec(unknown).ok).toBe(false)
   })
 
   test("actions: every built-in, command:<name>, page:<id>, modal:<id> and action:<id>; anything else is refused", () => {
     for (const action of KEY_ACTIONS) expect(parseAction(action)).toBe(action)
+    // A view that is gone: a `keybindings.json` that binds it still loads without a complaint.
+    expect(parseAction("sidebar.active")).toBe("sidebar.active")
     expect(parseAction("command:fetch")).toBe("command:fetch")
     expect(parseAction("page:dash.main")).toBe("page:dash.main")
     expect(parseAction("modal:git.pick")).toBe("modal:git.pick")
@@ -146,7 +151,7 @@ describe("keybindings.json", () => {
       ["!", "shell mode: run the line as a command (first character)"],
       ["ctrl+c", "clear the prompt · quit when it is empty"],
     ])
-    expect(rows.slice(16)).toEqual([...new Set([...createBindings().leader.keys()].map((key) => `ctrl+x ${key === "\x1b[B" || key === "\x1bOB" ? "down" : key}`))].map((key) => [key, expect.any(String)]).concat([["ctrl+g", "comment on the selection (or walk the newest answer)"], ["alt+q", "comment on the selection (or walk the newest answer)"], ["alt+l", "the pending comments: list, edit, reorder"], ["shift+f2", "previous recent model"], ["ctrl+z", "suspend terminal"], ["ctrl+t", "session widgets"], ["ctrl+f", "find in the transcript"], ["f2", "next model"], ["f3", "next effort"], ["alt+,", "previous effort"], ["alt+.", "next effort"], ["alt+r", "search earlier prompts"], ["alt+p", "earlier prompt, from any row"], ["alt+n", "later prompt, or the text being typed"], ["alt+up", "pull the newest queued prompt back to edit"], ["shift+f3", "select variant"], ["ctrl+alt+y", "scroll one line up"], ["ctrl+alt+e", "scroll one line down"], ["ctrl+alt+u", "scroll half a page up"], ["ctrl+alt+d", "scroll half a page down"], ["ctrl+\\", "focus the right panel or the open file (esc gives the keyboard back)"], ["alt+}", "focus the right panel or the open file (esc gives the keyboard back)"], ["alt+{", "show the open file or the right panel in the right slot"], ["alt+o", "open the file path in the selection, or in the item in view (a list when there are several)"], ["alt+x", "close the open file"],["ctrl+_", "undo prompt edit"], ["ctrl+y", "redo prompt edit"]]) as never)
+    expect(rows.slice(16)).toEqual([...new Set([...createBindings().leader.keys()].map((key) => `ctrl+x ${({ "\x1b[B": "down", "\x1bOB": "down" } as Record<string, string>)[key] ?? key}`))].map((key) => [key, expect.any(String)]).concat([["ctrl+g", "comment on the selection (or walk the newest answer)"], ["alt+q", "comment on the selection (or walk the newest answer)"], ["alt+l", "the pending comments: list, edit, reorder"], ["shift+f2", "previous recent model"], ["ctrl+z", "suspend terminal"], ["ctrl+t", "session widgets"], ["alt+t", "tuck the chat away and open the next one"], ["alt+g", "take back the last chat tucked away or left for later"], ["alt+v", "leave the chat for later"], ["ctrl+f", "find in the transcript"], ["f2", "next model"], ["f3", "next effort"], ["alt+,", "previous effort"], ["alt+.", "next effort"], ["alt+r", "search earlier prompts"], ["alt+p", "earlier prompt, from any row"], ["alt+n", "later prompt, or the text being typed"], ["alt+up", "pull the newest queued prompt back to edit"], ["shift+f3", "select variant"], ["ctrl+alt+y", "scroll one line up"], ["ctrl+alt+e", "scroll one line down"], ["ctrl+alt+u", "scroll half a page up"], ["ctrl+alt+d", "scroll half a page down"], ["ctrl+\\", "focus the right panel or the open file (esc gives the keyboard back)"], ["alt+}", "focus the right panel or the open file (esc gives the keyboard back)"], ["alt+{", "show the open file or the right panel in the right slot"], ["alt+o", "open the file path in the selection, or in the item in view (a list when there are several)"], ["alt+x", "close the open file"],["ctrl+_", "undo prompt edit"], ["ctrl+y", "redo prompt edit"]]) as never)
   })
 })
 

@@ -543,7 +543,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Plan and goal tools in every request](docs/tool-discovery.md) (`plan_tools`) | — | — | Opt-in | /tier plan_tools on |
 | [glob and grep in every request](docs/tool-discovery.md) (`find_tools`) | Included | Included | Included | /tier find_tools off |
 | [Screen settings tool in every request](docs/tool-discovery.md) (`ui_tool`) | — | Included | Included | /tier ui_tool on |
-| [Orientation block in the first message](docs/tool-discovery.md) (`orientation`) | — | Included | Included | /tier orientation off |
+| [Orientation block in the first message](docs/tool-discovery.md) (`orientation`) | Included | Included | Included | /tier orientation off |
 | [Git page (review, commit, worktrees)](docs/git.md) (`git_hub`) | — | Included | Included | /git · git.defaultTab |
 | [Git page push and pull request](docs/git.md) (`git_actions`) | — | Opt-in | Opt-in | experimental.git_actions |
 | [Quota refresh probe](docs/usage-limit.md) (`quota_refresh`) | Opt-in | Opt-in | Opt-in | /customize · quotaRefresh (paid probes off until a provider is listed; free usage reads of ChatGPT and Claude Code run by themselves; /tier quota_refresh off stops both) |
@@ -568,9 +568,10 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Plans kept as Markdown files](docs/plan-review.md) (`plan_files`) | — | Included | Included | /tier plan_files off · plan_files_location |
 | [Claude message threads](docs/message-threads.md) (`message_threads`) | Included | Included | Included | /tier message_threads off · zeroDataRetention |
 | [What's new for you](docs/whats-new.md) (`whats_new`) | — | Included | Included | /whatsnew · /whatsnew all · /tier whats_new off |
-| [image_gen without configuration](docs/attachments.md) (`image_default`) | — | Included | Included | /tier image_default off · image_generation.enabled |
+| [image_gen without configuration](docs/attachments.md) (`image_default`) | Included | Included | Included | /tier image_default off · image_generation.enabled |
 | [Emoji shortcodes in the prompt](docs/emoji.md) (`emoji_shortcodes`) | — | Included | Included | /tier emoji_shortcodes on\|off · emojiShortcodes |
 | [Custom emoji and packs](docs/emoji.md) (`custom_emoji`) | — | — | Included | /tier custom_emoji on\|off · mendcode emoji |
+| [Answers while it works](docs/sessions.md) (`quick_replies`) | — | Included | Included | /tier quick_replies on\|off |
 <!-- tiers:end -->
 
 ## Engines

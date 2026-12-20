@@ -31,11 +31,7 @@ The remote must be saved in `remotes.json` (`remote add` or `remote setup`). The
 | Taken here (`mendcode sync take ID`) | Writes it while it holds the lease | Refuses new prompts, naming this machine |
 | Made here | Writes it; the hub does not see it | Sees it after `mendcode sync handoff ID` |
 
-The remote mark appears on each chat the hub owns, not on the project header. Local and hub chats can share a project. The footer and top bar show the hub's folder, for example `<hub>:~/projects/app`.
-
-The `session.list` summary includes `hub` (the saved remote's name) and `hubDirectory` (its folder). Older mirrors get the folder from the next change feed without recopying events. The row follows the copied events: running, waiting for approval or idle.
-
-Prompts, cancellations and approval answers run on the hub, never in the mapped folder here. A chat taken here (`take`) becomes local and loses the marks.
+A chat the hub owns is marked as such on the device, because its folder here is only the mapped copy of the hub's and nothing runs there. The daemon adds `hub` (the saved remote's name) and `hubDirectory` (the hub's own folder, kept with the mirror's row) to its `session.list` summary; the sidebar row shows `@<hub>` after the age, the project group shows it when any of its chats is the hub's, and the footer and top bar read `<hub>:~/projects/app`. A prompt, cancel or approval for such a chat always goes to the hub and runs there; the mapped folder is never used to run tools. The row's state (running, waiting for approval, idle) is read from the copied events, so it follows the hub's turn as it streams in; while it waits, the row says whether for an approval, an answer or a plan review. A copy made before the folder was kept gets it once from the hub's change feed on the next round, without its events being copied again. A chat taken here (`take`) is a local chat again and loses the marks.
 
 A refused prompt says which machine owns the session and the command that moves it. `mendcode sync release ID` hands a taken session back (it also happens by itself after 10 idle minutes). `handoff ID` copies a session made here to the hub, which owns it from then on; this machine keeps a mirror. Neither moves a session while a turn runs.
 
@@ -98,7 +94,7 @@ Notes:
 
 ## A device that has a hub chat open
 
-A device with a run token tells the hub which of its chats a person has open on a screen (`attend`, sent when the set changes and after every new live connection; memory only on the hub). While that device is connected, the chat counts as attended: the hub's `unattendedApprovalTimeout` does not reject its approvals, the card shows on the device (the terminal title and notice read "needs input" from the copied events) and the device answers it. When the person closes the chat, or the device disconnects (after a few seconds' grace), the wait runs from its start. A plain sync token never counts, since it cannot answer. Changing the permission mode from the device acts on the hub like a local change: it applies to the calls that follow, and an approval already waiting stays waiting until it is answered. A hub that does not know `attend` refuses it once and the device does not ask again until its next connection.
+A device with a run token tells the hub which of its chats a person has open on a screen (`attend`, sent when the set changes and after every new live connection; memory only on the hub). While that device is connected, the chat counts as attended: the hub's `unattendedApprovalTimeout` does not reject its approvals, the card shows on the device (the terminal title and notice read "needs input" from the copied events) and the device answers it. When the person closes the chat, or the device disconnects (after a few seconds' grace), the wait runs from its start; a chat someone wrote in from a device keeps waiting for them until the hub restarts. A plain sync token never counts, since it cannot answer. Changing the permission mode from the device acts on the hub like a local change: it applies to the calls that follow, and an approval already waiting stays waiting until it is answered. A hub that does not know `attend` refuses it once and the device does not ask again until its next connection.
 
 ## Attachments to a hub chat
 

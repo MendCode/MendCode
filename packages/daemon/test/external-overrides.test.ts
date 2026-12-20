@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
+import type { AgentPort } from "@mendcode/engine-native"
 import type { EnginePort, TurnInput } from "@mendcode/kernel"
 import type { ItemId, ModelInfo, PermissionMode, SessionId } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
@@ -18,7 +19,7 @@ type Seen = { text: string; selection: TurnInput["selection"]; mode: PermissionM
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn() })
 
-async function boot(script?: (turn: TurnInput) => Promise<void>) {
+async function boot(script?: (turn: TurnInput, agents: AgentPort) => Promise<void>) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "mendd-external-")))
   const project = realpathSync(mkdtempSync(path.join(tmpdir(), "mendd-external-proj-")))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => rmSync(project, { recursive: true, force: true }))
@@ -32,12 +33,12 @@ async function boot(script?: (turn: TurnInput) => Promise<void>) {
     log: () => {},
     info: { engine: "native", model: "gpt-6-luna" },
     models: { selectable: true, defaults: { model: "gpt-6-luna" }, list: () => [...NATIVE, ...CLAUDE_MODELS, ACP] },
-    engine: ({ store: s }) => {
+    engine: ({ store: s, agents }) => {
       store = s
       const engine: EnginePort = {
         async runTurn(turn) {
           seen.push({ text: turn.text, selection: turn.selection, mode: turn.permissionMode(), authority: turn.authority?.text })
-          await script?.(turn)
+          await script?.(turn, agents)
           const itemId = turn.newItemId()
           turn.emit({ type: "item.started", itemId, kind: "agent_message" })
           turn.emit({ type: "item.completed", itemId, status: "ok", text: `answer to ${turn.authority?.text ?? turn.text}` })
@@ -194,6 +195,67 @@ test("applying a plan in the middle of an external turn lifts the plan agent's c
   expect(live).toEqual(["plan", "full"])
   await h.say(session, "now build")
   expect(h.seen.at(-1)).toMatchObject({ text: "now build", mode: "full" })
+})
+
+test("a message sent to the plan agent leaves plan when its plan is approved, with the access chosen then and no more", async () => {
+  const live: PermissionMode[] = []
+  const h = await boot(async (turn) => {
+    const chosen = { "approve with ask": "ask", "approve with full": "full" }[turn.text] as PermissionMode | undefined
+    live.push(turn.permissionMode())
+    if (chosen) {
+      turn.setPermissionMode(chosen)
+      // Read at once and after the session took the mode: never more than what was chosen.
+      live.push(turn.permissionMode())
+      await Bun.sleep(20)
+    }
+    live.push(turn.permissionMode())
+  })
+  const session = await h.open("claude-opus")
+  await h.client.send({ type: "session.permission.set", sessionId: session, mode: "full" })
+  await h.say(session, "approve with ask", { agent: "plan" })
+  expect(live.splice(0)).toEqual(["plan", "ask", "ask"])
+  await h.client.send({ type: "session.permission.set", sessionId: session, mode: "ask" })
+  await h.say(session, "approve with full", { agent: "plan" })
+  expect(live.splice(0)[2]).toBe("full")
+  // A plan nobody approved, and the next message to the plan agent, stay read-only.
+  await h.say(session, "rejected", { agent: "plan" })
+  expect(live.splice(0)).toEqual(["plan", "plan"])
+})
+
+test("approving a plan does not lift another read-only agent", async () => {
+  const live: PermissionMode[] = []
+  const h = await boot(async (turn) => {
+    turn.setPermissionMode("full")
+    await Bun.sleep(20)
+    live.push(turn.permissionMode())
+  })
+  writeFileSync(path.join(h.agentsDir, "reader.md"), "---\ndescription: Reads only\nmode: primary\npermission: plan\n---\nRead.")
+  const session = await h.open("claude-opus")
+  await h.say(session, "go", { agent: "reader" })
+  expect(live).toEqual(["plan"])
+})
+
+for (const [cap, mode, after] of [["plan", "full", "plan"], ["plan", "plan", "plan"], ["ask", "plan", "ask"]] as const) test(`a session kept on an agent limited to ${cap}, in ${mode}, keeps that limit after its plan is approved`, async () => {
+  const live: PermissionMode[] = []
+  const h = await boot(async (turn, agents) => {
+    if (!turn.text.endsWith("plan it")) return
+    // What Claude Code's engine does when the reviewer applies a plan (main.ts `planApplied`).
+    turn.setPermissionMode("full")
+    const target = agents.planExit!(turn.sessionId, "build")
+    agents.select!(turn.sessionId, target.name)
+    await Bun.sleep(20)
+    live.push(turn.permissionMode())
+  })
+  writeFileSync(path.join(h.agentsDir, "reader.md"), `---\ndescription: Limited\nmode: primary\npermission: ${cap}\n---\nRead.`)
+  const session = await h.open("claude-opus")
+  await h.client.send({ type: "session.agent.set", sessionId: session, agent: "reader" })
+  await h.client.send({ type: "session.permission.set", sessionId: session, mode })
+  expect(h.store().sessionAgent(session)).toBe("reader")
+  await h.say(session, "plan it")
+  expect(live).toEqual([after])
+  await h.say(session, "go on")
+  expect(h.seen.at(-1)!.mode).toBe(after)
+  expect(h.store().sessionAgent(session)).toBe("reader")
 })
 
 test("a session whose agent names a Claude Code model sends its turns to Claude Code; an agent on a native model leaves the turn's selection alone", async () => {

@@ -4,7 +4,7 @@ import { redactSecrets, type SessionEvent } from "@mendcode/protocol"
 export const REVIEW_DIGEST_LIMITS = { chars: 3_000, user: 2_400, agent: 200, minUser: 80 } as const
 
 /** Texts MendCode or another agent writes on the user's side of a chat, for events older than the `notice` mark. */
-const WRITTEN_FOR_USER = /^(\[background task |Background command |Internal child-task notification|\[workflow |\[reply from session |goal · continuing|daemon restarted · resumed)/
+const WRITTEN_FOR_USER = /^(\[background task |\[quiet command |Background command |Internal child-task notification|\[workflow |\[reply from session |goal · continuing|daemon restarted · resumed)/
 const TAG = /<\/?[a-z_]+[^>]*>/g
 
 /** The longest per-line cap that fits `budget`: short lines stay whole, long ones share what is left. */

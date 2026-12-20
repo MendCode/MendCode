@@ -23,6 +23,7 @@ import { ImageGenerationSettings } from "./image-generation"
 import { VoiceSettings } from "./voice"
 import { lazySchema, lazyValue } from "./lazy"
 import { SessionDraft, SessionLifecycle } from "./session-lifecycle"
+import { SessionLater } from "./session-place"
 
 /**
  * A whole number from `min` to `max`, as one schema with both bounds: `z.number().int().min().max()` builds three more schemas, each with
@@ -62,6 +63,12 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
   parentId: SessionId.optional(),
+  /** The session that started this one: the parent of a sub-agent, or the chat that opened it from its shell or with a tool. Absent for a chat a person opened and for a fork. */
+  launchedBy: SessionId.optional(),
+  /** Present while the chat waits in Later. */
+  later: SessionLater.optional(),
+  /** When the chat came back by itself (its hour came, or it needed an answer), so lists put it where it is seen: they order it by the later of this and its own activity. Kept for a week. */
+  backAt: z.number().int().nonnegative().optional(),
   agent: z.string().max(100).optional(),
   model: z.lazy(() => ModelChoice).optional(),
   permission: z.enum(["plan", "ask", "smart", "edits", "full"]).optional(),
@@ -596,8 +603,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   compactNoticePercent: z.union([z.literal("off"), intIn(10, 99)]).optional(),
   /** Minutes a provider keeps a prompt prefix after the last call, by provider id; replaces the built-in lifetime, and gives one to a provider that has none (compaction while idle stays off for it until then). */
   cacheLifetimeMinutes: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), intIn(CACHE_LIFETIME_MINUTES_RANGE.min, CACHE_LIFETIME_MINUTES_RANGE.max)).optional(),
-  /** Optional caps on the commands the agent leaves running (`shell` with `background`, `shell_session`; docs/interactive-tools.md). By default none: a command runs until it ends, the agent or the user stops it, or its chat is deleted. `lifetimeMinutes` stops one that runs longer; `idleMinutes` stops a `shell_session` terminal no tool call touched for that long. 0 or unset is no cap. `goalWaitMinutes` (default 30): how long an active goal waits on commands still running before one turn checks on them; it otherwise continues when one ends or the user writes. */
-  processLimits: z.object({ lifetimeMinutes: intIn(0, 525_600).optional(), idleMinutes: intIn(0, 525_600).optional(), goalWaitMinutes: intIn(1, 525_600).optional() }).optional(),
+  /** Optional caps on the commands the agent leaves running (`shell` with `background`, `shell_session`; docs/interactive-tools.md). By default none: a command runs until it ends, the agent or the user stops it, or its chat is deleted. `lifetimeMinutes` stops one that runs longer; `idleMinutes` stops a `shell_session` terminal no tool call touched for that long. 0 or unset is no cap. `goalWaitMinutes` (default 30): how long an active goal waits on commands still running before one turn checks on them; it otherwise continues when one ends or the user writes. `quietMinutes` (default 5, 0 off): how long a command may do nothing at all before its session is told it may be stuck. */
+  processLimits: z.object({ lifetimeMinutes: intIn(0, 525_600).optional(), idleMinutes: intIn(0, 525_600).optional(), goalWaitMinutes: intIn(1, 525_600).optional(), quietMinutes: intIn(0, 525_600).optional() }).optional(),
   /** How long Anthropic keeps what the native engine caches (docs/prompt-cache.md, "Cache lifetime"): `5m` (default, no `ttl` sent) or `1h` (`ttl: "1h"` on every breakpoint; writes cost 2x the input price instead of 1.25x). Anthropic API and Claude on Vertex only. */
   promptCacheTtl: z.enum(CACHE_TTLS).optional(),
   /** Opt-in: a `promptCacheTtl` of `1h` is also given to Claude Code when it is the engine, as `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` in its process environment (Claude Code v2.1.242 or later). Off when unset. */
@@ -624,8 +631,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   disabledExtensions: z.array(z.string().max(64)).max(200).optional(),
   /** Single resources of installed profiles turned off (`user:pkg/skills/foo`, `project:pkg/commands/review`); `profiles.resource` edits it. */
   disabledProfileResources: z.array(z.string().max(300)).max(1000).optional(),
-  /** Daily local time ("HH:MM") for Dream in every project active in the last 24 h; off when unset. */
-  dreamAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  /** Daily local time ("HH:MM") for Dream in every project active in the last 24 h. Unset: 03:00 in full, off in the other tiers; "off" turns it off in any (`dreamTime`). */
+  dreamAt: z.string().regex(/^(off|([01]\d|2[0-3]):[0-5]\d)$/).optional(),
   /** Model tokens one Dream run may spend in all its calls; DREAM_DEFAULT_MAX_TOKENS when unset. The run stops cleanly and its report says so. */
   dreamMaxTokens: intIn(1_000, 2_000_000).optional(),
   /** What Evolution does while Dream runs; `off` when unset. */

@@ -1032,7 +1032,8 @@ describe("native engine loop", () => {
     await engine.runTurn(plan.input)
     await engine.compact({ sessionId, turnId: ids("turn"), signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {} })
     // Tail selection reads the main model's limits; the summary still runs on the compaction role.
-    expect(asked).toEqual(["main", "subagent", "main", "plan", "main", "compaction"])
+    // With a history, each step first reads the main model's limits (twice) to know where it must pack.
+    expect(asked).toEqual(["main", "subagent", "main", "main", "main", "plan", "main", "compaction"])
     expect(requests.map((r) => [r.model, r.effort])).toEqual([
       ["gpt-6-sol", "high"],
       ["gpt-6-luna", "low"],

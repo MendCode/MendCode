@@ -11,41 +11,35 @@ afterAll(cleanTemps)
 
 const settle = async () => { await Bun.sleep(5) }
 
-test("btw keeps history through close/reopen and session switches; focus routes typing away from main", async () => {
+test("btw keeps history through close/reopen and session switches; typing goes to the card, never to main", async () => {
   const h = harness()
   await h.type("/btw first\r")
   await settle()
   expect(h.text().join("\n")).toContain("Side answer 1")
-  await h.type("main draft")
-  await h.app.onKey("\x1d")
   await h.type("follow up\r")
   await settle()
-  expect(h.app.editor.text).toBe("main draft")
+  expect(h.app.editor.text).toBe("")
   expect(h.threads.get(h.sessionId)?.messages.map((m) => m.text)).toEqual(["first", "Side answer 1", "follow up", "Side answer 2"])
   await h.app.onKey("\x1b")
-  expect(h.text().join("\n")).toContain("Side answer 2")
-  await h.app.onKey("\x1b]")
   expect(h.text().join("\n")).not.toContain("Side answer 2")
-  h.app.editor.clear()
+  await h.type("/new\r")
+  await h.type("\r")
+  expect(h.text().join("\n")).not.toContain("Side answer 2")
+  await h.type("/new\r")
+  await h.type("\r")
+  // `/btw` alone opens it ready to type; PgUp brings back the answer that was put away.
   await h.type("/btw\r")
   await settle()
+  await h.app.onKey("\x1b[5~")
   expect(h.text().join("\n")).toContain("Side answer 2")
-  // `/btw` alone opens it ready to type; esc gives the keyboard back to the prompt.
-  await h.app.onKey("\x1b")
-  await h.type("/new\r")
-  await h.type("\r")
-  expect(h.text().join("\n")).not.toContain("Side answer 2")
-  await h.type("/new\r")
-  await h.type("\r")
-  expect(h.text().join("\n")).toContain("Side answer 2")
-  await h.type("/btw clear\r")
+  await h.type("/clear\r")
   await settle()
   expect(h.text().join("\n")).not.toContain("Side answer 2")
   expect(h.threads.get(h.sessionId)?.messages).toEqual([])
   expect(h.sent.some((command) => command.type === "user.submit")).toBe(false)
 })
 
-test("side chat bottom sheet and right column fit every requested size and preserve main transcript", async () => {
+test("the /btw card fits every requested size, stands in the prompt's place and leaves the main transcript in view", async () => {
   for (const [width, height] of [[60, 20], [100, 30], [160, 45], [220, 60]]) {
     const h = harness(width, height)
     await h.type("/btw question\r")
@@ -55,9 +49,9 @@ test("side chat bottom sheet and right column fit every requested size and prese
     expect(rows).toHaveLength(height!)
     expect(rows.every((row) => textWidth(row) <= width!)).toBe(true)
     expect(rows.join("\n")).toContain("Side answer 1")
-    expect(rows.join("\n")).toContain("alt+] close")
-    if (width! < 110) expect(rows.findIndex((row) => row.includes("❭"))).toBeGreaterThan(rows.findIndex((row) => row.includes("Side answer 1")))
-    else expect(rows.some((row) => row.includes("Main answer") && row.slice(-56).startsWith("│"))).toBe(true)
+    expect(rows.join("\n")).toContain("Main answer")
+    expect(rows.filter((row) => row.includes("❭"))).toHaveLength(1)
+    expect(rows.findIndex((row) => row.includes("❭"))).toBeGreaterThan(rows.findIndex((row) => row.includes("Side answer 1")))
     await h.app.onKey("\x1b]")
     expect(h.text().join("\n")).toContain("Main answer")
   }
@@ -150,7 +144,8 @@ test("streaming and in-panel errors render; scrolling and clear do not mutate th
   expect(h.app.editor.text).toBe("")
   await h.type("/btw clear\r")
   await settle()
-  expect(h.text().join("\n")).toContain("Ask on the side, the work goes on")
+  expect(h.text().join("\n")).not.toContain("Provider failed")
+  expect(h.text().join("\n")).toContain("Ask…")
 })
 
 test("editor and reset target an existing project override without changing user widgets", async () => {

@@ -156,7 +156,8 @@ export function createRequests(ctx: AppContext, actions: {
   function questionHeld(): boolean {
     // Cheapest tests first: this runs every frame, and nothing is held unless a key came in the last HOLD_MS with text in the prompt.
     const left = lastKeyAt + HOLD_MS - now()
-    if (left <= 0 || editor.isEmpty()) return false
+    const side = state.sideChats.get(state.sessionId)
+    if (left <= 0 || editor.isEmpty() && !(side?.open && side.draft)) return false
     const request = state.transcript.pendingRequests[0]
     if (!request || request.kind !== "question" || batch?.requestId === request.requestId) return false
     holdTimer ??= setTimeout(() => { holdTimer = undefined; requestFrame() }, left + 20)

@@ -334,14 +334,14 @@ describe("footer in the app", () => {
     return { app, sent, footer, detail, screen: whole, topbar, chat, ev, tick: () => Bun.sleep(5) }
   }
 
-  test("the footer shows the agent and model, with context only in the topbar", () => {
+  test("the footer shows the model and never names the normal agent, with context only in the topbar", () => {
     const { app, footer, detail, topbar, chat, ev } = harness()
     app.render()
-    expect(footer()).toBe("Build")
+    expect(footer()).toBe("")
     expect(detail()).toBeUndefined()
     chat()
     app.onEvent(ev({ type: "usage.recorded", turnId: ids("turn"), provider: "p", model: "m", input: 16_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }))
-    expect(footer()).toBe("Build · m · p")
+    expect(footer()).toBe("m · p")
     // A 12-row terminal is too short for the full view's second row: the row stays one line.
     app.onEvent(ev({ type: "usage.recorded", turnId: ids("turn"), provider: "p", model: "m", input: 4_000, output: 0, reasoning: 0, cacheRead: 12_000, cacheWrite: 0 }))
     expect(detail()).toBeUndefined()
@@ -352,7 +352,7 @@ describe("footer in the app", () => {
     const { app, footer, topbar, chat, ev } = harness({ compactAtTokens: 32_000 })
     chat()
     app.onEvent(ev({ type: "usage.recorded", turnId: ids("turn"), provider: "p", model: "m", input: 16_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }))
-    expect(footer()).toBe("Build · m · p")
+    expect(footer()).toBe("m · p")
     expect(topbar()).toContain("50%")
   })
 
@@ -372,15 +372,15 @@ describe("footer in the app", () => {
     const { app, footer } = harness({ footer: ["state", "today", "cost"] })
     app.onGlobal({ type: "usage.today", gseq: 0, at: NOW, day: "2026-09-26", tokens: 1_234_567, calls: 3, costMicros: 420_000 } as never)
     // Placed segments follow the agent on the left, each a group of its own behind the divider (they were pushed to the right edge).
-    expect(footer()).toBe("Build │ today 1.2M │ cost $0.42")
+    expect(footer()).toBe("today 1.2M │ cost $0.42")
     app.onGlobal({ type: "usage.today", gseq: 0, at: NOW, day: "2026-09-26", tokens: 2_000_000, calls: 4 } as never)
-    expect(footer()).toBe("Build │ today 2M")
+    expect(footer()).toBe("today 2M")
   })
 
   test("the model segment follows the last usage event", () => {
     const { app, footer, ev } = harness({ footer: ["state", "model"] })
     app.onEvent(ev({ type: "usage.recorded", turnId: ids("turn"), provider: "p", model: "gpt-6-luna", input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 }))
-    expect(footer()).toBe("Build · GPT-6-Luna · p")
+    expect(footer()).toBe("GPT-6-Luna · p")
   })
 
   test("the branch is fetched when the segment is on, and again after each turn ends — not otherwise", async () => {
@@ -390,7 +390,7 @@ describe("footer in the app", () => {
     const { app, sent, footer, ev, tick } = harness({ footer: ["state", "branch"] })
     await tick()
     expect(sent.filter((c) => c.type === "git.branch")).toEqual([{ type: "git.branch", directory: "/work/app" }])
-    expect(footer()).toBe("Build │ git feature/x")
+    expect(footer()).toBe("git feature/x")
     const turnId = ids("turn")
     app.onEvent(ev({ type: "turn.completed", turnId }))
     await tick()
@@ -438,6 +438,6 @@ describe("footer in the app", () => {
   test("a persisted legacy footer setting cannot duplicate the topbar context", () => {
     const { app, footer, ev } = harness({ footer: ["context", "state"] })
     app.onEvent(ev({ type: "usage.recorded", turnId: ids("turn"), provider: "p", model: "m", input: 16_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }))
-    expect(footer()).toBe("Build · m · p")
+    expect(footer()).toBe("m · p")
   })
 })

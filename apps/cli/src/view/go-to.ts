@@ -1,4 +1,5 @@
 import type { SessionSummary } from "@mendcode/protocol"
+import { goToKey } from "../ui/key-labels"
 import { glyphs, marksFor, type ColorName, type Line, type Span } from "../ui/theme"
 import type { ShownState } from "./bot-state-mark"
 import { botIcon, type BotColor, type BotShape } from "./bot-icon"
@@ -45,8 +46,7 @@ export type GoPlace = { directory: string; shown: string; hub?: string; open?: b
 const KIND_OF_TAB: Record<number, number> = { [TAB_CHATS]: KIND_SESSION, [TAB_BOTS]: KIND_BOT, [TAB_PROJECTS]: KIND_PROJECT, [TAB_DEVICES]: KIND_DEVICE }
 const ORDER = [KIND_SESSION, KIND_BOT, KIND_PROJECT, KIND_DEVICE]
 const HEAD: Record<number, string> = { [KIND_SESSION]: "CHATS", [KIND_BOT]: "BOTS", [KIND_PROJECT]: "PROJECTS", [KIND_DEVICE]: "DEVICES" }
-/** Rows of each section under All with nothing typed, with something typed, and in the section's own tab. */
-const SHORT: Record<number, number> = { [KIND_SESSION]: 6, [KIND_BOT]: 3, [KIND_PROJECT]: 4, [KIND_DEVICE]: 4 }
+/** Rows of each section under All with something typed, and in a list of its own. */
 const TYPED = 20
 const OWN = 200
 
@@ -72,7 +72,10 @@ export type GoSources = {
   ascii?: boolean | undefined
 }
 
-/** The rows of the index's last query (`runSearch`), by section. With something typed the section of the best match comes first. */
+/**
+ * The rows of the index's last query (`runSearch`). With nothing typed All lists chats by latest activity; with something typed it holds
+ * every section, the one of the best match first.
+ */
 export function goSections(input: GoSources): GoList {
   const { index, tab } = input
   const byKind = new Map<number, number[]>(ORDER.map((kind) => [kind, []]))
@@ -83,7 +86,7 @@ export function goSections(input: GoSources): GoList {
   }
   const typed = Boolean(index.query)
   for (const items of byKind.values()) items.sort((a, b) => (typed ? index.score[b]! - index.score[a]! : 0) || index.recency[b]! - index.recency[a]! || a - b)
-  const own = KIND_OF_TAB[tab]
+  const own = KIND_OF_TAB[!typed && tab === TAB_ALL ? TAB_CHATS : tab]
   const shown = (own === undefined ? ORDER : [own]).filter((kind) => byKind.get(kind)!.length)
   if (typed && own === undefined) shown.sort((a, b) => index.score[byKind.get(b)![0]!]! - index.score[byKind.get(a)![0]!]!)
   const list: GoList = { lines: [], rows: [], total: 0 }
@@ -91,7 +94,7 @@ export function goSections(input: GoSources): GoList {
     const items = byKind.get(kind)!
     list.total += items.length
     if (own === undefined) list.lines.push({ head: HEAD[kind]!, total: items.length })
-    for (const item of items.slice(0, own !== undefined ? OWN : typed ? TYPED : SHORT[kind]!)) pushRow(list, rowOf(input, item))
+    for (const item of items.slice(0, own !== undefined ? OWN : TYPED)) pushRow(list, rowOf(input, item))
   }
   return list
 }
@@ -236,11 +239,12 @@ function detailRows(input: GoDraw, width: number): Line[] {
   return rows
 }
 
-function keysLine({ inner, ascii, actions, browsing, tab }: GoDraw): string {
+function keysLine(input: GoDraw): string {
+  const { inner, ascii, actions, browsing, tab } = input
   const enter = ascii ? "enter" : "↵"
   const [left, right, move] = ascii ? ["left", "right", "up/down"] : ["←", "→", "↑↓"]
   if (inner < NARROW) return [`${enter} ${browsing ? "new chat" : actions.enter}`, ...(browsing ? [`${right} in`, `${left} up`, "tab complete"] : [...(actions.fresh ? ["^n new"] : []), ...(tab === undefined ? [] : ["tab section"]), move])].join("  ")
-  return [`${enter} ${actions.enter}`, ...(browsing ? [`${right} go in`, `${left} go up`, "tab complete"] : [...(actions.fresh ? [`ctrl+n ${actions.fresh}`] : []), ...(tab === undefined ? [] : ["tab section"]), `${move} move`])].join("   ")
+  return [`${enter} ${actions.enter}`, ...(browsing ? [`${right} go in`, `${left} go up`, "tab complete"] : [...(actions.fresh ? [`ctrl+n ${actions.fresh}`] : []), ...(tab === undefined ? [] : ["tab section"]), `${move} ${input.tab === undefined ? "" : `${goToKey()} `}move`])].join("   ")
 }
 
 /**

@@ -54,16 +54,16 @@ describe("git output in the full view", () => {
 
   test("only the full view draws it; an opened card and a failure show the output as it came", () => {
     const output = "## main\n M src/b.ts"
-    expect(card("git status -sb", output, { git: true }).join("\n")).toContain("M src/b.ts")
-    expect(card("git status -sb", output, { git: true })[0]).toContain("main · 1 modified")
+    expect(card("git status -sb", output, { commandViews: true }).join("\n")).toContain("M src/b.ts")
+    expect(card("git status -sb", output, { commandViews: true })[0]).toContain("main · 1 modified")
     expect(card("git status -sb", output).join("\n")).toContain("## main")
-    expect(card("git status -sb", output, { git: true, level: "full" }).join("\n")).toContain("## main")
-    expect(card("git status -sb", output, { git: true, density: "line" })).toHaveLength(1)
-    expect(card("git status -sb", "fatal: not a git repository", { git: true, status: "error", exitCode: 128 }).join("\n")).toContain("fatal: not a git repository")
+    expect(card("git status -sb", output, { commandViews: true, level: "full" }).join("\n")).toContain("## main")
+    expect(card("git status -sb", output, { commandViews: true, density: "line" })).toHaveLength(1)
+    expect(card("git status -sb", "fatal: not a git repository", { commandViews: true, status: "error", exitCode: 128 }).join("\n")).toContain("fatal: not a git repository")
   })
 
   test("a long log is cut with how many more there are, inside the width", () => {
-    const rows = card("git log --oneline", Array.from({ length: 30 }, (_, at) => `a1b2c${String(at).padStart(2, "0")} ${"word ".repeat(30)}`).join("\n"), { git: true })
+    const rows = card("git log --oneline", Array.from({ length: 30 }, (_, at) => `a1b2c${String(at).padStart(2, "0")} ${"word ".repeat(30)}`).join("\n"), { commandViews: true })
     expect(rows).toHaveLength(12)
     expect(rows.at(-1)).toContain("+20 lines")
     expect(rows.every((row) => row.length <= 80)).toBe(true)

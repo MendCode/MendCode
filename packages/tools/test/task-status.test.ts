@@ -96,7 +96,7 @@ describe("task_status", () => {
     expect(await runTool(taskStatus, { action: "progress" }, context)).toMatchObject({ isError: false, output: "progress text" })
     expect(await runTool(taskStatus, { action: "progress", task_id: "ses_child" }, context)).toMatchObject({ isError: false, output: "progress text" })
     expect(seen).toEqual([{ task_id: undefined, action: "progress", timeout_ms: undefined }, { task_id: "ses_child", action: "progress", timeout_ms: undefined }])
-    expect(taskStatus.description).toContain("only when the user asks how far a sub-agent is")
+    expect(taskStatus.description).toContain("progress only when the user asks how far one is")
     expect(await runTool(taskStatus, { action: "progress" }, makeContext({ cwd: tempDir() }))).toMatchObject({ isError: true, output: "sub-agent progress is not available here" })
     // The other actions still need an id.
     expect((await runTool(taskStatus, { action: "wait" }, context)).isError).toBe(true)

@@ -51,6 +51,23 @@ export function toChatMessages(system: string, messages: readonly ModelMessage[]
   return wire
 }
 
+// Build a private wire copy: a request hook or trace may still hold the original body.
+function deepseekBody(body: WireMessage, model: string, messages: ModelMessage[], original: string): WireMessage {
+  const thinking = (body.thinking as { type?: string } | undefined)?.type
+  const enabled = thinking === "enabled" || (thinking === undefined && (model === "deepseek-flash" || model.startsWith("deepseek-v4-") || model === "deepseek-reasoner"))
+  if (!enabled || !Array.isArray(body.tools) || !body.tools.length) return body
+  const missing = () => new Error("[PROVIDER]: The earlier reasoning is missing; start a new session")
+  if (body.model !== model || JSON.stringify(body.messages) !== original) throw missing()
+  const assistants = messages.filter((message) => message.role === "assistant").filter((message) => message.content || message.toolCalls.length)
+  let index = 0
+  return { ...body, messages: (body.messages as WireMessage[]).map((message) => {
+    if (message.role !== "assistant") return message
+    const state = assistants[index++]?.reasoning
+    if (state?.provider !== "deepseek" || state.model !== model || !Array.isArray(state.blocks) || state.blocks.length !== 1 || typeof state.blocks[0] !== "string" || !state.blocks[0]) throw missing()
+    return { ...message, reasoning_content: state.blocks[0] }
+  }) }
+}
+
 function toChatTools(tools: ToolSpec[]) {
   return tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }))
 }
@@ -153,12 +170,17 @@ export function createChatCompletionsProvider(options: {
         ...(request.maxOutputTokens ? { max_tokens: request.maxOutputTokens } : {}),
         ...(effort ? reasoningParameter(effort, options.reasoningStyle ?? "reasoning_effort", options.reasoningLevels?.(model)) : {}),
       }
+      const original = options.id === "deepseek" ? JSON.stringify(built.messages) : undefined
       const configured = modelParameters(built, request)
       const transformed = (await request.transformBody?.(configured)) ?? configured
       const body = options.sonar ? perplexityBody(transformed) : transformed
       const keyForBody = request.cacheKeyForBody?.(body)
       if (options.id === "openrouter" && request.cacheKeyForBody) { if (keyForBody) body.prompt_cache_key = keyForBody; else delete body.prompt_cache_key }
       if (request.cacheMode === "off") delete body.prompt_cache_key
+      const wire = original !== undefined ? deepseekBody(body, model, messages, original) : body
+      if (wire !== body && Array.isArray(wire.messages)) {
+        for (const message of wire.messages) if (typeof message.reasoning_content === "string") secrets.push(message.reasoning_content)
+      }
       yield* guardedStream({
         providerId: options.id,
         signal: request.signal,
@@ -168,7 +190,7 @@ export function createChatCompletionsProvider(options: {
             providerId: options.id,
             url,
             headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...options.headers, ...request.headers },
-            body,
+            body: wire,
             doFetch: options.sonar ? (url, init) => (request.fetch ?? doFetch)(url, { ...init, redirect: "error" }) : request.fetch ?? doFetch,
             watchdog,
             secrets,
@@ -204,6 +226,7 @@ async function* readStream(input: { response: Response; watchdog: Watchdog; prog
   let usage: Usage | undefined
   const sources = input.sonar ? perplexitySources() : undefined
   const signed = providerId === "zenmux" ? zenmuxReasoningStream(input.model) : undefined
+  let deepseek = ""
   const runaway = (why: string) => new RetryableProviderError(`[PROVIDER]: ${providerId} ${why}, stream abandoned`)
   const onChunk = (bytes: number) => {
     watchdog.touch()
@@ -225,6 +248,7 @@ async function* readStream(input: { response: Response; watchdog: Watchdog; prog
     if (usage) yield { type: "usage", usage: neutralUsage(usage, ["llmgateway", "zenmux", "kilo", "cloudflare-ai-gateway"].includes(providerId), input.togetherai) }
     const reasoning = signed?.state()
     if (reasoning) yield { type: "reasoning_state", state: reasoning }
+    if (deepseek && !signal.aborted) yield { type: "reasoning_state", state: { provider: providerId, model: input.model, blocks: [deepseek] } }
     const sawToolCall = [...calls.values()].some((call) => call.name)
     yield { type: "finish", reason: finish === "length" ? "length" : finish === "tool_calls" || finish === "function_call" || sawToolCall ? "tool_calls" : "stop" }
   }
@@ -262,7 +286,11 @@ async function* readStream(input: { response: Response; watchdog: Watchdog; prog
         if (part.type === "text" && part.text) yield { type: "text", delta: part.text }
         if (part.type === "thinking") for (const thought of part.thinking ?? []) if (thought.type === "text" && thought.text) yield { type: "reasoning", delta: thought.text }
       }
-      const thought = delta?.reasoning_content || delta?.reasoning
+      if (providerId === "deepseek" && typeof delta?.reasoning_content === "string" && delta.reasoning_content) {
+        deepseek += delta.reasoning_content
+        input.progress.silentBytes = 0
+      }
+      const thought = providerId === "deepseek" ? undefined : delta?.reasoning_content || delta?.reasoning
       if (thought) yield { type: "reasoning", delta: thought }
       signed?.add(thought, delta?.reasoning_details)
       for (const part of delta?.tool_calls ?? []) {

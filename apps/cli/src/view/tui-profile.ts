@@ -429,11 +429,11 @@ export type TuiProfile = {
   placeholderText: string
   /** The left session list's first row ("Sessions" and the focus key); off gives the row to the sessions. */
   sidebarHeader: boolean
-  /** The Active button's live count and its colored mark (the sessions working or waiting now); off keeps it a muted dot with no number, the switch itself still works. */
+  /** Whether an extension's own top row (view `sidebar.top`) is told how many sessions work and wait; off tells it zero. */
   sidebarWorking: boolean
-  /** The buttons on the left list's top row, in order (`newChat,active`; each `token|icon|label`; `none` hides the row): see docs/sidebar.md "The button row". */
+  /** The buttons on the left list's top row, in order (`newChat`; each `token|icon|label`; `none` hides the row): see docs/sidebar.md "The button row". */
   sidebarButtons: string
-  /** The left list shows only the sessions working or waiting for you now (the Active button on the top row, `ctrl+x A`, `w` in the list); kept between runs. */
+  /** Remember the sidebar's Active filter across launches. */
   sidebarActiveOnly: boolean
   /** How the sidebar's New chat shows: a `button` (filled in the theme's colors, lit while it has focus) or the quiet `row` it used to be. */
   sidebarNewChat: SidebarNewChat
@@ -441,6 +441,8 @@ export type TuiProfile = {
   sidebarNewChatLabel: string
   /** How the left list draws: `quiet` (clear hierarchy, quiet projects folded) or the `classic` look. */
   sidebarStyle: SidebarStyle
+  /** Tucking the open chat away, or leaving it for later, opens the next one. On by default. */
+  sidebarNextChat: boolean
   /** The running sub-agents and background commands listed over the prompt; off leaves them to /tasks and ctrl+t. */
   showTasks: boolean
   /** Opt-in Jobs panel in the balanced/full dock; minimal draws no dock. */
@@ -724,6 +726,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarNewChat: "button",
   sidebarNewChatLabel: "",
   sidebarStyle: "quiet",
+  sidebarNextChat: true,
   showTasks: true,
   dockJobs: false,
   usageClock: true,
@@ -1122,6 +1125,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     sidebarActiveOnly: bool("sidebarActiveOnly"),
     sidebarNewChat: oneOf(SIDEBAR_NEW_CHATS, source.sidebarNewChat) ?? DEFAULT_TUI_PROFILE.sidebarNewChat,
     sidebarNewChatLabel: oneLine(source.sidebarNewChatLabel, 24),
+    sidebarNextChat: bool("sidebarNextChat"),
     sidebarStyle: oneOf(SIDEBAR_STYLES, source.sidebarStyle) ?? DEFAULT_TUI_PROFILE.sidebarStyle,
     showTasks: bool("showTasks"),
     dockJobs: bool("dockJobs"),

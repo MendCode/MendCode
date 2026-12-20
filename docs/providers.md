@@ -292,6 +292,10 @@ A ChatGPT subscription model offers `max` when the Codex catalog lists it; gpt-6
 | Messages | `max` is a 48k thinking budget and `none` is off; current Claude models take the level itself, as described below |
 | Gemini | `max` is 32,768 tokens; on Gemini 3 it is `high` |
 
+To use the API directly, open `/connect deepseek` or set `DEEPSEEK_API_KEY`. In `/model` choose `deepseek:deepseek-flash` or `deepseek:deepseek-v4-pro`. The catalog knows the one million token context of both and keeps the alias `deepseek-v4-flash`. Choose `none` to turn reasoning off, or `low`, `high` or `max` for the effort.
+
+With tools and reasoning on, DeepSeek requires the reasoning of every earlier answer, also of those that called no tool. MendCode keeps it only in memory, for the same session and model. If it is missing after you reopen the chat, change the model or make a copy, start a new session.
+
 models.dev's `null` fields (`interleaved`, `status`, `reasoning_options`) read as absent. An offline `models.dev.json` copied from models.dev therefore loads as it is.
 
 Checked live on 2026-10-17: chatgpt/gpt-6-luna answered a counting question with 220 reasoning tokens (right) at `max` and none (wrong) at `low`.

@@ -568,7 +568,7 @@ Only your own local terminal answers; dismissing a card answers nothing. A reque
 
 A sub-agent the `task` tool started in the background is handled the same way: its parent's model is told it waits and you get the card. A sub-agent may use the folders outside the project its parent was let into (an "approve for this session" of external directory access), never more than its parent; other session approvals are not shared.
 
-An approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) is rejected the same way after `unattendedApprovalTimeout` minutes (default 10, 0 waits for ever) and the turn ends; a terminal or paired phone that has the session open keeps it waiting. An ACP agent that gives up on its own request (`$/cancel_request`) takes the card with it.
+An approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) is rejected the same way after `unattendedApprovalTimeout` minutes (default 10, 0 waits for ever) and the turn ends; a chat you typed in from a terminal or a paired phone always waits for you, also while you look at another chat, and so does any session you have open there. An ACP agent that gives up on its own request (`$/cancel_request`) takes the card with it.
 
 An approval of such a child that nobody answers is rejected as timed out after `subagentApprovalTimeout` minutes (default 10, 0 waits for ever); the child is told why and its parent gets a notice. Your own session's approvals never time out.
 

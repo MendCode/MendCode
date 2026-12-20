@@ -17,6 +17,12 @@ export const KEYBOARD_PUSH = `\x1b[>${KEYBOARD_FLAGS}u`
 export const KEYBOARD_POP = "\x1b[<u"
 /** ⌘K as a terminal that hands it over writes it (the keyboard protocol's form, and what `/terminal-setup` has the others send). */
 export const CMD_K = "\x1b[107;9u"
+/** ⌘⇧S, ⌘⇧L and ⌘Z in the same form: tuck a chat away, leave it for later, and take that back (docs/sidebar.md). */
+export const CMD_SHIFT_S = "\x1b[115;10u"
+export const CMD_SHIFT_L = "\x1b[108;10u"
+export const CMD_Z = "\x1b[122;9u"
+/** A ⌘ letter, with Shift or not, as `translateKey` writes it. */
+export const CMD_LETTER = /^\x1b\[(9[7-9]|1[01]\d|12[0-2]);(9|10)u$/
 
 export type KeyboardState = "idle" | "asked" | "on" | "refused"
 
@@ -62,8 +68,11 @@ export function translateKey(seq: string, altBound: (seq: string) => boolean = (
   if (code >= 57358 && code <= 57360 || code >= 57441 && code <= 57454) return ""
   // Cmd+V (super, bit 8) reaches the app only when the terminal had no text to paste (an image alone on the clipboard): it is Ctrl+V, the image paste.
   if (other === SUPER && modifiers === SUPER && codepoint(base ?? code).toLowerCase() === "v") return "\x16"
-  // Cmd+K is one sequence whatever layout and lock keys the report names: the "Go to" window's key (keymap.ts, CMD_K).
-  if (other === SUPER && modifiers === SUPER && codepoint(base ?? code).toLowerCase() === "k") return CMD_K
+  // A ⌘ letter is one sequence whatever layout, shifted character and lock keys the report names (keymap.ts binds CMD_K, CMD_SHIFT_S…).
+  if (other === SUPER && !alt && !ctrl) {
+    const letter = codepoint(base ?? code).toLowerCase()
+    if (/^[a-z]$/.test(letter)) return `\x1b[${letter.charCodeAt(0)};${shift ? 10 : 9}u`
+  }
   if (other) return seq
   if (code >= KEYPAD_FIRST && code < KEYPAD_FIRST + KEYPAD.length) return modifiers & ~SHIFT ? seq : KEYPAD[code - KEYPAD_FIRST]!
   if (code >= 57344) return seq

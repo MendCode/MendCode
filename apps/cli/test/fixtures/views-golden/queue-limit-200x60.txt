@@ -1,5 +1,8 @@
-61a1292cc641e676
+a1cd2b4111fbeaab
    Sessions                  ← focus │   git /work/app
+                                     │     ┃ The cache key might ignore the directory. I should read the store module first and check how the key is built before touching anything.
+                                     │
+                                     │      ▤ Read src/store.ts  14 lines                                                                                                                            1s
                                      │      ⌕ Grep cache.get  3 matches in 2 files                                                                                                                   1s
                                      │      │ src/store.ts  2 matches
                                      │      │ 12  const hit = cache.get(name)
@@ -40,13 +43,10 @@
                                      │
                                      │     took 7s · ended 11:50 AM
                                      │
-                                     │ Queue                                                                                                             ctrl+s send now · ctrl+k drop last · alt+↑ edit
-                                     │ ┌─ 2 queued · After tools ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-                                     │ │                                                                                                                                                               │
-                                     │ │ … also update the changelog                                                                                                                  ↗ SEND   QUEUED  │
-                                     │ │ … and bump the version                                                                                                                              STEERING  │
-                                     │ │                                                                                                                                                               │
-                                     │ └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                     │ ╭─ 2 queued · After tools ───────────────────────────────────────────────────────────────────────────────────────────────────────────────  ↗ Send now  ctrl+s  ─╮
+                                     │ │  1. also update the changelog                                                                                                                                 │
+                                     │ │  2. and bump the version STEERING                                                                                                                             │
+                                     │ ╰─ ctrl+k drop last · alt+↑ edit ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                      │ Usage limit                                                                                                                       ctrl+s resume at reset · /limit
                                      │ ┌─ paused ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
                                      │ │                                                                                                                                                               │

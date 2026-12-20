@@ -88,6 +88,7 @@ See [advanced configuration](advanced-config.md) for daemon-owned overrides, def
 1. Open `/agent`. The list shows trusted primary agents with names, short descriptions and `(current)`.
 2. Use ↑↓ to select, then Enter to apply. Esc returns to chat.
 3. Or use `/agent <name>` directly. Success shows `agent: <name>` in a toast; an unknown name shows `unknown agent: <name>`.
+4. The footer names the agent while it is on. `/agent build` goes back to the normal one, which is not named.
 
 `/agents` remains the running-activity page.
 
@@ -152,8 +153,8 @@ Set or clear Display name in `/bot new` or `/bot edit <name>`.
 Creating a bot with capitals or accents derives its identifier and keeps the
 original spelling as its display name.
 
-A bot's chats list in one place, under the bot in the Bots section, in Active
-too; Projects holds only chats without a bot. A chat made through an ACP agent
+A bot's chats list in one place, under the bot in the Bots section;
+Projects holds only chats without a bot. A chat made through an ACP agent
 you set up by hand (`acp-agents.json`) that runs `hermes -p <profile> acp`, here
 or over `ssh`, is a chat of that Hermes bot and lists under it. With the Bots
 section hidden the chats list in Projects as plain ones. A bot row's `+`, or `n` while selected, opens
@@ -237,7 +238,7 @@ Daemon admission limits come from `settings.set`:
 | `subagentDepth` | 1 | 0 disables |
 | `subagentMaxChildren` | 4 | `/settings` → Subagents → `at once` |
 | `subagentMaxDescendants` | 16 | `/settings` → Subagents → `whole tree` |
-| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a terminal or paired phone that has the session open keeps it waiting, and so does a device synced with a run token that has the hub's chat open (it tells the hub with `attend`; see [sync](sync.md)); 0 waits for ever |
+| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a chat you typed in, or have open in a terminal or paired phone, keeps waiting, and so does a device synced with a run token that has the hub's chat open (it tells the hub with `attend`; see [sync](sync.md)); 0 waits for ever |
 | `subagentApprovalTimeout` | 10 | `settings.set` only; minutes a background sub-agent's approval waits before it is rejected as timed out (0 waits for ever) |
 
 `/settings` offers presets for the two concurrency limits. The limit error names the current number and the row to change. With `settings.set`, choose 1 to 64 direct children, 1 to 256 descendants and depth 0 to 16. Both timeouts take 0 to 1,440 minutes.

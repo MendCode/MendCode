@@ -141,6 +141,7 @@ unknown), under the session or directory it was made for:
 | `title` | a session's generated title (first turn, turn 3, every 15 turns, a requested regeneration) | `session-metadata.ts` |
 | `summary` | a session's summary, written when a reader asks for it | `session-metadata.ts` |
 | `recap` | `/recap` | `session.recap` |
+| `quickReply` | the short answer to a message typed while a turn runs ([sessions](sessions.md#answers-while-it-works)) | `quick-reply.ts` |
 | `memoryExtractor` | memories extracted after a turn | `memory-extraction.ts` |
 | `memoryAssistant` | the Memory page's assistant and side chat | `memory-assistant.ts` |
 | `dream` / `memoryConsolidator` | a Dream run and its semantic consolidation | `startDream` |

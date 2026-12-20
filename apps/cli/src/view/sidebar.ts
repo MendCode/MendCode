@@ -180,23 +180,29 @@ export const restingWorkflow = (session: { title: string; named?: boolean | unde
 
 /** The folder's top sessions in list order (pinned, then the ones a person wrote in last: see `sessionOrderAt`); a workflow's sessions stay out of it unless one is `current`. */
 export function projectSessions(sessions: readonly SessionSummary[], directory: string, current?: string) {
-  const section = (session: SessionSummary) => session.archivedAt !== undefined ? 2 : session.lifecycle?.pinnedAt !== undefined ? 0 : 1
+  const section = (session: SessionSummary) => session.archivedAt !== undefined ? 3 : session.later ? 2 : session.lifecycle?.pinnedAt !== undefined ? 0 : 1
   // The top sessions only: a sub-agent is counted on its parent's row (`↳N`) and listed under it on /sessions, never a row here, whether
   // or not the list holds its parent (a push can bring a child the list asked without, and the next list leaves it out again).
   return sessions.filter((session) => session.directory === directory && !session.parentId &&(session.sessionId === current || !restingWorkflow(session))).sort((a, b) => section(a) - section(b) || sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
 }
 
-/** The collapsed Settled row's stop among the hits and the keyboard's rows; never a session id (those are ULID-like). */
+/** Out of the list: tucked away, or left for later. */
+export const isAway = (session: { archivedAt?: number | undefined; later?: unknown }) => session.archivedAt !== undefined || (session.later ?? undefined) !== undefined
+/** When a chat in Later comes back: `in 5m`, `in 3h`, `in 2d`; nothing for one without an hour. */
+export function untilLabel(now: number, until: number | null): string {
+  if (until === null) return ""
+  const minutes = Math.max(1, Math.round((until - now) / 60_000))
+  if (minutes < 60) return `in ${minutes}m`
+  return minutes < 24 * 60 ? `in ${Math.round(minutes / 60)}h` : `in ${Math.round(minutes / (24 * 60))}d`
+}
+/** The stop of the folded row at the end (Later and Tucked away) among the hits and the keyboard's rows; never a session id (those are ULID-like). */
 export const SETTLED_ROW = "settled"
-/** The switch under New chat between every session and only the active ones (working or waiting for you). */
-export const ACTIVE_TOGGLE_ID = "active:"
-export const isActiveToggleId = (id: string) => id === ACTIVE_TOGGLE_ID
 /** The row id of a top-row button that runs an action (a keymap action, or an extension's `ext:<id>`): `button:<token>`. */
 const BUTTON = "button:"
 export const buttonId = (token: string) => `${BUTTON}${token}`
 export const isButtonId = (id: string) => id.startsWith(BUTTON)
 export const buttonToken = (id: string) => id.slice(BUTTON.length)
-/** The `+ N more` row under the open Settled shelf, which shows the next page of it. */
+/** The `+ N more` row under that shelf while it is open, which shows the next page of it. */
 export const SETTLED_MORE = "settled-more"
 
 /** What a session row's leading symbol says, most urgent first (the order t3code's status pill uses). */
@@ -206,7 +212,7 @@ const RUNNING_STATES: ReadonlySet<string> = new Set(["generating", "tool", "comp
 const MARK_RANK: Record<SessionMark, number> = { approval: 0, question: 1, plan: 2, error: 3, unread: 4, running: 5, queued: 6, settled: 7, idle: 8 }
 const MARK_FG: Record<SessionMark, ColorName> = { approval: "warning", question: "info", plan: "accent", running: "primary", error: "error", unread: "success", queued: "muted", settled: "muted", idle: "muted" }
 
-type SidebarSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt"> & Partial<Pick<SessionSummary, "archivedAt" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "since" | "pending" | "pendingKind" | "agents" | "compacting" | "named" | "createdAt" | "lastHumanAt" | "hub">>
+type SidebarSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt"> & Partial<Pick<SessionSummary, "archivedAt" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "since" | "pending" | "pendingKind" | "agents" | "compacting" | "named" | "createdAt" | "lastHumanAt" | "hub" | "later" | "backAt">>
 
 /**
  * The row's state: waiting for you (to approve, to answer, or to review a plan), working, failed, a reply you have not opened yet, queued
@@ -243,10 +249,10 @@ export function markSymbol(mark: SessionMark, { g, spinner, blink, ascii }: { g:
   return { text, fg: MARK_FG[mark] }
 }
 
-/** The rows the keyboard stops on, in drawing order: the sessions, with the settled ones folded into `SETTLED_ROW` until opened. */
-export function sidebarStops(sessions: readonly Pick<SessionSummary, "sessionId" | "archivedAt">[], settledOpen: boolean, settledShown = SETTLED_FIRST): string[] {
-  const live = sessions.filter((session) => session.archivedAt === undefined).map((session) => session.sessionId)
-  const settled = sessions.filter((session) => session.archivedAt !== undefined).map((session) => session.sessionId)
+/** The rows the keyboard stops on, in drawing order: the sessions, with the ones out of the list folded into `SETTLED_ROW` until opened. */
+export function sidebarStops(sessions: readonly Pick<SessionSummary, "sessionId" | "archivedAt" | "later">[], settledOpen: boolean, settledShown = SETTLED_FIRST): string[] {
+  const live = sessions.filter((session) => !isAway(session)).map((session) => session.sessionId)
+  const settled = sessions.filter(isAway).map((session) => session.sessionId)
   return settled.length === 0 ? live : [...live, SETTLED_ROW, ...(settledOpen ? [...settled.slice(0, settledShown), ...(settled.length > settledShown ? [SETTLED_MORE] : [])] : [])]
 }
 
@@ -260,7 +266,7 @@ function startOfDay(now: number): number {
 
 /**
  * One row per session: a state symbol, the title, then age, child sessions and the PR on the right. Groups are Pinned, Today,
- * Earlier and a Settled row that folds the settled sessions (showing the most urgent symbol among them) until it is opened.
+ * Earlier and one row that folds the chats in Later and the tucked away ones (showing the most urgent symbol among them) until it is opened.
  * The current session carries a bar in the margin; the selected row (with focus) gets the element fill and one muted detail line.
  * `spinner` is the activity tick's frame for running rows and `blink` its on/off for approval rows; with neither the rows are still.
  */
@@ -296,7 +302,7 @@ export function renderSessionSidebar(input: {
   const symbol = (mark: SessionMark) => markSymbol(mark, { g, spinner: input.spinner, blink: input.blink, ascii: input.ascii })
   // The header's right side: how many work and how many wait for you (the mark, a space, the count), else the focus hint.
   const counts = [...marks.values()].reduce((sum, mark) => ({ running: sum.running + (mark === "running" ? 1 : 0), approval: sum.approval + (waitsOnYou(mark) ? 1 : 0) }), { running: 0, approval: 0 })
-  const summary: Line = input.focused ? [{ text: "→ prompt", fg: "muted" }] : counts.running || counts.approval
+  const summary: Line = input.focused ? [{ text: (input.selected ?? input.current) === SETTLED_ROW ? "→ prompt" : "x tuck l later u undo", fg: "muted" }] : counts.running || counts.approval
     ? [...(counts.running ? [{ ...symbol("running"), text: `${symbol("running").text} ${counts.running}` }] : []), ...(counts.running && counts.approval ? [{ text: "  " }] : []), ...(counts.approval ? [{ text: `${g.ask} ${counts.approval}`, fg: "warning" as const }] : [])]
     : [{ text: "← focus", fg: "muted" }]
   // `sidebarHeader` off gives the title row and the blank under it to the sessions.
@@ -315,7 +321,7 @@ export function renderSessionSidebar(input: {
     const current = session.sessionId === input.current
     const selected = session.sessionId === picked
     // A running row counts up from the turn's start on the same tick that moves its spinner; every other row shows its age.
-    const time = mark === "running" && session.since !== undefined && input.now >= session.since ? elapsedLabel(input.now - session.since) : relativeTime(input.now, sessionActivityAt(session))
+    const time = session.later ? untilLabel(input.now, session.later.until) : mark === "running" && session.since !== undefined && input.now >= session.since ? elapsedLabel(input.now - session.since) : relativeTime(input.now, sessionActivityAt(session))
     const childCount = children.get(session.sessionId) ?? 0
     const pr = session.lifecycle?.pr
     // Compacting takes the time's place; sub-agents at work show their live count in the working colour, else the listed children stay dim.
@@ -336,9 +342,9 @@ export function renderSessionSidebar(input: {
     const detail = [branch ?? "", input.folder?.worktree ? `worktree ${input.folder.worktree}` : "", ...liveDetail(session), session.tool ? `tool ${session.tool}` : "", session.queued > 0 ? `${session.queued} queued` : "", session.paused ? "paused" : "", session.draft ? `draft ${draftSizeLabel(session.draft)}` : "", childCount ? `${childCount} child${childCount === 1 ? "" : "ren"}` : "", pr ? `PR ${pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open"}` : "", mark === "unread" ? "new reply" : mark === "error" ? "failed" : mark === "approval" ? "needs approval" : mark === "question" ? "asks you a question" : mark === "plan" ? "plan ready" : ""].filter(Boolean)
     if (detail.length) list.push({ line: [{ text: `  ${truncateEnd(detail.join(" · "), inner - 2)}`, fg: "muted" }], id: session.sessionId, detail: true, fill: true })
   }
-  const settled = input.sessions.filter((session) => session.archivedAt !== undefined)
+  const settled = input.sessions.filter(isAway)
   for (const session of input.sessions) {
-    if (session.archivedAt !== undefined) continue
+    if (isAway(session)) continue
     // The same time the order uses, so a group never repeats and a reply never lifts a row from Earlier to Today.
     const next = session.lifecycle?.pinnedAt !== undefined ? "Pinned" : sessionOrderAt(session) >= today ? "Today" : "Earlier"
     if (next !== group) { groupHeading(next); group = next }
@@ -348,7 +354,9 @@ export function renderSessionSidebar(input: {
     if (list.length) list.push({ line: [] })
     const urgent = settled.map((session) => marks.get(session.sessionId)!).sort((a, b) => MARK_RANK[a] - MARK_RANK[b])[0]!
     const shown = urgent === "settled" || urgent === "idle" ? symbol("settled") : symbol(urgent)
-    list.push({ line: spread([{ ...shown, text: `${shown.text} ` }, { text: "Settled", fg: "muted" }, { text: ` · ${settled.length}`, fg: "muted" }], [{ text: input.settledOpen ? mk.unfold : mk.fold, fg: "muted" }], inner), lead: [{ text: "  " }], id: SETTLED_ROW, fill: picked === SETTLED_ROW })
+    const tucked = settled.some((session) => session.archivedAt !== undefined)
+    const shelf = !tucked ? "Later" : settled.some((session) => session.archivedAt === undefined) ? "Later, Tucked away" : "Tucked away"
+    list.push({ line: spread([{ ...shown, text: `${shown.text} ` }, { text: shelf, fg: "muted" }, { text: ` · ${settled.length}`, fg: "muted" }], [{ text: input.settledOpen ? mk.unfold : mk.fold, fg: "muted" }], inner), lead: [{ text: "  " }], id: SETTLED_ROW, fill: picked === SETTLED_ROW })
     if (input.settledOpen) {
       const shownCount = input.settledShown ?? SETTLED_FIRST
       for (const session of settled.slice(0, shownCount)) sessionRow(session)

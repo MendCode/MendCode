@@ -15,7 +15,7 @@ const RANK: Readonly<Record<Tier, number>> = { minimalist: 0, balanced: 1, full:
 /** True when `tier` includes something that belongs to `needs`. No tier set means no gating: everything behaves as before tiers existed. */
 export const tierIncludes = (tier: Tier | undefined, needs: Tier) => tier === undefined || RANK[tier] >= RANK[needs]
 
-export const FEATURE_IDS = ["slash_menu", "extensions", "profiles", "profile_tools", "hooks", "mcp", "codegraph", "subagents", "script_workflows", "jev", "pets", "pet_generator", "voice", "computer", "browser", "browser_extension", "code_mode", "snip", "worktree_tool", "usage_resume", "threads", "pr_watch", "pr_review", "output_filters", "forecast", "pi", "thread_mcp", "codex_engine", "acp_registry", "storage_compact", "review_order", "session_meta", "fanout", "limit_checkpoint", "graph_context", "handoff", "instruction_includes", "profile_capabilities", "caveman", "webfetch_modes", "tool_discovery", "official_profiles", "orchestration_receipts", "autoresearch", "web_routing", "panel", "panel_orbit", "panel_models", "file_viewer", "memory_ux", "single_process", "lean_tools", "aux_tools", "harness_tools", "plan_tools", "find_tools", "ui_tool", "orientation", "git_hub", "git_actions", "quota_refresh", "idle_compact", "wait_cache", "compact_notice", "backlog", "task_worktree", "task_fork", "task_bare", "cheap_subagents", "claude_compact", "cache_countdown", "one_tree", "overlap_notes", "syntax_check", "advisor", "visible_plan", "graph_autopilot", "memory_auto", "resume_context", "plan_files", "message_threads", "whats_new", "image_default", "emoji_shortcodes", "custom_emoji"] as const
+export const FEATURE_IDS = ["slash_menu", "extensions", "profiles", "profile_tools", "hooks", "mcp", "codegraph", "subagents", "script_workflows", "jev", "pets", "pet_generator", "voice", "computer", "browser", "browser_extension", "code_mode", "snip", "worktree_tool", "usage_resume", "threads", "pr_watch", "pr_review", "output_filters", "forecast", "pi", "thread_mcp", "codex_engine", "acp_registry", "storage_compact", "review_order", "session_meta", "fanout", "limit_checkpoint", "graph_context", "handoff", "instruction_includes", "profile_capabilities", "caveman", "webfetch_modes", "tool_discovery", "official_profiles", "orchestration_receipts", "autoresearch", "web_routing", "panel", "panel_orbit", "panel_models", "file_viewer", "memory_ux", "single_process", "lean_tools", "aux_tools", "harness_tools", "plan_tools", "find_tools", "ui_tool", "orientation", "git_hub", "git_actions", "quota_refresh", "idle_compact", "wait_cache", "compact_notice", "backlog", "task_worktree", "task_fork", "task_bare", "cheap_subagents", "claude_compact", "cache_countdown", "one_tree", "overlap_notes", "syntax_check", "advisor", "visible_plan", "graph_autopilot", "memory_auto", "resume_context", "plan_files", "message_threads", "whats_new", "image_default", "emoji_shortcodes", "custom_emoji", "quick_replies"] as const
 export type FeatureId = (typeof FEATURE_IDS)[number]
 
 /** The release channel of the running binary (`channelOfVersion` in @mendcode/upgrade/releases; `local` is a build with no release tag). */
@@ -107,8 +107,8 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   // Parses each file an edit tool wrote with the runtime's own parsers; a clean file adds nothing to the result, a broken one a few lines.
   syntax_check: { label: "Syntax check after every edit", tier: "minimalist", mode: "tier", cost: [], legacy: true, own: "/tier syntax_check off", doc: "docs/syntax-check.md" },
   // Calls: one, only when the user confirms `p` in `/whatsnew` (opening it, `/whatsnew all` and `/changelog` call nothing). No tool, no prompt text. Minimalist keeps only the copyable prompt of the release notes.
-  // image_gen found by tool_search with no `image_generation` setting, while a ChatGPT login or an OpenAI key exists. Minimalist keeps it off unless configured.
-  image_default: { label: "image_gen without configuration", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier image_default off · image_generation.enabled", doc: "docs/attachments.md" },
+  // image_gen found by tool_search with no `image_generation` setting, while a ChatGPT login or an OpenAI key exists. In every tier: deferred, it adds nothing to a request.
+  image_default: { label: "image_gen without configuration", tier: "minimalist", mode: "tier", cost: ["tools"], legacy: true, own: "/tier image_default off · image_generation.enabled", doc: "docs/attachments.md" },
   whats_new: { label: "What's new for you", tier: "balanced", mode: "tier", cost: ["calls"], legacy: true, own: "/whatsnew · /whatsnew all · /tier whats_new off", doc: "docs/whats-new.md" },
   handoff: { label: "Focused session handoff", tier: "balanced", mode: "tier", cost: [], legacy: false, own: "/handoff <goal>", doc: "docs/sessions.md" },
   instruction_includes: { label: "Instruction includes", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "@relative/path in AGENTS.md", doc: "docs/prompt-modes.md" },
@@ -130,7 +130,8 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   find_tools: { label: "glob and grep in every request", tier: "minimalist", mode: "tier", cost: ["tools"], legacy: true, own: "/tier find_tools off", doc: "docs/tool-discovery.md" },
   // customize_ui listed: a model asked to hide a bar used it 20 times of 20; deferred, 14 of 20 (docs/tool-discovery.md).
   ui_tool: { label: "Screen settings tool in every request", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier ui_tool on", doc: "docs/tool-discovery.md" },
-  orientation: { label: "Orientation block in the first message", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "/tier orientation off", doc: "docs/tool-discovery.md" },
+  // On from minimalist: without it the model spent its first step listing files in 23 of 30 tasks, which costs more than the block.
+  orientation: { label: "Orientation block in the first message", tier: "minimalist", mode: "tier", cost: ["prompt"], legacy: false, own: "/tier orientation off", doc: "docs/tool-discovery.md" },
   acp_registry: { label: "ACP registry", tier: "full", mode: "tier", cost: [], legacy: false, own: "/tier acp_registry on", safe: true, doc: "docs/acp-engine.md" },
   storage_compact: { label: "Lossless storage compaction", tier: "minimalist", mode: "permit", cost: [], legacy: true, own: "storage --compact --offline --dir DATA", doc: "docs/storage.md" },
   extensions: { label: "Extensions", tier: "minimalist", mode: "kernel", cost: [], legacy: true, own: "MENDCODE_EXTENSIONS=0 · --pure", safe: true, doc: "docs/extensions.md" },
@@ -156,6 +157,8 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   jev: { label: "Adaptive reasoning (JEV)", tier: "full", mode: "tier", cost: ["calls"], legacy: false, own: "experimental.reasoning_auto", flag: "reasoning_auto", doc: "docs/reasoning.md" },
   // Permit: the tier only allows it; nothing is consulted until the user picks the advisor model (`/advisor <model>`).
   advisor: { label: "Advisor model", tier: "balanced", mode: "permit", cost: ["tools", "calls"], legacy: true, own: "/advisor <model>", tools: ["advisor"], doc: "docs/advisor.md" },
+  // Calls: one small call of the cheap model per message typed while a turn runs, only when the agent did not answer it within a moment. Nothing enters the chat's history.
+  quick_replies: { label: "Answers while it works", tier: "balanced", mode: "tier", cost: ["calls"], legacy: false, own: "/tier quick_replies on|off", doc: "docs/sessions.md" },
   // `:fire:` typed in the prompt becomes the fire emoji and `:` plus two letters lists names; the table loads on the first `:` typed. Terminal only: no tool, no prompt text. The `emojiShortcodes` setting still turns it off where the tier has it.
   emoji_shortcodes: { label: "Emoji shortcodes in the prompt", tier: "balanced", mode: "tier", cost: ["chrome"], legacy: true, own: "/tier emoji_shortcodes on|off · emojiShortcodes", doc: "docs/emoji.md" },
   // Your own `:name:` pictures and packs (`mendcode emoji`): the transcript draws them, the prompt lists them, `/emoji` shows them. Off, the terminal never looks at the emoji folder.
@@ -230,7 +233,7 @@ export const slashTier = (name: string): Tier => (MINIMALIST_SLASH as readonly s
  * Estimated tokens of system prompt plus tool definitions on every request, per tier, for the test pool of tools
  * (packages/daemon/test/tier.test.ts holds each tier to it). Setup and the tutorial quote it as "what it costs in context".
  */
-export const TIER_BASELINE_TOKENS: Readonly<Record<Tier, number>> = { minimalist: 3_500, balanced: 4_860, full: 6_400 }
+export const TIER_BASELINE_TOKENS: Readonly<Record<Tier, number>> = { minimalist: 3_000, balanced: 4_000, full: 5_600 }
 
 /** The slice of Settings the manifest reads; a real Settings object fits. */
 export type TierSettings = {

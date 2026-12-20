@@ -239,6 +239,23 @@ describe("mendd", () => {
     expect(idle.ok && idle.result).toMatchObject({ backgroundJobs: 0, keepAlive: { running: [] } })
   })
 
+  test("a Dream waiting for the sessions to rest is not work in hand: not counted, and it does not hold a restart", async () => {
+    const stopped: string[] = []
+    const dir = tempDir()
+    let dreamed = 0
+    const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }), onShutdown: () => void stopped.push("done"), dream: { complete: async () => { dreamed++; return { text: "{}" } } } as never })
+    cleanups.push(() => daemon.stop())
+    const { client, events } = await connect(daemon, "A")
+    const sessionId = await createSession(client)
+    await client.subscribe(sessionId, 0)
+    await client.send({ type: "user.submit", sessionId, text: "/tool 400", attachments: [] })
+    await until(() => events.some((e) => e.type === "item.started" && e.kind === "tool_call"))
+    expect((await client.send({ type: "dream.run", directory: "/repo" })).ok).toBe(true)
+    const status = await client.send({ type: "daemon.status" })
+    expect(status.ok && status.result).toMatchObject({ activeTurns: 1, backgroundJobs: 0, keepAlive: { running: ["turns"] } })
+    expect(dreamed).toBe(0)
+  })
+
   test("background.stop stops an engine's task by its listed id, says what it could not stop, and refuses an id nothing runs under", async () => {
     const dir = tempDir()
     let report: ((sessionId: SessionId, tasks: Array<{ id: string; description: string; kind: string }>, stop?: (taskId: string) => Promise<void>) => void) | undefined

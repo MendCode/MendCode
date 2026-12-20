@@ -1,5 +1,6 @@
 export { renderIntroPage } from "./intro-page"
 import { TIERS, promptCostLine, promptCostOf, promptCostWarning, promptFocusLabel, tierDiff, type BudgetPolicy, type SetupReport, type SetupPreset, type Tier } from "@mendcode/protocol/wire"
+import { dreamOff } from "@mendcode/protocol/memory-config"
 import type { DaemonInfoReport } from "@mendcode/protocol"
 import { glyphs as defaultGlyphs, type ColorName, type Glyphs, type Line } from "../ui/theme"
 import { isWide } from "../ui/breakpoints"
@@ -93,7 +94,7 @@ function choice(row: SetupRow, values: SetupValues, options: SetupOptions, direc
       return { type: "set", patch: { reducedMotion: !values.reducedMotion } }
     case "dream": {
       const next = cycle(DREAM_PRESETS, values.dreamAt ?? "off", direction)
-      return { type: "set", patch: { dreamAt: next === "off" ? null : next } }
+      return { type: "set", patch: { dreamAt: next === "off" ? dreamOff(values.tier ? { tier: values.tier } : {}) : next } }
     }
     case "retention": {
       const next = cycle(RETENTION_PRESETS, values.retentionDays === undefined ? "off" : String(values.retentionDays), direction)

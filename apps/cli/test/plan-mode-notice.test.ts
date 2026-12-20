@@ -21,9 +21,8 @@ test("entering plan mode says it is read-only, who plans and that the user revie
   h.app.render()
   const screen = h.text().join("\n")
   expect(screen).toContain("Plan mode: read-only · GPT-6-Astra plans · you review first")
-  expect(screen).toMatch(/Plan · GPT-6-Astra/)
-  expect(screen).not.toMatch(/Plan · plan mode/)
-  expect(screen).not.toMatch(/Plan · GPT-6-Luna/)
+  expect(screen).toContain("Plan · GPT-6-Astra")
+  expect(h.text().at(-1)).not.toMatch(/plan mode|GPT-6-Luna|exits/)
 })
 
 test("/plan with text enters plan mode and sends the text as the message; bare /plan only changes the mode", async () => {
@@ -56,15 +55,17 @@ test("/plan with text sends nothing when the daemon refuses the mode change", as
   expect(h.sent.filter((command) => command.type === "user.submit")).toHaveLength(0)
 })
 
-test("leaving plan mode names the agent and the model that run now, and other mode changes say nothing", async () => {
+test("leaving plan mode names the model that runs now and an agent the user chose, never the normal one; other mode changes say nothing", async () => {
   const { h, chat } = await planSession()
   chat.emit({ type: "session.permission", mode: "plan" })
   chat.emit({ type: "session.permission", mode: "ask" })
   await Bun.sleep(5)
   h.app.render()
-  expect(h.text().join("\n")).toMatch(/Plan mode off: build runs on .*luna/i)
-  expect(h.text().join("\n")).toMatch(/Plan mode off: build runs on .*luna.* · ask before edits/i)
-  expect(planModeNotice({ from: "plan", to: "full", report: undefined, planModel: undefined, buildModel: undefined, agent: undefined })).toBe("Plan mode off: build · full access")
+  expect(h.text().join("\n")).toMatch(/Plan mode off: runs on .*luna.* · ask before edits/i)
+  const left = (agent?: string, buildModel?: string) => planModeNotice({ from: "plan", to: "full", report: undefined, planModel: undefined, buildModel, agent })
+  expect(left()).toBe("Plan mode off · full access")
+  expect(left("build")).toBe("Plan mode off · full access")
+  expect(left("reviewer", "gpt-6-luna")).toBe("Plan mode off: reviewer runs on GPT-6-Luna · full access")
   expect(planModeNotice({ from: "ask", to: "edits", report: undefined, planModel: undefined, buildModel: undefined, agent: undefined })).toBeUndefined()
   expect(planModeNotice({ from: "plan", to: "plan", report: undefined, planModel: undefined, buildModel: undefined, agent: undefined })).toBeUndefined()
 })

@@ -22,16 +22,13 @@ test("the file round trips a display name while keeping its identifier", () => {
   }
 })
 
-test("a bot chat has one keyboard target with Bots visible and stays under its bot in Active", () => {
+test("a bot chat has one keyboard target with Bots visible and stands under its bot", () => {
   const session = { sessionId: "s", title: "Fix", directory: "/work", state: "generating", queued: 0, updatedAt: 100 } as const
   const bots = { ...report, bots: [{ ...report.bots[0]!, projects: [{ directory: "/work", state: "working" as const, sessions: [{ sessionId: "s" as never, title: "Fix", status: "running", updatedAt: 100 }] }] }] }
   const input: MultiInput = { sessions: [session as never], bots, current: "s", directory: "/work", focused: true, selected: "s", height: 30, now: 100, sections: ["bots", "projects"], scope: "all", icons: false, open: new Map() }
   expect(renderMultiSidebar(input).hits.filter((hit) => hit.id === "s")).toHaveLength(1)
-  const active = renderMultiSidebar({ ...input, activeOnly: true })
-  expect(active.hits.filter((hit) => hit.id === "s")).toHaveLength(1)
-  const rows = active.rows.map(plain)
+  const rows = renderMultiSidebar(input).rows.map(plain)
   expect(rows.findIndex((row) => row.includes("Fix"))).toBe(rows.findIndex((row) => row.includes("Ágil Review")) + 1)
-  expect(rows.join("\n")).not.toContain("Projects")
 })
 
 test("creation preserves capitals and derives only the identifier; edits keep it fixed", () => {

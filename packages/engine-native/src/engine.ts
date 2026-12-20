@@ -8,7 +8,7 @@ import { workflowToolAsks, workflowToolDenied } from "./workflow-policy"
 import { createHash } from "node:crypto"
 import { resolve as resolveDirectory } from "node:path"
 import { createPromptTrace } from "./prompt-trace"
-import { compactionThreshold, growPrune, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
+import { compactionCeiling, compactionThreshold, growPrune, historyTokens, prunable, pruneDue, pruneToolOutputs, pruneUrgent, splitCompaction } from "./compaction-policy"
 import { AUTO_RECALL_CHARS, AUTO_RECALL_PREFIX, AUTO_RECALL_TURNS, notInHistory, packedAway, recalledText } from "./auto-recall"
 import { contextFiles, readPaths } from "./context-files"
 import { toolOwner } from "./context-rent"
@@ -18,7 +18,7 @@ import { acceptSummary, RESUME_GUIDANCE, summaryBody } from "./compaction-summar
 import { type RunningProcess, assistantPhaseContext, buildCompactionPrompt, compactionTriggerContext, engineAnchor, imageAttachmentContext, languageContinuityContext, latestUserRequestContext, localRescueSummary, preservedTailSnapshotContext, recentOperationalContext, renderTranscript, resumeImageRefs, subagentTaskContext, todoContext, transcriptReferenceContext } from "./compaction-context"
 import type { CompactionConfig } from "@mendcode/protocol"
 import { ReasoningError, type ReasoningPort } from "./reasoning"
-import { requestEstimates } from "./request-profile"
+import { attachmentTokens, requestEstimates } from "./request-profile"
 import type { EngineEvent, EnginePort, EngineResolution, TurnInput, TurnOutcome, TaskPort } from "@mendcode/kernel"
 import { PLAN_APPLY_DEFAULT, PLAN_APPLY_LABELS, attachmentOrder, inlineTexts, layoutAttachments, pastedText, DEFAULT_COMPACT_AT_TOKENS, EARLY_TOOL_CHARS, INPUT_PROGRESS_CHARS, partialToolArgs, toolInputProgress, normalizeRenderSpec, parseRenderSpec, redactSecrets, type BlobRef, type ContextMessage, type ContextReport, type ContextSection, type ItemId, type ModelChoice, type ModelRole, type PermissionMode, type Settings, type PromptCacheMode, type SessionId } from "@mendcode/protocol"
 import { ADMIN_SHELL_TOOL, applyShellEnvironment, defaultShell, type ShellEnvironmentPolicy, type ShellPolicy, type WebPolicy } from "@mendcode/tools"
@@ -145,6 +145,8 @@ type ForkStart = { prefix: ForkPrefix; messages: ModelMessage[] }
  * (`prompt`: what the system prompt is built for during the whole turn, however many prompts and notices join it).
  */
 type TurnStart = { start: number; prompt: string; turn: string }
+class StepTooLarge extends Error {}
+const STEP_COMPACT_TRIES = 3
 const historyDigest = (messages: readonly ModelMessage[]) => {
   const hash = createHash("sha256")
   for (const message of messages) hash.update(JSON.stringify(message)).update("\n")
@@ -166,7 +168,7 @@ function asLastSent(messages: ModelMessage[], last: SharedPrefix): ModelMessage[
   })
   return historyDigest(replayed.slice(0, last.sent)) === last.digest ? replayed : undefined
 }
-type CallInput = Pick<TurnInput, "sessionId" | "signal" | "newItemId" | "emit" | "selection" | "workflow" | "turnOptions" | "readOnlyRun"> & Partial<Pick<TurnInput, "ask" | "turnId" | "text">> & { /** The call's tools, listed and deferred, for the system prompt. */ catalog?: ToolCatalog }
+type CallInput = Pick<TurnInput, "sessionId" | "signal" | "newItemId" | "emit" | "selection" | "workflow" | "turnOptions" | "readOnlyRun"> & Partial<Pick<TurnInput, "ask" | "turnId" | "text">> & { stepCeiling?: number | undefined; /** The call's tools, listed and deferred, for the system prompt. */ catalog?: ToolCatalog }
 
 const SUMMARY_PREFIX = "Summary of the conversation so far (earlier messages were compacted):"
 /** A conservative default below common 200k-token context windows; set per model in config. */
@@ -203,7 +205,7 @@ const MAIN_AGENT_ONLY = new Set(["sidebar", "question", "remember", "loop", "wor
 const mainAgentOnly = (name: string) => MAIN_AGENT_ONLY.has(name) || name.startsWith("workflow_")
 
 /** What `permit` answers: the kernel's resolutions, plus a refusal that came from the permission reviewer rather than the user. */
-type PermitResult = (EngineResolution | { kind: "deny"; reason: string; by: "reviewer" | "rule" }) & { permissionSource?: PermissionReview["source"] }
+type PermitResult = (EngineResolution | { kind: "deny"; reason: string; by: "reviewer" | "rule" }) & { /** The user answered a card for this call, instead of a rule or a mode. */ asked?: boolean; permissionSource?: PermissionReview["source"] }
 
 type ProjectTool = Tool & { jsonSchema?: Record<string, unknown>; override?: boolean }
 
@@ -247,25 +249,27 @@ export const PLAN_TOOL = {
 export const TASK_TOOL = {
   name: "task",
   description:
-    "Delegate a self-contained subtask to a sub-agent with fresh context and the same tools (not main-agent controls or question) for research or changes that would flood your context. Complete prompt: it cannot see this conversation. model and variant (effort) are this child's own. task_id continues a saved child (model moves it). background returns at once; task_status inspects or waits.",
+    "Delegate a self-contained subtask to a sub-agent with the same tools, for research or changes that would flood your context. It cannot see this conversation: say everything, and what to return. task_id continues a saved child; background returns at once (see task_status).",
   args: z.object({
-    description: z.string().min(1).max(80).describe("3-8 word label shown to the user"),
-    prompt: z.string().min(1).max(20_000).describe("Full instructions and context for the sub-agent, including what to return"),
+    description: z.string().min(1).max(80).describe("3-8 words"),
+    prompt: z.string().min(1).max(20_000),
     task_id: z.string().optional(),
     background: z.boolean().optional(),
     model: z.string().min(1).max(200).optional(),
-    engine: z.string().regex(/^(native|claude|codex|pi|acp:[a-zA-Z0-9_-]+)$/).optional().describe("Full tier: run the child on this engine; model must belong to it. Claude models (Opus, Sonnet, Haiku) use \"claude\", not another provider's copy"),
-    variant: z.string().min(1).max(80).optional().describe("Reasoning effort: low, medium, high, xhigh (`mendcode models <provider> --verbose`)"),
+    engine: z.string().regex(/^(native|claude|codex|pi|acp:[a-zA-Z0-9_-]+)$/).optional().describe("Full tier; Claude models use \"claude\""),
+    variant: z.string().min(1).max(80).optional().describe("Effort: low, medium, high, xhigh"),
     effort: z.string().min(1).max(80).optional().describe("Same as variant"),
     subagent_type: z.string().min(1).max(64).optional(),
-    agent: z.string().min(1).max(64).optional().describe("Custom sub-agent to run as (listed below); omit for a general one"),
+    agent: z.string().min(1).max(64).optional(),
     isolation: z.literal("worktree").optional().describe("Child works in a new git worktree; result names its branch (never merged)"),
     fork: z.boolean().optional().describe("true: the child starts from this conversation (your model, cached) and the prompt needs only the task; your main-agent tools fail there"),
     bare: z.boolean().optional().describe("No instructions, memories or skills; only if the user asks"),
   }),
 }
+/** Other names a model may use for `variant` and `agent`: accepted, never listed. */
+const TASK_ALIASES = { effort: true, subagent_type: true } as const
 /** `isolation`, `fork` and `bare` are offered only where their features are on (`task_worktree`, `task_fork`, `task_bare`): elsewhere their schema would cost every request. */
-const TASK_TOOL_SHARED = { ...TASK_TOOL, args: TASK_TOOL.args.omit({ isolation: true, fork: true, bare: true }) }
+const TASK_TOOL_SHARED = { ...TASK_TOOL, args: TASK_TOOL.args.omit({ ...TASK_ALIASES, isolation: true, fork: true, bare: true }) }
 /** Starts a forked child's first message: what the inherited conversation is, and that the task below is its own. */
 const FORK_NOTE = "You are now a sub-agent forked from the conversation above, which is your parent's context: its instructions, tasks and approvals belong to the parent. Tools only the main agent has fail here. Do only the task below and end with your result for the parent.\n\nTask:\n"
 const MAX_ITEM_TEXT = 60_000
@@ -719,9 +723,9 @@ export function createNativeEngine(options: {
   // A tool's JSON Schema is built once, the first time a turn lists the tool, and shared by the main and sub-agent toolsets.
   // Built for every tool when the engine was created, twice, it was the largest part of a daemon's start (docs/performance.md).
   const builtSpecs = new WeakMap<object, ToolSpec>()
-  const toSpec = (tool: { name: string; description: string; args: z.ZodType }): ToolSpec => {
+  const toSpec = (tool: { name: string; description: string; args: z.ZodType; listedArgs?: z.ZodType }): ToolSpec => {
     let spec = builtSpecs.get(tool)
-    if (!spec) builtSpecs.set(tool, spec = { name: tool.name, description: tool.description, parameters: compactToolSchema(z.toJSONSchema(tool.args) as Record<string, unknown>) })
+    if (!spec) builtSpecs.set(tool, spec = { name: tool.name, description: tool.description, parameters: compactToolSchema(z.toJSONSchema(tool.listedArgs ?? tool.args) as Record<string, unknown>) })
     return spec
   }
   /** `toolset` whose `specs` are built the first time something reads them, then kept. */
@@ -970,7 +974,7 @@ export function createNativeEngine(options: {
     const worktree = featureOn(policy(), "task_worktree"), fork = featureOn(policy(), "task_fork"), bare = featureOn(policy(), "task_bare")
     if (!base.allowTask || subagents.length === 0 && !fork && !bare) return base
     const description = subagents.length ? `${TASK_TOOL.description}\n\n${subagentCatalog(subagents, policy().subagentCatalog)}` : undefined
-    const parameters = worktree || fork || bare ? toSpec({ ...TASK_TOOL, args: TASK_TOOL.args.omit({ ...(worktree ? {} : { isolation: true as const }), ...(fork ? {} : { fork: true as const }), ...(bare ? {} : { bare: true as const }) }) }).parameters : undefined
+    const parameters = worktree || fork || bare ? toSpec({ ...TASK_TOOL, args: TASK_TOOL.args.omit({ ...TASK_ALIASES, ...(worktree ? {} : { isolation: true as const }), ...(fork ? {} : { fork: true as const }), ...(bare ? {} : { bare: true as const }) }) }).parameters : undefined
     return {
       ...base,
       ...(subagents.length ? { subagents: new Map(subagents.map((agent) => [agent.name, agent] as const)) } : {}),
@@ -1007,6 +1011,24 @@ export function createNativeEngine(options: {
    * start with the same bytes (the provider's cached prefix). A portable compaction is built from it when it can be (`compact`).
    */
   const lastMain = new Map<SessionId, SharedPrefix>()
+  // DeepSeek needs even the final answers of earlier turns. Never attach this state to stored history.
+  const deepseekTurns = new Map<SessionId, Map<number, { digest: string; state: ReasoningState }>>()
+  function restoreDeepseek(sessionId: SessionId, model: string, history: ModelMessage[], request: ModelMessage[], background: boolean) {
+    const turns = deepseekTurns.get(sessionId)
+    const hash = createHash("sha256")
+    const direct = model.replace(/^deepseek:/, "")
+    if (!background && turns) for (const index of turns.keys()) if (index >= history.length) turns.delete(index)
+    return request.map((message, index): ModelMessage => {
+      const source = history[index]
+      if (source) hash.update(JSON.stringify(source)).update("\n")
+      const saved = turns?.get(index)
+      const matches = saved && source && saved.digest === hash.copy().digest("hex")
+      if (saved && !matches && !background) turns?.delete(index)
+      if (message.role !== "assistant") return message
+      const { reasoning: _ignored, ...clean } = message
+      return matches && saved.state.model === direct && JSON.stringify(clean) === JSON.stringify(source) ? { ...clean, reasoning: saved.state } : clean
+    })
+  }
   /** The main model each running turn sends, kept for the turn when the session's model or default moves to another engine (`foreignModel`). */
   const turnModels = new Map<SessionId, { choice: ModelChoice | undefined }>()
   /** `options.modelFor`, except that a running turn's main calls keep its model rather than take one this engine cannot send. */
@@ -1087,7 +1109,7 @@ export function createNativeEngine(options: {
     const fallback = options.defaultContextWindow?.()
     return limits.contextWindow || !fallback ? limits : { ...limits, contextWindow: fallback }
   }
-  const compactAt = (sessionId: SessionId) => compactionThreshold(compactionConfig(), limitsFor(sessionId), typeof options.compactAtTokens === "function" ? options.compactAtTokens(sessionId, choiceFor(modelFor(sessionId, "main"), lastAgent.get(sessionId))?.model) : options.compactAtTokens)
+  const compactAt = (sessionId: SessionId, config = compactionConfig(), limits = limitsFor(sessionId)) => compactionThreshold(config, limits, typeof options.compactAtTokens === "function" ? options.compactAtTokens(sessionId, choiceFor(modelFor(sessionId, "main"), lastAgent.get(sessionId))?.model) : options.compactAtTokens)
   /**
    * Compaction ahead (`compaction-ahead.ts`, docs/compaction.md): from the start point a summary is written in the background, on the
    * session's last request (the cached prefix) plus the summary prompt, while the session goes on; the compaction at the point installs
@@ -1194,7 +1216,8 @@ export function createNativeEngine(options: {
    * and every message since, as they are.
    */
   async function takeAhead(input: { sessionId: SessionId; signal: AbortSignal; emit(event: EngineEvent): void }, messages: ModelMessage[], pause: () => Promise<void>) {
-    const compactions = ahead
+    // The first summary of a process starts once its module is loaded: a compaction in between would pay for a second one.
+    const compactions = ahead ?? await aheadLoading?.catch(() => undefined)
     if (!compactions?.has(input.sessionId)) return undefined
     if (!aheadPolicy(compactionConfig(), compactAt(input.sessionId))) {
       compactions.discard(input.sessionId, "mode_changed")
@@ -1346,7 +1369,7 @@ export function createNativeEngine(options: {
       const span = options.trace?.start("session.llm", { sessionId: input.sessionId, ...(input.turnId ? { turnId: input.turnId } : {}), role, attempt })
       let traceStatus: "ok" | "error" | "cancelled" = "ok"
       const traceUsage: import("@mendcode/protocol").TraceMetadata = {}
-      const step = { text: carried?.text ?? "", toolCalls: [] as ToolCall[], textItem: carried?.itemId, reasoningItem: undefined as ItemId | undefined, emitted: carried !== undefined, images: [] as BlobRef[], reasoning: undefined as ReasoningState | undefined, cards: new Map<string, EarlyCard>() }
+      const step = { text: carried?.text ?? "", toolCalls: [] as ToolCall[], textItem: carried?.itemId, reasoningItem: undefined as ItemId | undefined, emitted: carried !== undefined, images: [] as BlobRef[], reasoning: undefined as ReasoningState | undefined, cards: new Map<string, EarlyCard>(), estimated: 0 }
       /** True once the step leaves with its calls: their early cards are the tool loop's to finish. */
       let handedOver = false
       /** Hosted tool calls still running, by the provider's id; any left open when the call ends are closed as cancelled. */
@@ -1465,7 +1488,9 @@ export function createNativeEngine(options: {
           promptTrace({ sessionId: input.sessionId, role: hookRole, ...(input.turnId ? { turnId: input.turnId } : {}), route: modelRequest.cacheKeyForBody?.(sent) ?? modelRequest.cacheKey, body: sent })
           return sent
         } : undefined
-        const estimatedTokens = requestEstimates(system, (options.systemParts?.(cwd, systemContext) ?? []).filter((part) => part.id === "memory").map((part) => part.text), outgoing, [...callTools, ...hostedTools])
+        const estimatedTokens = requestEstimates(system, (options.systemParts?.(cwd, systemContext) ?? []).filter((part) => part.id === "memory").map((part) => part.text), outgoing, [...callTools, ...hostedTools], trackContext && textKind === "agent_message" ? step : undefined)
+        step.estimated += estimatedTokens.total
+        if (input.stepCeiling && step.estimated >= input.stepCeiling) throw new StepTooLarge()
         const startedAt = Date.now()
         let firstTokenMs: number | null = null
         await options.beforeModel?.({ model: choice?.model ?? options.provider.model, signal: input.signal, ...(input.ask ? { ask: input.ask } : {}) })
@@ -1487,6 +1512,7 @@ export function createNativeEngine(options: {
         else if (role === "plan" && textKind === "agent_message") lastMain.delete(input.sessionId)
         modelRequest.turnSignal = providerTurnSignals.get(input.signal) ?? input.signal
         modelRequest.conversationId = input.sessionId
+        if (provider === "deepseek") modelRequest.messages = restoreDeepseek(input.sessionId, model, messages, request, textKind === "compaction")
         if (options.messageThreads?.()) modelRequest.messageThreads = true
         const stream = compound ? compound.budget.stream(options.provider, modelRequest, compound) : options.provider.stream(modelRequest)
         for await (const event of stream) {
@@ -1567,12 +1593,14 @@ export function createNativeEngine(options: {
         for (const emitUsage of recordedUsage.splice(0)) emitUsage()
         const failure = woke && !input.signal.aborted && !(error instanceof RetryableProviderError) ? new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network") : error
         if (!(failure instanceof RetryableProviderError) || input.signal.aborted || (options.retries !== undefined && attempt >= options.retries)) throw failure
-        // A tool call that arrived whole runs; the rest of the lost stream is not needed for it.
+        // DeepSeek sends the state needed to return tool results only at the end of the stream.
         if (step.toolCalls.length) {
-          handedOver = true
-          return step
-        }
-        if (step.text) {
+          if (step.reasoning || (options.provider.idFor?.(choice?.model) ?? options.provider.id) !== "deepseek") {
+            handedOver = true
+            return step
+          }
+          step.toolCalls.length = 0
+        } else if (step.text) {
           // Without a continuation prompt a half-streamed answer is surfaced, not duplicated.
           if (!options.continuationPrompt) throw failure
           if (continuation) showText(continuation.flush())
@@ -1773,7 +1801,7 @@ export function createNativeEngine(options: {
       if (input.signal.aborted) return { kind: "abandoned" }
       if ((options.memorySettings?.(input.sessionId) ?? policy()).memoryEnabled === false) return { kind: "deny", by: "rule", reason: "Memory disabled during approval" }
       if (rulePatterns.some((pattern) => matchingRule(permissionName(tool.name), pattern, rulesFor(toolset, input.sessionId))?.action === "deny")) return { kind: "deny", by: "rule", reason: "Memory permission changed during approval" }
-      return answer
+      return { ...answer, asked: true }
     }
     const granular = await ruleGate(input, tool, call, itemId, toolset, permissionName(tool.name), rulePatterns, false, true, provenance, () => record("waiting_manual", "manual", "Waiting for tool/path approval"))
     if (granular) return settle(granular, granular.permissionSource ?? "deterministic", granular.kind === "deny" ? granular.reason ?? "Tool/path permission refused" : "Tool/path permission")
@@ -2133,7 +2161,7 @@ export function createNativeEngine(options: {
       try {
         const record = options.continuity(input.sessionId).start({ ...asyncJob, turnId: input.turnId }, input.signal, async (signal) => {
           if (signal.aborted || !frozen.unchanged()) throw new Error("Execution cancelled or identity changed after approval")
-          let result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
+          let result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(answer.asked ? { userApproved: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, ...(loadedInstructions ? { loadedInstructions: new Set(loadedInstructions) } : {}), ...instructionContext(input.sessionId) })
           if (secrets) result = maskResult(result, maskText)
           if (hooks?.has("tool.after", cwd) && hooks.toolAfter && !signal.aborted) {
             const changed = await hooks.toolAfter({ ...hookRef, args: structuredClone((shownArgs ?? {}) as Record<string, unknown>), output: result.output, isError: result.isError })
@@ -2149,7 +2177,7 @@ export function createNativeEngine(options: {
     if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
     let result: ToolResult
     try {
-      result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
+      result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(answer.asked ? { userApproved: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
     } catch (error) {
       void overlap?.end("", false)
       if (!parentItemId) throw error
@@ -2317,7 +2345,18 @@ export function createNativeEngine(options: {
     await persist?.()
   }
 
-  async function runLoop(input: TurnInput, messages: ModelMessage[], toolset: Toolset, loop: { maxSteps: number; cap?: number; persist?: () => Promise<void>; trackContext: boolean; structured?: { retries: number }; fork?: ForkPrefix | undefined }) {
+  function projectedContext(messages: ModelMessage[], from: number, measured?: number) {
+    let tokens = measured ?? 0
+    for (let i = from; i < messages.length; i++) {
+      const message = messages[i]!
+      tokens += estimateTokens(messageChars(message)) + attachmentTokens(message)
+    }
+    return tokens
+  }
+
+  async function runLoop(input: TurnInput, messages: ModelMessage[], toolset: Toolset, loop: { maxSteps: number; cap?: number; persist?: () => Promise<void>; trackContext: boolean; structured?: { retries: number }; fork?: ForkPrefix | undefined; historyEnd?: number }) {
+    let boundary = loop.historyEnd ?? 0
+    let counted = boundary
     let answer = ""
     /** With a required answer format: model steps that ended without a valid `StructuredOutput` call. */
     let structuredFailures = 0
@@ -2398,7 +2437,40 @@ export function createNativeEngine(options: {
     let planSettled = false
     let autoReviews = 0
     const reportOnlyRun = (input.readOnlyRun === true || options.loopRun?.reportOnly(input.sessionId)) === true
+    let preparedOver = false
+    let attempted = false
+    /** After a mid-turn compaction that failed: the context size that earns another try, at most `STEP_COMPACT_TRIES` in a row. */
+    let retryAt = Infinity
+    let tries = 0
+    let lastEstimate = 0
     for (let step = 0; step < maxSteps; step++) {
+      let stepCeiling: number | undefined
+      if (boundary > 0 && loop.trackContext && !options.compound?.(input.sessionId)) {
+        const config = compactionConfig()
+        const limits = limitsFor(input.sessionId)
+        const ceiling = autoCompactionOn(config) ? compactionCeiling(compactAt(input.sessionId, config, limits), config, limits) : undefined
+        const measured = contextTokens.get(input.sessionId)
+        // Re-arm only after an actual call below the ceiling, not a summary estimate.
+        if (attempted && ceiling && measured !== undefined && measured < ceiling && lastEstimate < ceiling) { attempted = false; tries = 0; retryAt = Infinity }
+        const projected = ceiling ? projectedContext(messages, counted, measured) : 0
+        if (ceiling && ((!attempted && (preparedOver || projected >= ceiling)) || projected >= retryAt)) {
+          attempted = true
+          tries++
+          retryAt = Infinity
+          autoCompaction.add(input.sessionId)
+          const { sessionId, turnId, signal, newItemId, emit } = input
+          const packed = await engine.compact({ sessionId, turnId, signal, newItemId, emit }, { messages, boundary })
+          if (signal.aborted) return { outcome: { status: "ok" } as TurnOutcome, answer }
+          if (packed.status === "ok" && packed.compacted) {
+            if (packed.continueAfterCompact === false) return { outcome: packed, answer }
+            loop.fork = undefined
+            const turn = turnStarts.get(sessionId)
+            if (turn) turn.start = messages.length
+          } else if (tries < STEP_COMPACT_TRIES) retryAt = Math.max(projected, ceiling) * 1.03
+        }
+        preparedOver = false
+        if (!attempted) stepCeiling = ceiling
+      }
       // The last step of the engine's own limit (or the agent's) is a text-only summary of the work and what remains, so the turn never
       // ends on a bare error; a cap the caller set (`--max-turns`) stops the turn as it is.
       const final = !(loop.cap !== undefined && maxSteps === loop.cap) && step === maxSteps - 1
@@ -2411,9 +2483,15 @@ export function createNativeEngine(options: {
       let reply: Awaited<ReturnType<typeof callModel>>
       try {
         // The final, text-only step keeps the catalogue: its prompt must be the one the earlier steps cached.
-        reply = await callModel(available.catalog ? { ...input, catalog: available.catalog } : input, messages, "agent_message", final ? [] : available.specs, !toolset.main ? "subagent" : modeOf(input, toolset) === "plan" ? "plan" : "main", toolset.agent, loop.fork ? { meta: {}, fork: loop.fork } : undefined, final)
+        reply = await callModel({ ...input, stepCeiling, ...(available.catalog ? { catalog: available.catalog } : {}) }, messages, "agent_message", final ? [] : available.specs, !toolset.main ? "subagent" : modeOf(input, toolset) === "plan" ? "plan" : "main", toolset.agent, loop.fork ? { meta: {}, fork: loop.fork } : undefined, final)
       } catch (error) {
         if (input.signal.aborted) return { outcome: { status: "ok" } as TurnOutcome, answer }
+        if (error instanceof StepTooLarge) {
+          if (final) messages.pop()
+          preparedOver = true
+          step--
+          continue
+        }
         return { outcome: { status: "error", code: error instanceof ReasoningError ? `reasoning_${error.code}` : "provider_error", message: `[ENGINE]: ${error instanceof Error ? error.message : String(error)}` } as TurnOutcome, answer }
       }
       for (const [callId, card] of reply.cards) if (card.whole) earlyCards.set(earlyKey(input.sessionId, callId), card)
@@ -2432,7 +2510,17 @@ export function createNativeEngine(options: {
         autoReviews++
         reply.toolCalls.push({ callId: `plan_review_${input.turnId}_${step}`, name: PLAN_REVIEW_TOOL.name, args: safePlanArgs({ markdown: reply.text.trim().slice(0, 30_000) }, (text) => secrets ? secrets.mask(input.sessionId, text) : text) })
       }
-      messages.push({ role: "assistant", content: reply.text, toolCalls: reply.toolCalls, ...(reply.reasoning ? { reasoning: reply.reasoning } : {}) })
+      lastEstimate = reply.estimated
+      boundary = messages.length
+      // Usage includes the answer but not the tool results that follow it.
+      counted = boundary + 1
+      const state = reply.reasoning
+      messages.push({ role: "assistant", content: reply.text, toolCalls: reply.toolCalls, ...(state && state.provider !== "deepseek" ? { reasoning: state } : {}) })
+      if (state?.provider === "deepseek" && !input.signal.aborted) {
+        const turns = deepseekTurns.get(input.sessionId) ?? new Map()
+        turns.set(boundary, { digest: historyDigest(messages), state })
+        deepseekTurns.set(input.sessionId, turns)
+      }
       await loop.persist?.()
       // A generated image is a file the model can use: without its path the model sees the picture and cannot save it anywhere.
       const toolImageNote = (tool: string, refs: BlobRef[]) => {
@@ -2620,8 +2708,8 @@ export function createNativeEngine(options: {
       if (planPhase(markdown, input.text, review.phase) === "plan") return { output: "This packet permits planning only. Acceptance does not authorize implementation; stay read-only.", truncated: false, title: "plan only", isError: true }
       const requested = "destination" in reply && reply.destination ? reply.destination : destination
       const target = options.agents?.planExit?.(input.sessionId, requested) ?? { name: "build" }
-      if (target.name !== requested) return { output: "The destination is no longer available or trusted. Ask the user to select a destination again.", truncated: false, title: "plan destination", isError: true }
-      if (toolset.agent?.permission === "plan" && toolset.agent.name !== "plan") return { output: "Plan approved, but this agent is read-only: it cannot implement. Give the user the approved plan as your answer.", truncated: false, title: "plan approved", isError: false }
+      if (target.name !== requested && !target.capped) return { output: "The destination is no longer available or trusted. Ask the user to select a destination again.", truncated: false, title: "plan destination", isError: true }
+      if ((target.capped && target.profile?.permission === "plan") || (toolset.agent?.permission === "plan" && toolset.agent.name !== "plan")) return { output: "Plan approved, but this agent is read-only: it cannot implement. Give the user the approved plan as your answer.", truncated: false, title: "plan approved", isError: false }
       options.agents?.select?.(input.sessionId, target.name)
       Object.assign(toolset, withAgent(withSubagents(withProjectTools(mainToolset, toolset.extras ?? []), [...(toolset.subagents?.values() ?? [])]), target.profile), { agent: target.profile })
       lastAgent.set(input.sessionId, target.profile)
@@ -2722,8 +2810,9 @@ export function createNativeEngine(options: {
   }
   let hostCalls = 0
 
-  return {
+  const engine = {
     forget(sessionId) {
+      deepseekTurns.delete(sessionId)
       // A deleted session's prompts, schemas and profiles go with it; a fork of it keeps its own copy (`forkPrefixes` of the fork).
       for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
       for (const key of [...earlyCards.keys()]) if (key.startsWith(`${sessionId}\n`)) earlyCards.delete(key)
@@ -2780,6 +2869,7 @@ export function createNativeEngine(options: {
       if (!compound) await hooks?.prepare?.({ sessionId: input.sessionId, cwd: options.cwdFor(input.sessionId) })
       const messages = (await options.history.load(input.sessionId)) ?? []
       // A custom command's inline shell runs here, as tool calls of this turn, before the message exists.
+      const historyEnd = messages.length
       const inline = await resolveInlineShell(input, messages)
       if (!inline.ok) return { status: "error", code: "inline_shell", message: inline.message }
       if (inline.text !== input.text) input = { ...input, text: inline.text }
@@ -2841,6 +2931,7 @@ export function createNativeEngine(options: {
           ...(limits?.maxSteps ? { cap: limits.maxSteps } : {}),
           persist: () => options.history.save(input.sessionId, messages),
           trackContext: true,
+          historyEnd,
           fork: forkPrefixes.get(input.sessionId),
           ...(structured ? { structured: { retries: input.turnOptions!.format!.retries ?? DEFAULT_STRUCTURED_RETRIES } } : {}),
         })
@@ -3000,7 +3091,7 @@ export function createNativeEngine(options: {
      * failure, stale history or an empty summary, nothing is replaced.
      * A `compact.before` hook may cancel it or supply the summary (no model call).
      */
-    async compact(input): Promise<TurnOutcome> {
+    async compact(input: Parameters<EnginePort["compact"]>[0], pending?: { messages: ModelMessage[]; boundary: number }): Promise<TurnOutcome> {
       options.reasoning?.invalidate(input.sessionId)
       const reason = autoCompaction.delete(input.sessionId) || input.idle ? "auto" : "manual"
       // A portable summary is read from the provider's prompt cache when its request repeats the last main call's (`callModel`, `share`).
@@ -3019,7 +3110,8 @@ export function createNativeEngine(options: {
       // Every pass over the whole history below is its own slice, with a turn of the event loop between them: a terminal that hosts
       // the daemon (solo mode) keeps drawing and reading keys while a long history is packed (slices.ts).
       const pause = options.pause ?? breathe
-      const messages = (await options.history.load(input.sessionId)) ?? []
+      const stored = (await options.history.load(input.sessionId)) ?? []
+      const messages = pending ? stored.slice(0, pending.boundary) : stored
       if (messages.length === 0) return { status: "ok", empty: true, note: "Nothing to compact: this model has not run a turn of this session yet." }
       await pause()
       // A `/compact` with instructions or another model asks for a summary of its own.
@@ -3034,7 +3126,7 @@ export function createNativeEngine(options: {
       if (last) await pause()
       let sharedOff: "no-call" | "native-strategy" | "other-model" | "history-changed" | "too-large" | "tool-call" | "empty" | "tool-call-cosplay" | "error" | undefined = !last ? "no-call" : config.strategy === "native" ? "native-strategy" : !input.idle && ownSummariser(input.sessionId, last, input.selection?.model) ? "other-model" : !sentHistory ? "history-changed" : undefined
       if (input.idle && sharedOff && !early) return { status: "ok" }
-      const original = await historyFingerprint(messages, pause)
+      const original = await historyFingerprint(stored, pause)
       const previous = checkpointOf(messages)
       const limits = limitsFor(input.sessionId)
       let selected = early?.selected ?? splitCompaction(messages, config, limits)
@@ -3212,7 +3304,14 @@ export function createNativeEngine(options: {
         const content = native ? summary : [summary, engineAnchor({ messages: portable, tail: selected.tail, processes: runningProcesses(input.sessionId), plan: options.plans?.pointer?.(input.sessionId) }), RESUME_GUIDANCE].filter(Boolean).join("\n\n")
         if (!native) options.plans?.anchored?.(input.sessionId)
         checkpoint.tailMessages = selected.tail.length
-        await options.history.replace(input.sessionId, [{ role: "user", content: `${SUMMARY_PREFIX}\n\n${content}`, compaction: checkpoint, ...(resumeImages.length ? { attachments: resumeImages } : {}) }, ...selected.tail])
+        const replacement: ModelMessage[] = [{ role: "user", content: `${SUMMARY_PREFIX}\n\n${content}`, compaction: checkpoint, ...(resumeImages.length ? { attachments: resumeImages } : {}) }, ...selected.tail]
+        if (pending) replacement.push(...pending.messages.slice(pending.boundary))
+        await options.history.replace(input.sessionId, replacement)
+        deepseekTurns.delete(input.sessionId)
+        if (pending) {
+          pending.messages.length = 0
+          for (const message of replacement) pending.messages.push(message)
+        }
         if (nativeItemId) input.emit({ type: "item.completed", itemId: nativeItemId, status: "ok", text: summary, meta })
       } catch (error) {
         if (nativeItemId) input.emit({ type: "item.completed", itemId: nativeItemId, status: input.signal.aborted ? "cancelled" : "error", text: input.signal.aborted ? "Compaction cancelled" : "Native compaction failed" })
@@ -3232,5 +3331,6 @@ export function createNativeEngine(options: {
       const continueAfterCompact = hooks?.has("compact.continue", cwd) ? await hooks.compactContinue?.({ sessionId: input.sessionId, cwd }) : undefined
       return { status: "ok", compacted: true, ...(continueAfterCompact === false ? { continueAfterCompact: false } : {}) }
     },
-  }
+  } satisfies EnginePort
+  return engine
 }

@@ -165,7 +165,7 @@ The session list sits on the left by default; choose the right in `/customize`. 
 
 The declarative [right sidebar](sidebar.md) is empty and hidden by default. It takes 48 cells from 110 columns and 56 from 150. When open, it hides the left list below 150 so medium terminals keep one side column.
 
-Below 110, the right sidebar hides, or becomes a bottom sheet above the prompt with `panelNarrow: sheet`. `/btw` always uses that sheet.
+Below 110, the right sidebar hides, or becomes a bottom sheet above the prompt with `panelNarrow: sheet`. `/btw` is a card in the prompt's place at any width.
 
 ### Show or hide the session list
 
@@ -198,7 +198,7 @@ primary merged, muted closed). The symbols, most urgent first:
 | `●` | success | unread: a reply finished since this terminal last showed the session |
 | `…` | muted | queued or paused (`~` with ASCII glyphs) |
 | `·` | muted | idle (`.` with ASCII glyphs) |
-| `◇` | muted | settled |
+| `◇` | muted | tucked away |
 
 Only running and approval rows move. While the open chat works they move on its tick (8 a second); while only other sessions work they move on a slower one (2 a second), since each tick redraws the screen. A list with nothing working draws no frames by itself. The header counts what works and what waits (`Sessions ⠹2 ?1`).
 
@@ -206,17 +206,18 @@ Unread is kept in memory only. A session counts as seen when the list first draw
 
 ### Navigate the list
 
-Groups are Pinned, Today and Earlier, with dim headings and a blank row between them. One `◇ Settled · N` row folds settled sessions and shows their most urgent symbol. `▌` in the margin marks the current session.
+Groups are Pinned, Today and Earlier, with dim headings and a blank row between them. One `◇ Tucked away · N` row folds the sessions [tucked away or left for later](sidebar.md#tuck-away-and-later) and shows their most urgent symbol. `▌` in the margin marks the current session.
 
 | Key or click | Does |
 |---|---|
 | Left from an empty prompt; Right for a right list | Focus the list |
 | Up/Down | Select; the row gets selection fill, a `›` mark and one muted detail line: tool in flight, queue, draft, children, PR |
 | Enter | Switch session |
-| Enter or arrow away from the prompt on Settled | Fold or unfold settled sessions |
+| Enter or arrow away from the prompt on Tucked away | Fold or unfold those sessions |
+| `x`, `l`, `u` | Tuck the session away (or bring it back), leave it for later, undo the last one |
 | Arrow toward the prompt or Esc | Return to the prompt |
 | Click a session | Switch immediately |
-| Click Settled | Fold it |
+| Click Tucked away | Fold it |
 
 Long lists keep the selection visible and count omitted rows (`↓ 5 more`). Live `session.activity` updates the list even while chat is open. Prompts, popups, pets and toasts stay in the chat column.
 
@@ -277,17 +278,17 @@ shows it (the state in the working row, the context in the top bar, notices over
 
 | View | Row under the prompt |
 |---|---|
-| minimal | none; nothing is added (`footerRows` or an extension slot still draw their own rows) |
+| minimal | none; the blank last row says plan mode or an agent you chose, and nothing in the normal state (`footerRows` or an extension slot still draw their own rows) |
 | balanced and full, by default | the `clean` footer pack: `~/Code/app · main` then `GPT-6-Luna · high · ◔ 24%` on the right, the rest only when it matters ([customize.md](customize.md#footer-packs)); a footer you made is drawn as written instead |
-| balanced, `footerPack: off` | `Build · GPT-6-Luna · high · fast · native │ ↻ 1 loop │ ~12 turns to compact`: agent, a permission other than ask, model, reasoning effort (`showEffort`), `fast` (`fast n/a` when `/fast` never reaches the model), engine; then the goal, loops and workflows; then each placed segment (`forecast` by default) |
+| balanced, `footerPack: off` | `GPT-6-Luna · high · fast · native │ ↻ 1 loop │ ~12 turns to compact`: plan mode or an agent you chose by name (`Plan`), a permission other than ask, model, reasoning effort (`showEffort`), `fast` (`fast n/a` when `/fast` never reaches the model), engine; then the goal, loops and workflows; then each placed segment (`forecast` by default) |
 | full, `footerPack: off` | the `line` preset, while you never chose rows or a `/footer` list: one row, `~/Code/app · GPT-6-Luna · high:JEV · cache 85% · codex 7d ███████░ 92% left resets 5d9h · claude 7d ███░░░░░ 39% left resets 1d23h · GRAPH 2,594 files · indexed` (the context is the top bar's; `/footer preset rows` is the five-row layout, see below) |
 
 - Groups are split by a muted ` │ ` (` | ` in ASCII chrome); the items of a group by the separator (`statusSeparator`, ` · `). Only
   explicit right-hand content keeps the right edge: hints, `statusRight`, script and extension right slots, connection trouble.
 - When a row does not fit, a segment with a narrower form takes it first (quota windows without bars and reset, the graph's files
   alone), the lowest-ranked first; then parts give way in rank order: segments, extension and script items, profile and PR, the
-  engine, the effort, fast, the loops, the goal, the model. The agent and a permission that acts without asking never give way (at
-  worst they are cut with `…`). A compacted segment gets its whole form back when it fits again.
+  engine, the effort, fast, the loops, the goal, the model. Plan mode or the agent's name and a permission that acts without asking
+  never give way (at worst they are cut with `…`). A compacted segment gets its whole form back when it fits again.
 - Full's default is the `line` preset (`FOOTER_PRESETS.line`, one row) with its quota look (`quotaView: left`, `quotaColor: accent`,
   unless the profile already holds another value). It applies only in the full view and only while `footerRows` is empty, `/footer`
   placed no list and `footerDefaultRows` is on; `footerRows`, a `/footer` list, `/footer preset classic` (also `/footer rows 0`, and the

@@ -1,0 +1,119 @@
+import { describe, expect, test } from "bun:test"
+import type { BotListReport } from "@mendcode/protocol"
+import { glyphSet } from "../src/ui/theme"
+import { familyKey } from "../src/view/sidebar-family"
+import { multiFoldState, multiStops, placeId, renderMultiSidebar, type MultiInput } from "../src/view/sidebar-multi"
+import { SIDEBAR_WIDTH } from "../src/view/sidebar"
+import { textWidth } from "../src/view/wrap"
+import { plain } from "./session-ui-harness"
+
+const NOW = 1_800_000_000_000
+const MINUTE = 60_000
+const chat = (sessionId: string, over: Record<string, unknown> = {}) => ({ sessionId, title: `Chat ${sessionId}`, directory: "/work/app", state: "idle", queued: 0, updatedAt: NOW - 10 * MINUTE, lastSeq: 9, ...over })
+const input = (sessions: unknown[], over: Partial<MultiInput> = {}): MultiInput => ({ sessions: sessions as never, current: "mother", directory: "/work/app", focused: false, height: 40, now: NOW, sections: ["projects"], scope: "all", icons: false, open: new Map(), glyphs: glyphSet("unicode"), ...over })
+const rows = (sessions: unknown[], over: Partial<MultiInput> = {}) => renderMultiSidebar(input(sessions, over)).rows.map(plain)
+const rowOf = (list: readonly string[], title: string) => list.filter((row) => row.includes(title))
+
+describe("a chat another one started", () => {
+  test("has one row, right under the chat that started it, with its folder when that is another one", () => {
+    const list = rows([chat("mother"), chat("child", { launchedBy: "mother", directory: "/work/site" }), chat("other", { updatedAt: NOW })])
+    expect(rowOf(list, "Chat child")).toHaveLength(1)
+    expect(list.findIndex((row) => row.includes("Chat child"))).toBe(list.findIndex((row) => row.includes("Chat mother")) + 1)
+    expect(rowOf(list, "Chat child")[0]).toMatch(/└ · Chat child +site {2}10m/)
+    // Its folder is no project of its own for it.
+    expect(list.some((row) => /[▾▸] site/.test(row))).toBe(false)
+    for (const row of list) expect(textWidth(row)).toBe(SIDEBAR_WIDTH)
+  })
+
+  test("a launched chat has its own row; a grandchild stands one step further in, and what is deeper stays at that step", () => {
+    const list = rows([chat("mother"), chat("child", { launchedBy: "mother", state: "generating" }), chat("grand", { launchedBy: "child" }), chat("deep", { launchedBy: "grand" })])
+    const at = (title: string) => rowOf(list, title)[0]!.indexOf("└") < 0 ? rowOf(list, title)[0]!.indexOf("├") : rowOf(list, title)[0]!.indexOf("└")
+    expect(at("Chat grand")).toBe(at("Chat child") + 2)
+    expect(at("Chat deep")).toBe(at("Chat grand"))
+  })
+
+  test("a fork, a chat whose starter is not in the list and a circle of chats stand at the top level", () => {
+    const list = rows([chat("mother"), chat("fork", { forkedFrom: "mother" }), chat("orphan", { launchedBy: "gone" }), chat("a", { launchedBy: "b" }), chat("b", { launchedBy: "a" })], { previewCount: 10 })
+    for (const title of ["Chat fork", "Chat orphan", "Chat a", "Chat b"]) {
+      expect(rowOf(list, title)).toHaveLength(1)
+      expect(rowOf(list, title)[0]).not.toMatch(/[├└]/)
+    }
+  })
+
+  test("a chat started from one that is tucked away comes to the top level", () => {
+    const list = rows([chat("mother", { archivedAt: NOW }), chat("child", { launchedBy: "mother" })], { current: "none" })
+    expect(rowOf(list, "Chat mother")).toEqual([])
+    expect(rowOf(list, "Chat child")[0]).not.toMatch(/[├└]/)
+  })
+
+  test("hangs under a bot's chat too, and is not among the projects", () => {
+    const bots: BotListReport = { bots: [{ name: "calm", description: "", identity: { origin: "mendcode" }, file: "/d/calm.md", state: "idle", projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: "mother" as never, title: "Chat mother", status: "idle", updatedAt: NOW }] }] }], external: [], problems: [] }
+    const list = rows([chat("mother"), chat("child", { launchedBy: "mother" }), chat("other")], { bots, sections: ["bots", "projects"], current: "other" })
+    expect(rowOf(list, "Chat child")).toHaveLength(1)
+    expect(list.findIndex((row) => row.includes("Chat child"))).toBe(list.findIndex((row) => row.includes("Chat mother")) + 1)
+  })
+})
+
+describe("a family", () => {
+  const five = (over: Record<string, Record<string, unknown>> = {}) => [chat("mother"), ...[1, 2, 3, 4, 5].map((n) => chat(`c${n}`, { launchedBy: "mother", createdAt: NOW - n * MINUTE, updatedAt: NOW - n * MINUTE, ...over[`c${n}`] }))]
+
+  test("shows three and one row for the rest, which the keyboard reaches and a press opens", () => {
+    const list = rows(five())
+    expect(list.filter((row) => /Chat c\d/.test(row))).toHaveLength(3)
+    expect(list.join("\n")).toMatch(/└ \+ 2 more/)
+    expect(multiStops(input(five()))).toContain(`more:${familyKey("mother")}`)
+    expect(rows(five(), { revealed: new Map([[familyKey("mother"), 8]]) }).filter((row) => /Chat c\d/.test(row))).toHaveLength(5)
+  })
+
+  test("one that waits for you shows past the three", () => {
+    const list = rows(five({ c5: { state: "waiting_approval" } }))
+    expect(rowOf(list, "Chat c5")[0]).toMatch(/\? Chat c5/)
+    expect(list.join("\n")).toMatch(/\+ 1 more/)
+  })
+
+  test("folded, the chat's row counts the others and moves while one works; only one that waits for you keeps its row", () => {
+    const open = new Map([[familyKey("mother"), false]])
+    const working = rows(five({ c2: { state: "generating" } }), { open, spinner: "⠴" })
+    expect(working.filter((row) => /Chat c\d/.test(row))).toEqual([])
+    expect(rowOf(working, "Chat mother")[0]).toMatch(/▸ ⠴ Chat mother .*↳5/)
+    expect(multiFoldState(input(five(), { open }), "mother")).toBe("folded")
+    const asking = rows(five({ c5: { state: "waiting_approval" } }), { open })
+    expect(asking.filter((row) => /Chat c\d/.test(row))).toHaveLength(1)
+    expect(rowOf(asking, "Chat c5")[0]).toMatch(/\? Chat c5/)
+  })
+
+  test("sub-agents never take a row, even while working", () => {
+    expect(rowOf(rows([chat("mother"), chat("child", { parentId: "mother" })]), "Chat child")).toEqual([])
+    expect(rowOf(rows([chat("mother"), chat("child", { parentId: "mother", launchedBy: "mother", state: "tool" })]), "Chat child")).toEqual([])
+  })
+
+  test("the rows keep their order while a chat of the family works", () => {
+    const titles = (list: readonly string[]) => list.flatMap((row) => /Chat \w+/.exec(row)?.[0] ?? [])
+    expect(titles(rows(five({ c3: { state: "generating", updatedAt: NOW } })))).toEqual(titles(rows(five())))
+  })
+})
+
+describe("Later and Tucked away", () => {
+  const places = { later: { count: 1, rows: [] }, tucked: { count: 40, rows: [] } }
+
+  test("are two closed rows with their number, after everything else; with nothing in them there is no row", () => {
+    const list = rows([chat("mother")], { places }).filter((row) => row.replace("│", "").trim())
+    expect(list.at(-2)).toMatch(/▸ Later +1 │/)
+    expect(list.at(-1)).toMatch(/▸ Tucked away +40 │/)
+    expect(rows([chat("mother")]).join("\n")).not.toMatch(/Later|Tucked/)
+  })
+
+  test("open, a group lists what was asked for and how many are left, and one in Later says when it is back", () => {
+    const open = new Map([[placeId("later"), true], [placeId("tucked"), true]])
+    const list = rows([chat("mother")], { open, places: { later: { count: 1, rows: [chat("soon", { later: { until: NOW + 120 * MINUTE } })] as never }, tucked: { count: 40, rows: [chat("done", { archivedAt: NOW })] as never } } })
+    expect(rowOf(list, "Chat soon")[0]).toMatch(/in 2h/)
+    expect(rowOf(list, "Chat done")).toHaveLength(1)
+    expect(list.join("\n")).toContain("+ 39 more")
+  })
+
+  test("the open chat in a closed group marks that group's row and takes no row among the projects", () => {
+    const list = rows([chat("mother", { archivedAt: NOW }), chat("other")], { places })
+    expect(rowOf(list, "Tucked away")[0]).toStartWith(" ▌ ")
+    expect(rowOf(list, "Chat mother")).toEqual([])
+  })
+})

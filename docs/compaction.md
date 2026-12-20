@@ -292,7 +292,20 @@ history (the messages added after the start point stay verbatim). A dropped summ
 
 ### Claude Code sessions
 
-Claude Code decides when to compact. It uses `ahead_start` and `ahead_max_turns`, but not `ahead_swap` or `ahead_idle`. Switching to `classic` or `off` disables the background module, not Claude Code's own compaction.
+With `claude_compact` on, the soft point is the original Claude Code compaction window minus its 33,000-token reserve.
+The default 200k window means a 167k point. On a 200k model there is no safe extra room, so Claude Code keeps its old
+window and timing. On a known 1M window, the same point gives a ceiling of 187,875 and a process window of 220,875.
+For a 400k **point**, the original per-model `compactAt` window is 433k. On a 500k or 1M model the new process gets
+483k, so Claude Code can pack inside a long turn near 450k. A saved window of 400k instead means a 367k point.
+The meter, forecast and background summary start use the soft point, never the raised process window.
+
+The session window takes precedence over the per-model window, then the window Claude Code reported for this model in
+this session, then the catalog. Learning a larger window does not restart a process: the extra room applies at its next
+natural start. Claude Code still chooses its exact in-turn timing. When there is safe room, MendCode sends one `/compact`
+after a successful turn whose last main call reached the point, before advancing the queue. It skips a turn that already
+packed, background work, unsolicited replies and pending undo. Failure leaves the answer intact and suppresses more
+end-of-turn requests until the context drops below the point or another compaction resets it. With automatic compaction
+off, `claude_compact` off or an inherited `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, the previous behavior applies.
 
 Claude Code writes its own summary in the background only in its interactive terminal; under `claude -p`, as MendCode runs it,
 every automatic compaction stopped the turn while the summary was written (64 s at the median over 776 recorded compactions, and a
@@ -301,7 +314,7 @@ small hooks module (Claude Code's [mods](https://code.claude.com/docs/en/plugins
 with `--plugin-dir` from `claude-ahead/` in the data folder:
 
 1. When a main-thread request leaves the context at `ahead_start` percent of Claude Code's point (80 by default for Claude Code;
-   the point is its compaction window less the 33,000 tokens it keeps for the summary), the module asks for the summary with
+   the point uses the original window, before adding any extra room), the module asks for the summary with
    `$.model.complete({ from: { upTo } })`: the conversation as its last request sent it, up to a known message, read from the
    prompt cache, with the same compaction prompt as a native compaction (`COMPACTION.md` when present) and the session's language
    line. Same model, signed in as the session is; the turn goes on.
@@ -351,7 +364,7 @@ When a model
 call leaves the context at 80% of the compaction point, the transcript says so once, in one muted line:
 
 ```text
-── compaction in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now
+── compaction point in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now
 ```
 
 - **Tokens** are the compaction point minus the provider's count after that call: the same two numbers the footer's context
@@ -377,7 +390,7 @@ What it is measured against is what the call itself states, as the context meter
 
 | The call states | The line |
 |---|---|
-| where MendCode packs (`compactAt`) | `compaction in 20K tokens · … · /compact to pack it now` |
+| the soft point (`compactAt`) | `compaction point in 20K tokens · … · /compact to pack it now` |
 | the same, with `compaction.auto` false | `20K tokens to the compaction point · … · automatic compaction is off · /compact to pack it` |
 | the engine's own window (Claude Code, Codex, pi, ACP: they pack by themselves) | `20K tokens to the model window · … · the engine compacts it by itself` |
 | neither (plan mode, a sub-agent's call, an engine that reports no context) | nothing |
@@ -397,7 +410,7 @@ the compaction threshold` toast that `Limit notices` raised at 80% and 95%; that
 not the threshold is reached, and says where the notice stands:
 
 ```text
-compaction in 30,000 tokens · about 3 turns (10,000 a turn) · /compact to pack it now · notice at 80% (reached)
+compaction point in 30,000 tokens · about 3 turns (10,000 a turn) · /compact to pack it now · notice at 80% (reached)
 ```
 
 With `--json` it is `limits.forecast`: `limit` (`compaction` or `window`), `auto`, `tokensLeft`, `turns` and `perTurn` (absent
@@ -467,7 +480,21 @@ installs nothing.
 
 ### Does an automatic compaction fit?
 
- It starts when a turn ends at or above the compaction point.
+The native engine packs at the end of a turn whose last call reaches the soft point. The meter and forecast still measure
+that point, not the exact time of the summary. A short request can start above it. A long turn also checks before each
+model call, after complete tool results. Both engines use the midpoint between the point and the smaller of the hard limit
+and 125% of the point. The ceiling also leaves `reserved` plus 15,000 tokens free under the real hard limit (and any extra
+summary budget above 4,096). Claude Code always needs at least its 33,000-token reserve. If the window is unknown
+or the ceiling would not exceed the point, only the existing end-of-turn check applies.
+
+With a 400k point on 500k or 1M, 410k can proceed and 450k triggers packing. With default reserves, 160k on 200k gives
+165k, 180k on 200k has no extra step check, and 900k on 1M gives 950k. Native checks use provider usage plus new text,
+text pastes and images, and the existing request estimate. PDF byte size is not a token count. The latest request or tool
+group stays intact. Estimates never reject a request: if there is nothing to pack, packing fails (it is tried again after 3% more context, three times at most) or it saves too little,
+the provider decides what fits. Another step attempt requires a call below the ceiling in both usage and estimate. The
+end-of-turn check still runs. A summary written ahead can still be installed; idle compaction and `/compact` keep their own triggers.
+
+Codex, pi and ACP agents continue to choose their own timing. For Claude Code see [Claude Code sessions](#claude-code-sessions).
 
 By default that leaves
 `reserved` (20k) or 10 % of the window, whichever is more: 20,000 tokens of a 128k or 200k window, 40,000 of 400k, 100,000 of 1M.

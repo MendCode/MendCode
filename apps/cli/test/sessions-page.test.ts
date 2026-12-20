@@ -21,7 +21,7 @@ describe("/sessions header and search row", () => {
     expect(rows[0]).toMatch(/^Sessions\s+enter open · \/ search · tab folder · \? keys · esc back$/)
     expect(rows.join("\n")).not.toContain("^A")
     const keys = draw(press(createSessionListState(), ["?"])).join("\n")
-    for (const key of ["^A", "settle, restore", "^B", "pin", "^L", "this folder, all", "tab", "pick a folder", "home end"]) expect(keys).toContain(key)
+    for (const key of ["^A", "tuck away, bring back", "^B", "pin", "^L", "this folder, all", "tab", "pick a folder", "home end"]) expect(keys).toContain(key)
     expect(sessionsHints({ selected: 0, filter: "x" })).toEndWith("esc clear")
   })
 

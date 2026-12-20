@@ -90,6 +90,17 @@ Sends a plain-text message to one session by its id from `sessions` (the short f
 - Nothing else is shared: no history, files, reasoning or permissions.
 - The message arrives as a notice in the target's queue. A busy target reads it when its turn ends; it is never interrupted. After a user cancel it waits until the user acts, like any notice.
 - When the turn that read it ends, the target's last answer is queued back to the sender as a notice, starting with `[reply from session … "title"]`. It says so if that turn failed, was cancelled or was interrupted.
+- A native target that takes the message in during a running turn answers it with that turn. Several messages read in one turn all get its answer.
+- A message that never reached a turn (removed from the queue, or lost in a restart) is reported to the sender as not delivered.
+
+### When the work does not end in one turn
+
+The target may have to ask its user first, or leave something running. Its first answer then goes back marked as not finished, and the next one follows by itself, so the sender neither asks again nor misses the result.
+
+- The message asks the target to end such an answer with the line `[not finished]`. An answer that opens or closes with a question counts too.
+- After a question, only a turn the user starts continues it. After `[not finished]`, any turn does.
+- It ends with the first answer that leaves nothing open, after five more answers or 24 hours, or when the sender writes to that session again. It survives a daemon restart.
+- What the target says once the work has ended stays there. Sessions on other machines send back one answer.
 
 ### Delivery modes
 

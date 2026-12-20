@@ -1,3 +1,4 @@
+import type { Visits } from "../../view/visits"
 import type { createMcpsPageState, createToolsPageState, createAgentsPageState, createPackagesPageState, createLoopsPageState, createSetupPageState, createWorkflowsPageState, createChangesPageState, createMemoryPageState, createStoragePageState, createUsagePageState, createSecretsPageState } from "../lazy-pages"
 import type { AgentPickerState } from "../../view/agent-picker"
 import type { ThemePickerState } from "../../view/theme-picker"
@@ -151,7 +152,7 @@ export type AppInput = {
   safeMode?: boolean
   profile?: TuiProfile
   /** Gives up the terminal to another program (leave the alternate screen and raw mode) and takes it back; the external editor needs both. */
-  terminal?: { suspend(): void; resume(): void; suspendProcess?(): Promise<void> }
+  terminal?: { suspend(): void; resume(): void; /** False when no shell could bring the process back, and nothing was suspended. */ suspendProcess?(): Promise<boolean | void> }
   /** Loads the external-editor launcher; the real one is a dynamic import, tests inject a fake. */
   editorLauncher?: () => Promise<EditorLauncher>
   /** Environment for `$VISUAL`/`$EDITOR` and tmux detection; `process.env` by default. */
@@ -430,6 +431,8 @@ export type AppState = {
   turnState: ReturnType<typeof createTurnState>
   /** When this session was opened here, for the exit summary. */
   openedAt: number
+  /** The chats stayed in, for the order of the "Go to" window; undefined until one is left. */
+  visits?: Visits | undefined
   escArmedAt: number
   /** When an Esc interrupt stopped only the turn: another Esc soon after stops the sub-agents it left running. */
   agentStopArmedAt: number
@@ -551,6 +554,8 @@ export type AppState = {
   diagramMemo: { key: string; layout: DiagramLayout } | undefined
   /** Session-owned side chats, outside the main transcript. */
   sideChats: Map<string, SideChatState>
+  /** Short answers to messages typed while a turn ran. */
+  quickReplies: ReturnType<typeof import("./quick-replies").createQuickReplies>
   rightScroll: number
   rightFocus: boolean
   rightChatArea: { top: number; height: number } | undefined
@@ -713,6 +718,8 @@ export type AppState = {
   sidebarSearch?: import("./sidebar-search").SidebarSearch
   /** The "Go to" window (chats, bots, projects, devices), there once the first use loaded it. */
   goTo?: import("./go-to").GoTo
+  /** Tuck away, Later and their undo (ui/app/chat-place.ts); made by the first use. */
+  chatPlace?: import("./chat-place").ChatPlace
   /** Which row each line of the left list showed last and when that changed without the user's doing (view/sidebar-window.ts): a click on a row that just changed is dropped. Memory only. */
   sidebarGuard?: import("../../view/sidebar-window").SidebarClickGuard
   /** When the user last acted on the left list (a key in it, a click, the wheel): rows that change right after are their own doing. */

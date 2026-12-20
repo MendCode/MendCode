@@ -957,14 +957,16 @@ No pack runs code.
 
 The setting `footerPack` chooses one (`/footer pack NAME`, or Prompt & footer > Footer pack in `/customize`); balanced and full draw it, the minimal view has no footer of its own.
 
+The normal state is never named. Plan mode and an agent you chose are, in every pack and only by name: `Plan`, `Reviewer`. Shift+Tab leaves plan mode and `/agent build` goes back to the normal agent. The minimal view writes the same name on its blank last row.
+
 | Pack | What it draws |
 |---|---|
 | `clean` (default) | one quiet row: `~/Code/app · main` on the left, `GPT-6-Luna · high · ◔ 24%` on the right; text only: `ctx 24%` |
 | `powerline` | coloured segments joined by powerline arrows (U+E0B0, U+E0B2, round caps U+E0B6 and U+E0B4), the repo and branch with git's state (`+2` staged, `*3` unstaged, `?1` untracked, `↑1` ahead, `↓2` behind), model and context; needs a Nerd Font, any other glyph set draws flat blocks |
 | `minimal` | `GPT-6-Luna · ◔ 24%` |
-| `badges` | coloured ` BUILD ` and permission badges, then the context against its real limit (`48K/200K`) |
+| `badges` | a coloured badge for plan mode or the chosen agent (` PLAN `) and one for the permission, then the context against its real limit (`48K/200K`) |
 | `bars` | three rows: who answers; the context as a bar (`ctx ▕█▌░░░░▏ 24%`); every quota window as a bar |
-| `plain` | words only, for a screen reader or a font without symbols: `[BUILD] \| dir ~/Code/app \| git main \| model GPT-6-Luna \| ctx 92% near limit`; colour is never the only signal |
+| `plain` | words only, for a screen reader or a font without symbols: `dir ~/Code/app \| git main \| model GPT-6-Luna \| ctx 92% near limit`; colour is never the only signal |
 
 Every pack has a form without symbols: `footerPackSymbols: text` (or `/footer pack clean text`) draws words only; `auto`, the default, follows the terminal's glyph set (`glyphs`: Nerd Font, Unicode or ASCII), and screen-reader mode is always words.
 
@@ -978,7 +980,7 @@ Every pack has a form without symbols: `footerPackSymbols: text` (or `/footer pa
 | Running shells, sub-agents, loops and workflows | Only while there are live ones. |
 | Session cost | Only above zero. |
 | Quota window | Only with less than 20% left: `5h 12% left`, `quotaBelow` in the file. `bars` shows every window. |
-| Agent name | Only when not `Build`; a badge always names it. |
+| Plan mode or an agent | Only while the chat is in it; the normal agent, `build`, is never named. |
 
 A permission that acts without asking and a lost connection always show, even in a pack that leaves them out.
 
@@ -1358,7 +1360,7 @@ The directory and hub lists are never drawn in the card ([code graph](code-graph
 
 (Chat > Tool density, `toolDensity`): how much of each tool card the full view prints.
 
-`calm` (the default) keeps a short preview for the latest, running and failed calls and draws every other finished call as one row (kind, target, result count, duration) except a call that changed a file (edit, write, patch), whose diff or content always shows, and every call keeps its own row; `standard` gives every call a short preview capped by kind (a read 3 lines, a grep 3 matches, a shell its last 3 lines, a JSON result as `object · 4 keys`); `dense` is the full view as it was, every call with its whole preview.
+`calm` (the default) keeps a short preview for the latest, running and failed calls and draws every other finished call as one row (kind, target, result count, duration) except a call that changed a file (edit, write, patch), whose diff or content always shows, and every call keeps its own row; `standard` gives every call a short preview capped by kind (a read 3 lines, a grep 3 matches, a shell its last 3 lines, a JSON result as `object · 4 keys`); `dense` is the full view as it was, every call with its whole preview. In the full view, `git`, `gh`, package installs and failing tests or type checks draw what they did (files, commits, checks, what failed) instead of their raw output; an opened card shows it as printed.
 
 The balanced and minimal views ignore it; `toolOutput`, `ctrl+o` and a card opened by hand win over it.
 

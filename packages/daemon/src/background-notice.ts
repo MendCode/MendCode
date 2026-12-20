@@ -1,13 +1,24 @@
+import type { QuietCommand } from "./quiet-commands"
 import { describeTask, type BackgroundTaskInfo } from "@mendcode/tools"
 
 const TAIL_LINES = 20
 
 /**
- * Whether a queued notice is one of the two below. The queue is stored without the "nobody waits on a reply" mark, so a restored
+ * Whether a queued notice is one of those below. The queue is stored without the "nobody waits on a reply" mark, so a restored
  * session recognises its background notices by how they open and keeps sending them with the user's next message.
  */
 export function isBackgroundNotice(text: string): boolean {
-  return /^\[(background task|monitor|loop) /.test(text)
+  return /^\[(background task|monitor|loop|quiet command) /.test(text)
+}
+
+/** The message a session gets once when a command it started has done nothing for minutes (`quiet-commands.ts`). */
+export function quietNotice(quiet: QuietCommand) {
+  const minutes = Math.max(1, Math.round(quiet.quietMs / 60_000))
+  return [
+    `[quiet command ${quiet.name} (pid ${quiet.pid}): no activity for ${minutes} min]`,
+    quiet.command.replace(/\s+/g, " ").trim().slice(0, 200),
+    `It is alive but has used no CPU and started nothing, so it may be stuck, and what waits for it too. It was not stopped. Check it; if it hangs, stop that pid, and run it again with a time limit.`,
+  ].join("\n")
 }
 
 /** The message a session gets while a monitored task (`shell_monitor`) prints matching lines. */

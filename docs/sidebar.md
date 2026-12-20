@@ -14,7 +14,7 @@ Whose projects: `sidebarProjectsFrom` (`/customize` › Top & side › Projects 
 
 To hide a project by hand, put the list in focus, pick its group row (the header then reads `↵ fold n new x hide`) and press `x`. The folder is saved in `sidebarHiddenProjects` (the canonical folder, at most 200, the oldest dropping out) and a notice says `hid <name> · /customize to bring it back`. A hidden project is never listed, not even behind `+ N more projects`, unless it is the open folder (`x` on that one says so and does nothing). `/customize` › Top & side › Hidden projects lists them: `←` `→` pick one, Enter brings it back.
 
-The list is ranked by the last message you sent in each project's sessions (`lastHumanAt`; a session you never wrote in counts from when it was made), then the number of sessions in the last 14 days, newest first. Opening or selecting a chat, reading it, typing a draft in it, an agent that works or a reply that arrives never moves a group or a session: only a message you send does, or a new session. A project already ranked keeps its place until that time moves by a minute or more. The opened project and the projects with a session that works or waits always show, wherever they rank. By default (`sidebarProjectCount` 0, `/customize` › Top & side › Projects shown, auto) the list fills the sidebar's height, at least six projects; a number from 1 to 30 caps it instead (the opened and busy projects count toward it). The rest sit behind one row, `+ N more projects`; Enter or a click on it reveals the next eight in the same ranking (the cursor moves to the first one that appeared and the row keeps counting the rest), and once every project shows the row reads `show fewer` and folds them away again. Every shown group starts open; Space, Enter or a click anywhere on its row folds or opens it (kept in memory only) and does nothing else. A folded group shows how many of its sessions work or wait, and carries the open session's bar when it holds it.
+The list starts from the last message you sent in each session (`lastHumanAt`, or creation time for a new chat). Opening a chat, reading it, writing a draft or queuing a message keeps its position. When the AI starts a turn, the sidebar ranks the chat by that start time. Later tool calls and replies do not move it again. A project already ranked keeps its place until that time moves by a minute or more. The opened project and the projects with a session that works or waits always show, wherever they rank. By default (`sidebarProjectCount` 0, `/customize` › Top & side › Projects shown, auto) the list fills the sidebar's height, at least six projects; a number from 1 to 30 caps it instead (the opened and busy projects count toward it). The rest sit behind one row, `+ N more projects`; Enter or a click on it reveals the next eight in the same ranking (the cursor moves to the first one that appeared and the row keeps counting the rest), and once every project shows the row reads `show fewer` and folds them away again. Every shown group starts open; Space, Enter or a click anywhere on its row folds or opens it (kept in memory only) and does nothing else. A folded group shows how many of its sessions work or wait, and carries the open session's bar when it holds it.
 
 ### The look: quiet or classic
 
@@ -34,8 +34,8 @@ The list is ranked by the last message you sent in each project's sessions (`las
 
 Nothing starts a chat by accident: a header only folds. A chat starts from a `+`.
 
-- The list's first row is one row of buttons (see [The button row](#the-button-row)): New chat on the left, the Active button on the right. New chat is a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens [Go to](#go-to).
-- The Active button shows how many sessions work or wait for you, counting only sessions the list can show (a session in a folder the list never draws, such as a dot folder, a temp folder or a hidden project, is left out, and so is a sub-agent listed under its parent). Its icon never moves: a primary dot while one works, a `?` while one only waits for you and a muted dot otherwise; the rows' own marks show what is running (`sidebarWorking` off keeps a muted dot with no number). Click it, press `w` in the focused list (or Enter on it), or press `ctrl+x A` from the chat (`sidebar.active` in `keybindings.json`) and the list shows only the sessions working, waiting for you or active in the last two hours, grouped by bot and by project, with every one of them listed (no preview cut, no age window); a bot shows only when it has such a chat, with those chats under it. While it is on the button is underlined and names itself (`Active 3`; in ASCII it also wears brackets), so the state reads without color. The view stays until you switch back: opening a session, moving or typing in the prompt does not leave it, a session that starts to work joins the list and one that stops leaves it by itself, and the prompt keeps the keyboard. The choice is saved in the TUI profile (`sidebarActiveOnly`), so it survives a restart; an older profile without it shows every session. Only the all-projects and bots list has the button; the classic one-folder list does not. While the list has the keyboard its key hint (`→ prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
+- The list's first row is one row of buttons (see [The button row](#the-button-row)): New chat on the left, any you add on the right. New chat is a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens [Go to](#go-to).
+- While the list has the keyboard its key hint (`→ prompt`, `x tuck l later u undo → prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
 - A project's row ends in `+`. A click on it, or `n` on the row or on any of its sessions, starts a new chat in that folder at once (a blank chat is reused) and the folder becomes this terminal's.
 - A bot's row ends in `+` too. A click on it, or `n` on the bot or one of its chats, opens the window as `Chat with <bot>`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
 
@@ -68,10 +68,11 @@ One window over everything: the chats of every project, the bots (MendCode's and
  PROJECTS                                                            1
    ▪  landing                ~/code/landing                       2d
 
- ↵ open   ctrl+n new chat here   tab section   ↑↓ move
+ ↵ open   ctrl+n new chat here   tab section   ↑↓ ctrl+k move
 ```
 
-- `Tab` and `Shift+Tab` change the section, `↑` `↓`, `PgUp` `PgDn` and the wheel move, Enter or a click opens, `Esc` closes. Typing filters every section at once; under All the section with the best match comes first. Opened by its key, it starts on the chat before the open one, so the key and Enter go back to it.
+- With nothing typed, All and Chats list chats by most recent activity, including the open chat. The keyboard selection can skip the open chat without moving its row. Type to rank matches by relevance. A chat that works or waits for you says so on its row.
+- `Tab` and `Shift+Tab` change the section, the key that opened it, `↑` `↓`, `PgUp` `PgDn` and the wheel move, Enter or a click opens, `Esc` closes. Typing filters every section at once; under All the section with the best match comes first.
 - Enter opens a chat; on a bot its last chat (a new one when it has none); on a project a new chat in that folder; on a device its projects. `Ctrl+N` starts a **new** chat where the row is: a chat's folder (with the same bot, or on the hub that owns it), a bot, a project or a device.
 - `/new`, `+ New chat…` and `N` open it on Projects with the open folder first, so `/new` and Enter is the blank chat right here. Then `Browse folders…` (the folder most of your projects share, such as `~/Code/`) and every folder with a session, the one you wrote in last first. Folders that are gone from this machine are not offered. A bot's `+` opens it as `Chat with <bot>`, with folders only.
 - The devices are this computer and the sync hub when this machine has one (known from the chats it owns, or from `sync status`). Enter on one shows only its projects (Backspace on the empty field shows all again); on the hub the same typing, `→` and `←` walk the hub's disk. A chat started on the hub uses the model of the chat you have open. It needs a token made with `--run` ([Start on the hub](sync.md#start-on-the-hub)).
@@ -92,7 +93,7 @@ The list follows other terminals live and cheaply. Every `session.activity` push
 
 ### Which chats appear
 
-An open project shows its first `sidebarPreviewCount` sessions (`/customize` › Top & side › Sessions per project, 1 to 50, default 3), the same number for every project and for a bot's chats, in the list's order: pinned first, then the last message you sent.
+An open project shows its first `sidebarPreviewCount` sessions (`/customize` › Top & side › Sessions per project, 1 to 50, default 3), the same number for every project and for a bot's chats. Pinned project sessions come first.
 
 The open session takes the last preview spot when it would be further down. Sessions working or waiting out of sight count in the header (`2 active 9`) instead of adding rows. Only a `more` row and folding change a group's height.
 
@@ -132,9 +133,11 @@ Choose the layout in `/customize` › Top & side:
 | `sidebarLayout` | `bots-first` (the default; a profile that never chose a layout gets it, a saved choice is kept), `projects-first`, `icons-only` (a narrow column of icons; the picked row's name shows under it) and `scratch` (no section until you add them) |
 | `sidebarSections` | the sections shown and their order, a comma list of `projects`, `bots`, `sessions` (the opened folder's sessions with no bot, shown when `projects` is not) and `sidebar:<id>` (a section an extension draws, see [views](views.md#sidebarid)); `none` hides all; empty takes the layout's own, followed by the sections extensions added. Choosing a layout clears it |
 | `sidebarButtons` | the buttons on the top row, in order: `newChat`, `active`, `ext:<id>` (an extension's) or any key action; `none` hides the row; default `newChat,active` (see [The button row](#the-button-row)) |
+| `sidebarActiveOnly` | remember the Active filter between runs (off by default) |
 | `sidebarNewChatLabel` | the words on the New chat button or row; empty keeps `New chat` (at most 24 characters) |
 | `sidebarStyle` | `quiet` (the default) or `classic`: see [The look](#the-look-quiet-or-classic) |
-| `sidebarWorking` | the Active button's live count and its colored mark; off keeps it a muted dot with no number |
+| `sidebarNextChat` | whether tucking the open chat away, or leaving it for later, opens the next one (on by default): see [Tuck away and Later](#tuck-away-and-later) |
+| `sidebarWorking` | show the number of working and waiting sessions on Active; off hides it and tells an extension's `sidebar.top` row zero |
 
 ### The button row
 
@@ -143,24 +146,52 @@ The top row is a list of buttons, `sidebarButtons` (`/customize` › Top & side 
 | Token | Button |
 |---|---|
 | `newChat` | New chat: opens the folder picker |
-| `active` | The Active switch (above) |
+| `active` | Active keeps the current chat, the chats that work, wait for an answer or have unread messages, and their bots. It also keeps a chat you wrote in for ten minutes after its last visit or activity. Its number counts only work and waits. |
 | `ext:<id>` | A button an extension registered with `api.sidebarButton` (see [extensions](extensions-tui.md#add-a-sidebar-button)); left out while that extension is not loaded |
 | any key action | `usage`, `sessions`, `sidebar.search`, `command:<name>`, `page:<id>`, `modal:<id>`, `action:<id>`: a press runs what the key would (the names `keybindings.json` takes, see [extensions](extensions-tui.md#keys)) |
 
-Each entry may end in `|icon|label`, either part empty: `usage|dot|Usage`, `newChat|+|Chat`, `active||Busy`. An icon is the name of a glyph of the set in use (`dot`, `ask`, `play`, `pick`, `running`, `tool`… so an ASCII terminal draws its own variant) or a short literal (at most 8 characters; a literal beyond ASCII becomes the set's dot in ASCII mode). A label is at most 16 characters. Entries are separated by commas, so neither part may hold `,` or `|`. Examples:
+Each entry may end in `|icon|label`, either part empty: `usage|dot|Usage`, `newChat|+|Chat`, `sessions||All`. An icon is the name of a glyph of the set in use (`dot`, `ask`, `play`, `pick`, `running`, `tool`… so an ASCII terminal draws its own variant) or a short literal (at most 8 characters; a literal beyond ASCII becomes the set's dot in ASCII mode). A label is at most 16 characters. Entries are separated by commas, so neither part may hold `,` or `|`. Examples:
 
 ```json
-{ "sidebarButtons": "newChat,active" }
-{ "sidebarButtons": "active,newChat|+|Chat,sidebar.search|pick|Find" }
-{ "sidebarButtons": "newChat,active,ext:deploy" }
+{ "sidebarButtons": "newChat" }
+{ "sidebarButtons": "newChat|+|Chat,sidebar.search|pick|Find" }
+{ "sidebarButtons": "newChat,ext:deploy" }
 { "sidebarButtons": "none" }
 ```
 
-Each button is a stop of the keyboard (up and down walk them like rows; Enter runs it; a click on its cells does the same). `sidebarNewChat: row` draws every button as plain text instead of a fill. A profile saved before this key exists reads `newChat,active`, which is what it showed, and keeps `sidebarActiveOnly`, `sidebarWorking`, `sidebarNewChat` and `sidebarNewChatLabel` as they were.
+Each button is a stop of the keyboard (up and down walk them like rows; Enter runs it; a click on its cells does the same). `sidebarNewChat: row` draws every button as plain text instead of a fill. Press `w` with the list focused to switch Active on or off. Search still finds idle chats, and Later and Tucked away keep their contents.
+
+### Families
+
+A chat that another chat started (with `mendcode run` or `mendcode bot send` from its shell, or through a bot) has one row, under the chat that started it and indented, and none in its project. What that one started stands one step further in, and the steps stop there.
+
+- The child's folder shows muted when it is not its parent's. A fork is a chat of its own and stays in its project, and so does a chat whose parent the list does not draw.
+- Under a chat its first three children show, then `+ N more` (Enter or a click opens the rest, `show less` folds them). `←` on the parent folds the family and `→` opens it.
+- A child that waits for you always shows, in a folded family too. A folded family says on its row how many of its chats wait and how many work.
+- A bot with its own key cannot say which chat started one, so its chats list as any other.
+
+### Tuck away and Later
+
+Two ways to take a chat out of the way without deleting anything. Both groups stand at the end of the list, folded, with their number, and show only when they hold something.
+
+| | From the chat | In the focused list | Command | Comes back |
+|---|---|---|---|---|
+| Tucked away | `alt+t` (`⌥T` on a Mac) | `x` | `/tuck [reason]` (`/archive` and `/settle` do the same) | when you bring it back, write in it, or someone in its family needs an answer |
+| Later | `alt+v` (`⌥V` on a Mac) | `l` | `/snooze 2h`, `/snooze tomorrow`, `/snooze monday 9:00`, `/snooze 17:30`, `/snooze someday` | at that time, and for the same reasons as a tucked one |
+| Undo | `alt+g` (`⌥G` on a Mac) | `u` or `alt+g` | `/tuck undo` | |
+
+- On a Mac whose terminal types a character for Option (`†` for `⌥T`), the three keys still work on an empty prompt; with text in it they need [Option as Alt](editor.md#option-as-alt-on-a-mac). `⌘⇧S` and `⌘⇧L`, the app's own keys, do the same in a terminal that hands them over, as Ghostty outside tmux.
+- Later from a key, or `/snooze` alone, asks until when with the first choice marked: `Enter` takes it, a number takes that one, and the last row is for writing another time. A day without an hour is 9:00 in the morning; `someday` has no hour. `/snooze off` brings the chat back. The time is kept by the daemon, so it holds through a restart; one that passed while the machine was off comes back at the next start.
+- The keys are `session.tuck`, `session.snooze` and `session.tuck-undo` in [`keybindings.json`](extensions-tui.md). In the list `x` on a chat of either group brings it back, and on a project it hides the project, as before.
+- The whole family goes with the chat, except what was already put away on its own. What is working goes on working, and the notice says how many went, how many still work and whether a question is still open. A child that finishes does not bring the family back; one that asks something new does.
+- **Undo** takes the last one back, every chat to where it was, and opens the chat you did it from. Several put in the same place while the notice shows are one undo, and the notice counts them. `alt+g` does it at any time. While the notice is new `ctrl+z` does it too, also with text in the prompt, until you press another key or paste; after that it is the suspend key again, which asks for a second press, and a click on the notice still undoes. `⌘Z` does the same where the terminal hands it over (Ghostty keeps it for itself). A sweep rule you set with `/tuck rules` stays on.
+- **Next chat**: Tuck opens the available chat right before it in the same bot or, for plain chats, in the same folder. It never goes to a newer one. With no earlier chat it opens a new one. Later still puts waiting answers, unread messages and recent visits first. If you already changed chats or turned `sidebarNextChat` off, your selection stays.
+- Both are the same for every terminal of the daemon. A tucked chat is the archived one of `/sessions` and the sync hub knows it; Later stays on this machine.
+- A closed group holds no chats: the list knows only its number. Opened, it asks for 25 at a time.
 
 ### Row marks
 
-A session row starts with a symbol: a spinner while it works, `?` while it waits for you to approve a tool, `◎` while it asks you a question, `◈` when a plan waits for your review, `✗` after a failed turn, `●` for a reply you have not read, `…` when messages are queued. The header counts every kind that waits for you. A daemon that does not say what it waits on shows `?`.
+A session row starts with a symbol: a spinner while it works, `?` while it waits for you to approve a tool, `◎` while it asks you a question, `◈` when a plan waits for your review, `✗` after a failed turn, `●` for a reply you have not read, `…` when messages are queued. The header counts every kind that waits for you. A daemon that does not say what it waits on shows `?`. A chat that runs on a hub shows the same marks. When a chat other than the open one starts to wait for you, here or on a hub, a notice names it and what it wants; Enter on an empty prompt, or a click, opens it.
 
 On the right, a working row shows how long its turn has run (`42s`, `2m14s`, `12m`, `1h05m`), counting on the same tick that moves its spinner and only while it works; every other row shows its age. While the session
 compacts its conversation the time reads `compacting`. A session whose sub-agents work shows how many after it, `↳2` in the working
@@ -180,11 +211,11 @@ A linked PR shows its number and state, `#812 open`, `#812 merged` or `#812 clos
 
 The selected row's detail line adds the PR's branch (or, for the open session, the folder's branch) and, in a linked worktree, `worktree <name>`. Other rows never show them.
 
-A session whose PR is merged or closed settles by itself, unless it is the open session, pinned, working, waiting or has queued messages, and unless it had activity after the PR was last checked; a new message brings it back. In the classic one-folder list the Settled row folds these away. Opened, it lists 10, and its `+ N more` row (Enter or a click) adds 25 each time; the count is kept in memory only.
+In the classic one-folder list one `Tucked away` row holds the chats tucked away and those left for later, and no families are drawn. A session whose PR is merged or closed goes there by itself, unless it is the open session, pinned, working, waiting or has queued messages, and unless it had activity after the PR was last checked; a new message brings it back. Opened, it lists 10, and its `+ N more` row (Enter or a click) adds 25 each time; the count is kept in memory only.
 
 ### Keyboard
 
-With the prompt empty, `←` focuses the list (`→` when the list is on the right); the header then reads `→ prompt`. In the list `↑` and `↓` move over every row: group rows, session rows, `+ N more` and `show less` rows, the `+ N more projects` row and bot rows, and the selected row is marked with `›` and a fill. `Enter` opens a session, reveals a page on a `more` row, opens [Go to](#go-to) on `+ New chat…`, and folds or opens any header, as `Space` does (a project, a bot, an origin's bots, Settled). `n` starts a new chat where the row is (a project or one of its sessions: in that folder; a bot or one of its chats: the folders for that bot), `N` opens Go to from any row, and `r` brings the list up to date ([A list that holds still](#a-list-that-holds-still)). On a header, `←` folds it when it is open and `→` opens it when it is folded (swapped when the list is on the right); otherwise `→` or `Esc` returns to the prompt as before. A click on a header folds it, and a click on the `+` that ends a project's or a bot's row starts the chat. The header reads `↵ fold n new x hide` on a project, `↵ fold n chat o page` on a bot (`o` opens its page) and `↵ pick where` on `+ New chat…`. A bot's chat wears the bot's colour on the prompt's rules and lead glyph, and the footer row leads with the bot's glyph and name. `↑` on the first row wraps to the last row and `↓` on the last wraps to the first. In the sections list (all projects, or bots on) `Tab` jumps to the first row of the next section (Projects, Bots, Sessions), `Shift+Tab` to the first row of the current section and then of the previous ones, both wrapping, and `b` jumps to the first bot; the header then reads `tab section  → prompt`. `Tab` does nothing to the list while the prompt has focus. The mouse works as before. A terminal in application-cursor mode (arrows sent as `ESC O A..D`) is read the same.
+With the prompt empty, `←` focuses the list (`→` when the list is on the right); the header then reads `→ prompt`. In the list `↑` and `↓` move over every row: group rows, session rows, `+ N more` and `show less` rows, the `+ N more projects` row and bot rows, and the selected row is marked with `›` and a fill. `Enter` opens a session, reveals a page on a `more` row, opens [Go to](#go-to) on `+ New chat…`, and folds or opens any header, as `Space` does (a project, a bot, an origin's bots, Later, Tucked away). `x`, `l` and `u` (or `ctrl+z`) on a chat are [tuck away, later and undo](#tuck-away-and-later); after `x` or `l` the next chat is selected, past any header, and the list keeps the keyboard, so `x` `x` `x` puts three away. `n` starts a new chat where the row is (a project or one of its sessions: in that folder; a bot or one of its chats: the folders for that bot), `N` opens Go to from any row, and `r` brings the list up to date ([A list that holds still](#a-list-that-holds-still)). On a header, `←` folds it when it is open and `→` opens it when it is folded (swapped when the list is on the right); otherwise `→` or `Esc` returns to the prompt as before. A click on a header folds it, and a click on the `+` that ends a project's or a bot's row starts the chat. The header reads `↵ fold n new x hide` on a project, `↵ fold n chat o page` on a bot (`o` opens its page) and `↵ pick where` on `+ New chat…`. A bot's chat wears the bot's colour on the prompt's rules and lead glyph, and the footer row leads with the bot's glyph and name. `↑` on the first row wraps to the last row and `↓` on the last wraps to the first. In the sections list (all projects, or bots on) `Tab` jumps to the first row of the next section (Projects, Bots, Sessions), `Shift+Tab` to the first row of the current section and then of the previous ones, both wrapping, and `b` jumps to the first bot. On a chat it reads `x tuck l later u undo → prompt` (`x back` on one already put away). `Tab` does nothing to the list while the prompt has focus. The mouse works as before. A terminal in application-cursor mode (arrows sent as `ESC O A..D`) is read the same.
 
 `←` and `→` are also the keys between sub-agent chats. When the open session has a sub-agent (its own, or a sibling's) that is still working or waiting, the plain arrows stay sub-agent navigation and `Alt+←` (`Alt+→` for a list on the right) focuses the list instead; otherwise `←` focuses the list. A finished sub-agent does not hold the arrows. On a fresh session the home screen's list does not take `↓` while the sidebar has focus.
 
@@ -566,7 +597,7 @@ A bar that gave way for lack of room comes back only 8 columns above its thresho
 
 The sheet reserves rows instead of covering the latest output. It shrinks around approvals, limit notices and the editor while keeping six transcript rows when space permits.
 
-An open side chat uses that sheet directly. On wide terminals it appears at its configured position, or before the widgets if the spec has no `sidechat` entry.
+`/btw` shows in the panel only with a `sidechat` entry, at its position; without one, or where the panel does not fit, it is the [card in the prompt's place](btw.md).
 
 ## Project backlog
 

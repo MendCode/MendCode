@@ -11,8 +11,8 @@ Use Memory to review what the agent remembers, approve proposals and control wha
 | 1 Pending | proposals from the agent and Dream, waiting for you |
 | 2 Saved | what the agent remembers |
 | 3 Archived | memories set aside; they can be restored |
-| 4 Dream | when Dream runs next, its budget, its recent runs and each run's safety report |
-| 5 Graph | saved memories and the links between them |
+| 4 Dream | when Dream runs next, its budget, and its runs as a journal: what each one read, saved and left for you |
+| 5 Graph | what MendCode knows, drawn in groups, with the links between memories |
 | 6 Policies | what becomes of a proposal, per category |
 | 7 Evolution | the Evolution mode and the skill and instruction suggestions it made |
 | 8 Extraction | memory switches, caps, maintenance policy and durable post-turn jobs |
@@ -22,7 +22,9 @@ On narrow terminals (under 64 cells) the tab row shows only the numbers.
 
 ## Pending, Saved and Archived
 
-Each row shows the memory's scope (`user`, `project` or `session`), `pinned` when it is, its category and who proposed it. The wide layout (120 cells and up) adds a detail panel.
+**Pending opens one proposal at a time**, as the question it asks: *Remember this?* (`new`), *Change this memory?* (`update`, with the text it replaces and the new one) or *Stop using this memory?* (`archive`). Under it are the reason, the words it rests on, where it would apply and who proposed it. The rest of the list stays at one line per proposal. From 120 cells the open proposal has its own panel beside the list (`Proposal 2 of 5`); on a narrower page it opens inside the list, with long texts cut.
+
+On Saved and Archived each row shows the memory's scope (`user`, `project` or `session`), `pinned` when it is, its category and whether an agent proposed it. From 120 cells a panel adds the whole text, where it came from, when the agent gets it and its evidence.
 
 Use `/` to filter by text, category, scope, or the word `pinned`. The list includes the session-scope memories of the project (`memory.list` with `session: "all"`).
 
@@ -46,11 +48,13 @@ A key that does not apply (pinning a pending memory, say) says why in a notice i
 
 Dream reads recent sessions and proposes memories. Its proposals follow their category's [policy](#categories-and-policies): by default they land in Pending.
 
-- The first row shows the daily time (set in `/setup`), the token budget (`dreamMaxTokens`, "default" when unset) and how many proposals wait.
-- Runs are listed newest first with their result and duration; a run made after a missed window is marked `recovered`.
+- The first row shows the daily time (set in `/setup`), the token budget (`dreamMaxTokens`, "default" when unset), how long until the next run where it fits, and how many proposals wait.
+- Runs are listed by day, newest first, with their result and duration; a run made after a missed window is marked `recovered`.
+- Under the list, the selected run says in a sentence what it read and what came of it, then its notes (or error), then each thing it noticed under **To review**, **Saved** or **Not kept**. The last row counts what it refused, the secrets it hid and the tokens it used.
+
 ### Read the safety report
 
-Under the list, you see the selected run's notes (or error) and its **safety report**: the trigger, what it read (sessions, reused digests, memories shown, characters sent), what it proposed and what became of each proposal, what it refused and why, secrets redacted in the evidence and in proposals, the model calls with input and output tokens (`estimated` when the provider reported none), the budget used and whether it stopped the run, what Evolution did, and any failure.
+`v` opens the selected run's **safety report**: the trigger, what it read (sessions, reused digests, memories shown, characters sent), what it proposed and what became of each proposal, what it refused and why, secrets redacted in the evidence and in proposals, the model calls with input and output tokens (`estimated` when the provider reported none), the budget used and whether it stopped the run, what Evolution did, and any failure.
 
 `dream.list` carries the report of the newest five runs only; moving to an older run asks for its report once (`dream.list` with `runId`), and a run recorded before reports existed says so.
 
@@ -226,6 +230,17 @@ Reviews do not depend on the engine: they read the daemon's stored events. They 
 | balanced | `memory_auto` fills the switches you never set: facts reach prompts and a selective review per session proposes new ones into Pending (approval stays on). Caps are 10 project and 50 total entries; a review every 10 substantive turns, at most 12 extractor calls a day. Dream and consolidation are not changed |
 | full | `memory_auto` also keeps decisions and the rules your corrections and complaints show, never the state of the work (with scores), saves proposals without a per-item approval, Dream consolidates Pending every night and archives duplicates, and the caps are 20 project and 100 total entries; a review every 6 substantive turns, at most 30 calls a day. `resume_context` adds a note of at most 1 800 characters to the system prompt of a new chat |
 
+### The daily tidy
+
+While memory is in use, in any tier, the daemon tidies it once a day with no model call and nothing to set up, first five minutes after it starts. Memories saved by earlier versions are included:
+
+- An agent memory that another of the same scope, project and category says in full (every word, the same numbers, the same things forbidden) is archived and can be restored. Yours and pinned ones are never touched. Repeats in other words need judgement and are left to [Dream](dream.md).
+- A memory without links is tied to those about the same topic.
+
+With `memoryRequireApproval` set to `true`, or `memoryMaintenance` set to `disabled` or `preview`, it only adds links.
+
+### What a tier changes
+
 Changing tier never deletes, archives or edits a saved memory or a pending proposal; it only changes what is filled in for the switches you never set.
 
 A switch present in your settings (global or project) always wins over the tier. `/tier memory_auto off` and `/tier resume_context off` turn either one off. `memoryReviewEveryTurns`, `memoryReviewIdleMinutes` and `memoryReviewDailyCap` set the review cadence in any tier.
@@ -242,7 +257,9 @@ The resume note (part of the system prompt, next to the memory block; nothing is
 | `project` | one directory | with the memory |
 | `session` | one session only; never injected or listed anywhere else | with the session |
 
-`memory.list` and `memory.search` show session memories only when asked: `session` is one session's id, or `all` for management views. Dream and the graph do not read them. Only you create a session memory (`memory.add` with `sessionId`); the agent's `remember` tool offers `project` and `user` only.
+`memory.list` and `memory.search` show session memories only when asked: `session` is one session's id, or `all` for management views. Dream and the graph do not read them. You create one with `memory.add` and `sessionId`; the agent does with `remember` and scope `session`.
+
+A memory the agent wants for every project (`user`) needs your word that it lasts: "always", "from now on", "remember", "I prefer" and the like, in English or Spanish, in your last two messages. Without it, or when you say it is only for now, MendCode keeps the memory in that chat and tells the agent so. `/remember --user` and what you approve in Pending are not affected.
 
 ### Changing a memory's scope
 
@@ -338,6 +355,8 @@ Entries carry `pinned` (absent = not pinned) and, for session scope, `sessionId`
 
 Saved memories can be linked to each other. The links make a graph that the agent reads with the `memory_graph` tool and that you see in the **Graph** tab.
 
+A memory gets its first links on its own, with no model call: when it is saved, it is tied as `related` to the one or two closest memories about the same topic, and each finished Dream run does the same for saved memories that still have none. One that is close to no other stays alone. Dream, the agent and you can add more.
+
 ## Links
 
 | kind | direction | meaning |
@@ -351,7 +370,7 @@ Saved memories can be linked to each other. The links make a graph that the agen
 - A memory has at most 16 links. A pair has at most one link: linking it again replaces the kind.
 - Deleting a memory removes its links. Archiving keeps them, but archived memories are not in the graph.
 - Every archive records a short reason (up to 200 characters; `memory.update` with `status: "archived"` needs `reason`, and the store refuses an archive without one). Memories archived before this stay without one.
-- Replacing a memory writes a `supersedes` link on its own: accepting a Dream `update` keeps the memory, archives a copy of the replaced text and links the kept memory to it; a consolidation or maintenance merge links the canonical memory to the archived duplicate. Accepting a Dream `archive` has no replacement, so it only records the reason.
+- Replacing a memory writes a `supersedes` link on its own: accepting a Dream `update` keeps the memory, archives a copy of the replaced text and links the kept memory to it; a consolidation or maintenance merge links the canonical memory to the archived duplicate. A Dream `archive` of a repeat links the memory that stays to it when it is merged; any other `archive` has no replacement, so it only records the reason.
 - The graph follows [areas](areas.md). Project memories of the directory and user memories of its area are nodes; another area's user memories are not.
 
 ## Health
@@ -371,17 +390,21 @@ The row also counts isolated memories and conflicts. A conflict turns it red.
 
 | key | does |
 |---|---|
-| arrows, `hjkl` | move to the nearest memory in that direction |
-| `enter`, `f` | switch between the view around the selected memory and the whole graph |
+| arrows, `hjkl` | move to the nearest memory in that direction; in the text form, `↑↓` walk the list and `←→` the groups |
+| `enter`, `f` | switch between the whole graph and the view around the selected memory |
 | `m` | mark the selected memory |
 | `c` | link the marked memory to the selected one (`related`) |
 | `x` | unlink the marked memory from the selected one |
 | `1`–`4`, `tab` | other tabs |
 | `esc` | back to the chat |
 
-The page has the same header as `/changes` (`Memory · dir …`, the keys on the right, the counts under it) and two titled boxes: **Graph** (the health row, the canvas and a legend) and **Memory** (the selected memory's text, scope, category, area, project and origin, then its links). On a narrow terminal the Memory box goes under the graph, and on a small one it shrinks to a line under it.
+The page has the same header as `/changes` (`Memory · dir …`, the keys on the right, the counts under it) and two titled boxes: **Graph** (the health row, the canvas and a legend) and **Memory** (the selected memory's text, when the agent gets it, where it came from, its scope, category, area and project, then its links and its evidence). Links read as sentences from that memory: `supported by`, `conflicts with`, `superseded by`. On a narrow terminal the Memory box goes under the graph, and on a small one it shrinks to a line under it.
 
-The canvas draws each link as a braille line: dotted for `related`, solid with an arrow for `supports` and `supersedes`, dashed for `conflicts`. A memory's dot takes the color of its category (the legend under the canvas names them), and the selected one is `◉`. In the whole graph, memories of the same category that no link joins are tied by a dotted line in that category's color, so each category reads as one group; these lines are only drawn, never saved. With `MENDCODE_GLYPHS=ascii` the canvas is plain characters.
+The tab opens on the whole graph. Each category is a group: its name with the number of memories, and the memories around it, joined to the name by dotted lines that are only drawn, never saved. Memories about you (`user` scope) have their own group, **About you**, when the project has memories too. The memories linked to the selected one stand out and the rest step back. `enter` puts the selected memory in the middle with only its links, each named on its line; a memory without links shows its group.
+
+The canvas draws each link as a braille line: dotted for `related`, solid with an arrow for `supports` and `supersedes`, dashed for `conflicts`. A memory's dot takes the color of its category (the legend under the canvas names them), and the selected one is `◉`. With `MENDCODE_GLYPHS=ascii` the canvas is plain characters.
+
+Where the canvas would be under 46 cells wide or 8 rows tall, the tab shows the same graph as text: the memories listed under their groups, the selected one open with its links. `enter` shows that memory alone, with its use and origin.
 
 The view shows up to 200 memories, the most linked first.
 
@@ -510,6 +533,8 @@ Enforced in code: with `memoryRequireApproval` off (the "don't ask again" answer
 The same check sends an extractor fact to Pending. An explicit "remember X" in the message keeps its immediate, dialog-free save.
 
 A paraphrase with less overlap, or in another language, is not caught.
+
+The agent's own saves are held to the same check: one that says nearly the same as a saved memory of that scope returns the saved one, and the agent is told to update it if it has something new.
 
 Duplicate writes do not announce success. After-turn extraction deduplicates case, Unicode normalization and whitespace against visible retained facts, even when the model used a memory tool; unrelated extracted facts remain eligible.
 

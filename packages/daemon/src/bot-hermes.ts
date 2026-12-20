@@ -288,11 +288,14 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
       for (const profile of cloud.profiles) {
         const sessions = cloud.chats.get(profile.name) ?? []
         const work = cloud.work.get(profile.name)
-        const working = cloud.office ? work !== undefined : sessions.some((session) => session.is_active === true)
+        // A delegation can wait in the board without a worker. It can also mask a live chat.
+        const delegated = work?.reason === "delegated"
+        const working = !cloud.office || delegated ? sessions.some((session) => session.is_active === true) : work !== undefined
         // The office says who works; a chat that moved a moment ago is not a running one when its bot is at rest.
         const seen = rowsOf(working ? sessions : sessions.map((session) => ({ ...session, is_active: false })))
-        const title = work?.title ? lineOf(work.title) : undefined
-        addBot(all, profile, program, { working, seen, ...(working && (title || work?.since) ? { doing: { ...(title ? { title } : {}), ...(work?.since ? { since: work.since } : {}) } } : {}) }, "cloud")
+        const current = delegated ? undefined : work
+        const title = current?.title ? lineOf(current.title) : undefined
+        addBot(all, profile, program, { working, seen, ...(working && (title || current?.since) ? { doing: { ...(title ? { title } : {}), ...(current?.since ? { since: current.since } : {}) } } : {}) }, "cloud")
       }
       if (cloud.failed) all.bots = all.bots.map(offline)
     }

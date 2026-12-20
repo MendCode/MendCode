@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { TUI_DEFAULTS, TUI_ENUMS, tuiProblems } from "@mendcode/protocol/wire"
-import { altWord, configureKeyLabels, keyLabelState, keyText, keyTexts, resetKeyLabels, restoreKeyLabels } from "../src/ui/key-labels"
+import { altWord, configureKeyLabels, keyLabelState, keyText, keyTexts, noteCmdKeys, reaches, resetKeyLabels, restoreKeyLabels } from "../src/ui/key-labels"
+import { CMD_SHIFT_S, CMD_Z } from "../src/ui/keyboard-protocol"
 import { createBindings, DEFAULT_BINDINGS, inlineKeyNames, keyName, keymapHelp, leaderHint } from "../src/ui/keymap"
 import { parseKeybindings, parseKeySpec } from "../src/extensions/keybindings"
 import { ALT_LABELS, DEFAULT_TUI_PROFILE, normalizeTuiProfile } from "../src/view/tui-profile"
@@ -27,7 +28,17 @@ describe("the Alt label", () => {
 
   test("nothing is configured until the app does it: hints are canonical whatever the host is", () => {
     expect(keyText("alt+q comment")).toBe("alt+q comment")
-    expect(keyLabelState()).toEqual({ setting: "auto", platform: undefined, altWorks: false, cmdKWorks: false })
+    expect(keyLabelState()).toEqual({ setting: "auto", platform: undefined, altWorks: false, cmdKeys: [] })
+  })
+
+  test("a ⌘ key is named only once it is known to arrive, and drawn as on the keyboard", () => {
+    expect(reaches(CMD_SHIFT_S)).toBe(false)
+    expect(reaches("\x18")).toBe(true)
+    noteCmdKeys(CMD_SHIFT_S, "x")
+    expect(reaches(CMD_SHIFT_S)).toBe(true)
+    expect(reaches(CMD_Z)).toBe(false)
+    expect(keyLabelState().cmdKeys).toEqual([CMD_SHIFT_S])
+    expect(keyText("cmd+shift+s · cmd+z")).toBe("⌘⇧S · ⌘Z")
   })
 
   test("opt rewrites every alt+ token and keeps the rest of the hint", () => {

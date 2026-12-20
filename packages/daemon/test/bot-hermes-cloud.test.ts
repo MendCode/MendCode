@@ -20,7 +20,7 @@ afterEach(() => {
 type Cloud = { down?: number | undefined; office?: boolean; working: Record<string, { title?: string; since?: number; reason?: string }>; profiles: string[]; seen: string[] }
 
 /** A cloud account of Hermes: its bots, its office and the chats of each, behind the device token. */
-function fakeCloud(over: Partial<Cloud> = {}) {
+function fakeCloud(over: Partial<Cloud> = {}, active = true) {
   const cloud: Cloud = { office: true, working: {}, profiles: ["default", "ada", "kai"], seen: [], ...over }
   const server = Bun.serve({
     port: 0,
@@ -32,7 +32,7 @@ function fakeCloud(over: Partial<Cloud> = {}) {
       if (request.headers.get("authorization") !== `Bearer ${LINK_TOKEN}`) return new Response("no", { status: 401 })
       if (url.pathname === "/api/profiles") return Response.json({ profiles: cloud.profiles.map((name) => ({ name, display_name: name === "ada" ? "Ada" : name, model: "gpt-x" })) })
       if (url.pathname === "/api/plugins/company/chats/waiting") return cloud.office ? Response.json({ bots: cloud.working }) : new Response("no", { status: 404 })
-      if (url.pathname === "/api/sessions") return Response.json({ sessions: [{ id: `${url.searchParams.get("profile")}-1`, title: "Cloud chat", started_at: 1000, last_active: 2000, is_active: true }] })
+      if (url.pathname === "/api/sessions") return Response.json({ sessions: [{ id: `${url.searchParams.get("profile")}-1`, title: "Cloud chat", started_at: 1000, last_active: 2000, is_active: active }] })
       if (url.pathname === "/api/sessions/ada-1/messages") return Response.json({ messages: [{ role: "user", content: "How is it going?", timestamp: 1000 }, { role: "assistant", content: "Almost done", timestamp: 1001 }] })
       return new Response("not found", { status: 404 })
     },
@@ -55,6 +55,16 @@ const connect = (home: string, root: string, now: () => number = Date.now, extra
   hermesConnector({ env: { HOME: home, MENDCODE_HERMES_HOME: root }, run: async () => "", now, ...extra })
 
 describe("a Hermes linked to a cloud account", () => {
+  for (const active of [false, true]) test(`una delegación pendiente no sustituye el estado del chat: ${active}`, async () => {
+    const cloud = fakeCloud({ working: { ada: { title: "Pending", reason: "delegated", since: 1000 }, kai: { title: "Running", reason: "task", since: 1000 } } }, active)
+    const { home, root } = linkedHome(cloud.url, [])
+    const bots = await connect(home, root).list({ fresh: true })
+    const ada = bots.find(bot => bot.id === "ada")!
+    expect(ada.state).toBe(active ? "working" : "idle")
+    expect(ada.doing).toBeUndefined()
+    expect(Boolean(ada.activity?.length)).toBe(active)
+    expect(bots.find(bot => bot.id === "kai")).toMatchObject({ state: "working", doing: { title: "Running" } })
+  })
   test("lists the account's bots with who works, on what and since when, and tells them from the ones only on this disk", async () => {
     const cloud = fakeCloud({ working: { ada: { title: "Invoices of May", since: 1500 } } })
     const { home, root } = linkedHome(cloud.url, ["ada", "onlyhere"])

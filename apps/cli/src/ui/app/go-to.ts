@@ -8,6 +8,7 @@ import { CARD_PADDING, modalCard, modalLayout, type CardOverlay } from "../../vi
 import { modelWithEffort } from "../../view/model-label"
 import { chatFolder } from "../../view/session-label"
 import { buildSearchIndex, runSearch, type SearchIndex } from "../../view/sidebar-search"
+import { visitOrder, type Visits } from "../../view/visits"
 import { SPINNER_FRAMES } from "../../view/tool-card"
 import type { AppContext } from "./context"
 import type { BotColor, BotShape } from "../../view/bot-icon"
@@ -31,6 +32,8 @@ export type GoChats = {
   bots?: BotListReport | undefined
   /** The chat that is open. */
   current: string
+  /** Where this terminal has been, as it was when the window opened. */
+  visits: Visits
   /** When each folder was last used. */
   folderAt: ReadonlyMap<string, number>
   /** The bot a chat belongs to: its row id and its look. */
@@ -86,6 +89,7 @@ export function createGoTo(ctx: AppContext) {
   let index: SearchIndex | undefined
   let places = new Map<string, GoPlace>()
   let botChats = new Map<string, number>()
+  let rank: ReadonlyMap<string, number> = new Map()
   /** The folder behind each folder row of `list`. */
   let choices = new Map<string, FolderChoice>()
   let loading = false
@@ -211,6 +215,8 @@ export function createGoTo(ctx: AppContext) {
       sessions: [sessions.filter((session) => session.parentId === undefined)], bots, home: from.home, tmpRoots: [], projects,
       devices: [{ id: HERE, label: here }, ...(hubStart ? [{ id: HUB, label: hubStart.name }] : [])],
     })
+    const chats = index.session.flatMap((session, at) => session ? [{ id: session.sessionId as string, lastHumanAt: (session as SessionSummary).lastHumanAt, activityAt: index!.recency[at]! }] : [])
+    rank = new Map(visitOrder(chats, from.chats.visits, from.chats.current).map((id, at) => [id, at]))
   }
 
   /** The newest rebuild of the rows. A key waits for it (`settled`): the rows of an older query are never acted on. */
@@ -271,13 +277,13 @@ export function createGoTo(ctx: AppContext) {
     list = found
     const named = focus !== undefined ? list.rows.findIndex((row) => { const choice = choices.get(row.id); return choice?.typed !== undefined && lastSegment(choice.directory) === focus })
       : before !== undefined ? list.rows.findIndex((row) => row.id === before) : -1
-    selected = named >= 0 ? named : before !== undefined ? Math.max(0, Math.min(selected, list.rows.length - 1)) : firstPick(typed)
+    selected = named >= 0 ? named : before !== undefined ? Math.max(0, Math.min(selected, list.rows.length - 1)) : 0
+    // Keep the keyboard walk independent of the chronological list.
+    if (!typed && tab === TAB_ALL && before === undefined && focus === undefined && from.chats && (list.rows[0]?.id === from.chats.current || from.chats.visits.walk.length)) {
+      const next = list.rows.findIndex(row => rank.get(row.id) === 0)
+      if (next >= 0) selected = next
+    }
     requestFrame()
-  }
-  /** The first row, or the second when nothing is typed and the first is the chat already open: Enter then goes back to the one before it. */
-  function firstPick(typed: string) {
-    const [first, second] = list.rows
-    return !typed && (tab === TAB_ALL || tab === TAB_CHATS) && first?.id === request?.chats?.current && second?.kind === "chat" ? 1 : 0
   }
 
   function setQuery(next: string, focus?: string) {
@@ -351,6 +357,7 @@ export function createGoTo(ctx: AppContext) {
     index = undefined
     places = new Map()
     botChats = new Map()
+    rank = new Map()
     choices = new Map()
     prefixed = []
     confirming = undefined
@@ -471,7 +478,7 @@ export function createGoTo(ctx: AppContext) {
     if (key !== "\r") confirming = undefined
     if (key === "\x1b" || key === "\x03") { if (waiting) requestFrame(); else close() }
     else if (arrow === "\x1b[A") move(-1)
-    else if (arrow === "\x1b[B") move(1)
+    else if (arrow === "\x1b[B" || key === "\x0b") move(1)
     else if (key === "\x1b[5~") move(-PAGE, false)
     else if (key === "\x1b[6~") move(PAGE, false)
     else if (key === "\r") await act(false)

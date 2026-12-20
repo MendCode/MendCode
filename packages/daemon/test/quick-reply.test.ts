@@ -1,0 +1,157 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { createClient } from "@mendcode/client"
+import { createFauxEngine } from "@mendcode/engine-faux"
+import type { GlobalEvent, SessionEvent, SessionId } from "@mendcode/protocol"
+import { startDaemon } from "../src"
+import { createQuickReplies, messageState, QUICK_REPLY, quickReplyPrompt, quickReplyText } from "../src/quick-reply"
+
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
+
+const S = "ses_1" as SessionId
+let seq = 0
+const event = (body: object) => ({ sessionId: S, seq: ++seq, at: seq * 1_000, ...body }) as unknown as SessionEvent
+const queue = (...ids: string[]) => event({ type: "queue.changed", queue: ids.map((queueId) => ({ queueId, preview: "m", attachments: 0 })) })
+const said = (itemId: string, kind: string, text: string, meta?: object) => [event({ type: "item.started", itemId, turnId: "t", kind, ...(meta ? { meta } : {}) }), event({ type: "item.completed", itemId, status: "ok", text })]
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+describe("what became of a message", () => {
+  test("waits, is read, is answered by the agent, or meets the end of the turn", () => {
+    expect(messageState([queue("q")], "q")).toBe("waiting")
+    // What the agent says before it read the message answers nothing.
+    expect(messageState([queue("q"), ...said("a", "agent_message", "hm")], "q")).toBe("waiting")
+    expect(messageState([queue("q"), queue()], "q")).toBe("read")
+    expect(messageState([queue("q"), queue(), ...said("a", "agent_message", "sub", { agentParent: "x" })], "q")).toBe("read")
+    expect(messageState([queue("q"), queue(), ...said("a", "agent_message", "yes")], "q")).toBe("settled")
+    expect(messageState([queue("q"), event({ type: "turn.completed", turnId: "t" })], "q")).toBe("settled")
+  })
+})
+
+describe("the request", () => {
+  test("holds the running turn's facts only, bounded whatever the turn did", () => {
+    const old = said("u0", "user_message", "an older request")
+    const events = [...old, event({ type: "turn.started", turnId: "t", queueId: "q0" }), ...said("u1", "user_message", "T".repeat(5_000)),
+      ...Array.from({ length: 60 }, (_, index) => [event({ type: "item.started", itemId: `c${index}`, turnId: "t", kind: "tool_call", meta: { tool: `bash: step ${index} ${"x".repeat(400)}` } }), event({ type: "item.completed", itemId: `c${index}`, status: "ok", text: "out ".repeat(5_000) })]).flat(),
+      ...said("u2", "user_message", "the sub-agent's own prompt", { agentParent: "c1" })]
+    const prompt = quickReplyPrompt({ events, messages: ["how is it going?"], title: "t", afterStep: true, read: false, now: seq * 1_000 })
+    expect(prompt).not.toContain("an older request")
+    expect(prompt).not.toContain("out out")
+    expect(prompt).toContain("step 59")
+    expect(prompt).toContain("60 tool calls")
+    expect(prompt).toContain("when the current step ends")
+    expect(prompt).toEndWith("how is it going?\n\nAnswer now, in the same language as what the user just wrote.")
+    expect(prompt.length).toBeLessThan(3_500)
+  })
+
+  test("a turn longer than the events read is named by the chat's title", () => {
+    expect(quickReplyPrompt({ events: said("u", "user_message", "one more thing"), messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })).toStartWith("Your task:\nHomepage")
+  })
+
+  test("the answer is one short paragraph", () => {
+    expect(quickReplyText(" a\n\nb ")).toBe("a b")
+    expect(quickReplyText("x".repeat(5_000)).length).toBe(QUICK_REPLY.answerChars)
+  })
+})
+
+describe("when it answers", () => {
+  function setup(answer: () => Promise<string | undefined> = async () => "noted") {
+    const log: SessionEvent[] = []
+    const prompts: string[] = []
+    const replies: Array<{ queueId: string; text: string }> = []
+    const quick = createQuickReplies({
+      now: () => 0, enabled: () => true, title: () => "t", afterStep: () => true, wait: { first: 15, second: 30 },
+      events: { tail: () => log, after: (_, from) => log.filter((entry) => entry.seq > from) },
+      ask: async ({ prompt }) => { prompts.push(prompt); return answer() },
+      publish: (reply) => void replies.push(reply),
+    })
+    cleanups.push(() => quick.stop())
+    const send = (queueId: string, text: string) => {
+      const added = event({ type: "queue.added", queueId, text, attachments: [], origin: "tui" })
+      log.push(added, queue(queueId))
+      quick.added(added as never)
+    }
+    return { log, prompts, replies, send, quick }
+  }
+
+  test("several messages in a row get one call, under the last one", async () => {
+    const { prompts, replies, send } = setup()
+    send("q1", "first"); send("q2", "second")
+    await pause(60)
+    expect(prompts.length).toBe(1)
+    expect(prompts[0]).toContain("first\n\nsecond")
+    expect(replies).toMatchObject([{ queueId: "q2", text: "noted" }])
+  })
+
+  test("no call when the agent answers within the wait, read or not", async () => {
+    const { log, prompts, send } = setup()
+    send("q1", "hello")
+    log.push(queue(), ...said("a", "agent_message", "hi"))
+    await pause(70)
+    expect(prompts).toEqual([])
+  })
+
+  test("a message read without a word is answered after the second wait", async () => {
+    const { log, prompts, replies, send } = setup()
+    send("q1", "hello")
+    log.push(queue())
+    await pause(80)
+    expect(prompts[0]).toContain("have read the message")
+    expect(replies.length).toBe(1)
+  })
+
+  test("an answer that comes after the agent's own, a failed call and a stopped daemon show nothing", async () => {
+    const late = setup(async () => { late.log.push(queue(), ...said("a", "agent_message", "hi")); return "late" })
+    late.send("q1", "hello")
+    const failed = setup(async () => { throw new Error("offline") })
+    failed.send("q1", "hello")
+    const stopped = setup()
+    stopped.send("q1", "hello"); stopped.quick.stop()
+    await pause(60)
+    expect([late.replies, failed.replies, stopped.replies, stopped.prompts]).toEqual([[], [], [], []])
+  })
+})
+
+async function boot(tier: "minimalist" | "balanced") {
+  const dir = mkdtempSync(path.join(tmpdir(), "mendd-quick-"))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  const calls: string[] = []
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }), complete: async ({ system }) => { if (system.includes("in the middle of a task")) calls.push(system); return "Going well." } })
+  const events: SessionEvent[] = []
+  const globals: GlobalEvent[] = []
+  const client = createClient({ socketPath: daemon.socketPath, name: "owner", capabilities: ["extension-dialogs"], onEvent: (entry) => void events.push(entry), onGlobal: (entry) => void globals.push(entry) })
+  await client.connect()
+  cleanups.push(() => daemon.stop(), () => client.close())
+  await client.send({ type: "settings.set", patch: { tier } })
+  const created = await client.send({ type: "session.create", directory: dir, title: "t" })
+  const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
+  await client.subscribe(sessionId, 0)
+  return { client, sessionId, events, globals, calls, daemon }
+}
+const until = async (check: () => boolean, ms = 6_000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error("timed out"); await pause(10) } }
+
+describe("in the daemon", () => {
+  test("a message typed while a turn runs is answered, stored nowhere and counted as an auxiliary call", async () => {
+    const { client, sessionId, events, globals, calls, daemon } = await boot("balanced")
+    // An idle chat answers by itself: its first message gets no short answer.
+    await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    await client.send({ type: "user.submit", sessionId, text: "how is it going?", attachments: [] })
+    await until(() => globals.some((entry) => entry.type === "quick.reply"))
+    expect(globals.find((entry) => entry.type === "quick.reply")).toMatchObject({ sessionId, message: "how is it going?", text: "Going well." })
+    expect(calls.length).toBe(1)
+    expect(events.some((entry) => JSON.stringify(entry).includes("Going well."))).toBe(false)
+    expect(daemon.store.usageAuxiliary.report({ from: "0000-01-01", to: "9999-12-31" }).some((row) => row.role === "quickReply")).toBe(true)
+  }, 15_000)
+
+  test("minimalist makes no call", async () => {
+    const { client, sessionId, events, calls } = await boot("minimalist")
+    await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    await client.send({ type: "user.submit", sessionId, text: "how is it going?", attachments: [] })
+    await pause(QUICK_REPLY.waitMs + 400)
+    expect(calls).toEqual([])
+  }, 15_000)
+})

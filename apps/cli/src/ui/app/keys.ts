@@ -12,16 +12,15 @@ import type { createAgents } from "./agents"
 import { noteRecent } from "../../view/model-prefs"
 import type { PermissionMode, ModelsReport, SessionId } from "@mendcode/protocol"
 import { workflowOf } from "../../view/session-label"
-import { configureKeyLabels, keyLabelState } from "../key-labels"
-import { CMD_K } from "../keyboard-protocol"
-import { COMMENT_KEY, KEY_ACTIONS, LEADER_TIMEOUT_MS, resolveKey, type BindingAction } from "../keymap"
+import { noteCmdKeys } from "../key-labels"
+import { COMMENT_KEY, KEY_ACTIONS, LEADER_TIMEOUT_MS, resolveKey, takesBack, type BindingAction } from "../keymap"
 import { sidebarButtonExtension } from "@mendcode/protocol/wire"
 import { mouseGesture } from "../mouse-gestures"
 import type { TuiActions } from "@mendcode/extension-api"
 import { nextVariantChoice, nextModelChoice } from "../model-cycle"
 import { answersForItself, parseSlash, runsOnSelect, takesArguments } from "../../view/commands"
 import { shellPlaceholderFor } from "../../view/prompt-chrome"
-import { buttonToken, isActiveToggleId, isButtonId, projectSessions, SETTLED_MORE, SETTLED_ROW, SIDEBAR_GAP, sidebarStops } from "../../view/sidebar"
+import { buttonToken, isButtonId, projectSessions, SETTLED_MORE, SETTLED_ROW, SIDEBAR_GAP, sidebarStops } from "../../view/sidebar"
 import { autoSettled, SETTLED_FIRST, SETTLED_PAGE } from "../../view/sidebar-marks"
 import { scrollSidebarWindow, sidebarClickAllowed } from "../../view/sidebar-window"
 import { approvalChoicesOf, type ApprovalChoice, type PanelRequest } from "../../view/request-panel"
@@ -29,7 +28,7 @@ import type { AppContext } from "./context"
 import { EDIT_ACTIONS, type EditAction } from "../../view/editor-actions"
 import type { AgentsReport } from "@mendcode/protocol"
 import { HOME_BOT_PREFIX, homeVisibleSessions, type HomeSession } from "../../view/home"
-import { PERMISSION_MODES, MOUSE_SGR } from "./constants"
+import { PERMISSION_MODES, MOUSE_SGR, SUSPEND_AGAIN_MS } from "./constants"
 import { rightBarCells } from "../../view/right-bar"
 import { rightClick } from "../selection"
 import { createMouseSelection } from "./mouse-selection"
@@ -48,6 +47,8 @@ const APPLICATION_ARROWS: Record<string, string> = { "\x1bOA": "\x1b[A", "\x1bOB
 
 export function createKeys(ctx: AppContext, actions: {
   slashMenu: ReturnType<typeof import("./slash-menu").createSlashMenu>
+  /** Tuck away, Later and their undo, loaded by the first key that needs them. */
+  chatPlace(): Promise<import("./chat-place").ChatPlace>
   /** Esc while dictating drops the clip; false when nothing is being dictated. */
   cancelVoice(): boolean
   /** Holding space on the plain prompt dictates; true when the key was taken for it. */
@@ -152,6 +153,7 @@ export function createKeys(ctx: AppContext, actions: {
   gitClick(at: { row: number; col: number }): Promise<boolean>
 }) {
   const { input, state, now, editor, say, fail, requestFrame, drafts, random, leader } = ctx
+  let suspendArmedAt = -Infinity
   const details = createDetails(ctx, { chatWidth: () => actions.transcriptWidth() })
   const blockCopy = createBlockCopy(ctx, { chatWidth: () => actions.transcriptWidth() })
   const mouseSelection = createMouseSelection(ctx, { by: (rows) => actions.scrollTranscript(rows), width: () => actions.transcriptWidth(), offset: () => ctx.view.get(state.sessionId).offset, fold: details.click, card: (itemId) => actions.openAgentCard(itemId), openPath: (text, at) => actions.fileOpen.clickPath(text, at), openUrl: (url) => {
@@ -171,6 +173,7 @@ export function createKeys(ctx: AppContext, actions: {
     await actions.switchSession(id)
   }
   const rowActions = { ...actions, switchSession: openRow }
+  const rowChat = (id: string | undefined) => id !== undefined && (state.sidebarBots?.live() ? state.sidebarBots.rowSession(id) : state.sessions.find((session) => session.sessionId === id))
   /** ctrl+k as shipped (a rebound key keeps only its own meaning), on an empty prompt with nothing queued and nothing to answer. */
   const opensGoTo = (key: string) => key === "\x0b" && state.bindings.inline.get(key) === "queue.drop" && editor.isEmpty() && state.transcript.queue.length === 0 && !state.shellMode && !actions.pendingPanelRequest()
   /** The "Go to" window over everything (ui/app/go-to.ts); the inline screen has no cards and opens the sessions instead. */
@@ -250,8 +253,14 @@ export function createKeys(ctx: AppContext, actions: {
       ctx.toasts.dismiss()
       return requestFrame()
     }
+    // A chat was just put away: the key that undoes is the notice's until another key is pressed.
+    const undoing = MOUSE_SGR.test(key) ? undefined : state.chatPlace?.claim(optionKeys.takingBack(key))
+    if (undoing) {
+      await undoing
+      return requestFrame()
+    }
     // The latest actionable notice (`api.toast` with an action) runs on the user's own keypress only: F6 from anywhere, Enter on it while it shows and the prompt is empty.
-    const noticeKey = key === "\x1b[17~" || key === "\r" && editor.isEmpty() && !!ctx.toasts.current?.action && plainPrompt()
+    const noticeKey = key === "\x1b[17~" || key === "\r" && editor.isEmpty() && !state.sidebarFocus && !!ctx.toasts.current?.action && plainPrompt() && !state.chatPlace?.isOpen() && !state.goTo?.isOpen() && !state.sidebarSearch?.isOpen()
     if (noticeKey && state.noticeAction && !state.palette && state.page !== "text") {
       const run = state.noticeAction.run
       ctx.toasts.dismiss()
@@ -334,6 +343,11 @@ export function createKeys(ctx: AppContext, actions: {
     if (state.page === "chat" && !state.palette && ctx.comments.modal() && !pendingPanelRequest() && ctx.comments.key(key)) return requestFrame()
     if (state.returnPrompt && state.page === "chat" && await actions.returnKey(key)) return requestFrame()
     if (state.psCard && state.page === "chat" && await actions.psKey(key)) return requestFrame()
+    // With the keyboard in the list, the keys that undo are its `u`.
+    if (state.page === "chat" && state.sidebarFocus && !state.palette && !state.sidebarSearch?.isOpen() && !state.goTo?.isOpen() && !state.chatPlace?.isOpen() && takesBack(state.bindings, key)) {
+      await (await actions.chatPlace()).undo()
+      return requestFrame()
+    }
     if (globalKey && "action" in globalKey && globalKey.action === "terminal.suspend") return runKeyAction(globalKey.action)
     // The find bar owns the keyboard while it is open; the wheel and the paging keys still scroll the transcript.
     if (state.page === "chat" && state.find && await actions.findKey(key)) return
@@ -341,15 +355,19 @@ export function createKeys(ctx: AppContext, actions: {
     if (state.page === "chat" && state.promptSearch && await actions.composer.searchKey(key)) return requestFrame()
     // The left list's search takes every key but the mouse while it is open (ui/app/sidebar-search.ts).
     if (state.page === "chat" && state.sidebarSearch?.isOpen() && await state.sidebarSearch.key(key, actions)) return requestFrame()
-    if (key === CMD_K && !keyLabelState().cmdKWorks) configureKeyLabels({ cmdKWorks: true })
-    // The "Go to" window does the same (ui/app/go-to.ts); its own key closes it.
-    if (state.page === "chat" && state.goTo?.isOpen() && globalKey && "action" in globalKey && globalKey.action === "goto.open") return state.goTo.close()
+    noteCmdKeys(key)
+    // The "Go to" window does the same (ui/app/go-to.ts); its own key goes one row down.
+    if (state.page === "chat" && state.goTo?.isOpen() && globalKey && "action" in globalKey && globalKey.action === "goto.open") return void await state.goTo.key("\x1b[B")
     if (state.page === "chat" && state.goTo?.isOpen() && await state.goTo.key(key)) return requestFrame()
+    // So does the one that asks until when (ui/app/chat-place.ts).
+    if (state.page === "chat" && state.chatPlace?.isOpen() && await state.chatPlace.key(key)) return requestFrame()
     if (state.page === "compaction" && state.compactionView?.editing) return pageKey(key)
     const { width, height } = input.screen.size
     // The keymap editor waiting for a key takes ctrl+c too (it is reserved, and says so) instead of quitting.
     if (key === "\x03" && state.page === "keymap" && state.keymapState?.capture) return pageKey(key)
     if (key === "\x03" && await actions.questionKey(key)) return requestFrame()
+    // In the `/btw` card it clears the field, then closes the card: the prompt under it is not touched.
+    if (key === "\x03" && !state.modelQuick && actions.asideKey(key)) return
     if (key === "\x03") {
       if (state.modelQuick) {
         state.modelQuick = undefined
@@ -400,6 +418,10 @@ export function createKeys(ctx: AppContext, actions: {
     if (slotAction) return runKeyAction(slotAction)
     // So is the "Go to" key, from the prompt, a list or a panel; an approval or a question keeps the keyboard until it is answered.
     if (state.page === "chat" && !state.palette && !state.modelQuick && slotKey && "action" in slotKey && slotKey.action === "goto.open") return runKeyAction("goto.open")
+    // And the ones that put the chat away. In the list they are its `x` and `l`, on the row selected.
+    const placing = state.page === "chat" && !state.palette && !state.modelQuick && slotKey && "action" in slotKey && (slotKey.action === "session.tuck" || slotKey.action === "session.snooze") ? slotKey.action : undefined
+    if (placing && !state.sidebarFocus) return runKeyAction(placing)
+    if (placing) key = placing === "session.tuck" ? "x" : "l"
     if (key !== "\x1b}" && key !== "\x1b{" && await actions.fileOpen.key(key)) return
     if (key !== "\x1b}" && await actions.rightKey(key)) return
     if (actions.asideKey(key)) return
@@ -526,9 +548,8 @@ export function createKeys(ctx: AppContext, actions: {
       else if (hit?.sessionId === SETTLED_MORE) state.sidebarSettledShown = (state.sidebarSettledShown ?? SETTLED_FIRST) + SETTLED_PAGE
       else if (hit && state.sidebarSearch?.isOpen()) await state.sidebarSearch.activate(hit.sessionId, actions)
       // The `+` that ends a project's or a bot's row starts a chat there; the rest of the row does what Enter does (a header folds).
-      else if (hit && isActiveToggleId(hit.sessionId)) toggleActiveOnly()
       else if (hit && isButtonId(hit.sessionId)) await runButton(hit.sessionId)
-      else if (hit?.work && state.sidebarBots?.live() && sideCol >= hit.work.from && sideCol < hit.work.to) toggleActiveOnly()
+      else if (hit?.work && state.sidebarBots?.live() && sideCol >= hit.work.from && sideCol < hit.work.to) await openGoTo()
       else if (hit?.plus && state.sidebarBots?.live() && sideCol >= hit.plus.from && sideCol < hit.plus.to) await state.sidebarBots.newChat(hit.sessionId, rowActions)
       else if (hit?.fold && state.sidebarBots?.live() && sideCol >= hit.fold.from && sideCol < hit.fold.to) state.sidebarBots.toggleFold(hit.sessionId)
       else if (hit && state.sidebarBots?.live()) await state.sidebarBots.activate(hit.sessionId, rowActions)
@@ -605,8 +626,7 @@ export function createKeys(ctx: AppContext, actions: {
         // Up from the first row wraps to the last and down from the last to the first.
         if (key === "/") await openSidebarSearch()
         else if (opensGoTo(key)) await openGoTo()
-        else if (multi && key === "w") toggleActiveOnly()
-        else if (multi && key === "\r" && stops[index] && isActiveToggleId(stops[index]!)) toggleActiveOnly()
+        else if (multi && key === "w") return runKeyAction("sidebar.active")
         else if (multi && key === "\r" && stops[index] && isButtonId(stops[index]!)) await runButton(stops[index]!)
         // `n` starts a chat where the row says (its project at once, its bot after a folder is picked); `N` always asks for the folder; `r` takes the list as it is now.
         else if (multi && key === "n" && stops[index]) await multi.newChat(stops[index]!, rowActions)
@@ -622,6 +642,15 @@ export function createKeys(ctx: AppContext, actions: {
           const bot = multi.firstBot()
           if (bot) state.sidebarSelected = bot
         } else if (multi && key === "o" && stops[index] && multi.isBot(stops[index]!)) await multi.openPage(stops[index]!, actions)
+        // `x` tucks a chat away (on a project it hides it), `l` leaves it for later, `u` takes the last of those back.
+        else if ((key === "x" || key === "l") && rowChat(stops[index])) {
+          const place = await actions.chatPlace()
+          // Read after the wait: the key before this one has moved the selection on by now.
+          const row = state.sidebarSelected ?? stops[index]
+          if (!rowChat(row)) return
+          if (key === "x") await place.toggle(row as typeof state.sessionId, { stops })
+          else place.ask(row as typeof state.sessionId, { stops })
+        } else if (key === "u") await (await actions.chatPlace()).undo()
         else if (multi && key === "x" && stops[index]) multi.hideProject(stops[index]!, actions)
         // Space folds or opens any header; the arrow toward the list's edge folds an open one and the other opens a folded one (otherwise it returns to the prompt, as before).
         else if (multi && key === " " && stops[index]) multi.toggleFold(stops[index]!)
@@ -894,19 +923,13 @@ export function createKeys(ctx: AppContext, actions: {
     state.sidebarSearch.show()
   }
 
-  /** The Active button: the list shows every session or only the working and waiting ones. Saved with the profile; the prompt keeps the keyboard. */
-  function toggleActiveOnly() {
-    if (!actions.sidebarShown(input.screen.size.width)) return say("the session list is not shown here · /sidebar or a wider terminal shows it", "info")
-    actions.changeProfile({ sidebarActiveOnly: !state.tuiProfile.sidebarActiveOnly })
-    requestFrame()
-  }
-
   /**
    * A press on a button of the list's top row that runs an action: the keymap action it names, or the one an extension's `ext:<id>`
    * button answers with (`api.sidebarButton`). The prompt keeps the keyboard and its draft.
    */
   async function runButton(id: string) {
     const token = buttonToken(id)
+    if (token === "active") return runKeyAction("sidebar.active")
     const extension = sidebarButtonExtension(token)
     const action = extension !== undefined ? state.ext?.button(extension)?.action : token
     if (!action) return say(`the ${token} button has nothing to run now`, "info")
@@ -917,7 +940,16 @@ export function createKeys(ctx: AppContext, actions: {
   /** A keymap action, through the same handlers as the slash commands; a draft in the prompt survives it. */
   async function runKeyAction(action: BindingAction, key?: string) {
     if (action === "sidebar.search") { await openSidebarSearch(); return requestFrame() }
-    if (action === "sidebar.active") return toggleActiveOnly()
+    // Not through the slash commands: those put the draft back in the prompt, and here the prompt may be the next chat's by then.
+    if (action === "session.tuck" || action === "session.snooze") {
+      const place = await actions.chatPlace()
+      return action === "session.tuck" ? place.tuck(state.sessionId) : place.ask(state.sessionId)
+    }
+    if (action === "session.tuck-undo") return (await actions.chatPlace()).undo()
+    if (action === "sidebar.active") {
+      actions.changeProfile({ sidebarActiveOnly: !state.tuiProfile.sidebarActiveOnly })
+      return requestFrame()
+    }
     if (action === "selection.quote") { mouseSelection.quote(); return requestFrame() }
     // The comment key: with comments off (or `commentKey` set to quote) it keeps its old job of quoting the selection into the prompt.
     // ctrl+g never had that job: it always comments.
@@ -971,7 +1003,15 @@ export function createKeys(ctx: AppContext, actions: {
     else if (action === "stash.list") await runSlash("/stash list")
     else if (action === "terminal.suspend") {
       if (process.platform === "win32" || !input.terminal?.suspendProcess) say("terminal suspend unavailable", "warning")
-      else await input.terminal.suspendProcess()
+      else if (now() - suspendArmedAt > SUSPEND_AGAIN_MS) {
+        // One press is too easy to hit by mistake (it is also the undo of a chat put away): the first only says what the second does.
+        suspendArmedAt = now()
+        say("press it again to suspend MendCode · fg in the shell brings it back", "info")
+      }
+      else {
+        suspendArmedAt = -Infinity
+        if (await input.terminal.suspendProcess() === false) say("not suspended: this window has no shell to bring MendCode back from", "warning")
+      }
     }
     else if (action === "scrollbar.toggle" || action === "username.toggle" || action === "terminal-title.toggle" || action === "tips.toggle" || action === "thinking.toggle" || action === "sticky-prompt.toggle") {
       const commands = { "scrollbar.toggle": "/scrollbar", "username.toggle": "/username", "terminal-title.toggle": "/terminal-title", "tips.toggle": "/tips", "thinking.toggle": "/thinking", "sticky-prompt.toggle": "/sticky-prompt" }
@@ -1025,7 +1065,7 @@ export function createKeys(ctx: AppContext, actions: {
   async function cyclePermission() {
     const current = state.transcript.permissionMode
     // Leaving plan goes back to the mode the session had before it; without one known, the cycle's own order.
-    const before = state.modeBeforePlan?.sessionId === state.sessionId ? state.modeBeforePlan.mode : undefined
+    const before = state.modeBeforePlan && state.modeBeforePlan.sessionId === state.sessionId ? state.modeBeforePlan.mode : undefined
     await setPermission(current === "plan" && before && before !== "plan" ? before : PERMISSION_MODES[(PERMISSION_MODES.indexOf(current) + 1) % PERMISSION_MODES.length]!)
   }
 
