@@ -118,6 +118,7 @@ test("a sync token sends only hello and sync.peer; a read-only token cannot sync
   expect(() => tokens.create({ name: "both", sync: true, readOnly: true })).toThrow()
 
   expect(await sync.send({ type: "sync.peer", input: { op: "hello" } } as never)).toMatchObject({ ok: true, result: { hub: true } })
+  expect(await sync.send({ type: "sync.peer", input: { op: "hello" } } as never)).toMatchObject({ ok: true, result: { version: expect.any(String), protocolVersion: expect.any(Number), features: [] } })
   expect(await sync.send({ type: "session.list", limit: 5 })).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("sync token") } })
   expect(await sync.send({ type: "settings.get" } as never)).toMatchObject({ ok: false, error: { code: "forbidden" } })
   expect(await sync.send({ type: "sync.control", input: { action: "status" } } as never)).toMatchObject({ ok: false, error: { code: "forbidden" } })

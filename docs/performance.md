@@ -381,6 +381,8 @@ The screen now runs a full collection after every 8th drawn frame (`apps/cli/src
 
 A collection costs time in proportion to the heap, so one that takes more than 4 ms stretches the wait to the next in proportion (a 250 ms collection on a large heap waits 62 intervals); on the shared heap of a `bun test apps/cli` process, two image tests that draw a hundred frames through a real screen went from 1 s to 8 s locally and past the 15 s limit on a CI runner before that.
 
+While the window is dragged every frame lays the chat out again. Those frames ask for a background collection every fourth one and count half towards the full one. Measured on 2026-12-21 (compiled binary in a PTY, 1,000 messages, 150 sizes 16 ms apart, medians of three alternating rounds): at the bottom of the chat CPU went from 1,054 to 858 ms and the peak footprint from 61.7 to 57.1 MB; reading further up CPU was 695 against 720 ms.
+
 Row encoding no longer allocates an object per cell for ASCII and narrow text (`takeCells`).
 
 ### Fixed, client

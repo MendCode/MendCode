@@ -361,6 +361,15 @@ describe("a session started with a bot runs as that bot", () => {
     expect(result<{ effective?: { model: string } }>(await h.client.send({ type: "models.list", sessionId })).effective?.model).toBe("script-1")
   })
 
+  test("a bot pinned to a full Claude Code id the catalog lists only by its alias runs on that model, not on the session's", async () => {
+    const h = await start({ extraModels: [{ id: "claude-opus", name: "Claude Opus · Claude Code", engine: "claude", efforts: ["low", "medium", "high"] }] })
+    put(path.join(h.dir, "agents", "calm.md"), modelBot.replace("gpt-6-luna", "claude-opus-5-6"))
+    const sessionId = await openSession(h)
+    await h.client.send({ type: "session.agent.set", sessionId, agent: "calm" })
+    const report = result<{ effective?: { model: string } }>(await h.client.send({ type: "models.list", sessionId }))
+    expect(report.effective?.model).toBe("claude-opus-5-6")
+  })
+
   test("a bot without a model of its own and a bot with the flag off get no identity line", async () => {
     const h = await start({ steps: [stop("a")] }, false)
     put(path.join(h.dir, "agents", "calm.md"), botFile())

@@ -73,6 +73,7 @@ import { overlayRule, ruleRight } from "../../view/status-line"
 import { commandField } from "../../view/commands"
 import { commandColor } from "../../view/command-paint"
 import { BUSY, DOUBLE_ESC_MS, MAX_EDITOR_ROWS } from "./constants"
+import { createReadingPlace } from "./reading-place"
 import { internalQueued, queuePolicy } from "./queue-policy"
 import { readableText } from "../../view/reply-comments"
 import { waitingNotice } from "./daemon"
@@ -115,6 +116,7 @@ export function createChatRows(ctx: AppContext, actions: {
   compactionLive: ReturnType<typeof import("./compaction-live").createCompactionLive>
 }) {
   const { input, state, now, editor, view, glyphs: g, homeTipText, leader } = ctx
+  const reading = createReadingPlace()
   const { compactionLive } = actions
   const { statusRow, suggestionPool, requestPanel, extOn, slotContext, topbarRow, dockRows, promptSlotRows, chatWidth } = actions
 
@@ -137,6 +139,8 @@ export function createChatRows(ctx: AppContext, actions: {
 
   /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
   let loopback: LoopbackProbe | undefined
+  // Share one bounded history lookup across all unresolved engine agents in this view.
+  const agentPages = new WeakMap<object, number>()
   const loopbackProbe = () => loopback ??= createLoopbackProbe({ now, changed: () => ctx.requestFrame() })
   /** The open chat's hub while the link to it is down: its running state is the last the hub reported. */
   const hubAway = () => hubAwayOf(state.sessions, state.sessionId)
@@ -341,6 +345,13 @@ export function createChatRows(ctx: AppContext, actions: {
     // Child tasks of the daemon and the sub-agents an engine runs inside the session (Claude Code's) are one list, with the
     // background commands right over the prompt; the multiplexer's pane reports the same children (session-children.ts).
     const { tasks: stripList, commands: backgroundItems, activity: childActivity } = sessionChildren(state, { now: now(), sep: g.sep })
+    const page = state.paging
+    if (rich && !inlineView && !home && !state.agentRoot && page?.ready && page.more && !page.loading &&
+        (agentPages.get(page) ?? 0) < 3 && state.agentShells.some(shell => shell.kind === "agent" && shell.status === "running" &&
+          shell.sessionId === state.sessionId && stripList.some(task => task.taskId === shell.id))) {
+      agentPages.set(page, (agentPages.get(page) ?? 0) + 1)
+      void actions.loadEarlier()
+    }
     // With sub-agents in the strip, the commands are rows of its tree: one block for everything that runs, not two lists.
     const stripOpen = state.agentView ?? (state.sessionParentId ? state.sessionId : undefined) ? (state.agentView ?? state.sessionId) as string : undefined
     const strip = rich && !inlineView && stripList.length ? renderAgentsStrip({ run: subagentRunOf(state, g.sep).ofTask, ...(stripOpen !== undefined ? { open: stripOpen } : {}), tasks: stripList, activity: childActivity, now: now(), width: width - (agentsPet ? agentsPet.cols + 1 : 0), inset: PROMPT_MARGIN + 1, glyphs: g, root: !working, openHint: `ctrl+x ↓ open ${g.sep} /tasks`, ...(!asking ? { commands: backgroundItems } : {}) }) : { rows: [], ids: [] }
@@ -417,13 +428,29 @@ export function createChatRows(ctx: AppContext, actions: {
     const gutter = inlineView ? 0 : actions.scrollbarGutter()
     const tw = width - gutter
     const cleared = !inlineBody && state.clearFrom && localState.follow ? state.transcript.from(state.clearFrom, tw, bodyHeight) : undefined
-    let visible = home || cleared || inlineBody ? [] : state.transcript.viewport(tw, bodyHeight, localState.offset)
+    // While the window changes size the text being read stays on its row (reading-place.ts): the scroll is found again for the new layout.
+    const readable = !home && !cleared && !inlineBody
+    const size = { key: `${state.sessionId} ${state.agentView ?? ""}`, width: tw, windowHeight: height }
+    const resized = readable && reading.moved({ ...size, offset: localState.offset, follow: localState.follow })
+    const look = () => {
+      const rows = state.transcript.viewport(tw, bodyHeight, localState.offset)
+      const offset = resized ? reading.offset(state.transcript, tw, bodyHeight) : undefined
+      if (offset === undefined || offset === localState.offset) return rows
+      localState.offset = offset
+      return state.transcript.viewport(tw, bodyHeight, offset)
+    }
+    let visible = readable ? look() : []
+    // A window that grew down to the newest row is at the bottom again, and follows it.
+    if (resized) {
+      localState.follow = localState.offset === 0
+      if (localState.follow) localState.unseen = 0
+    }
     // The newest prompt, once it has scrolled up out of view, stays pinned under the top bar (one muted row taken from the transcript).
     const pinned = !inlineBody && !home && !cleared && state.tuiProfile.stickyPrompt && bodyHeight > STICKY_MIN_BODY ? stickyPrompt(visible, width) : undefined
     if (pinned) {
       topbar = [...topbar, pinned]
       bodyHeight -= 1
-      visible = state.transcript.viewport(tw, bodyHeight, localState.offset)
+      visible = look()
     }
     // The "jump to latest" button: a pill whenever the view is off the bottom, with how many rows arrived below while it was. A click or End (with
     // an empty prompt) follows the newest output again. It never covers text: on the last row when that row is clear under it, else on a row of
@@ -442,7 +469,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const pillOwnRow = !!pill && bodyHeight > STICKY_MIN_BODY && state.transcript.totalLines(tw) >= bodyHeight && !!lastRow && textWidth(lastRow.spans.map((span) => span.text).join("").trimEnd()) > pillFrom
     if (pillOwnRow) {
       bodyHeight -= 1
-      visible = state.transcript.viewport(tw, bodyHeight, localState.offset)
+      visible = look()
     }
     // The scroll is kept as rows above the bottom: a history that now lays out in fewer rows (a wider terminal, groups folded once more
     // of it loaded, a thread shorter than the chat) would leave it pointing above the first row and draw an empty screen. It stops at
@@ -450,12 +477,13 @@ export function createChatRows(ctx: AppContext, actions: {
     // row as the last line changes): the top was reckoned with the last frame's height, and the history's first row went out of reach.
     const total = state.transcript.totalLines(tw)
     const farthest = Math.max(0, total - bodyHeight)
-    const atTop = localState.offset > 0 && localState.offset >= Math.max(0, total - state.lastBodyHeight)
+    const atTop = !resized && localState.offset > 0 && localState.offset >= Math.max(0, total - state.lastBodyHeight)
     if (!home && !cleared && !inlineBody && (localState.offset > farthest || atTop && localState.offset !== farthest)) {
       localState.offset = farthest
       visible = state.transcript.viewport(tw, bodyHeight, localState.offset)
     }
     state.lastBodyHeight = Math.max(1, bodyHeight)
+    if (readable) reading.note({ ...size, offset: localState.offset, follow: localState.follow, moved: resized, visible })
     if (!inlineBody && !home && !cleared) wantImages(visible)
     const links = state.tuiProfile.hyperlinks ? { cwd: input.directory ?? "", ...(input.home ? { home: input.home } : {}), opener: state.tuiProfile.fileOpener } : undefined
     const plainRows = (lines: Line[]) => links ? linkRows(lines.map((spans) => ({ spans, text: spans.map((span) => span.text).join("") })), links) : lines

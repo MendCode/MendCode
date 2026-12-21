@@ -115,8 +115,10 @@ test.skipIf(process.platform === "win32")("a tool that needs Accessibility waits
   const f = await withoutPermission({ timeoutMs: 5000, intervalMs: 20 })
   const said: string[] = []
   try {
-    setTimeout(f.grant, 150)
-    const target = await computerOutput.run((chunk) => said.push(chunk), () => f.os.foreground(new AbortController().signal))
+    const target = await computerOutput.run((chunk) => {
+      said.push(chunk)
+      if (said.join("").includes("Waiting for Accessibility permission")) f.grant()
+    }, () => f.os.foreground(new AbortController().signal))
     expect(target).toEqual({ pid: 7, bundleID: "local.editor", appName: "Editor" })
     expect(said.join("")).toContain("Waiting for Accessibility permission… (System Settings is open)")
     expect(f.asked()).toBe(2)

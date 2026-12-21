@@ -88,7 +88,8 @@ export function createEvents(ctx: AppContext, actions: {
   /** The new-model notices this terminal already showed. */
   const modelNotices = new Set<string>()
   /** Sub-agents at work change their lists many times a second: the strip and the jobs count are asked again at a bounded pace. */
-  const askLiveTasks = paced(() => void refreshLiveTasks(ctx))
+  const askLiveTasks = paced(() => void refreshLiveTasks(ctx), undefined, undefined, 100)
+  const askTaskPage = paced(() => { if (state.page === "tasks") void actions.loadTasks() }, undefined, undefined, 100)
   const askAgentShells = paced(() => void loadAgentShells().then(requestFrame))
   /** Memories whose save just toasted, by id: their follow-up `updated` event stays quiet. */
   const savedToasts = new Map<string, number>()
@@ -332,7 +333,7 @@ export function createEvents(ctx: AppContext, actions: {
     if (event.type === "task.changed") {
       noteAgentParent(state, event.sessionId, event.parentId)
       followPet(state)
-      if (state.page === "tasks" && event.parentId === state.sessionId) void actions.loadTasks()
+      if (state.page === "tasks" && event.parentId === state.sessionId) askTaskPage()
       if (event.parentId === state.sessionId || event.parentId === state.sessionParentId) askLiveTasks()
       if (state.page === "agents") void actions.loadBackgroundSessions()
       if (state.page === "tree") void actions.reloadTree()

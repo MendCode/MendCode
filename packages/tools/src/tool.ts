@@ -236,8 +236,8 @@ export type RemoteSession = { sessionId: string; title: string; state: string; u
 /** What a list covers: this session's project (default), every project of this daemon, or one other project's folder. */
 export type PeerScope = { scope?: "project" | "all" | undefined; directory?: string | undefined; /** Only sessions whose title contains this text. */ query?: string | undefined; /** Only sessions that are working (`busy`) or not (`idle`). */ state?: "busy" | "idle" | undefined; /** Only sessions whose folder contains this text; it searches every project. */ project?: string | undefined; /** A bot's own chats in every folder (the `threads` tool's `mine`; ignored for a session that is not a bot's). */ mine?: boolean | undefined }
 
-/** A session started in another project's folder with a first message; the message and its answer follow the `tell` rules. */
-export type PeerStart = { directory: string; text: string; title?: string | undefined }
+/** A session opened in this project (no `directory`) or another project's folder with a first message; the message and its answer follow the `tell` rules. */
+export type PeerStart = { directory?: string | undefined; text: string; title?: string | undefined; /** Its model by exact id, else the user's default. */ model?: string | undefined; effort?: string | undefined; callId?: string | undefined; onOpened?: (id: string) => void }
 export type PeerStartResult = { ok: true; sessionId: string; directory: string; permission: string; trusted: boolean } | { ok: false; message: string }
 
 /**
@@ -288,10 +288,14 @@ export type ThreadPort = {
   projectOf?(ref: string): string | undefined
   /** Why a message to `ref` (another project's session) would be refused for authority, or undefined. */
   refusal?(ref: string): string | undefined
-  /** Opens a session in another project's folder with a first message (see `PeerPort.start`). */
+  /** Opens a session in this project or another's folder with a first message (see `PeerPort.start`). */
   start?(input: PeerStart): Promise<ThreadResult>
-  /** What a `start` into `directory` would do, for the approval: its folder, the permission mode the session would get and whether the folder is trusted. */
+  /** What a `start` into `directory` (empty: this project) would do, for the approval: its folder, the permission mode the session would get and whether the folder is trusted. */
   startPlan?(directory: string): string
+  assignmentPreview?(request: PeerStart, signal: AbortSignal): string | undefined
+  canAssign?(request: PeerStart): boolean
+  proposedAssignment?(id: string, preview: string): boolean
+  confirmAssignment?(callId: string, preview: string): void
   read(input: { sessionId: string; limit?: number | undefined; before?: string | undefined; offset?: number | undefined }):ThreadResult | Promise<ThreadResult>
   search(input: { sessionId: string; query: string; limit?: number | undefined; before?: string | undefined }): ThreadResult | Promise<ThreadResult>
   /** `elsewhere` lets `sessionId` name a session of another project (its full id); only the `threads` tool sets it, and it always asks first. */

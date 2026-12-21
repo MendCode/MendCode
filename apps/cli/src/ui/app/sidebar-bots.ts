@@ -297,12 +297,29 @@ export function createSidebarBots(ctx: AppContext) {
     loadingOthers = true
     othersLoaded = true
     try {
-      const reply = await input.send({ type: "session.list", place: "list", limit: ALL_LIMIT, hideEmpty: true, families: true, counts: true })
+      const query = { type: "session.list", place: "list", limit: ALL_LIMIT, hideEmpty: true, families: true, counts: true } as const
+      let reply = await input.send(input.remote ? query : { ...query, includePr: true })
+      if (!reply.ok && !input.remote && reply.error.code === "invalid_command") reply = await input.send(query)
       if (reply.ok) places.count(reply.result?.counts)
       // A failed ask keeps the other folders' sessions this list already holds (and what pushes added since).
       const sessions = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       othersStale = !sessions
-      if (sessions) { others = sessions; othersGood = true }
+      if (sessions) {
+        others = sessions
+        othersGood = true
+        // Local rows win over the all-project list. Keep their live fields, but take its PR snapshot.
+        if (!input.remote) {
+          const byId = new Map(sessions.map((row) => [row.sessionId, row.pr]))
+          state.sessions = state.sessions.map((row) => {
+            if (!byId.has(row.sessionId)) return row
+            const pr = byId.get(row.sessionId)
+            if (pr) return { ...row, pr }
+            if (!row.pr) return row
+            const { pr: _old, ...rest } = row
+            return rest
+          })
+        }
+      }
     } finally { loadingOthers = false }
     requestFrame()
   }
@@ -534,6 +551,8 @@ export function createSidebarBots(ctx: AppContext) {
       working: state.tuiProfile.sidebarWorking,
       activeOnly: state.tuiProfile.sidebarActiveOnly,
       buttons: state.tuiProfile.sidebarButtons,
+      tabStyle: state.tuiProfile.sidebarTabStyle,
+      recent: state.sidebarRecent === true,
       now: now(),
       ...(botsOn() && report ? { bots: report } : {}),
       // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone.
@@ -560,7 +579,7 @@ export function createSidebarBots(ctx: AppContext) {
     lastFrame = { height: options.height, header: options.header }
     lastButton = options.button
     lastUnread = options.unread
-    const shape = [state.tuiProfile, botsOn(), options.icons, options.height, options.header, options.ascii]
+    const shape = [state.tuiProfile, state.sidebarRecent, botsOn(), options.icons, options.height, options.header, options.ascii]
     if (shape.some((part, at) => part !== heldFor[at])) { heldFor = shape; release() }
     // First show, a show after pushes came while hidden, a flag turned on after this was made, the slow safety refresh: whatever is due.
     pump()

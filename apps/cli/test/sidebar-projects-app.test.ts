@@ -289,7 +289,7 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
   })
 
   test("the `+ New chat…` row and `N` ask for the folder: the open one on top, a typed name, or a typed path the list does not hold", async () => {
-    const h = chatApp({ profile: { sidebarProjectCount: 30 } })
+    const h = chatApp({ profile: { sidebarProjectCount: 30, sidebarButtons: "newChat" } })
     await until(h, "▾ api")
     await h.type(LEFT)
     await goTo(h, /^›\s+\+ New chat/)

@@ -23,6 +23,7 @@ export type KeyAction =
   | "sidebar.search" | "sidebar.active"
   // The "Go to" window over every chat, bot, project and device (docs/sidebar.md).
   | "goto.open"
+  | "attention.open"
   // The last mermaid diagram of the session, full screen (/diagram).
   | "diagram.open" | "messages.open"
   | "session.history" | "variant.list" | "extensions.open" | "scroll.line-up" | "scroll.line-down" | "scroll.half-up" | "scroll.half-down" | "message.next" | "message.previous" | "message.last-user" | "messages.conceal"
@@ -55,6 +56,7 @@ export const KEY_ACTIONS: readonly KeyAction[] = [
   "new", "sessions", "model", "theme", "compact", "quit", "agents", "help", "usage", "changes", "dock", "model.next", "effort.next",
   "palette", "tools.expand", "permission.next", "view.next", "queue.send", "queue.drop", "queue.flip", "image.paste", "scroll.top", "scroll.bottom", "scroll.up", "scroll.down",
   "edit.undo", "edit.redo", "stash.push", "stash.pop", "editor.open", "message.copy", "drafts.restore",
+  "attention.open",
   "message.undo", "message.redo", "session.timeline", "session.tuck", "session.snooze", "session.tuck-undo", "session.export", "sidebar.toggle", "sidebar.search", "goto.open", "panel.toggle", "scratch.edit", "diagram.open", "messages.open",
   "session.history", "variant.list", "extensions.open", "scroll.line-up", "scroll.line-down", "scroll.half-up", "scroll.half-down", "message.next", "message.previous", "message.last-user", "messages.conceal",
   "session.child.first", "session.child.next", "session.child.previous", "session.parent", "transcript.find", "voice.toggle", "details.toggle", "block.copy",
@@ -147,6 +149,7 @@ export const DIRECT_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x1bl": "comment.list", "\x1b[108;3u": "comment.list", // alt+l: the pending comments as a list
   "\x1b[12;2~": "model.previous", "\x1b[1;2Q": "model.previous", "\x1a": "terminal.suspend",
   "\x14": "dock", // ctrl+t
+  "\x1bi": "attention.open", "\x1b[105;3u": "attention.open",
   [CMD_K]: "goto.open", // cmd+k, where the terminal hands it over; ctrl+k does the same on an empty prompt with nothing queued (ui/app/keys.ts)
   "\x1bt": "session.tuck", "\x1b[116;3u": "session.tuck", // one column of the left hand: alt+t tucks the chat away, alt+g gets it back, alt+v leaves it for later; one press, in every terminal
   "\x1bg": "session.tuck-undo", "\x1b[103;3u": "session.tuck-undo",
@@ -351,6 +354,7 @@ export const ACTION_LABEL: Readonly<Record<KeyAction, string>> = {
   "sidebar.search": "search the session list (sessions, projects, bots)",
   "sidebar.active": "toggle active chats and bots",
   "goto.open": "go to a chat, bot, project or device",
+  "attention.open": "Needs you: open pending requests and notices",
   "panel.toggle": "toggle the right panel",
   "scratch.edit": "edit the scratch note",
   "diagram.open": "open the last diagram full screen",

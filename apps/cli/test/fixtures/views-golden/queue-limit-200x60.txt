@@ -1,4 +1,4 @@
-a1cd2b4111fbeaab
+bd878cc014b0b050
    Sessions                  ← focus │   git /work/app
                                      │     ┃ The cache key might ignore the directory. I should read the store module first and check how the key is built before touching anything.
                                      │
@@ -45,7 +45,7 @@ a1cd2b4111fbeaab
                                      │
                                      │ ╭─ 2 queued · After tools ───────────────────────────────────────────────────────────────────────────────────────────────────────────────  ↗ Send now  ctrl+s  ─╮
                                      │ │  1. also update the changelog                                                                                                                                 │
-                                     │ │  2. and bump the version STEERING                                                                                                                             │
+                                     │ │  2. and bump the version · Steering                                                                                                                           │
                                      │ ╰─ ctrl+k drop last · alt+↑ edit ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                      │ Usage limit                                                                                                                       ctrl+s resume at reset · /limit
                                      │ ┌─ paused ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐

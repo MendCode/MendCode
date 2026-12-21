@@ -266,3 +266,11 @@ Each round sends at most 64 requests, one at a time; a history page holds at mos
 | `remote/<remote>.sync-token` | The sync token, with run access if requested (mode 0600, never printed by setup) |
 
 The sync state (cursors, leases, owners) lives in tables of the daemon's database created the first time sync runs.
+
+## Before starting work on a hub
+
+Before a new chat, prompt (including held prompts), notice or project checkout, the device asks `sync.peer` for `hello`. The hub advertises its version, protocol version and operations available on that connection. A capability the hub reports as missing, or another protocol, stops the launch before attachments are sent. A hub too old to describe itself is used as before. The answer is kept for the connection. This does not grant access: each operation still checks its own permissions.
+
+### Fleet updates (proposal only, not available)
+
+Neither session sync nor run access authorizes software installation. Do not tunnel an upgrade through a prompt or shell. A future local-owner `machines.update` would require separately approved per-machine update authority and an authenticated capability for signed releases, never arbitrary commands or URLs. Resolve each connected machine's configured channel locally, verify artifacts through the existing installer and report unsupported machines separately. Check active turns, pending approvals, queues, jobs, terminals and background work before staging and again under a local maintenance lock that excludes new work before replacement. Skip busy machines, never force a restart or leave an unattended retry. Report per-machine busy, unsupported, accepted or failed. Retain local rollback and require a fresh version handshake before reporting success.

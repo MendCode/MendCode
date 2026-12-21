@@ -294,7 +294,7 @@ A ChatGPT subscription model offers `max` when the Codex catalog lists it; gpt-6
 
 To use the API directly, open `/connect deepseek` or set `DEEPSEEK_API_KEY`. In `/model` choose `deepseek:deepseek-flash` or `deepseek:deepseek-v4-pro`. The catalog knows the one million token context of both and keeps the alias `deepseek-v4-flash`. Choose `none` to turn reasoning off, or `low`, `high` or `max` for the effort.
 
-With tools and reasoning on, DeepSeek requires the reasoning of every earlier answer, also of those that called no tool. MendCode keeps it only in memory, for the same session and model. If it is missing after you reopen the chat, change the model or make a copy, start a new session.
+With tools and reasoning on, DeepSeek requires the reasoning of every earlier answer, also of those that called no tool. MendCode keeps it only in memory, for the same session and model. When an answer came without reasoning, or its reasoning is gone after you reopen the chat, change the model or make a copy, the field goes empty and the chat goes on.
 
 models.dev's `null` fields (`interleaved`, `status`, `reasoning_options`) read as absent. An offline `models.dev.json` copied from models.dev therefore loads as it is.
 

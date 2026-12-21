@@ -36,7 +36,7 @@ export const GROUPS = [
   ] },
   { title: "Top & side", parts: [
     { title: "Top bar", rows: ["showTopbar", "topbarStats", "showSessionTitle", "showProject", "contextBar", "contextStyle", "showDiffLines", "showDiffFiles"] },
-    { title: "Sidebar & panel", rows: ["sidebar", "sidebarStyle", "sidebarNextChat", "sidebarProjects", "sidebarPreviewCount", "sidebarProjectCount", "sidebarRecentDays", "sidebarProjectsFrom", "sidebarHiddenProjects", "sidebarLayout", "sidebarSections", "sidebarSide", "sidebarHeader", "sidebarButtons", "sidebarNewChat", "sidebarNewChatLabel", "sidebarWorking", "sidebarWidth", "panelStart", "panelNarrow", "panelHeader", "showTasks", "dockJobs"] },
+    { title: "Sidebar & panel", rows: ["sidebar", "sidebarStyle", "sidebarTabStyle", "sidebarNextChat", "sidebarProjects", "sidebarPreviewCount", "sidebarProjectCount", "sidebarRecentDays", "sidebarProjectsFrom", "sidebarHiddenProjects", "sidebarLayout", "sidebarSections", "sidebarSide", "sidebarHeader", "sidebarButtons", "sidebarNewChat", "sidebarNewChatLabel", "sidebarWorking", "sidebarWidth", "panelStart", "panelNarrow", "panelHeader", "showTasks", "dockJobs"] },
     { title: "Window title", rows: ["terminalTitle", "titleTemplate", "titleActivity"] },
   ] },
   { title: "Input & keys", parts: [
@@ -70,6 +70,7 @@ export const LABELS: Record<CustomizeRow, string> = {
   imageWait: "Wait canvas", imageWaitPreset: "Wait art", imageWaitSpeed: "Frame time (ms)", imageWaitColor: "Wait colour", imageWaitMeta: "Model and size",
   tableStyle: "Table style", headingStyle: "Heading style", markdownCopyHints: "Copy hints", markdownRtl: "Right-to-left", markdownColors: "Markdown colors",
   limitCheckpoint: "Pre-limit checkpoint",
+  sidebarTabStyle: "Sidebar tabs",
   activitySound: "Activity sound", promptStatus: "Status line", sidebarWidth: "Right bar width", sidebarButtons: "List buttons", sidebarProjects: "Sidebar projects", sidebarPreviewCount: "Sessions per project", sidebarProjectCount: "Projects shown", sidebarRecentDays: "Recent days", sidebarProjectsFrom: "Projects from", sidebarHiddenProjects: "Hidden projects",sidebarLayout: "Sidebar layout", sidebarSections: "Sidebar sections",
   scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", reasoningLabel: "Reasoning label", toastSeconds: "Notice seconds", toastPosition: "Notice position", activityPlacement: "Activity status", activityParts: "Activity parts",
   compactionPanel: "Compaction panel", compactionStyle: "Compaction card", compactionProgress: "Stage progress", compactionScratchpad: "Scratchpad", compactionArcadeStay: "Keep arcade game",

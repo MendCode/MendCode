@@ -14,10 +14,12 @@ export const AGENT_SEARCH_PAGES = 120
 export function createSubagents(ctx: AppContext, actions: { switchSession(id: SessionId): Promise<void>; loadPage(name: "tasks"): Promise<void>; loadWorkflows(): Promise<void>; /** Loads the page of history before the oldest one shown. */ loadEarlier?(): Promise<void> }) {
   const { state, input, fail, requestFrame } = ctx
   const agentView = createAgentView(ctx)
+  let taskRequest = 0
   async function loadTasks() {
+    const request = ++taskRequest
     const sessionId = state.sessionId
     const reply = await input.send({ type: "task.list", sessionId })
-    if (sessionId !== state.sessionId) return
+    if (request !== taskRequest || sessionId !== state.sessionId) return
     if (reply.ok) {
       const selected = state.childTasks?.[state.taskSelected ?? 0]?.taskId
       state.childTasks = (reply.result?.tasks as TaskRecord[] | undefined) ?? []

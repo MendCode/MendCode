@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { BotListReport } from "@mendcode/protocol"
 import { glyphSet } from "../src/ui/theme"
-import { familyKey } from "../src/view/sidebar-family"
+import { familyKey, quietCompletion } from "../src/view/sidebar-family"
 import { multiFoldState, multiStops, placeId, renderMultiSidebar, type MultiInput } from "../src/view/sidebar-multi"
 import { SIDEBAR_WIDTH } from "../src/view/sidebar"
 import { textWidth } from "../src/view/wrap"
@@ -55,6 +55,13 @@ describe("a chat another one started", () => {
 })
 
 describe("a family", () => {
+  test("only untouched launched chats finish quietly while their launcher works or waits", () => {
+    const quiet = (state: string, extra = {}) => quietCompletion([chat("owner", { state }), chat("child", { launchedBy: "owner", ...extra })] as never, "child")
+    expect(quiet("tool")).toBe(true)
+    expect(quiet("waiting_approval")).toBe(true)
+    expect(quiet("idle")).toBe(false)
+    expect(quiet("tool", { lastHumanAt: NOW })).toBe(false)
+  })
   const five = (over: Record<string, Record<string, unknown>> = {}) => [chat("mother"), ...[1, 2, 3, 4, 5].map((n) => chat(`c${n}`, { launchedBy: "mother", createdAt: NOW - n * MINUTE, updatedAt: NOW - n * MINUTE, ...over[`c${n}`] }))]
 
   test("shows three and one row for the rest, which the keyboard reaches and a press opens", () => {
@@ -82,6 +89,12 @@ describe("a family", () => {
     expect(rowOf(asking, "Chat c5")[0]).toMatch(/\? Chat c5/)
   })
 
+  test("folded families show waiting before work and inherit a linked PR", () => {
+    const open = new Map([[familyKey("mother"), false]])
+    const list = rows(five({ c1: { state: "generating" }, c2: { state: "waiting_approval", pr: { number: 7, state: "draft", checkedAt: NOW, url: "https://github.com/acme/app/pull/7" } } }), { open })
+    expect(rowOf(list, "Chat mother")[0]).toMatch(/\? Chat mother.*draft/)
+  })
+
   test("sub-agents never take a row, even while working", () => {
     expect(rowOf(rows([chat("mother"), chat("child", { parentId: "mother" })]), "Chat child")).toEqual([])
     expect(rowOf(rows([chat("mother"), chat("child", { parentId: "mother", launchedBy: "mother", state: "tool" })]), "Chat child")).toEqual([])
@@ -90,6 +103,7 @@ describe("a family", () => {
   test("the rows keep their order while a chat of the family works", () => {
     const titles = (list: readonly string[]) => list.flatMap((row) => /Chat \w+/.exec(row)?.[0] ?? [])
     expect(titles(rows(five({ c3: { state: "generating", updatedAt: NOW } })))).toEqual(titles(rows(five())))
+    expect(titles(rows(five({ c3: { lastHumanAt: NOW } })))).toEqual(titles(rows(five())))
   })
 })
 

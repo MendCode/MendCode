@@ -37,12 +37,32 @@ test("Active cuenta desde la respuesta aunque la última visita fuera anterior",
   const session = chat("done", { lastHumanAt: now - 900_000, updatedAt: now - 120_000 })
   const input = { ...base, sessions: [session] }
   expect(multiStops(input)).toContain("done")
-  expect(multiStops({ ...input, now: now + 480_000 })).not.toContain("done")
-  expect(multiStops({ ...input, now: now + 480_000, unread: ["done"] })).toContain("done")
+  const expires = session.updatedAt + 3_600_000
+  expect(multiStops({ ...input, now: expires - 1_000 })).toContain("done")
+  expect(multiStops({ ...input, now: expires })).not.toContain("done")
+  expect(multiStops({ ...input, now: expires, unread: ["done"] })).toContain("done")
 })
 
-test("Active conserva la visita diez minutos y no caduca una respuesta sin abrir", () => {
-  const input = { ...base, sessions: [chat("read")], visits: new Map([["read", { at: now - 599_999, updatedAt: now }]]) }
+test("Recent expires read chats at one hour, not on a background update, and keeps work and unread replies", () => {
+  const input: MultiInput = { ...base, activeOnly: false, tabStyle: "lines", recent: true, unread: ["unread"],
+    sessions: [chat("open"), chat("work", { state: "generating" }), chat("unread"), chat("seen"), chat("expired", { lastHumanAt: now - 7_200_000, updatedAt: now })],
+    visits: new Map([["seen", { at: now - 3_599_999, updatedAt: now }], ["expired", { at: now - 3_600_000, updatedAt: now }]]) }
+  const ids = multiStops(input)
+  expect(ids.slice(3).sort()).toEqual([`group:${directory}`, "open", "seen", "unread", "work"])
+  expect(renderMultiSidebar(input).hits.map(hit => hit.id)).toEqual(ids)
+  expect(multiStops({ ...input, now: now + 1 })).not.toContain("seen")
+})
+
+test("Recent separates the bot's chat from ordinary work in the same folder", () => {
+  const bot: BotInfo = { name: "scout", state: "idle", identity: { origin: "mendcode", shape: "diamond" }, file: "bot.md", description: "", projects: [] }
+  const input: MultiInput = { ...base, activeOnly: false, tabStyle: "lines", recent: true, sections: ["bots", "projects"], bots: { bots: [bot], external: [], problems: [] }, sessions: [chat("open"), chat("busy", { agent: "scout", state: "generating" }), chat("stale", { agent: "scout" })] }
+  expect(text(input)).toMatch(/Bots[\s\S]*◆\s+scout[\s\S]*busy[\s\S]*Projects[\s\S]*app[\s\S]*open/)
+  expect(text(input)).not.toContain("stale")
+  expect(multiStops(input)).toEqual(renderMultiSidebar(input).hits.map(hit => hit.id))
+})
+
+test("Active keeps visited chats for one hour and unread replies without expiry", () => {
+  const input = { ...base, sessions: [chat("read")], visits: new Map([["read", { at: now - 3_599_999, updatedAt: now }]]) }
   expect(multiStops(input)).toContain("read")
   expect(multiStops({ ...input, now: now + 1 })).not.toContain("read")
   expect(multiStops({ ...input, now: now + 1, unread: ["read"] })).toContain("read")
@@ -101,7 +121,7 @@ async function screen(previous?: ReturnType<typeof scratch>) {
   const layout = previous ?? scratch()
   if (!previous) {
     cleanup.push(layout.cleanup)
-    writeTuiProfile(layout.dataDir, { ...DEFAULT_TUI_PROFILE, sidebarProjects: "all" })
+    writeTuiProfile(layout.dataDir, { ...DEFAULT_TUI_PROFILE, sidebarProjects: "all", sidebarButtons: "newChat,active|dot|Active" })
   }
   const sessionId = "ses_aaaaaaaaaaaaaaaaaaaaaaaaaa" as SessionId
   const sessions = [chat(sessionId, { title: "Current" }), chat("ses_bbbbbbbbbbbbbbbbbbbbbbbbbb", { title: "Idle notes" })].map((s, i) => ({ ...s, directory: layout.project, createdAt: now - 5000, updatedAt: now - i * 1000 }))

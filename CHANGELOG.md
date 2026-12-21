@@ -11,8 +11,23 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- Native sub-agents with their own sessions can prepare a context summary ahead of time.
+- The session list has All, Recent and Search tabs. Choose their look in Customize under Sidebar & panel. Nerd Fonts add icons to the section headings.
+- Recent groups chats by bot and project, keeping the open chat, work in progress, requests, unread replies and chats visited within the past hour.
+- Your queued prompts go ahead of ordinary notices, and consecutive peer replies can share a turn.
+- Agents can leave a short `needs_you` notice in the owning chat's local inbox without blocking their work.
+- Sibling chats keep their creation order when a new message arrives.
+- Untouched launched chats finish quietly while their launcher works or waits.
+- Folded chat families show the most urgent status and its count.
+- The all-project chat list can show a linked pull request on a chat or folded family and keep its last known status during GitHub rate limits.
+- Before sending work to a sync hub, MendCode names the missing operation or incompatible version.
+- Update checks look beyond the first GitHub page when the requested channel or nightly build is missing.
+- `Alt+I` or `/needs-you` opens pending requests and agent notices across chats in the full terminal.
+- The AI tells a new chat from a sub-agent: ask for a chat, a session or a thread and it opens one of its own in your list, in the same project too and on the model you choose, and says which of the two it opened.
+
 - Dream shows its current step, pauses and retries. Agents can read the progress with `memory status` without starting another run.
 - DeepSeek V4 Flash and Pro are available through the API, with the model name `deepseek-flash` and a context of one million tokens. The reasoning they need to go on with tools is kept only in memory.
+- Chats on the DeepSeek API no longer stop with "The earlier reasoning is missing": they go on when the model answered without thinking, after a restart and after a change of model.
 - `/acp` offers the official DeepSeek Harness (`dsh --profile acp`) apart from `/connect deepseek`. You install `dsh` yourself.
 - In `/setup` and its model list, `c` opens the API providers and `a` the ACP registry. Cancelling keeps your draft without saving it.
 - Computer Use says when it needs a direct request from you instead of suggesting another automatic try.
@@ -40,12 +55,16 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- Confirm a specific first-turn assignment once when opening a session in another trusted project. This does not grant extra permissions.
+
+- Active keeps read chats visible for one hour after their last visit or activity, up from ten minutes.
+
 - Active keeps recent chats, and those with an answer you have not read, until you open them. In the quiet view, idle bots start folded.
 - Opening a chat or queueing a message keeps its place in the sidebar; it moves up when the AI's turn starts.
 - The queue's controls sit in its frame, with the short answer under each message.
 - `ctrl+z` no longer takes MendCode off the screen with one press: the first says what it does and the second suspends it. A window opened without a shell is never suspended, because nothing could bring it back.
 - The sidebar ends with two folded groups, Later and Tucked away. Active beside New chat (`w` in the list) keeps the current chat and shows bots and chats working or waiting for you. It remembers your choice without filtering search.
-- Go to opens on one list of chats, the last one you visited first, so the key and Enter take you back to it; pressed again it goes on through the others. The same key moves down while the window is open, and a chat that works or waits for you says so.
+- Go to opens with recent chats, bot icons and shortcuts to bots, projects and devices. The same key moves down while the window is open, and a chat that works or waits for you says so.
 - Native and Claude Code sessions can finish short turns before packing context and pack during longer work, with limited extra room past the compaction point.
 - The row of a code graph's file outline reads `Graph file` instead of `File API`.
 - The model keeps a visible plan only for long work with several parts. A single fix or feature goes straight to the code, so short tasks take fewer model calls and fewer tokens.
@@ -63,8 +82,22 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- Delivered messages show a quiet header instead of a badge and no longer offer Send now when nothing is waiting.
+
+- The agent list looks up missing activity in recent history without opening a child chat.
+- Active sub-agents stay visible in long task lists and refresh after reconnection. Scrolling through a long streaming answer avoids repeated layout.
+
+- Quick replies can see images attached to queued messages when the quick model supports vision.
+- Claude Code no longer reports a missing answer for a dedicated compaction turn.
+
+- Sub-agents launched together appear sooner, and long replies with diagrams and single-line display equations stream more smoothly.
 - A Hermes bot with only a pending delegation no longer shows as working.
 - Moving between chats no longer fails while no chat is open.
+- With Claude Code, the summary written while you work is also used when it runs several tools at once, so the turn no longer stops to compact in those cases.
+- A pinned Claude version, such as `claude-opus-5-6`, follows the context and compaction point you chose for its family, unless it has its own setting.
+- A message sent to a Claude Code chat that is already past its compaction point is answered first and compacted afterwards, while it safely fits the model's window.
+- A bot set to an exact Claude version, such as `claude-opus-5-6`, no longer fails with "runs on Claude Code, not on MendCode's own engine" when its chat started on another model.
+- Resizing the terminal window no longer blinks or leaves the screen empty: the chat, the sidebar and the panels follow the edge while you drag it, and the text you were reading stays in place.
 - With Claude Code, approving the plan of a message sent to the plan agent lets the rest of that answer work with the access you chose.
 - Approving a plan no longer takes a chat off its own agent when that agent has a tighter access limit: a read-only agent stays read-only.
 - A Claude chat that ran many sub-agents in the background no longer stays marked as working after all of them ended, and the long ones keep showing their work.

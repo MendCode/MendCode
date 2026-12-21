@@ -383,6 +383,10 @@ Wire: `settings.set { patch: { queue: { mode } } }`; `queue: null` clears it. Th
 
 ### When queued messages enter a turn
 
+New interactive prompts go ahead of trailing ordinary notices up to eight times per notice. Explicit steering, manually reordered queues and restored entries keep their order. Peer requests wait for a separate turn by default so the answer goes only to the requester. Adjacent one-way replies may share a turn, with separate notice items and no user authority.
+
+The native `needs_you` tool leaves a short notice without waiting for an answer. Questions and approvals still use their own requests. The local `needs-you.list` command returns pending items for every chat; `needs-you.dismiss` takes `noticeId`. Refresh on `session.background.changed`. Each owning chat, including its sub-agents, can have five pending notices, with 100 total. A full inbox rejects new notices rather than dropping old ones.
+
 - `after-response` waits for the full response and any automatic compaction, then starts queued prompts in order.
 - `after-tools` joins ordinary prompts in the native engine after **every** tool result in the iteration is persisted, before the next model call. Their messages, attachments, file mentions and original authority enter the same turn exactly once. Explicit model/agent selections, shell commands and compaction keep their own turn boundary. A prompt that arrives while a response without tool calls streams joins the same way once that answer is persisted: one more model call in the same turn, unless the turn's model-step budget is spent (then it waits for its own turn). Only a message of the user's joins there: a notice about the session's background work then gets its own turn once the answer ended, and a turn started on its own (send now, restart) or under an explicit model/agent selection takes nothing after its answer. External Codex and ACP engines do not expose this injection boundary; they keep queued prompts until the response completes. Claude Code and pi do, as their own CLIs take a message typed mid-turn: Claude Code gets the message while the step's tools run (or at the next tool result) and reads it with that step's results (or answers it right after, inside the same MendCode turn); pi gets it as `steer` at its turn boundary ([pi-engine.md](pi-engine.md)). A saved policy wins.
 - `immediate` interrupts the active response and sends the next queued prompt after the engine stops (or its existing cancellation grace expires). Late output from the old turn is ignored.
@@ -399,7 +403,7 @@ Write while a turn runs and you get a short answer right away, under your messag
 
 Your message still goes to the agent as described above. The short answer is only for you: it never enters the chat's history or the agent's context, it is not stored, and only the terminals open at that moment show it.
 
-It costs one small call, of about 1,000 tokens at most: the task, its latest steps, its todo list and your message. The chat is not read again. The model is the `summary` role's, then `small`, then the cheaper peer of the chat's model, at its lowest effort; a Claude Code chat with none set uses Haiku on your Claude login.
+It costs one small call: the task, its latest steps, its todo list and your message. Queued images also go to the quick reply model and can add image tokens. If that model is text-only or the images total more than 5 MiB, the main agent handles the message without a quick reply. The chat is not read again. The model is the `summary` role's, then `small`, then the cheaper peer of the chat's model, at its lowest effort; a Claude Code chat with none set uses Haiku on your Claude login.
 
 No call is made when it would add nothing:
 
@@ -1202,7 +1206,7 @@ One native tool for the main agent, `experimental.thread_tools` (feature `thread
 | `list` | lists sessions, as `sessions` |
 | `read` and `search` | pages of 10 messages with a `more: before=<id>` cursor; search scans 40 per call |
 | `message` | a `tell`: same 3 pending / 20 per hour limits; the answer returns as a notice |
-| `start` | opens a session in another project's folder with a first message; see [peers](peers.md#other-projects) |
+| `start` | opens a new chat in this project, or in another project's folder, with a first message and optionally a model; see [peers](peers.md#other-projects) |
 | `wait` | waits until idle, then returns the last answer; up to 120 s, default 60, and a timeout reports it is still running and never stops it |
 | `interrupt` | cancels only the running turn; queue and history untouched |
 | `merge_back` | for a fork of this session only, queues its turns since branching as context for this session's next message; see Merge-back |

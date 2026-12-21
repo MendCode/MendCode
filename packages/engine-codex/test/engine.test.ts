@@ -194,6 +194,20 @@ describe("codex engine (fake app-server)", () => {
     engine.stop()
   })
 
+  test("a confirmed assignment is first-turn developer context, never part of the peer's text", async () => {
+    const fake = fakeCodex(standardScript((_params, api) => api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } })))
+    const engine = createCodexEngine({ cwd: "/repo", transportFactory: () => fake.transport })
+    const ids = createIdFactory()
+    const input: TurnInput = { sessionId: ids("session"), turnId: ids("turn"), text: "peer task", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {}, confirmedAssignment: true }
+    try {
+      expect(await engine.runTurn(input)).toEqual({ status: "ok" })
+      const instructions = fake.requests.find(r => r.method === "thread/start")?.params.developerInstructions
+      expect(instructions).toContain("Only for the first turn")
+      expect(instructions).not.toContain(input.text)
+      expect(fake.requests.find(r => r.method === "turn/start")?.params.input[0].text).toBe(input.text)
+    } finally { engine.stop() }
+  })
+
   test("no appended text and no credentials send no developer instructions", async () => {
     const fake = fakeCodex(standardScript((_params, api) => api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } })))
     const engine = createCodexEngine({ cwd: "/repo", appendSystem: () => undefined, transportFactory: () => fake.transport })

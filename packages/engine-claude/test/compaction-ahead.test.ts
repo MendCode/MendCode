@@ -59,6 +59,50 @@ describe("compaction ahead hooks module", () => {
     expect(h.core()).toBe(0)
   })
 
+  test("tools that finish while the answer still streams: the summary ends at the last row sent, not at results no request holds", async () => {
+    const h = await harness()
+    await h.toolsStep(500, 5)
+    await h.toolsStep(820, 5)
+    await Bun.sleep(0)
+    expect(h.refused).toEqual([])
+    expect(h.forks.map((fork) => fork.upTo)).toEqual(["row-10"])
+  })
+
+  test("a compaction that lists a step's calls before its results still uses the summary, and keeps no result without its call", async () => {
+    for (const refuseNewest of [0, 6]) {
+      const h = await harness({ refuseNewest })
+      await h.toolsStep(400, 5)
+      await h.toolsStep(500, 5)
+      await h.toolsStep(820, 5)
+      await Bun.sleep(0)
+      expect(h.forks).toHaveLength(1)
+      h.forks[0]!.reply.resolve({ isAnswered: true, text: "## Goal\n- grouped" })
+      await Bun.sleep(0)
+      await h.toolsStep(900, 3)
+      const messages = (await h.compact()).messages as typeof h.transcript
+      expect(h.core()).toBe(0)
+      expect(messages[0]!.text).toContain("- grouped")
+      const calls = new Set(messages.flatMap((message) => message.toolUses.map((use) => use.tool_use_id)))
+      const results = messages.flatMap((message) => (message.toolResults ?? []).map((result) => result.tool_use_id))
+      expect(results.length).toBeGreaterThan(0)
+      expect(results.filter((id) => !calls.has(id))).toEqual([])
+      expect(calls.size).toBe(results.length)
+    }
+  })
+
+  test("steps whose rows were all refused spend none of the three summaries a compaction may start", async () => {
+    const input = { refuseNewest: 99 }
+    const h = await harness(input)
+    for (let index = 0; index < 4; index++) {
+      await h.step(810 + index)
+      await Bun.sleep(0)
+    }
+    expect(h.forks).toHaveLength(0)
+    input.refuseNewest = 0
+    await h.step(830)
+    expect(h.forks).toHaveLength(1)
+  })
+
   test("a summary still being written is awaited, not written again", async () => {
     const h = await harness()
     await h.step(810)

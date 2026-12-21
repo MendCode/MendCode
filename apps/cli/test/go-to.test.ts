@@ -57,7 +57,8 @@ function setup(over: Partial<GoToRequest> = {}, given = { sessions, bots }) {
 test("All and Chats show newest activity first without sub-agents; Tab and Shift+Tab wrap", async () => {
   const { goTo, request, names } = setup()
   await goTo.show(request)
-  expect(names()).toEqual(["Parser cleanup", "Landing page copy", "Weekly report", "Nightly import", "Old one"])
+  expect(names().slice(0, 5)).toEqual(["Parser cleanup", "Landing page copy", "Weekly report", "Nightly import", "Old one"])
+  expect([...new Set(goTo.rows().map(row => row.kind))]).toEqual(["chat", "bot", "project", "device"])
   expect(goTo.selected()?.name).toBe("Landing page copy")
   const seen: string[][] = []
   for (let step = 0; step < 4; step++) { await goTo.key(TAB); seen.push([...new Set(goTo.rows().map((row) => row.kind))]) }
@@ -72,9 +73,20 @@ test("an older visit cannot outrank new activity in either chat list", async () 
   const { goTo, request, names } = setup()
   await goTo.show({ ...request, chats: { ...request.chats!, current: "ses_bot", visits: { ...NO_VISITS, at: new Map([["ses_hub", 999]]) } } })
   const order = ["Parser cleanup", "Landing page copy", "Weekly report", "Nightly import", "Old one"]
-  expect(names()).toEqual(order)
+  expect(names().slice(0, order.length)).toEqual(order)
   await goTo.key(TAB)
   expect(names()).toEqual(order)
+})
+
+test("All leaves space for other destinations and separates the bot icon from the title", async () => {
+  const { goTo, request, draw } = setup({}, { sessions: [...sessions, ...Array.from({ length: 25 }, (_, i) => chat(`ses_${i}`, `Older ${i}`, "/work/app", i))], bots })
+  await goTo.show(request)
+  const rows = draw(160)
+  for (const label of ["RECENT CHATS", "BOTS", "PROJECTS", "DEVICES", "vps · data"]) expect(rows.join("\n")).toContain(label)
+  expect(rows.find(line => line.includes("Weekly report"))).toMatch(/Weekly report\s{2,}\S+\s+calm/)
+  expect(goTo.rows().filter(row => row.kind === "chat")).toHaveLength(7)
+  await goTo.key(TAB)
+  expect(goTo.rows()).toHaveLength(30)
 })
 
 test("a chat that works or waits on the person is marked in the list", async () => {

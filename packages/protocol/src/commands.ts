@@ -357,6 +357,7 @@ export const ResourceModeSet = lazySchema(() => z.strictObject({
 export const SessionList = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("session.list"),
+  includePr: z.boolean().optional(),
   limit: z.number().int().positive().max(500).optional(),
   directory: z.string().max(4096).optional(),
   roots: z.boolean().optional(),
@@ -2226,6 +2227,8 @@ export const COMMAND_SCHEMAS = {
   "memory.extraction.retry": ExtractionRetry,
   "background.list": BackgroundList,
   "background.stop": BackgroundStop,
+  "needs-you.list": lazySchema(() => z.strictObject({ ...base, type: z.literal("needs-you.list") })),
+  "needs-you.dismiss": lazySchema(() => z.strictObject({ ...base, type: z.literal("needs-you.dismiss"), noticeId: z.string().uuid() })),
   "session.list": SessionList,
   "session.rename": SessionRename,
   "session.meta": SessionMeta,

@@ -1,3 +1,4 @@
+import { SIDEBAR_TAB_STYLES } from "./tui-profile"
 import { GLYPH_CHOICES, glyphs as defaultGlyphs, setColorOverrides, themeNames, type Glyphs, type Line } from "../ui/theme"
 import { columns, panelGrid, fit } from "./deck"
 import { textWidth, truncateEnd, wrap } from "./wrap"
@@ -170,6 +171,7 @@ const CHOICES: Partial<Record<CustomizeRow, readonly string[]>> = {
   messageRenderer: ["plain", "markdown", "full"], submitScroll: ["bottom", "clear"], presentation: ["auto", "raw", "minimal", "mendcode", "balanced", "full"], reasoning: ["auto", "hidden", "collapsed", "expanded"], toolOutput: ["auto", "collapsed", "expanded"], toolDensity: TOOL_DENSITIES, codeMapCard: CODE_MAP_CARDS, diffView: DIFF_VIEWS,
   logoKind: LOGO_KINDS, logoSize: LOGO_SIZES, homeAlign: HOME_ALIGNS, mascotSize: MASCOT_SIZES, petSize: PET_SIZES, logoFont: LOGO_FONTS, homeLayout: HOME_LAYOUTS, homeInput: HOME_INPUTS, homeRightPanel: HOME_PANELS, density: DENSITIES,
   promptBorder: ["auto", "single", "rounded", "double", "ascii"],
+  sidebarTabStyle: SIDEBAR_TAB_STYLES,
   promptChrome: PROMPT_CHROMES, sidebar: SIDEBAR_MODES, sidebarProjects: SIDEBAR_PROJECTS, sidebarProjectsFrom: SIDEBAR_PROJECTS_FROM, sidebarNewChat: SIDEBAR_NEW_CHATS, sidebarStyle: SIDEBAR_STYLES, sidebarLayout: SIDEBAR_LAYOUTS, sidebarSide: ["left", "right"], panelStart: ["remember", "shown", "hidden"], panelNarrow: ["hide", "sheet"], images: IMAGE_MODES, fileOpener: FILE_OPENERS, pathClick: ["auto", "panel", "editor"],
 }
 

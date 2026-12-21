@@ -695,6 +695,7 @@ export type AppState = {
   contextArea?: { from: number; to: number } | undefined
   sidebarFocus?: boolean
   sidebarSelected?: string | undefined
+  sidebarRecent?: boolean
   /** Where the wheel put the left list's window, and the window the last frame drew (view/sidebar-window.ts); memory only. */
   sidebarScroll?: import("../../view/sidebar-window").SidebarScroll | undefined
   /** The columns a page is drawn in, beside the left list: where it starts and its width (0 until a page was drawn). */

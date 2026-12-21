@@ -122,6 +122,20 @@ export function createPtyScreen(cols: number, rows: number) {
       rows = height
       clear()
     },
+    /** A window being dragged, as terminals do it on the alternate screen: cells that still fit stay, new ones are blank, and nothing is erased. */
+    resizeKeeping(width: number, height: number) {
+      const old = { grid, styles }
+      const cursor = { x, y }
+      cols = width
+      rows = height
+      clear()
+      for (let row = 0; row < Math.min(rows, old.grid.length); row++) for (let col = 0; col < Math.min(cols, old.grid[row]!.length); col++) {
+        grid[row]![col] = old.grid[row]![col]!
+        styles[row]![col] = old.styles[row]![col]!
+      }
+      x = Math.min(cols - 1, cursor.x)
+      y = Math.min(rows - 1, cursor.y)
+    },
     get frames() { return frames },
     get unsupported() { return [...unsupported] },
     text: () => grid.map((row) => row.join("")).join("\n") + "\n",

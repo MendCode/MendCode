@@ -1254,7 +1254,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
     }
     const live = finished ? undefined : liveLines.get(block.itemId)
     // A running block can be drawn from the clock and the animation frame alone (an image canvas, a spinner, elapsed time).
-    const at = now()
+    // An answer has no elapsed timer. A long layout can cross a millisecond between counts and viewport in this same pass.
+    const at = block.kind === "agent_message" ? 0 : now()
     const tick = frame()
     if (live && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
     const lines = layOut(block, width, hidden)

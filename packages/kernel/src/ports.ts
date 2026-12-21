@@ -66,7 +66,7 @@ export type EngineRequest = {
   signal?: AbortSignal
 }
 export type EngineResolution =
-  | { kind: "approve"; scope: "once" | "session"; memoryText?: string | undefined; memoryAlways?: boolean | undefined }
+  | { kind: "approve"; scope: "once" | "session"; memoryText?: string | undefined; memoryAlways?: boolean | undefined; localDecision?: true }
   | { kind: "deny"; reason?: string | undefined }
   | { kind: "answer"; text: string; answers?: string[][] | undefined }
   | import("@mendcode/protocol").PlanReviewReply
@@ -100,6 +100,10 @@ export type EngineEvent =
 export type QueuedMessage = Pick<TurnInput, "text" | "attachments" | "authority"> & { read?(started: boolean): void }
 
 export type TurnInput = {
+  /** Host only. Never makes a synthetic notice user-authored or grants a tool permission. */
+  confirmedAssignment?: true
+  /** Only a single, unjoined queue entry has an unambiguous delivery identity. */
+  deliveryId?: string
   /**
    * Daemon-owned, process-only MCP configuration. Never accepted from a protocol client or persisted. `instructions`: the server's
    * MCP instructions, for an engine whose program keeps them out of its model's prompt (Codex).

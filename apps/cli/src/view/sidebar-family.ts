@@ -1,5 +1,4 @@
 import type { SessionId, SessionSummary } from "@mendcode/protocol"
-import { sessionOrderAt } from "./session-label"
 
 /**
  * The families of the left list (docs/sidebar.md "Families"): a chat another one started (from a chat, a bot or a sub-agent) has one
@@ -47,7 +46,7 @@ export function familiesOf<S extends FamilyMember>(sessions: readonly S[], paren
     if (list) list.push(session)
     else children.set(parent, [session])
   }
-  for (const list of children.values()) if (list.length > 1) list.sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
+  for (const list of children.values()) if (list.length > 1) list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || a.sessionId.localeCompare(b.sessionId))
   const childrenOf = (id: string): readonly S[] => children.get(id) ?? NONE
   return {
     attached,
@@ -59,4 +58,11 @@ export function familiesOf<S extends FamilyMember>(sessions: readonly S[], paren
       return found
     },
   }
+}
+
+export function quietCompletion(sessions: readonly SessionSummary[], id: string | undefined) {
+  const child = sessions.find((row) => row.sessionId === id)
+  if (!child?.launchedBy || child.lastHumanAt !== undefined) return false
+  const owner = sessions.find((row) => row.sessionId === child.launchedBy)
+  return !!owner && (["generating", "tool", "compacting", "cancelling", "waiting_approval"].includes(owner.state) || (owner.agents ?? 0) > 0)
 }

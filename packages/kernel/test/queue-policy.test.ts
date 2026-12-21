@@ -31,6 +31,33 @@ for (const mode of [undefined, "after-response"] as const) test(`queue ${mode ??
   expect(h.manual.last().input.text).toBe("next")
 })
 
+test("human prompts pass waiting replies, which stay synthetic and keep both queue ids", async () => {
+  const h = setup("after-tools")
+  await h.submit("start")
+  const first = await h.actor.peerReply("one")
+  const second = await h.actor.peerReply("two")
+  expect(await h.manual.last().input.takeQueued?.()).toBeUndefined()
+  await h.actor.handle({ type: "user.submit", id: h.h.ids("command"), clientId: h.h.ids("client"), sessionId: h.actor.sessionId, text: "person", attachments: [] }, undefined, "tui")
+  expect((await h.manual.last().input.takeQueued?.())?.text).toBe("person")
+  h.manual.last().finish()
+  await flush()
+  expect(h.manual.last().input.authority?.synthetic).toBe(true)
+  expect(h.h.events.filter((e) => e.type === "turn.started").at(-1)).toMatchObject({ queueId: first, joinedQueueIds: [second] })
+})
+
+test("a notice yields eight times, not forever, and a manual reorder freezes the queue", async () => {
+  const h = setup()
+  await h.submit("start")
+  const notice = await h.actor.peerReply("waiting")
+  const send = (text: string) => h.actor.handle({ type: "user.submit", id: h.h.ids("command"), clientId: h.h.ids("client"), sessionId: h.actor.sessionId, text, attachments: [] }, undefined, "tui")
+  for (let i = 0; i < 9; i++) await send(String(i))
+  expect(h.actor.snapshot().queue.indexOf(notice!)).toBe(8)
+  const other = await h.actor.peerReply("next")
+  await h.command({ type: "queue.reorder", queueId: notice, to: "top" })
+  await send("last")
+  expect(h.actor.snapshot().queue.at(-2)).toBe(other)
+})
+
 test("messages queued behind a running turn start one next turn together, each kept as its own user message", async () => {
   const h = setup()
   await h.submit("first")

@@ -175,6 +175,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   sidebarWorking: "whether an extension's own top row is told how many sessions work and wait; off tells it zero",
   sidebarButtons: "top row in order: newChat, active, ext:<id> or any key action; each may end in |icon|label; none hides the row",
   sidebarActiveOnly: "show the current chat and chats or bots working or waiting for you",
+  sidebarTabStyle: "sidebar tabs: lines (default), slashes, segments, open, powerline or brackets",
   sidebarNewChat: "the sidebar's New chat: button (filled in the theme's colors, lit while it has focus) or row (plain text)",
   sidebarStyle: "the left list's look: quiet (bold projects, one muted age column, + on the selected row, open chat filled, idle projects folded) or classic",
   sidebarNextChat: "opens the next chat when the open one is tucked away or left for later; off stays in it",

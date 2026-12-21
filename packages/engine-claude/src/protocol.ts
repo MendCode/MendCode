@@ -929,7 +929,11 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
       }
       if (message.type === "stream_event") onStreamEvent(message.event)
       else if (message.type === "system" && message.subtype === "thinking_tokens") onThinkingTokens(message)
-      else if (message.type === "assistant") {
+      // The call before a compaction read what the summary replaced: until the next call, the context is what Claude Code says it kept.
+      else if (message.type === "system" && message.subtype === "compact_boundary") {
+        const kept = count(message.compact_metadata?.post_tokens)
+        lastCall = kept > 0 ? { id: "", prompt: kept, output: 0 } : undefined
+      } else if (message.type === "assistant") {
         // A synthetic message (an API error, Claude Code's answer to its own command) is no model call: it says nothing of the context.
         if (message.message?.model !== "<synthetic>") noteCall(message.message?.id, message.message?.usage, message.message?.model)
         // Claude Code answers its own commands (`/reload-plugins`) with a whole synthetic message and no stream.
@@ -941,7 +945,8 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
         const events = usage(message)
         if (events.length) reported = true
         for (const event of events) input.emit(event)
-        if (silent && resultOutcome(message).status === "ok" && message.terminal_reason !== "aborted_streaming" && message.terminal_reason !== "aborted_tools") {
+        // A dedicated /compact turn produces a compaction card, not a chat answer.
+        if (silent && input.measuresContext?.() !== false && resultOutcome(message).status === "ok" && message.terminal_reason !== "aborted_streaming" && message.terminal_reason !== "aborted_tools") {
           const reason = (typeof message.result === "string" ? message.result.trim() : "") || (typeof message.terminal_reason === "string" ? message.terminal_reason : "")
           say(`Claude Code ended the turn without an answer${reason ? `: ${reason}` : "."}`)
         }

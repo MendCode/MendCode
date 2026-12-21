@@ -51,20 +51,21 @@ export function toChatMessages(system: string, messages: readonly ModelMessage[]
   return wire
 }
 
-// Build a private wire copy: a request hook or trace may still hold the original body.
+// Build a private wire copy: a request hook or trace may still hold the original body. DeepSeek refuses a request with tools when an
+// earlier answer lacks the field, but takes it empty: that is what goes when the model answered without thinking, or when its
+// reasoning is gone (another model, a restart, an edited history).
 function deepseekBody(body: WireMessage, model: string, messages: ModelMessage[], original: string): WireMessage {
   const thinking = (body.thinking as { type?: string } | undefined)?.type
   const enabled = thinking === "enabled" || (thinking === undefined && (model === "deepseek-flash" || model.startsWith("deepseek-v4-") || model === "deepseek-reasoner"))
   if (!enabled || !Array.isArray(body.tools) || !body.tools.length) return body
-  const missing = () => new Error("[PROVIDER]: The earlier reasoning is missing; start a new session")
-  if (body.model !== model || JSON.stringify(body.messages) !== original) throw missing()
+  const intact = body.model === model && JSON.stringify(body.messages) === original
   const assistants = messages.filter((message) => message.role === "assistant").filter((message) => message.content || message.toolCalls.length)
   let index = 0
   return { ...body, messages: (body.messages as WireMessage[]).map((message) => {
     if (message.role !== "assistant") return message
-    const state = assistants[index++]?.reasoning
-    if (state?.provider !== "deepseek" || state.model !== model || !Array.isArray(state.blocks) || state.blocks.length !== 1 || typeof state.blocks[0] !== "string" || !state.blocks[0]) throw missing()
-    return { ...message, reasoning_content: state.blocks[0] }
+    const state = intact ? assistants[index++]?.reasoning : undefined
+    const known = state?.provider === "deepseek" && state.model === model && Array.isArray(state.blocks) && state.blocks.length === 1 && typeof state.blocks[0] === "string"
+    return { ...message, reasoning_content: known ? state.blocks[0] : "" }
   }) }
 }
 
@@ -179,7 +180,7 @@ export function createChatCompletionsProvider(options: {
       if (request.cacheMode === "off") delete body.prompt_cache_key
       const wire = original !== undefined ? deepseekBody(body, model, messages, original) : body
       if (wire !== body && Array.isArray(wire.messages)) {
-        for (const message of wire.messages) if (typeof message.reasoning_content === "string") secrets.push(message.reasoning_content)
+        for (const message of wire.messages) if (typeof message.reasoning_content === "string" && message.reasoning_content) secrets.push(message.reasoning_content)
       }
       yield* guardedStream({
         providerId: options.id,
