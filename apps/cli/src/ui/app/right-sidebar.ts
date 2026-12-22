@@ -39,7 +39,7 @@ import { asciiChrome } from "./glyph-mode"
 import type { Line } from "../theme"
 import { preload } from "../lazy-pages"
 import { labelString, sessionLabel } from "../../view/session-label"
-import { fileInSlot, sideChatWide } from "./file-slot"
+import { fileInSlot, sideChatWide, sideInPanel } from "./file-slot"
 import { keepLast } from "./frame-memo"
 import type { createFileOpen } from "./file-open"
 
@@ -184,7 +184,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
 
   function layout(width: number) {
     const chat = sideChat(ctx)
-    const wanted = chat.open || fileInSlot(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
+    const wanted = chat.open && sideInPanel(state, width) || fileInSlot(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
     if (!wanted) return { right: 0, bottom: false }
     const bar = rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) })
     state.rightBarCollapsed = bar.collapsed
@@ -632,7 +632,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       return panelCard({ title, value, body, width, color, ascii: ascii() })
     }
     // The galaxy first in the bar keeps its own layout (sphere, then Focus, Recent and Top); the cards after it are drawn under those.
-    if (widgets[0]?.type === "orbit" && !chat.open && widgets.slice(1).every((widget) => widget.type !== "orbit" && widget.type !== "sidechat")) {
+    if (widgets[0]?.type === "orbit" && widgets.slice(1).every((widget) => widget.type !== "orbit" && widget.type !== "sidechat")) {
       const inner = width - 2
       const extra = widgets.slice(1).flatMap(cardPanel)
       // The galaxy takes the width it has (a card, its rule and a four-row legend around it); what is left of a tall bar goes to cards about the same graph.
@@ -685,23 +685,19 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     }
     const panels: Line[] = []
     let chatArea: { top: number; height: number } | undefined
-    // Opened with no `sidechat` card of its own, the side chat takes the whole bar and the cards come back when it closes: stacked over them it left neither enough room.
-    const implicitChat = chat.open && !widgets.some((widget) => widget.type === "sidechat")
-    const chatHeight = implicitChat ? Math.max(3, height) :Math.max(8, widgets.some((widget) => widget.type !== "sidechat") ? Math.floor(height * .6) : height)
+    const chatHeight = Math.max(8, widgets.some((widget) => widget.type !== "sidechat") ? Math.floor(height * .6) : height)
     const addChat = (title?: string) => {
       if (chatArea) return
       chatArea = { top: panels.length, height: chatHeight }
       panels.push(...sideChatRows(chat, width, chatHeight, title, now(), markdownStyleFor({ profile: state.tuiProfile, mode: state.mode })))
     }
-    if (implicitChat) addChat()
     // A bar shorter than its cards keeps the `high` ones (and drops `low`, then `normal`, first) instead of scrolling past them; without priorities it scrolls.
-    const built = (implicitChat ? [] : widgets).map((widget, index) => {
+    const built = widgets.map((widget, index) => {
       const panel = widget.type === "sidechat" ? undefined : cardPanel(widget)
       return { index, priority: widget.type === "sidechat" && chat.open ? "high" as const : widget.options.priority ?? "normal" as const, rows: panel?.length ?? (chat.open ? chatHeight : 3), panel }
     })
-    const fixedRows = implicitChat ? chatHeight : 0
-    let shown = dropForHeight(built, Math.max(0, height - fixedRows - 1))
-    if (shown.length < built.length) shown = dropForHeight(built, Math.max(0, height - fixedRows - 2))
+    let shown = dropForHeight(built, Math.max(0, height - 1))
+    if (shown.length < built.length) shown = dropForHeight(built, Math.max(0, height - 2))
     const hidden = built.length - shown.length
     const shownIndexes = new Set(shown.map((card) => card.index))
     for (const card of built) {
@@ -716,11 +712,10 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     }
     const overflow = panels.length > height - (hidden > 0 ? 1 : 0)
     const note = [...(hidden > 0 ? [`${hidden} hidden`] : []), ...(overflow ? [focusHint(""), "PgUp/PgDn scroll"].filter(Boolean) : [])].join(" · ")
-    const name = implicitChat ? "side chat · /btw" : `${presetOf(widgets)} · /panel${state.rightFocus ? " · focused · esc back" : ""}`
+    const name = `${presetOf(widgets)} · /panel${state.rightFocus ? " · focused · esc back" : ""}`
     // A short sheet spends one row on the name and the note together, so the cards keep the rest.
     // `panelHeader` off gives the name row to the cards; a note (hidden cards, how to scroll) still shows when there is one.
-    // The side chat alone names itself in its box: a name row above it said the same thing twice.
-    const header: Line[] = !state.tuiProfile.panelHeader || (implicitChat && !note) ?(note ? [fit(text(note, "muted"), width)] : []) : note && height < 10 ? [fit(text(`${name} · ${note}`, "muted"), width)] : [fit(text(name, "muted"), width), ...(note ? [fit(text(note, "muted"), width)] : [])]
+    const header: Line[] = !state.tuiProfile.panelHeader ?(note ? [fit(text(note, "muted"), width)] : []) : note && height < 10 ? [fit(text(`${name} · ${note}`, "muted"), width)] : [fit(text(name, "muted"), width), ...(note ? [fit(text(note, "muted"), width)] : [])]
     const room = height - header.length
     maxScroll = Math.max(0, panels.length - room)
     if (chat.focused && chatArea) state.rightScroll = Math.min(maxScroll, chatArea.top)
@@ -952,15 +947,26 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     const currentLayout = layout(input.screen.size.width)
     const sheet = state.page === "chat" && sideChat(ctx).open ? state.sideSheet : undefined
     const press = sheet ? mouseEvent(key) : undefined
+    const wheel = sheet ? /^\x1b\[<(64|65);(\d+);(\d+)M$/.exec(key) : undefined
+    if (sheet && wheel && Number(wheel[3]) > sheet.top && Number(wheel[3]) <= sheet.top + sheet.height && Number(wheel[2]) > sheet.left && Number(wheel[2]) <= sheet.left + sheet.width) {
+      // The wheel over the card reads the exchange back; anywhere else it is the transcript's.
+      sideChat(ctx).scroll = Math.max(0, sideChat(ctx).scroll + (wheel[1] === "64" ? 3 : -3))
+      requestFrame()
+      return true
+    }
+    if (sheet && press && press.kind !== "press" && sideChat(ctx).selection) {
+      // A drag that started in the card stays its own until the release, wherever the pointer goes.
+      sideChatMouse(sideChat(ctx), { kind: press.kind, point: { row: press.point.row - sheet.top, col: press.point.col - sheet.left } }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: state.tuiProfile.copyOnSelect === true, act: sideAct })
+      requestFrame()
+      return true
+    }
     if (sheet && press?.kind === "press") {
       const point = { row: press.point.row - sheet.top, col: press.point.col - sheet.left }
       if (point.row >= 0 && point.row < sheet.height && point.col >= 0 && point.col < sheet.width) {
-        // Its buttons and folds answer as in the side bar; its text is not selected there, so any other click gives it the keyboard.
+        // Its text is selected and copied as in the side bar; any click there gives it the keyboard.
         const chat = sideChat(ctx)
-        if (!sideChatMouse(chat, { kind: "press", point }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: false, act: sideAct })) {
-          chat.selection = undefined
-          chat.focused = true
-        }
+        if (!sideChatMouse(chat, { kind: "press", point }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: state.tuiProfile.copyOnSelect === true, act: sideAct })) chat.focused = true
+        if (chat.selection) state.selection = undefined
         requestFrame()
         return true
       }

@@ -5,10 +5,13 @@ import { fit, lineWidth, panelGrid, spread } from "./deck"
 import { onColor } from "./panel-box"
 import { readableText } from "./reply-comments"
 import { truncateEnd } from "./session-list"
+import { wrapSpans } from "./markdown-wrap"
 import { queuedNotice } from "./pr-notice"
 import { HUB_AWAY_QUEUE } from "./hub-away"
 
 export const QUEUE_SHOWN = 3
+/** Rows a short answer takes under its message; the whole text stays under it once it is in the chat. */
+const REPLY_ROWS = 3
 const QUEUED = " QUEUED "
 const STEER = " STEERING "
 const DELIVERED = " DELIVERED "
@@ -18,7 +21,7 @@ const HELD_INDENT = "  "
 const HELD_AUTHOR_WIDTH = 32
 
 /** v1's queued previews and send chip, inside the shared panel grid. Chip coordinates are local to these rows. */
-export function renderQueuePanel(input: { width: number; /** The chat's hub is out of reach: what waits is sent once it is back. */ away?: boolean; previews: readonly string[]; /** Per-message delivery (steer, wait, next), by position. */ delivery?: ReadonlyArray<"queue" | "steer" | "restart" | undefined>; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** The title of the session whose interrupt was the cancel; absent when the user cancelled. */ heldBySession?: string; paused?: boolean; mode?: NonNullable<Settings["queue"]>["mode"]; shell?: ReadonlySet<number>; /** Positions that are system notices (a background task ended). */ notices?: ReadonlySet<number>; /** Positions that are the daemon's internal notes for the agent (a child waits for approval): never listed or counted. */ internal?: ReadonlySet<number>; /** Positions the engine already holds (it reads them when its running tool ends): they can no longer be dropped or edited. */ handed?: ReadonlySet<number> }): { rows: Line[]; sendChip?: { row: number; from: number; to: number } } {
+export function renderQueuePanel(input: { width: number; /** Short answers given while the turn runs, by position, and the glyph that leads them. */ replies?: ReadonlyMap<number, string>; lead?: string; /** The chat's hub is out of reach: what waits is sent once it is back. */ away?: boolean; previews: readonly string[]; /** Per-message delivery (steer, wait, next), by position. */ delivery?: ReadonlyArray<"queue" | "steer" | "restart" | undefined>; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** The title of the session whose interrupt was the cancel; absent when the user cancelled. */ heldBySession?: string; paused?: boolean; mode?: NonNullable<Settings["queue"]>["mode"]; shell?: ReadonlySet<number>; /** Positions that are system notices (a background task ended). */ notices?: ReadonlySet<number>; /** Positions that are the daemon's internal notes for the agent (a child waits for approval): never listed or counted. */ internal?: ReadonlySet<number>; /** Positions the engine already holds (it reads them when its running tool ends): they can no longer be dropped or edited. */ handed?: ReadonlySet<number> }): { rows: Line[]; sendChip?: { row: number; from: number; to: number } } {
   const { width } = input
   if (input.previews.length === 0) return { rows: [] }
   const shown = input.previews.flatMap((preview, index) => (input.internal?.has(index) ? [] : [{ preview, index }]))
@@ -56,6 +59,8 @@ export function renderQueuePanel(input: { width: number; /** The chat's hub is o
       sendChip = { row: 2 + (padded ? 1 : 0), from, to: from + SEND.length }
     }
     body.push([...left, { text: " ".repeat(gap) }, ...chips])
+    const answer = input.replies?.get(at)
+    if (answer) body.push(...wrapSpans([{ text: answer, fg: "body" }], room, [{ text: `  ${input.lead ?? "↳"} `, fg: "accent" }]).slice(0, REPLY_ROWS))
   })
   if (previews.length > QUEUE_SHOWN) body.push([{ text: `+${previews.length - QUEUE_SHOWN} more`, fg: "muted" }])
   const mode = input.mode ?? "after-response"

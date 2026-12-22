@@ -393,6 +393,24 @@ A run stops at the first entry that keeps its own boundary: a shell command, a s
 
 A message sent now on its own (`queue.promote`, `delivery: "restart"`, steering an idle session) and a compaction's follow-up start alone; the messages behind them join the turn after. `turn.started` carries the first `queueId` and the others in `joinedQueueIds` (at most 63); `session send --wait`, REST waits, app-server `turn/start`, ACP, channels, loops and workflows match either.
 
+### Answers while it works
+
+Write while a turn runs and you get a short answer right away, under your message with a `↳`, without stopping the work. Ask how it goes and it says what is done and what comes next; ask for something new and it says it is noted and when the agent gets to it.
+
+Your message still goes to the agent as described above. The short answer is only for you: it never enters the chat's history or the agent's context, it is not stored, and only the terminals open at that moment show it.
+
+It costs one small call, of about 1,000 tokens at most: the task, its latest steps, its todo list and your message. The chat is not read again. The model is the `summary` role's, then `small`, then the cheaper peer of the chat's model, at its lowest effort; a Claude Code chat with none set uses Haiku on your Claude login.
+
+No call is made when it would add nothing:
+
+- the agent answers within a moment, or the turn ends;
+- you send several messages in a row: they get one answer, under the last one;
+- the message is a command, or comes from a script, another agent or the daemon.
+
+If the call fails or takes more than 20 seconds, nothing shows and your message waits for the agent as usual. A chat that runs on a sync hub gets no short answers here.
+
+On in balanced and full, off in minimalist and without a tier. `/tier quick_replies off` turns it off. `/usage` counts the calls as `quickReply`. Wire: global event `quick.reply { sessionId, queueId, message, sentAt, text }`.
+
 ### Managing the queue (any terminal)
 
 The daemon owns the queue, so every change shows in every terminal on the session and survives a restart (held, as above).

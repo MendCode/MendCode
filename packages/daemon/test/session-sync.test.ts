@@ -1098,6 +1098,7 @@ test("a chat the hub owns says so in the device's list (the hub's name and its r
   // An approval the hub waits on shows as waiting here, a running hub turn as generating, and both end as idle.
   expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
   await until(async () => (await listed()).state === "waiting_approval", "the hub's approval shows as waiting in the device's list")
+  expect(await listed()).toMatchObject({ pendingKind: "approval", pending: expect.any(String) })
   const request = events(device.daemon, seed).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }>
   expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: request.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
   await until(async () => texts(events(device.daemon, seed)).includes("re: ask first (approve)") && (await listed()).state === "idle", "the settled chat is idle")

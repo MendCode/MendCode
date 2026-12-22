@@ -571,6 +571,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [image_gen without configuration](docs/attachments.md) (`image_default`) | — | Included | Included | /tier image_default off · image_generation.enabled |
 | [Emoji shortcodes in the prompt](docs/emoji.md) (`emoji_shortcodes`) | — | Included | Included | /tier emoji_shortcodes on\|off · emojiShortcodes |
 | [Custom emoji and packs](docs/emoji.md) (`custom_emoji`) | — | — | Included | /tier custom_emoji on\|off · mendcode emoji |
+| [Answers while it works](docs/sessions.md) (`quick_replies`) | — | Included | Included | /tier quick_replies on\|off |
 <!-- tiers:end -->
 
 ## Engines

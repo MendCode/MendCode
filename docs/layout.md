@@ -165,7 +165,7 @@ The session list sits on the left by default; choose the right in `/customize`. 
 
 The declarative [right sidebar](sidebar.md) is empty and hidden by default. It takes 48 cells from 110 columns and 56 from 150. When open, it hides the left list below 150 so medium terminals keep one side column.
 
-Below 110, the right sidebar hides, or becomes a bottom sheet above the prompt with `panelNarrow: sheet`. `/btw` always uses that sheet.
+Below 110, the right sidebar hides, or becomes a bottom sheet above the prompt with `panelNarrow: sheet`. `/btw` is a card in the prompt's place at any width.
 
 ### Show or hide the session list
 

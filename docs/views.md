@@ -293,7 +293,7 @@ Three kinds share one slot. Return `undefined` for kinds you do not draw.
 |---|---|
 | `kind: "toast"` | `variant`, `title?`, `message`; return equal-width rows that float at the top right |
 | `kind: "limit"` | `view` (`state`, `provider?`, `message`, `resetsAt?`) and `chips` (`action`, `label`) |
-| `kind: "queue"` | `previews`, `delivery`, `held`, `heldBy?` (`cancel`, `restart` or `interrupt`: what ended the last turn), `paused`, `mode?`, `shell` |
+| `kind: "queue"` | `previews`, `delivery`, `held`, `heldBy?` (`cancel`, `restart` or `interrupt`: what ended the last turn), `paused`, `mode?`, `shell`, `replies?` (`at`, `text`: the short answer to a waiting message) |
 
 | Action | Does |
 |---|---|

@@ -141,7 +141,7 @@ export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame" | "
     ...(m.meta ? { meta: m.meta } : {}),
     ...(m.compact ? { compact: true } : {}),
     ...(m.density ? { density: m.density } : {}),
-    ...(m.mode === "full" ? { git: true } : {}),
+    ...(m.mode === "full" ? { commandViews: true } : {}),
     ...(m.summary ? { summary: m.summary } : {}),
     ...(m.render ? { render: m.render as unknown as RenderNode, ...(m.mapDetail ? { mapDetail: m.mapDetail } : {}) } : {}),
     ...(m.elapsedMs !== undefined ? { elapsedMs: m.elapsedMs } : {}),
@@ -183,7 +183,7 @@ export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame" | "
       const bar = renderLimitBar({ width: m.width, view: m.view as UsageLimitView, now: m.now, glyphs: g })
       return { lines: bar.rows, hits: bar.chips.map((chip) => ({ row: chip.row, from: chip.from, to: chip.to, action: chip.action })) }
     }
-    const queue = renderQueuePanel({ width: m.width, previews: m.previews, delivery: m.delivery, held: m.held, ...(m.heldBy ? { heldBy: m.heldBy } : {}), ...(m.heldBySession !== undefined ? { heldBySession: m.heldBySession } : {}), paused: m.paused, ...(m.away ? { away: true } : {}), ...(m.mode ? { mode: m.mode as never } : {}), shell: new Set(m.shell), notices: new Set(m.notices ?? []), internal: new Set(m.internal ?? []), handed: new Set(m.handed ?? []) })
+    const queue = renderQueuePanel({ width: m.width, previews: m.previews, delivery: m.delivery, held: m.held, ...(m.heldBy ? { heldBy: m.heldBy } : {}), ...(m.heldBySession !== undefined ? { heldBySession: m.heldBySession } : {}), paused: m.paused, ...(m.away ? { away: true } : {}), ...(m.mode ? { mode: m.mode as never } : {}), shell: new Set(m.shell), notices: new Set(m.notices ?? []), internal: new Set(m.internal ?? []), handed: new Set(m.handed ?? []), ...(m.replies?.length ? { replies: new Map(m.replies.map((reply) => [reply.at, reply.text])), lead: g.child } : {}) })
     return { lines: queue.rows, hits: queue.sendChip ? [{ row: queue.sendChip.row, from: queue.sendChip.from, to: queue.sendChip.to, action: "send" }] : [] }
   },
   footer: (m) => {

@@ -1,3 +1,4 @@
+import { sideInPanel } from "./file-slot"
 import type { createScratch } from "./scratch"
 import type { createGoal } from "./goal"
 import type { createPrompt } from "./prompt"
@@ -172,7 +173,7 @@ export function createInput(ctx: AppContext, actions: {
           continue
         }
         const chat = state.sideChats.get(state.sessionId)
-        if (chat?.open && chat.focused) {
+        if (chat?.open && (sideInPanel(state, input.screen.size.width) ? chat.focused : !state.sidebarFocus && !state.rightFocus)) {
           chat.editor.insert(token.text.replace(/\s+/g, " "))
           if (chat.draft.length > 4_000) chat.draft = chat.draft.slice(0, 4_000)
           requestFrame()

@@ -54,6 +54,7 @@ import { createStatsHub } from "../view/session-stats"
 import { usageSnapshot } from "../view/usage-snapshot"
 import { liveStatsInput } from "./app/stats"
 import { createAside } from "./app/aside"
+import { createQuickReplies } from "./app/quick-replies"
 import { createSetup } from "./app/setup"
 import { createAgentPicker } from "./app/agent-picker"
 import { createThemePicker } from "./app/theme-picker"
@@ -343,6 +344,7 @@ export function createApp(input: AppInput) {
     diagramView: undefined!,
     diagramMemo: undefined,
     sideChats: new Map(),
+    quickReplies: createQuickReplies(),
     rightScroll: 0,
     rightFocus: false,
     rightChatArea: undefined,
@@ -474,7 +476,7 @@ export function createApp(input: AppInput) {
     return { shells, agents }
   }
   /** A transcript with every option the app gives it; a chat switch makes its own through this, so views and model names keep applying. */
-  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, commandOf: (text) => slashMenu.command(text)?.end, frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
+  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, commandOf: (text) => slashMenu.command(text)?.end, quickReply: (message) => appState.quickReplies.under(message), frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
   appState.transcript = newTranscript()
   // Page states are created when the page first opens (its module loads lazily, see lazy-pages.ts).
   appState.contextState = {}
@@ -853,7 +855,7 @@ export function createApp(input: AppInput) {
     else await runSlash("/tools")
     requestFrame()
   }, (patch, panel) => changeProfile(patch, { session: true, panel }), (action) => sideAct(action))
-  const { askAside, openFetch, scrollAside, asideKey, loadAside, sideAct } = createAside(ctx)
+  const { askAside, openFetch, scrollAside, asideKey, asideCard, typedAside, loadAside, sideAct } = createAside(ctx, { commandName: () => slashMenu.command()?.command.name, questionHeld: () => questionHeld() })
   const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
   const { openConnect, connectAction, loadProviders, providersAction } = createProviders(ctx, { takeModels, loadPage: (...args) => loadPage(...args), runSlash: (...args) => runSlash(...args), returnFromConnect })
   /** Effective keys: the defaults, `keybindings.json`, then `api.key` of extensions. */
@@ -1290,6 +1292,8 @@ export function createApp(input: AppInput) {
     fileOpen,
     rightRows: rightBar.rightRows,
     chatRows: (...args) => chatRows(...args),
+    asideCard,
+    typedAside,
     sidebarRows: (...args) => sidebarRows(...args),
     memoryPageData,
     memoryDirectory,

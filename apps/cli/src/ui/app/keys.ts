@@ -365,6 +365,8 @@ export function createKeys(ctx: AppContext, actions: {
     // The keymap editor waiting for a key takes ctrl+c too (it is reserved, and says so) instead of quitting.
     if (key === "\x03" && state.page === "keymap" && state.keymapState?.capture) return pageKey(key)
     if (key === "\x03" && await actions.questionKey(key)) return requestFrame()
+    // In the `/btw` card it clears the field, then closes the card: the prompt under it is not touched.
+    if (key === "\x03" && !state.modelQuick && actions.asideKey(key)) return
     if (key === "\x03") {
       if (state.modelQuick) {
         state.modelQuick = undefined

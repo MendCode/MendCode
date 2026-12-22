@@ -45,7 +45,7 @@ export function renderMemoryAssistant(input: { chat: MemoryAssistantState; memor
     [{ text: `${pending.length} pending action${pending.length === 1 ? "" : "s"}`, fg: "primary" }],
     ...pending.flatMap((memory) => renderMarkdown(`${memory.details?.action?.kind ?? "proposal"}: ${memory.text}`, cols)),
   ]
-  const editor = sideInput({ editor: chat.editor, draft: chat.editor.text } as Parameters<typeof sideInput>[0], width - 4)
+  const editor = sideInput(chat.editor.text, chat.editor.cursor.col, width - 10)
   const body = panelGrid({ width: width - 4, compact: false, maxColumns: compact ? 1 : 2, padding: true, heights: [mainHeight, 5], rows: [
     [{ title: chat.archive ? "Archived chats" : "Memory assistant", weight: 2, body: conversation },...(!compact ? [{ title: "Selection / Pending", body: detail }] : [])],
     [{ title: "Question", active: true, body: (cols) => [fit([{ text: `› ${editor.text}`, fg: "text" }], cols)] }],
@@ -54,6 +54,6 @@ export function renderMemoryAssistant(input: { chat: MemoryAssistantState; memor
 }
 
 export function memoryAssistantCursor(chat: MemoryAssistantState, width: number, height: number) {
-  const editor = sideInput({ editor: chat.editor, draft: chat.editor.text } as Parameters<typeof sideInput>[0], width - 4)
+  const editor = sideInput(chat.editor.text, chat.editor.cursor.col, width - 10)
   return { row: Math.max(0, height - 4), col: Math.min(width - 3, 6 + editor.cursor) }
 }

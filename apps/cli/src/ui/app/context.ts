@@ -554,6 +554,8 @@ export type AppState = {
   diagramMemo: { key: string; layout: DiagramLayout } | undefined
   /** Session-owned side chats, outside the main transcript. */
   sideChats: Map<string, SideChatState>
+  /** Short answers to messages typed while a turn ran. */
+  quickReplies: ReturnType<typeof import("./quick-replies").createQuickReplies>
   rightScroll: number
   rightFocus: boolean
   rightChatArea: { top: number; height: number } | undefined

@@ -118,7 +118,7 @@ export default defineTool({
       // The child holds its own descriptors: the names go now, so no exit path can leave a file behind (Windows removes them at the end).
       discardFiles({ fds: [], files: [files.stdout, files.stderr] })
       const pid = child.pid
-      const tracked = owner ? agentProcesses.user(pid) : agentProcesses.agent(pid, context.environment?.MENDCODE_SESSION_ID)
+      const tracked = owner ? agentProcesses.user(pid) : agentProcesses.agent(pid, context.environment?.MENDCODE_SESSION_ID, "command")
       child.once("exit", () => tracked.exited())
       child.once("error", () => tracked.exited())
       let head = ""

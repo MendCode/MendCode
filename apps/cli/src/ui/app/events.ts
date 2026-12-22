@@ -286,6 +286,11 @@ export function createEvents(ctx: AppContext, actions: {
       if (chat) chat.thread = event.thread
       return requestFrame()
     }
+    if (event.type === "quick.reply") {
+      state.quickReplies.add(event)
+      state.transcript.quickReplied()
+      return event.sessionId === state.sessionId ? requestFrame() : undefined
+    }
     if (event.type === "sidebar.changed") {
       if (event.directory && event.directory !== input.directory) return
       const directory = input.directory ?? process.cwd()
@@ -375,6 +380,11 @@ export function createEvents(ctx: AppContext, actions: {
       // Bots on or every project listed: that list follows the same push (before this terminal's own list takes it, so a new session is still new to it), with no request.
       state.sidebarBots?.onActivity(event)
       state.homeBots?.onActivity(event)
+      // Another chat of yours, here or on a hub, starts to wait for you: one notice that opens it. A sub-agent's is the card of its parent.
+      if (event.state === "waiting_approval" && id !== state.sessionId && !event.parentId && event.archivedAt == null && !state.sessions.some((session) => session.sessionId === id && (session.state === "waiting_approval" || session.parentId))) {
+        const what = event.pendingKind === "question" ? "asks you something" : event.pendingKind === "plan" ? "has a plan to review" : "waits for approval"
+        say(`"${title || "Untitled session"}" ${what}`, "warning", { action: { label: "open", run: () => void actions.openSession(id).then(requestFrame) }, oneLine: true, ms: 12_000 })
+      }
       // Sessions pushed by other terminals join at the top; past the cap the oldest go (the open one stays), and /sessions reads the rest again.
       state.sessions = mergeActivity(state.sessions, event, { cap: PUSHED_SESSIONS_MAX, keep: state.sessionId })
       // The open chat's hub went away while `/restart` or `/reload` waited for its turn: that turn is stale, so the wait ends.

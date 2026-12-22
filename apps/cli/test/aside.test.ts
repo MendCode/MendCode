@@ -2,22 +2,25 @@ import { describe, expect, test } from "bun:test"
 import { createIdFactory } from "@mendcode/protocol"
 import { createApp } from "../src/ui/app"
 import { glyphs, type Line } from "../src/ui/theme"
-import { renderAsideCard } from "../src/view/aside-card"
 import { sideChatKeptKey, sideChatMouse, sideChatRows, type SideChatState } from "../src/ui/app/aside"
 import { markdownStyleFor } from "../src/view/markdown-style"
-import { DEFAULT_TUI_PROFILE } from "../src/view/tui-profile"
+import { DEFAULT_TUI_PROFILE, type TuiProfile } from "../src/view/tui-profile"
 import { createEditor } from "../src/view/editor"
 import { rightBarCells } from "../src/view/right-bar"
 
 const ids = createIdFactory()
 const plain = (line: Line) => line.map((span) => span.text).join("")
 
-function harness(reply: (command: Record<string, unknown>) => unknown | Promise<unknown>, width = 110) {
+/** The side chat placed in the right panel by the user; without it `/btw` is the card in the prompt's place. */
+const PLACED: Partial<TuiProfile> = { rightSidebar: true, sidebarWidgets: [{ type: "sidechat", options: {} }] }
+
+function harness(reply: (command: Record<string, unknown>) => unknown | Promise<unknown>, width = 110, profile: Partial<TuiProfile> = {}) {
   const frames: Line[][] = []
+  const sessionId = ids("session")
   const sent: Array<Record<string, unknown>> = []
   const screen = { size: { width, height: 32 }, draw: (rows: Line[]) => void frames.push(rows) } as unknown as Parameters<typeof createApp>[0]["screen"]
   const app = createApp({
-    sessionId: ids("session"),
+    sessionId,
     screen,
     directory: "/work/app",
     exit() {},
@@ -26,6 +29,7 @@ function harness(reply: (command: Record<string, unknown>) => unknown | Promise<
     now: () => 1_800_000_000_000,
     random: () => 0,
     mode: "balanced",
+    profile: { ...DEFAULT_TUI_PROFILE, ...profile },
     send: (async (command: Record<string, unknown>) => {
       sent.push(command)
       return (await reply(command)) ?? { ok: true }
@@ -37,11 +41,11 @@ function harness(reply: (command: Record<string, unknown>) => unknown | Promise<
     await Bun.sleep(5)
     app.render()
   }
-  return { app, sent, text, key }
+  return { app, sent, text, key, sessionId }
 }
 
 describe("/btw", () => {
-  test("asks the daemon on the side, keeps the answer in the side panel when esc returns focus", async () => {
+  test("asks the daemon on the side; esc puts the answered card away and /btw opens it clean, with pgup for the last answer", async () => {
     let answer!: (value: unknown) => void
     const { app, sent, text, key } = harness((command) => (command.type === "session.aside" ? new Promise((resolve) => (answer = resolve)) : undefined))
     await app.onInput("/btw which port does the dev server use?")
@@ -57,16 +61,62 @@ describe("/btw", () => {
     expect(text()).not.toContain("not saved in the session")
     expect(sent.some((command) => command.type === "user.submit")).toBe(false)
     await key("\x1b")
-    expect(text()).toContain("Port 3000")
-    await key("\x1b]")
     expect(text()).not.toContain("Port 3000")
     await app.onInput("/btw")
     await key("\r")
+    expect(text()).toContain("pgup shows the last answer")
+    await key("\x1b[5~")
     expect(text()).toContain("Port 3000")
   })
 
+  const card = (text: string) => text.split("\n").filter((row) => /[│╭╰├].*[│╮╯┤]\s*$/.test(row))
+
+  test("the prompt turns into the card while the line is typed, and esc drops the line without stopping the turn", async () => {
+    const { app, sent, text, key } = harness(() => undefined)
+    await app.onInput("/btw")
+    app.render()
+    expect(card(text())).toEqual([])
+    await app.onInput(" which port?")
+    app.render()
+    expect(card(text())).toHaveLength(3)
+    expect(card(text())[0]).toContain("btw")
+    expect(card(text())[1]).toContain("❭ which port?")
+    expect(text()).not.toContain("/btw")
+    await key("\x1b")
+    expect(card(text())).toEqual([])
+    expect(app.editor.text).toBe("")
+    expect(sent.some((command) => command.type === "turn.interrupt" || command.type === "session.aside")).toBe(false)
+  })
+
+  test("a tool row shows while it works and leaves once the answer is there; a failed one stays", async () => {
+    const { app, text, key, sessionId } = harness(() => undefined)
+    await app.onInput("/btw")
+    await key("\r")
+    const show = (thread: object) => { app.onGlobal({ type: "aside.changed", gseq: 0, at: 0, sessionId, thread } as never); app.render() }
+    const question = { role: "user", text: "which port?" }
+    const tools = [{ role: "tool", text: "read: vite.config.ts", status: "ok" }, { role: "tool", text: "read: missing.ts", status: "error" }]
+    show({ busy: true, messages: [question, ...tools], status: "Running read…" })
+    expect(text()).toContain("vite.config.ts")
+    show({ busy: false, messages: [question, ...tools, { role: "assistant", text: "Port 3000." }] })
+    expect(text()).not.toContain("vite.config.ts")
+    expect(text()).toContain("missing.ts")
+    expect(text()).toContain("Port 3000.")
+  })
+
+  test("ctrl+c clears what is typed in the card, then closes it, and never leaves MendCode", async () => {
+    const { app, text, key } = harness(() => undefined)
+    await app.onInput("/btw")
+    await key("\r")
+    for (const char of "why") await key(char)
+    await key("\x03")
+    expect(card(text())).toHaveLength(3)
+    expect(text()).not.toContain("why")
+    await key("\x03")
+    expect(card(text())).toEqual([])
+  })
+
   test("an empty side chat offers questions, and its keys and /new and /history start a new chat and open earlier ones", async () => {
-    const { app, sent, text, key } = harness((command) => (command.type === "session.aside.get" && command.history ? { ok: true, result: { history: [] } } : undefined))
+    const { app, sent, text, key } = harness((command) => (command.type === "session.aside.get" && command.history ? { ok: true, result: { history: [] } } : undefined), 110, PLACED)
     await app.onInput("/btw")
     await key("\r")
     expect(text()).toContain("› Where is it at, and what is left?")
@@ -81,8 +131,8 @@ describe("/btw", () => {
     expect(text()).toContain("No earlier side chats")
   })
 
-  test("typing goes on in the prompt under the card", async () => {
-    const { app, text, key } = harness((command) => (command.type === "session.aside" ? { ok: true, result: { text: "yes" } } : undefined))
+  test("in the panel the prompt keeps the keyboard after a question", async () => {
+    const { app, text, key } = harness((command) => (command.type === "session.aside" ? { ok: true, result: { text: "yes" } } : undefined), 110, PLACED)
     await app.onInput("/btw ok?")
     await key("\r")
     await app.onInput("next message")
@@ -95,19 +145,19 @@ describe("/btw", () => {
     const failing = harness((command) => (command.type === "session.aside" ? { ok: false, error: { code: "internal", message: "[DAEMON]: side questions need the native engine" } } : undefined))
     await failing.app.onInput("/btw hi")
     await failing.key("\r")
-    expect(failing.text()).toMatch(/side questions need the native\s*│?\s*\n[^\n]*engine/)
+    expect(failing.text()).toContain("side questions need the native engine")
     const empty = harness(() => undefined)
     await empty.app.onInput("/btw")
     await empty.key("\r")
     expect(empty.sent.some((command) => command.type === "session.aside")).toBe(false)
-    expect(empty.text()).toContain("Ask on the side, the work goes on")
+    expect(empty.text()).toContain("Ask…")
   })
 })
 
 describe("side chat buttons and keys", () => {
   const thread = { model: "luna", busy: false, messages: [{ role: "user", text: "which port?" }, { role: "tool", text: "shell: cat vite.config.ts", status: "ok", ms: 20, output: "one\ntwo\nthree\nfour", lines: 4 }, { role: "assistant", text: "Port 3000." }] }
   const open = async (withThread: boolean, width?: number) => {
-    const h = harness((command) => command.type === "session.aside.get" ? { ok: true, result: { thread: withThread ? thread : { messages: [], busy: false }, ...(command.history ? { history: [] } : {}) } } : command.type === "session.aside" ? { ok: true, result: { text: "done" } } : undefined, width)
+    const h = harness((command) => command.type === "session.aside.get" ? { ok: true, result: { thread: withThread ? thread : { messages: [], busy: false }, ...(command.history ? { history: [] } : {}) } } : command.type === "session.aside" ? { ok: true, result: { text: "done" } } : undefined, width, PLACED)
     await h.app.onInput("/btw")
     await h.key("\r")
     await Bun.sleep(5)
@@ -146,7 +196,7 @@ describe("side chat buttons and keys", () => {
     expect(asked(h)).toEqual(["why"])
   })
 
-  test.each([110, 70])("the header's buttons and the tool row answer a click: more output, close (%i columns)", async (width) => {
+  test.each([110, 160])("the header's buttons and the tool row answer a click: more output, close (%i columns)", async (width) => {
     const h = await open(true, width)
     const click = async (label: string, offset = 0) => {
       const rows = h.text().split("\n")
@@ -171,26 +221,6 @@ describe("side chat buttons and keys", () => {
     // The left list beside it comes out of the side chat, not out of the chat.
     expect(cells(160, true, 38)).toBe(60)
     expect(cells(150, true, 38)).toBe(56)
-  })
-})
-
-describe("aside card", () => {
-  const long = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n")
-
-  test("sits above the prompt, stays in its box, and scrolls a long answer", () => {
-    const card = renderAsideCard({ aside: { question: "q", answer: long, scroll: 0 }, width: 120, bottom: 20 })!
-    expect(card.top + card.rows.length).toBe(20)
-    for (const row of card.rows) expect(Bun.stringWidth(plain(row))).toBe(100)
-    expect(card.rows.map(plain).join("\n")).toContain("↓")
-    const scrolled = renderAsideCard({ aside: { question: "q", answer: long, scroll: 99 }, width: 120, bottom: 20 })!
-    const shown = scrolled.rows.map(plain).join("\n")
-    expect(shown).toContain("line 40")
-    expect(shown).toContain("above")
-  })
-
-  test("no card when the screen is too small", () => {
-    expect(renderAsideCard({ aside: { question: "q", scroll: 0 }, width: 20, bottom: 20 })).toBeUndefined()
-    expect(renderAsideCard({ aside: { question: "q", scroll: 0 }, width: 120, bottom: 3 })).toBeUndefined()
   })
 })
 

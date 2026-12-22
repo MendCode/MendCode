@@ -145,7 +145,7 @@ Two ways to take a chat out of the way without deleting anything. Both groups st
 
 ### Row marks
 
-A session row starts with a symbol: a spinner while it works, `?` while it waits for you to approve a tool, `◎` while it asks you a question, `◈` when a plan waits for your review, `✗` after a failed turn, `●` for a reply you have not read, `…` when messages are queued. The header counts every kind that waits for you. A daemon that does not say what it waits on shows `?`.
+A session row starts with a symbol: a spinner while it works, `?` while it waits for you to approve a tool, `◎` while it asks you a question, `◈` when a plan waits for your review, `✗` after a failed turn, `●` for a reply you have not read, `…` when messages are queued. The header counts every kind that waits for you. A daemon that does not say what it waits on shows `?`. A chat that runs on a hub shows the same marks. When a chat other than the open one starts to wait for you, here or on a hub, a notice names it and what it wants; Enter on an empty prompt, or a click, opens it.
 
 On the right, a working row shows how long its turn has run (`42s`, `2m14s`, `12m`, `1h05m`), counting on the same tick that moves its spinner and only while it works; every other row shows its age. While the session
 compacts its conversation the time reads `compacting`. A session whose sub-agents work shows how many after it, `↳2` in the working
@@ -551,7 +551,7 @@ A bar that gave way for lack of room comes back only 8 columns above its thresho
 
 The sheet reserves rows instead of covering the latest output. It shrinks around approvals, limit notices and the editor while keeping six transcript rows when space permits.
 
-An open side chat uses that sheet directly. On wide terminals it appears at its configured position, or before the widgets if the spec has no `sidechat` entry.
+`/btw` shows in the panel only with a `sidechat` entry, at its position; without one, or where the panel does not fit, it is the [card in the prompt's place](btw.md).
 
 ## Project backlog
 

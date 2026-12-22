@@ -91,7 +91,7 @@ import { stat } from "node:fs/promises"
 import { remoteInstructions } from "./remote-instructions"
 import { ancestorLayers, BUILTIN_PACKAGE, claimLook, diagnosticLines, emptyDiagnostics, extensionLayers, foreignLayers, withForeignLayers, installPackage, listPackages, LookOwnedError, manifestCompatProblem, packageKey, PackageError, PackageNotInstalledError, readLayerFooterPacks, readLayerThemes, readLayerToolDesigns, releaseLook, removePackage, restorePackage, RESERVED_AGENTS, stageCapturedLook, type ExtensionLayer, type PackageHost, type ResourceDiagnostics } from "@mendcode/packages"
 import { EXTENSION_API_VERSION } from "@mendcode/extension-api"
-import { ADMIN_SHELL_TOOL, canonicalDir, createCustomToolRegistry, shell, type CustomToolRegistry, type SessionRecallPort } from "@mendcode/tools"
+import { ADMIN_SHELL_TOOL, agentProcesses, canonicalDir, createCustomToolRegistry, shell, type CustomToolRegistry, type SessionRecallPort } from "@mendcode/tools"
 import { createPackageCatalog } from "./package-catalog"
 import { createPackageAuthoring } from "./package-authoring"
 import { AttachmentError, decodeAttachment, imageDimensions, normalizeDroppedPath, readAttachment, resolvePastedPath } from "./attachments"
@@ -270,7 +270,7 @@ import { createEvolutionPromotions } from "./evolution-promotion"
 import { createPeers, peerReply } from "./peers"
 import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
-import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, type AgentOrigin } from "./agent-origin"
+import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, personAnswers, type AgentOrigin } from "./agent-origin"
 import { createSessionStarter } from "./session-start"
 import { markDeviceChat } from "./chat-place"
 import { continuationTurnOptions, crossEngineRemoteRefusal, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
@@ -295,8 +295,9 @@ import { readGitBranch } from "./git-branch"
 import { searchFiles } from "./files-index"
 import { createInteractiveProcesses } from "./interactive-processes"
 import { createBackgroundTasks, type BackgroundPort, type InteractivePort, type LoopPort, type PeerPort, type ReviewPort, type WorkflowPort } from "@mendcode/tools"
-import { backgroundNotice, isBackgroundNotice, watchNotice } from "./background-notice"
-import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
+import { backgroundNotice, isBackgroundNotice, quietNotice, watchNotice } from "./background-notice"
+import { createQuietCommands, QUIET_LIMITS } from "./quiet-commands"
+import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, leastEffort, modelEngine, type ModelCatalog } from "./models"
 import type { ProviderService } from "./providers"
 import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
@@ -513,6 +514,8 @@ export type DaemonOptions = RemoteListenerOptions & {
   pty?: { enabled?: boolean; driver?: PtyDriver }
   /** Model-owned interactive processes (`shell_session`); never reachable from HTTP or remote clients, and independent of `pty`. Tests can supply a local driver. */
   interactive?: { driver?: PtyDriver }
+  /** Shorter times for the watch on commands that hang, for tests. */
+  quietCommands?: { checkMs: number; quietMs: number }
   http?: HttpOptions
   /** The chats the machine's ACP agents keep themselves (`acp.chats`): whether an agent exists here, its list and one chat's replay. Loaded on first use. */
   acpChats?: { known(agent: string): boolean; list(input: { agent: string; cwd?: string; cursor?: string }): Promise<{ supported: boolean; chats: Array<{ id: string; title?: string; cwd?: string; updatedAt?: number }>; next?: string }>; read(input: { agent: string; chatId: string; cwd?: string }): Promise<{ supported: boolean; messages: Array<{ role: "user" | "assistant" | "tool"; text: string }>; truncated: boolean }> }
@@ -768,7 +771,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const engineJobs = () => [...engineTasks.values()].reduce((count, tasks) => count + tasks.length, 0)
   let setupDone = false
   const earlyForeground = new Map<SessionId, ForegroundState>()
-  const idleGc = createIdleGc({ clock, busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0 })
+  /**
+   * Background jobs that are work in hand. A nightly Dream still waiting for every session to rest is not: it has done nothing, and a
+   * stop leaves it to the next start (`interruptedDreams`). Counted, it kept memory from being collected and a restart from happening
+   * for as long as any chat worked.
+   */
+  const liveJobs = () => scheduler.snapshot().reduce((count, job) => count + (job.jobType === "dream" && job.state === "scheduled" ? 0 : 1), 0)
+  const idleGc = createIdleGc({ clock, busy: () => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0 })
   /** A session with something in flight that a restart or a reload would drop: a turn, or a compaction (which has no turn of its own). */
   const actorWorking = (actor: SessionActor) => { const now = actor.snapshot(); return Boolean(now.turnId) || now.foreground === "compacting" }
   const recentCommands = createRecentReplies<Frame>()
@@ -848,6 +857,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const interactive = createInteractiveProcesses({ ...(options.interactive?.driver ? { driver: options.interactive.driver } : {}), caps: () => { const limits = store.settings.get().processLimits; return { idleMs: minutesToMs(limits?.idleMinutes), maxLifetimeMs: minutesToMs(limits?.lifetimeMinutes) } } })
   // The exit notice is dropped unread once shell_output gave the model that task's exit and final output itself.
   const background: ReturnType<typeof createBackgroundTasks> = createBackgroundTasks({ lifetimeMs: () => minutesToMs(store.settings.get().processLimits?.lifetimeMinutes), onExit: (sessionId, task, tail) => void actorFor(sessionId as SessionId)?.notify(secrets.mask(sessionId as SessionId, backgroundNotice(task, tail)), undefined, false, "steer", true, () => background.exitShown(sessionId, task.id)), onWatch: (sessionId, task, lines, final) => void actorFor(sessionId as SessionId)?.notify(secrets.mask(sessionId as SessionId, watchNotice(task, lines, final)), undefined, false, "steer", true) })
+
+  /** A command that hangs never ends, so nothing above speaks of it: its session is told once (docs/interactive-tools.md). */
+  const quietCommands = createQuietCommands({
+    processes: () => agentProcesses.running(),
+    quietMs: () => minutesToMs(store.settings.get().processLimits?.quietMinutes) ?? options.quietCommands?.quietMs ?? QUIET_LIMITS.quietMs,
+    ...(options.quietCommands ? { checkMs: options.quietCommands.checkMs } : {}),
+    report: (quiet) => {
+      const sessionId = quiet.sessionId as SessionId
+      logLine("warn", `[DAEMON]: ${quiet.name} (pid ${quiet.pid}) of session ${sessionId} has done nothing for ${Math.round(quiet.quietMs / 60_000)} min`)
+      void actorFor(sessionId)?.notify(secrets.mask(sessionId, quietNotice(quiet)), undefined, false, "steer", true, () => !quietCommands.stillQuiet(quiet))
+    },
+  })
 
   /** Where extensions are found for a project: what ships with MendCode, enabled profiles, then the user's and the project's own folders. */
   const builtin = builtinDir(options.dir)
@@ -1107,7 +1128,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   let unattendedLoading: Promise<void> | undefined
   /** Set with sync, on a hub: whether a connected device has the chat open (a device's screen counts as someone watching). */
   let syncAttended: ((sessionId: SessionId) => boolean) | undefined
-  const watched = (sessionId: SessionId) => syncAttended?.(sessionId) === true || [...connections].some((connection) => connection.subscriptions.has(sessionId) && (isHumanTerminal(connection) || (connection.remoteAddress !== undefined && connection.remoteAddress !== "http" && connection.peer !== undefined && !connection.peer.readOnly)))
+  /** Chats a person typed in from their own screen since the daemon started: what these ask waits for them, whichever chat they look at. */
+  const typedIn = new Set<SessionId>()
+  const watched = (sessionId: SessionId) => syncAttended?.(sessionId) === true || personAnswers({ sessionId, connections, typed: typedIn.has(sessionId), human: store.sessionSummary(sessionId)?.lastHumanAt !== undefined })
   function observeUnattended(event: SessionEvent) {
     if (unattended) return unattended.observe(event)
     if (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0) return
@@ -1446,6 +1469,36 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     finally { auxiliaryUsage.record(auxiliary, usage, model.model); onUsage?.(usage) }
   } : undefined
   /**
+   * One small helper call about a session: the `summary` role's model (then `small`, then the cheaper peer of the session's model), or
+   * Claude Haiku/Sonnet on the user's Claude login for a Claude Code session with neither set. Undefined without a helper model.
+   * `quick` takes the least effort the model has.
+   */
+  async function askCheaply({ sessionId, role, system, prompt, signal, quick }: { sessionId: SessionId; role: "summary" | "quickReply"; system: string; prompt: string; signal: AbortSignal; quick?: boolean }): Promise<string | undefined> {
+    const roles = rolesFor(store.settings.get(), store.sessionDirectory(sessionId))
+    const session = store.sessionModel(sessionId)
+    const auxiliary = { role, sessionId }
+    const claudeTier = session && !roles.summary && !roles.small && options.claudeComplete && modelEngine(session, catalog) === "claude"
+      ? catalog.list().filter((info) => info.engine === "claude" && catalog.allows?.(info.id) !== false)
+      : []
+    const cheap = claudeTier.find((info) => /haiku/i.test(info.id)) ?? claudeTier.find((info) => /sonnet/i.test(info.id))
+    if (cheap) {
+      const model = { model: cheap.id }
+      await budgets.guard({ model: model.model, signal })
+      let usage: BudgetUsage | undefined
+      try {
+        const answer = await options.claudeComplete!({ system, prompt, signal, model })
+        usage = answer.usage
+        budgets.record(answer.usage)
+        return answer.text
+      } catch (error) { budgets.record(); throw error }
+      finally { auxiliaryUsage.record(auxiliary, usage, model.model) }
+    }
+    if (!completeBudgeted) return undefined
+    const chosen = options.models?.selectable ? resolveModel({ role: "summary", session, roles, catalog: options.models }) : undefined
+    const model = chosen && quick ? { ...chosen, ...leastEffort(chosen.model, catalog) } : chosen
+    return completeBudgeted({ system, prompt, signal, ...(model ? { model } : {}), auxiliary })
+  }
+  /**
    * `task_status` action `progress` and the bridge's `task_progress`: asked by the main agent when the user asks how far along a
    * sub-agent is. The module loads on first use; the cheap model is the `summary` role's (then `small`, then the cheaper peer of the
    * session's model), or Claude Haiku/Sonnet on the user's Claude login for a Claude Code session with neither set. Counted as `summary`.
@@ -1460,31 +1513,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         tail: (id, limit) => store.readBefore(id, undefined, limit),
         head: (id, limit) => store.readAfter(id, 0, limit),
       },
-      ask: async ({ sessionId, system, prompt, signal: outer }) => {
-        const callSignal = AbortSignal.any([outer, AbortSignal.timeout(PROGRESS_LIMITS.timeoutMs)])
-        const roles = rolesFor(store.settings.get(), store.sessionDirectory(sessionId))
-        const session = store.sessionModel(sessionId)
-        const auxiliary = { role: "summary" as const, sessionId }
-        const claudeTier = session && !roles.summary && !roles.small && options.claudeComplete && modelEngine(session, catalog) === "claude"
-          ? catalog.list().filter((info) => info.engine === "claude" && catalog.allows?.(info.id) !== false)
-          : []
-        const cheap = claudeTier.find((info) => /haiku/i.test(info.id)) ?? claudeTier.find((info) => /sonnet/i.test(info.id))
-        if (cheap) {
-          const model = { model: cheap.id }
-          await budgets.guard({ model: model.model, signal: callSignal })
-          let usage: BudgetUsage | undefined
-          try {
-            const answer = await options.claudeComplete!({ system, prompt, signal: callSignal, model })
-            usage = answer.usage
-            budgets.record(answer.usage)
-            return answer.text
-          } catch (error) { budgets.record(); throw error }
-          finally { auxiliaryUsage.record(auxiliary, usage, model.model) }
-        }
-        if (!completeBudgeted) return undefined
-        const model = options.models?.selectable ? resolveModel({ role: "summary", session, roles, catalog: options.models }) : undefined
-        return completeBudgeted({ system, prompt, signal: callSignal, ...(model ? { model } : {}), auxiliary })
-      },
+      ask: ({ signal: outer, ...request }) => askCheaply({ ...request, role: "summary", signal: AbortSignal.any([outer, AbortSignal.timeout(PROGRESS_LIMITS.timeoutMs)]) }),
     }).progress(parentId, taskId, signal)
   }
   const extractBudgeted: DaemonOptions["extractMemory"] = options.extractMemory ? async (job, signal) => {
@@ -2325,6 +2354,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (!set.size) liveAgents.delete(sessionId)
     return true
   }
+  /**
+   * What a chat the hub runs waits for, read from its copied events: it has no live entry here, so without this its row could not
+   * tell a question from an approval. Asked only while the chat waits.
+   */
+  function mirrorPending(sessionId: SessionId): { pending?: string; pendingKind?: "approval" | "question" | "plan" } {
+    const request = store.pendingRequestsOf(sessionId)[0]
+    return request ? { pending: request.title.slice(0, 200), pendingKind: request.planReview ? "plan" : request.kind } : {}
+  }
   function liveInfo(sessionId: SessionId): { since?: number; tool?: string; pending?: string; pendingKind?: "approval" | "question" | "plan"; paused?: boolean; agents?: number; compacting?: boolean; sharing?: boolean } {
     const paused = actors.get(sessionId)?.snapshot().paused ? { paused: true } : {}
     const agents = liveAgents.get(sessionId)?.size ? { agents: liveAgents.get(sessionId)!.size } : {}
@@ -2526,11 +2563,31 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   })
   const consoleService = createConsole({ dir: options.dir, settings: () => store.settings.get(), now: () => clock.now(), ...options.console })
   const sessionSharing = createSessionSharing({ dir: options.dir, store, console: consoleService, history, settings: () => store.settings.get(), now: () => clock.now(), ...(options.console?.debounceMs === undefined ? {} : { debounceMs: options.console.debounceMs }) })
-  sessionObservers.push(sessionSharing.observe)
+  sessionObservers.push(sessionSharing.observe, (event) => observeQuickReplies(event))
   const staticShare = createStaticShare({ dir: options.dir, store, history, gh: options.githubProcess ?? githubProcess, now: () => clock.now() })
   function publishAside(sessionId: SessionId, thread: import("@mendcode/protocol").AsideThread) {
     const event: GlobalEvent = { type: "aside.changed", gseq: 0, at: clock.now(), sessionId, thread }
     for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
+  }
+  /** Short answers to messages typed while a turn runs (feature `quick_replies`, docs/sessions.md): the module loads with the first such message. */
+  let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
+  const quickRepliesOn = () => Boolean(completeBudgeted ?? options.claudeComplete) && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
+  function observeQuickReplies(event: SessionEvent) {
+    if (event.type !== "queue.added" || event.origin !== "tui" || event.notice || event.shell || event.compact) return
+    if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
+    quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
+      now: () => clock.now(),
+      enabled: quickRepliesOn,
+      events: { tail: (id, limit) => store.readBefore(id, undefined, limit), after: (id, seq, limit) => store.readAfter(id, seq, limit) },
+      title: (id) => store.sessionInfo(id)?.title,
+      afterStep: (id) => queueModeOf(id) === "after-tools",
+      ask: (request) => askCheaply({ ...request, role: "quickReply", quick: true }),
+      publish: (reply) => {
+        const body: GlobalEvent = { type: "quick.reply", gseq: 0, at: clock.now(), ...reply }
+        for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
+      },
+    }))
+    void quickReplies.then((replies) => replies.added(event), () => { quickReplies = undefined })
   }
   const limitCheckpoint = createLimitCheckpoint(store, () => clock.now(), (sessionId) => {
     // Do not deliver a higher sequence from inside the current event's broadcast.
@@ -2638,7 +2695,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (syncHubOf?.(sessionId)) state = mirrorForeground(sessionId)
     const launchedBy = info.parentId ? info.parentId as SessionId : store.sessionLauncher(sessionId)
     const { later = null, backAt = null } = places?.fields(sessionId) ?? {}
-    activity.push({ sessionId, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), ...(launchedBy ? { launchedBy } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, later, backAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId) }, { force })
+    activity.push({ sessionId, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), ...(launchedBy ? { launchedBy } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, later, backAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId), ...(state === "waiting_approval" && syncHubOf?.(sessionId) ? mirrorPending(sessionId) : {}) }, { force })
   }
   const scheduler = createJobScheduler({ clock, scope: root.child("jobs"), sink: globalSink, ids })
 
@@ -4060,6 +4117,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     mask: (sessionId, text) => secrets.mask(sessionId as SessionId, text),
   })
   root.onDispose(prWatch.stop)
+  root.onDispose(() => quickReplies?.then((replies) => replies.stop(), () => undefined))
 
   /** The PR reviewer (docs/pr-review.md): needs the tier's permit and `experimental.pr_review`; nothing loads until a watch exists or `/pr review` runs. */
   // A development daemon reviews on request (`/pr review`, the tool); only the watch is off there.
@@ -4411,7 +4469,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   // the same work as fewer, larger steps, without holding a thread the terminal may share for 100 ms at a time.
   const idleSettledPrune = createIdleDeltaFold({ clock, delayMs: SETTLED_PRUNE_DELAY_MS, onWake: true, againMs: IDLE_STEP_AGAIN_MS, typing,
     watch: () => loopWatch.begin("idle.prune"),
-    busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0,
+    busy: () => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0,
     step: () => {
       if (!straysSwept) { straysSwept = true; store.removeStrayBlobs(); return { complete: false } }
       if (!store.pruneSettledEvents(5).complete) return { complete: false }
@@ -4427,7 +4485,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   idleGc.started(engine.warm ? (between) => engine.warm!(between) : undefined)
   const idleDeltaFold = createIdleDeltaFold({ clock, againMs: IDLE_STEP_AGAIN_MS, typing,
     watch: () => loopWatch.begin("idle.fold"),
-    busy: () => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0,
+    busy: () => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0,
     step: () => store.foldStoredDeltas(20),
     warn: error => logLine("warn", `[DAEMON]: idle delta folding failed: ${error instanceof Error ? error.message : String(error)}`),
   })
@@ -5825,7 +5883,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const rewritten = captured(safe.sessionId, routed.text)
           if ("ok" in rewritten) return reply(connection, command.id, rewritten)
           const result = await actor.handle(rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, connectionOrigin(connection), atOwnTerminal(connection))
-          if (result.ok && safe.type === "user.submit") keepBotModel(safe)
+          if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (connection.remoteAddress !== "http" && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
           const answer = result.ok && routed.notice ? { ok: true as const, result: { ...result.result, notice: routed.notice } } : result
           if (requestKey && answer.ok) rememberRequest(requestKey, answer)
           return reply(connection, command.id, answer)
@@ -5833,7 +5891,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // `attended`: typed in the user's own local terminal; only such a turn may ask to run a command as admin (shell_admin).
         const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), safe.type === "user.submit" && atOwnTerminal(connection))
         if (requestKey && result.ok) rememberRequest(requestKey, result)
-        if (result.ok && safe.type === "user.submit") keepBotModel(safe)
+        if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (connection.remoteAddress !== "http" && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
         if (result.ok && remembered) {
           const settings = store.settings.set(approvalRulePatch({ settings: store.settings.get(), level: remembered.level, directory: canonicalDir(store.sessionDirectory(command.sessionId) ?? process.cwd()), rules: remembered.offer.rules }))
           globalSink.append({ type: "settings.changed", settings })
@@ -5972,7 +6030,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // The opening file check a start leaves for after listening runs now when it has not yet: the status counts every file.
           await store.privacy.checkFiles()
           if (command.type === "privacy.set") {
-            if ([...actors.values()].some(actorWorking) || scheduler.snapshot().length) return reply(connection, command.id, { ok: false, code: "busy", message: "[PRIVACY]: wait for active turns and jobs to finish" })
+            if ([...actors.values()].some(actorWorking) || liveJobs()) return reply(connection, command.id, { ok: false, code: "busy", message: "[PRIVACY]: wait for active turns and jobs to finish" })
             store.privacy.set(command.enabled)
           }
           return reply(connection, command.id, { ok: true, result: store.privacy.status() })
@@ -7390,7 +7448,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const counts = command.counts ? { counts: { later: away.filter(ofProject).length, tucked: store.archivedCount(command.directory) } } : {}
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
         const heads = connection.peer?.readOnly ? new Map() : store.drafts.heads(listed.map((summary) => summary.sessionId))
-        const sessions = listed.map((summary) => ({ ...summary, ...todayMark(summary.sessionId, summary.directory), ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
+        const sessions = listed.map((summary) => ({ ...summary, ...todayMark(summary.sessionId, summary.directory), ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(summary.state === "waiting_approval" && syncHubOf?.(summary.sessionId) ? mirrorPending(summary.sessionId) : {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
         return reply(connection, command.id, { ok: true, result: { sessions, ...counts } })
       }
       case "session.get":
@@ -7995,7 +8053,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const asking = drain.status()?.asking
           return reply(connection, command.id, { ok: true, result: { waiting, ...(asking ? { asking } : {}) } })
         }
-        const busy =() => [...actors.values()].some(actorWorking) || scheduler.snapshot().length > 0 || engineJobs() > 0 || loops.list().some((loop) => loop.state === "verifying")
+        const busy =() => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0 || loops.list().some((loop) => loop.state === "verifying")
         if (busy() && !command.force && command.whenIdle) {
           restartWhenIdle ??= setInterval(() => {
             if (stopped || busy()) return
@@ -8023,7 +8081,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           clients: [...connections].filter((peer) => peer.clientId).length,
           activeTurns: [...actors.values()].filter(actorWorking).length,
           work: workingSessions(),
-          backgroundJobs: scheduler.snapshot().length + engineJobs(),
+          backgroundJobs: liveJobs() + engineJobs(),
           loops: { total: entries.length, active: entries.filter((loop) => loop.state === "active").length, running: entries.filter((loop) => ["running", "needs_input", "verifying"].includes(loop.state)).length },
           dream: { configured: Boolean(options.dream), enabled: Boolean(at), at: at ?? null, handled: store.meta.get(DREAM_WINDOW_KEY) ?? null },
           /** What a process hosting this daemon must not drop when its terminal closes (apps/cli/src/solo.ts). `standing` features restart from durable state in a separate daemon; `running` work would lose its in-flight step. */
@@ -8722,7 +8780,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return {
       running: [
         ...([...actors.values()].some(actorWorking) ? ["turns"] : []),
-        ...(scheduler.snapshot().length > 0 ? ["jobs"] : []),
+        ...(liveJobs() > 0 ? ["jobs"] : []),
         ...(engineJobs() > 0 ? ["background agents"] : []),
         ...(entries.some((loop) => loop.state === "verifying") ? ["loops"] : []),
         // Programs the model started (a dev server, a long test run) are children of this process: they cannot move to another one.
@@ -8786,7 +8844,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       catch (error) { logLine("warn", `[DAEMON]: could not record the sessions the restart held: ${error instanceof Error ? error.message : String(error)}`) }
     }
     let working = false
-    release(() => { working = [...actors.values()].some(actorWorking) || engineJobs() > 0 || scheduler.snapshot().length > 0 || background.listAll().some((task) => task.status === "running") })
+    release(() => { working = [...actors.values()].some(actorWorking) || engineJobs() > 0 || liveJobs() > 0 || background.listAll().some((task) => task.status === "running") })
     if (working) {
       try {
         const { collectHeld, recordLost, openToolCalls, heldText } = await import("./restart-drain")
@@ -8832,6 +8890,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     release(() => extensionDialogs.stop())
     release(() => elevation?.stop())
     release(() => childApprovals?.stop())
+    release(() => quietCommands.stop())
     release(() => background.stop())
     release(() => interactive.stop())
     release(() => statusLines.stop())

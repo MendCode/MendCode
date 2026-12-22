@@ -834,7 +834,7 @@ export const daemon = await startDaemon({
               },
               ownTools: `mcp__${HOST_MCP_SERVER}__`,
               // The Claude Code process is the session's own: a `mendcode` client run by its tools is agent-origin with this session's mode.
-              onProcess: (sessionId, pid) => { const tracked = agentProcesses.agent(pid, sessionId); return () => tracked.exited() },
+              onProcess: (sessionId, pid) => { const tracked = agentProcesses.agent(pid, sessionId, "engine"); return () => tracked.exited() },
               planApplied: (sessionId, destination) => { const target = agents.planExit?.(sessionId, destination); if (target?.capped && target.profile?.permission === "plan") return false; if (target) agents.select?.(sessionId, target.name) },
               // The same MendCode docs pointer a native session carries: slash commands, the PR reviewer and other MendCode features
               // are found with `mendcode docs --search`, not guessed from the harness's own tools.

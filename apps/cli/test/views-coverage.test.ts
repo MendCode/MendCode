@@ -79,7 +79,6 @@ const COVERAGE: Record<string, Entry> = {
   "slash-menu.ts": { slot: "slash.menu" },
   "popup.ts": { slot: "slash.menu" },
   "palette.ts": { slot: "overlay" },
-  "aside-card.ts": { slot: "overlay" },
   "model-quick.ts": { slot: "overlay" },
   "fetch-card.ts": { slot: "overlay" },
   "rewind-card.ts": { slot: "overlay" },
