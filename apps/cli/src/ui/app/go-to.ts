@@ -86,6 +86,8 @@ export function createGoTo(ctx: AppContext) {
   /** Only one device's projects (Enter on it): the hub's are listed and browsed on the hub, and a chat starts there. */
   let scope: "here" | "hub" | undefined
   let selected = 0
+  /** The row was picked by hand since the list last changed: arrows, wheel or a click. */
+  let chosen = false
   let list: GoList = EMPTY
   let index: SearchIndex | undefined
   let places = new Map<string, GoPlace>()
@@ -242,6 +244,7 @@ export function createGoTo(ctx: AppContext) {
     if (!from) return
     const mine = ++generation
     const typed = query.trim()
+    if (!keep) chosen = false
     const before = keep ? list.rows[selected]?.id : undefined
     if (from.attention) {
       const rows = from.attention.rows.filter((row) => `${row.name} ${row.where}`.toLowerCase().includes(typed.toLowerCase()))
@@ -289,8 +292,12 @@ export function createGoTo(ctx: AppContext) {
     selected = named >= 0 ? named : before !== undefined ? Math.max(0, Math.min(selected, list.rows.length - 1)) : 0
     // Keep the keyboard walk independent of the chronological list.
     if (!typed && tab === TAB_ALL && before === undefined && focus === undefined && from.chats && (list.rows[0]?.id === from.chats.current || from.chats.visits.walk.length)) {
-      const next = list.rows.findIndex(row => rank.get(row.id) === 0)
-      if (next >= 0) selected = next
+      // The last visit may stand past the rows shown: the best visited of these, never the chat already open.
+      let best = Number.POSITIVE_INFINITY
+      list.rows.forEach((row, at) => {
+        const visited = row.id === from.chats!.current ? undefined : rank.get(row.id)
+        if (visited !== undefined && visited < best) [best, selected] = [visited, at]
+      })
     }
     requestFrame()
   }
@@ -421,12 +428,12 @@ export function createGoTo(ctx: AppContext) {
       close()
       return from.attention.open(row.id)
     }
+    const typed = query.trim()
+    // A remote terminal reads no disk: it starts in the typed absolute path, not in the longer one of a row that begins like it.
+    if (from.remote && typed.startsWith("/") && !onHub() && (!row || !chosen)) { close(); return from.start(typed) }
     const choice = row && choices.get(row.id)
     if (choice) return startFolder(from, choice)
-    const typed = query.trim()
     const { chats } = from
-    // A remote terminal reads no disk: it starts in the typed absolute path.
-    if (!row && from.remote && typed.startsWith("/")) { close(); return from.start(typed) }
     if (!row || !chats) return say(looksLikePath(typed) ? "that is not a directory" : "nothing picked · type a name or a path", "warning")
     const place = places.get(row.id)
     const hub = hubStart
@@ -464,6 +471,7 @@ export function createGoTo(ctx: AppContext) {
 
   function move(step: number, wrap = true) {
     const size = list.rows.length
+    chosen = size > 0
     if (size) selected = wrap ? (selected + step + size) % size : Math.max(0, Math.min(size - 1, selected + step))
   }
 
@@ -473,7 +481,7 @@ export function createGoTo(ctx: AppContext) {
     if (plain !== 0 || !press || !card) return
     const hit = card.hits.find((each) => each.row === row - 1 - card!.top && column - 1 - card!.left >= each.from && column - 1 - card!.left < each.to)
     if (hit?.tab !== undefined) await setTab(hit.tab)
-    else if (hit?.pick !== undefined) { selected = hit.pick; await act(false) }
+    else if (hit?.pick !== undefined) { selected = hit.pick; chosen = true; await act(false) }
   }
 
   /** The window's keys; every key belongs to it while it is open, the mouse included (the wheel moves the pick, a click opens it). */
@@ -553,6 +561,7 @@ export function createGoTo(ctx: AppContext) {
   function detailOf(row: GoRow | undefined): GoDetail | undefined {
     const from = request
     if (!from || !row) return undefined
+    if (row.detail) return row.detail
     const computer = places.get(HERE)?.shown ?? "This computer"
     const place = places.get(row.id)
     if (row.kind === "chat") {

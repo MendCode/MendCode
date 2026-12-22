@@ -173,7 +173,9 @@ export function createInput(ctx: AppContext, actions: {
           continue
         }
         const chat = state.sideChats.get(state.sessionId)
-        if (chat?.open && (sideInPanel(state, input.screen.size.width) ? chat.focused : !state.sidebarFocus && !state.rightFocus)) {
+        // A question in the prompt's place takes the paste, as it takes the keys.
+        const questioned = state.transcript.pendingRequests[0]?.kind === "question" && !actions.questionHeld()
+        if (chat?.open && !(questioned && !sideInPanel(state, input.screen.size.width)) && (sideInPanel(state, input.screen.size.width) ? chat.focused : !state.sidebarFocus && !state.rightFocus)) {
           chat.editor.insert(token.text.replace(/\s+/g, " "))
           if (chat.draft.length > 4_000) chat.draft = chat.draft.slice(0, 4_000)
           requestFrame()

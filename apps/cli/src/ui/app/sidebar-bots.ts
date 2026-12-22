@@ -676,6 +676,13 @@ export function createSidebarBots(ctx: AppContext) {
     return external ? externalBotId(external) : undefined
   }
 
+  /** Tells the bot of any chat, once the bots are known: asked for here when the list was never drawn. Undefined without bots. */
+  async function hosts(): Promise<((session: SessionSummary) => string | undefined) | undefined> {
+    if (!botsOn()) return undefined
+    if (!report) await loadBots().catch(() => undefined)
+    return (session) => hostOfRow(session.sessionId, session)
+  }
+
   /**
    * `n` on a row, or a click on the `+` that ends it: a new chat where the row says. A project (or one of its sessions) starts it in
    * that folder at once; a bot (or one of its chats) asks for the folder first, the open one on top, so Enter twice is a chat with
@@ -695,7 +702,20 @@ export function createSidebarBots(ctx: AppContext) {
     return goTo(deps, "projects")
   }
   /** The chat a row stands for, wherever it is drawn; undefined for a header, a more row or a button. */
-  const rowSession = (id: string): SessionSummary | undefined => sessions().find((candidate) => candidate.sessionId === id) ?? places.rows().find((candidate) => candidate.sessionId === id)
+  const rowSession = (id: string): SessionSummary | undefined => sessions().find((candidate) => candidate.sessionId === id) ?? places.rows().find((candidate) => candidate.sessionId === id) ?? reported(id)
+  /** An older chat of a bot is in no list of sessions: the bots' report says what its row draws. */
+  function reported(id: string): SessionSummary | undefined {
+    const of = (projects: BotListReport["bots"][number]["projects"] | undefined, agent?: string): SessionSummary | undefined => {
+      for (const project of projects ?? []) {
+        const chat = project.sessions.find((candidate) => candidate.sessionId === id)
+        if (chat) return { sessionId: chat.sessionId, title: chat.title, directory: project.directory, createdAt: chat.orderAt ?? chat.updatedAt, updatedAt: chat.updatedAt, lastSeq: 0, queued: 0, state: chat.status === "running" ? "generating" : chat.status.startsWith("waiting_") ? "waiting_approval" : "idle", ...(agent ? { agent } : {}) }
+      }
+      return undefined
+    }
+    for (const bot of report?.bots ?? []) { const found = of(bot.projects, bot.name); if (found) return found }
+    for (const bot of report?.external ?? []) { const found = of(bot.projects); if (found) return found }
+    return undefined
+  }
   const openedCanonical = () => probe.canonical(openedDirectory())
 
   /** When each folder a chat can start in was last written in by a person; hidden, scratch and dot folders are not among them. */
@@ -1087,5 +1107,5 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

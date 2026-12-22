@@ -11,7 +11,7 @@ const reply = (result: unknown) => ({ ok: true, result }) as unknown as CommandR
 type Chat = SessionSummary & { title: string }
 
 /** A terminal on a service that keeps where each chat stands, and tells every move back as a push. */
-async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) => Partial<Record<"open" | "recent" | "older", Partial<SessionSummary>>> = () => ({}), options: HarnessOptions & { hold?: Promise<void>; bare?: boolean; working?: number; waiting?: number } = {}) {
+async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) => Partial<Record<"open" | "recent" | "older", Partial<SessionSummary>>> = () => ({}), options: HarnessOptions & { hold?: Promise<void>; refuse?: (nth: number) => Promise<void> | undefined; bare?: boolean; working?: number; waiting?: number } = {}) {
   const id = { open: ids("session"), recent: ids("session"), older: ids("session") }
   const extra = make(id)
   const chat = (name: keyof typeof id, title: string, age: number) => ({ sessionId: id[name], title, directory: "/work/app", createdAt: NOW - 90_000_000, updatedAt: NOW - age, lastHumanAt: NOW - age, lastSeq: 4, state: "idle", queued: 0, ...extra[name] }) as Chat
@@ -19,6 +19,7 @@ async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) =>
   const created = ids("session")
   const drafts = new Map<string, string>()
   let push = (_chat: Chat) => {}
+  let asks = 0
   const placeOf = (chat: Chat): SessionPlaceItem => ({ sessionId: chat.sessionId, place: chat.archivedAt ? "tucked" : chat.later ? "later" : "list", ...(chat.later ? { until: chat.later.until } : {}) })
   const h = appHarness({
     width: 120, height: 40, mode: "balanced", sessionId: id.open, directory: "/work/app", ...options,
@@ -29,6 +30,8 @@ async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) =>
       if (command.type === "draft.get") return reply({ draft: { text: drafts.get(command.sessionId) ?? "", attachments: [] } })
       if (command.type === "session.create") return reply({ sessionId: created })
       if (command.type !== "session.place") return undefined
+      const refused = options.refuse?.(++asks)
+      if (refused) return refused.then(() => ({ ok: false, error: { code: "internal", message: "could not move it" } }) as unknown as CommandReply)
       const run = () => {
         const moved: SessionPlaceItem[] = []
         for (const item of command.items) for (const chat of chats.filter((chat) => chat.sessionId === item.sessionId || command.family && chat.launchedBy === item.sessionId)) {
@@ -79,6 +82,15 @@ describe("tucking the open chat away", () => {
     const alone = await app(() => ({ older: { archivedAt: 5 }, recent: { archivedAt: 5 } }))
     await alone.type("/tuck\r")
     expect(alone.app.sessionId).toBe(alone.created)
+  })
+
+  test("with no chat left of an external agent, the new one runs on that agent, and the search was not for one folder", async () => {
+    const h = await app(() => ({ open: { model: { model: "acp:ana/one" } }, older: { archivedAt: 5 }, recent: { archivedAt: 5 } }))
+    const asked = h.sentOf("session.list").length
+    await h.type("/tuck\r")
+    expect(h.app.sessionId).toBe(h.created)
+    expect(h.sentOf("session.list").slice(asked).find((command) => "hideEmpty" in command)).not.toHaveProperty("directory")
+    expect(h.sentOf("session.create").at(-1)).toMatchObject({ choice: { model: "acp:ana/one" } })
   })
 
   test("in the list of every project it goes down row by row, into the next folder too", async () => {
@@ -292,6 +304,24 @@ describe("the keys that put away and take back", () => {
     expect([h.app.sessionId, h.count.suspended]).toEqual([h.id.open, 0])
   })
 
+  test("ctrl+z pressed while a move fails takes back nothing older", async () => {
+    let go = () => {}
+    const late = new Promise<void>((done) => { go = done })
+    const h = await keys(undefined, { refuse: (nth) => nth === 2 ? late : undefined })
+    await h.app.onKey(CMD_SHIFT_S)
+    const failing = h.app.onKey(CMD_SHIFT_S)
+    await Bun.sleep(5)
+    const undone = h.app.onKey(CTRL_Z)
+    await Bun.sleep(5)
+    go()
+    await Promise.all([failing, undone])
+    expect(h.places().map((command) => command.items[0]!.place)).toEqual(["tucked", "tucked"])
+    expect(h.screen()).toContain("could not move it")
+    // Asked for on its own, the older one is still there to take back.
+    await h.app.onKey("\x1bg")
+    expect(h.places()[2]!.items).toEqual([{ sessionId: h.id.open, place: "list" }])
+  })
+
   test("a key the person gave another job keeps it", async () => {
     const dataDir = tempDir()
     writeFileSync(path.join(dataDir, "keybindings.json"), JSON.stringify({ "ctrl+z": "help", "f7": "session.tuck-undo" }))
@@ -384,6 +414,13 @@ for (const sidebarProjects of ["folder", "all"] as const) describe(`in the list 
     await h.app.onKey("x")
     expect(h.app.sessionId).toBe(h.id.recent)
     await h.app.onKey("x")
+    expect(h.places().map((command) => command.items[0]!.sessionId)).toEqual([h.id.open, h.id.recent])
+    expect(h.app.sessionId).toBe(h.id.older)
+  })
+
+  test("x x at once on the open chat ends in one that is still in the list", async () => {
+    const h = await open()
+    await Promise.all([h.app.onKey("x"), h.app.onKey("x")])
     expect(h.places().map((command) => command.items[0]!.sessionId)).toEqual([h.id.open, h.id.recent])
     expect(h.app.sessionId).toBe(h.id.older)
   })

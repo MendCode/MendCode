@@ -47,9 +47,10 @@ export function renderCompactionPage(input: { data?: Compaction; state: Compacti
   ], width: inner, heights: compact ? [room] : scratch ? [topHeight, scratchHeight] : [room], compact: false, padding: true, maxColumns: compact ? 1 : 2 })
   const hints = editing ? "arrows move · enter newline · esc leave" : width < 110 ? `${editable ? "e edit · " : ""}m fold · ↑↓ · esc back` : `${editable ? "e edit · " : ""}m memory · ↑↓ scroll · [ ] previous/next · esc back`
   const rows = appearancePage({ title: "Compaction", hints, body, width, height })
-  if (!editing) return { rows }
+  // Scrolled away from it there is no caret: the row shown is not where typing goes.
+  if (!editing || cursorAt < first || cursorAt >= first + noteRows) return { rows }
   const current = visual[cursorAt]!
   const before = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, state.editor.cursorOffset - current.start).map((cell) => cell.segment).join("")
   const top = 2 + (compact ? 0 : topHeight + 1) + 3 + compactHead.length
-  return { rows, cursor: { row: top + Math.max(0, Math.min(noteRows - 1, cursorAt - first)), col: Math.min(width - 4, 4 + textWidth(before)) } }
+  return { rows, cursor: { row: top + cursorAt - first, col: Math.min(width - 4, 4 + textWidth(before)) } }
 }

@@ -27,7 +27,7 @@ The session widget, list and prompt chip show the PR. `#N` attaches only that sa
 
 `/tuck rules inactive N`, `/tuck rules pr` and `/tuck rules off` set optional rules for one chat. They run on local listing/foreground idle, skip pinned/busy threads and use saved PR state; `/tuck check` explicitly refreshes it. By default no rule is set. An agent that puts its own chat away with `session_meta` waits for its work to finish.
 
-For a client, `session.place { items: [{ sessionId, place: "list" | "later" | "tucked", until? }], family?, reason? }` moves up to 2,000 chats in one command and answers `{ moved, working, waiting }`: `moved` holds each chat that changed with the place it had, so sending it back as `items` is the undo, `working` counts the ones whose turn goes on and `waiting` the ones that already waited for an answer, which only a new question brings back. `until` is the time in milliseconds, null for no hour. `session.list { place, limit, offset, counts }` pages one group and counts both; its rows and `session.activity` carry `launchedBy` (the chat that started it), `later { until }` and `backAt` (when it last came back by itself). `session.list { families: true }` adds the sub-agents of the listed chats that work, wait or were used in the last day, after the chats and outside `limit`.
+For a client, `session.place { items: [{ sessionId, place: "list" | "later" | "tucked", until?, by? }], family?, reason? }` moves up to 2,000 chats in one command and answers `{ moved, working, waiting }`: `moved` holds each chat that changed with the place it had, so sending it back as `items` is the undo, `working` counts the ones whose turn goes on and `waiting` the ones that already waited for an answer, which only a new question brings back. `until` is the time in milliseconds, null for no hour; `by` is the chat it went away with, which brings it back too. A client tied to one folder moves only the chats of that folder. `session.list { place, limit, offset, counts }` pages one group and counts both; its rows and `session.activity` carry `launchedBy` (the chat that started it), `later { until }` and `backAt` (when it last came back by itself). `session.list { families: true }` adds the sub-agents of the listed chats that work, wait or were used in the last day, after the chats and outside `limit`.
 
 ### Compare work across models
 
@@ -86,7 +86,7 @@ The daemon records who created each session and who sent each message, from the 
 | `agent` | Another agent or a bridge | The connection is agent-origin (read from the socket's process, [permissions.md](permissions.md)); or a local client that names itself `*-bridge` or sends the `caller:agent` capability (the CLI sends it inside Claude Code or Codex: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_THREAD_ID`, `AI_AGENT`); also a session a model opens with the session tool |
 | `auto` | The daemon's own work | Loops, workflows, the PR reviewer, dream, sub-agent tasks, the extension `sendUserMessage`, a continuation after compaction, notices |
 
-Only `tui` counts as a person: `api.session.userMessages()` for extensions and `userMessages()` for script workflows read the `queue.added` rows with that origin and nothing else ([extensions.md](extensions.md), [workflows.md](workflows.md#approval-in-plain-words)). Later edits to a queued text are not applied to what they return.
+Only `tui` counts as a person: `api.session.userMessages()` for extensions and `userMessages()` for script workflows read the `queue.added` rows with that origin and nothing else. A program that sends over HTTP or with a bot's token has it too, and its rows carry `program: true`: they do not count as a person having written in the chat (its place in the lists, a quick answer) ([extensions.md](extensions.md), [workflows.md](workflows.md#approval-in-plain-words)). Later edits to a queued text are not applied to what they return.
 
 What a client says can only move a local `cli` client to `agent`; nothing makes a script look like a person. An editor over ACP counts as `cli` and so does a message sent from a script with a remote-less local client, so only the terminal UI and the web UI count as a person typing. The all-projects sidebar uses this ([sidebar.md](sidebar.md)).
 
@@ -405,7 +405,7 @@ Write while a turn runs and you get a short answer right away, under your messag
 
 The chat's own model answers, from a copy of the conversation as it stands, as if it had paused for a moment. The copy runs no tools and changes nothing. It is told not to say that something is finished while it still runs, and to say so when it does not know. No other model answers in its place.
 
-Your message still goes to the agent as described above, with a note of what you were told, so the agent does not contradict it. The short answer itself is not stored, and only the terminals open at that moment show it.
+Your message still goes to the agent as described above, with a note of what you were told, so the agent does not contradict it. The transcript never holds the short answer, and only the terminals open at that moment show it; the note, once the agent read it, is part of its own conversation. Take the message back or rewrite it before the agent reads it and the note goes too.
 
 What it costs depends on the engine:
 

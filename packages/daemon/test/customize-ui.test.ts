@@ -47,6 +47,7 @@ test("customize_ui confines writes and literal edits to flat user extension file
   expect(() => writeUiExtension(temp.dataDir, "absent.ts", "", { old: "old", new: "new" })).toThrow("missing")
   expect(() => writeUiExtension(temp.dataDir, "huge.ts", "🌱".repeat(20000))).toThrow("64 KiB")
   expect(CustomizeUiArgs.safeParse({ action: "settings", values: { injected: true } }).success).toBe(false)
+  for (const action of ["constructor", "toString", 7, {}]) expect(CustomizeUiArgs.safeParse({ action, query: "footer" }).success).toBe(false)
   expect(tuiProblems(JSON.parse('{"__proto__":{"username":"Wrong"}}'))).toEqual([expect.stringMatching(/^unknown field: __proto__[;( ]/)])
   expect(CustomizeUiArgs.parse({ action: "settings", values: JSON.parse('{"__proto__":{"username":"Wrong"}}') })).toEqual({ action: "settings", values: {} })
   const invalid = await tool.execute({ action: "settings", values: { messageRenderer: "bad" } }, context(temp.project))

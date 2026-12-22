@@ -1240,8 +1240,11 @@ export function createClaudeEngine(options: {
     const context = packing ? undefined : contextOf(input.sessionId)
     const crowded = connection?.compactWindow !== undefined && context !== undefined && !connection.unsolicited && connection.background === 0
       && context >= connection.compactWindow - CLAUDE_COMPACT_RESERVE - CROWDED_TOKENS && (policyFor(input.sessionId, model, context)?.window ?? 0) > connection.compactWindow
-    if (connection && ((bridged && !sameModel(connection.model, model)) || (connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || pointChanged || crowded)))) {
-      close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : pointChanged ? "compaction point changed" : crowded ? "room to answer before compacting" : "credentials changed")
+    // Once `/compact` failed Claude Code manages the context: a process still running with the wider window starts again with its own.
+    const widened = !packing && modes.get(input.sessionId)?.blocked === true && connection?.compactWindow !== undefined && !connection.unsolicited && connection.background === 0
+      && connection.compactWindow > (policyFor(input.sessionId, model)?.window ?? Infinity)
+    if (connection && ((bridged && !sameModel(connection.model, model)) || (connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || pointChanged || crowded || widened)))) {
+      close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : pointChanged ? "compaction point changed" : crowded ? "room to answer before compacting" : widened ? "compacts at its own point again" : "credentials changed")
       connection = undefined
     }
     let ahead: { args: string[]; env: Record<string, string> } | undefined

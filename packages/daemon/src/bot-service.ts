@@ -106,6 +106,8 @@ function withChats(bot: ExternalBotInfo, context: BotContext, now: number): Exte
   const listed = new Set(chats.map((session) => session.sessionId))
   const delegated = of(context.busySessionsOfModel).filter((session) => !listed.has(session.sessionId))
   const sessions = [...chats, ...delegated]
+  const isBots = (model: string) => model === bot.chat || model.startsWith(`${bot.chat}/`)
+  const byHand = new Set(sessions.filter((session) => session.model && !isBots(session.model.model)).map((session) => session.sessionId))
   if (!sessions.length) return bot
   const byProject = new Map<string, SessionDetail[]>()
   for (const session of sessions) byProject.set(session.directory, [...(byProject.get(session.directory) ?? []), session])
@@ -117,7 +119,7 @@ function withChats(bot: ExternalBotInfo, context: BotContext, now: number): Exte
     projects: [...byProject].map(([directory, group]) => ({
       directory,
       state: botStateOf(group, now),
-      sessions: group.map(botSession),
+      sessions: group.map((session) => ({ ...botSession(session), ...(byHand.has(session.sessionId) ? { byHand: true as const } : {}) })),
     })).sort((a, b) => a.directory.localeCompare(b.directory)),
   }
 }

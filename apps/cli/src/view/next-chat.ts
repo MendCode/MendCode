@@ -4,13 +4,18 @@ import { isDraftOnly } from "./session-query"
 import { isAway, sessionMark, waitsOnYou } from "./sidebar"
 import { NO_VISITS, visitOrder, type Visits } from "./visits"
 
+/** The external agent a chat runs on, whichever of its models it uses. */
+export const externalModel = (session: SessionSummary): string | undefined => session.model?.model.startsWith("acp:") ? session.model.model.split("/")[0] : undefined
+
 /**
  * The chat that opens when the open one goes away (docs/sidebar.md "Tuck away and Later"): one that waits for an answer, else one that
  * finished and was not read, else the last one visited. Never one that works on its own, a sub-agent, a workflow's run or one that is
  * away; undefined when none is left.
  */
-export function nextChat({ sessions, gone, unread, visits = NO_VISITS, tucked }: {
+export function nextChat({ sessions, gone, unread, visits = NO_VISITS, tucked, hostOf }: {
   tucked?: SessionSummary | undefined
+  /** The bot a chat belongs to. A chat that merely runs as an agent of yours has none: it stays with its folder. */
+  hostOf?: ((session: SessionSummary) => string | undefined) | undefined
   sessions: readonly SessionSummary[]
   /** The chats that just went away. */
   gone: ReadonlySet<string>
@@ -19,7 +24,7 @@ export function nextChat({ sessions, gone, unread, visits = NO_VISITS, tucked }:
 }): SessionSummary | undefined {
   const able = sessions.filter((session) => !gone.has(session.sessionId) && !session.parentId && !isAway(session) && !isDraftOnly(session) && workflowOf(session) === undefined)
   if (tucked) {
-    const group = (s: SessionSummary) => s.agent ?? (s.model?.model.startsWith("acp:") ? s.model.model.split("/")[0] : undefined)
+    const group = (s: SessionSummary) => hostOf?.(s) ?? externalModel(s)
     const owner = group(tucked)
     const before = sessionOrderAt(tucked)
     let older: SessionSummary | undefined

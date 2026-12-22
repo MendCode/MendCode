@@ -15,6 +15,8 @@ export function createPlanReview(ctx: AppContext) {
   let selected = 0
   let session = state.sessionId
   let busy = false
+  /** The plan on screen: only that one takes keys. */
+  let drawn: string | undefined
 
   function current() {
     if (session !== state.sessionId) { draft = undefined; saved = []; selected = 0; busy = false; session = state.sessionId }
@@ -113,7 +115,7 @@ export function createPlanReview(ctx: AppContext) {
     if (!view) return false
     const { draft: active, record, pending } = view
     // The plan is not on screen yet: a key pressed at what is drawn instead must not answer it.
-    if (!planReviewReady()) return true
+    if (drawn !== record.requestId) { requestFrame(); return true }
     if (MOUSE_SGR.test(key)) { planReviewWheel(key, active); requestFrame(); return true }
     if (key === "\x1b" || key === "\x03") {
       if (active.stage !== "preview") stage("preview")
@@ -161,10 +163,11 @@ export function createPlanReview(ctx: AppContext) {
   function planReviewFrame(width: number, height: number, offset = 0) {
     const view = sync()
     // Nothing to review: the drawn plan goes with its draft.
-    if (!view) { draft = undefined; return undefined }
+    if (!view) { draft = undefined; drawn = undefined; return undefined }
     // A chat opened with its plan already waiting gets no live event to load the page.
     if (!planReviewReady()) { void preload("plan-review").then(requestFrame); return undefined }
     const frame = renderPlanReviewPage({ ...view, width, height, index: view.pending ? 0 : selected, count: view.pending ? 1 : saved.length, renderer: state.transcript.concealed ? state.tuiProfile.messageRenderer : "plain", markdown: markdownStyleFor({ profile: state.tuiProfile, mode: state.mode }) })
+    drawn = view.record.requestId
     const box = view.draft.reviewBox
     if (box && offset) view.draft.reviewBox = { ...box, left: box.left + offset, right: box.right + offset }
     return frame

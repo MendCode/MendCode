@@ -7,5 +7,6 @@ import { processField } from "./launcher"
  */
 export function shellCanResume(read = processField, pid = process.pid): boolean {
   const group = read("pgid", String(pid))
-  return group !== "" && !read("stat", group).includes("s")
+  const status = group && read("stat", group)
+  return status !== "" && !status.includes("s")
 }

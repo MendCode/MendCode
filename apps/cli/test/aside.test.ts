@@ -188,6 +188,29 @@ describe("side chat buttons and keys", () => {
     expect(asked(h)).toEqual(["which port?"])
   })
 
+  test("over the prompt, to chat puts the card away, so the draft shows and takes what is typed", async () => {
+    const h = await open(true, 90)
+    await h.key("\x1b[5~")
+    await h.key("\t")
+    await h.key("\r")
+    await h.key("X")
+    expect(h.text()).toContain("From the side chat:")
+    expect(h.text()).toContain("X")
+    expect(h.text()).not.toContain("btw ·")
+  })
+
+  test("a paste goes to the question that waits over the prompt, not into the side chat behind it", async () => {
+    const h = await open(true, 90)
+    const turnId = ids("turn")
+    h.app.onEvent({ type: "turn.started", sessionId: h.sessionId, seq: 1, at: 1, turnId, queueId: ids("queue") } as never)
+    h.app.onEvent({ type: "server.request", sessionId: h.sessionId, seq: 2, at: 2, requestId: ids("request"), turnId, kind: "question", title: "Asked 1 question", detail: "", questions: [{ header: "Notes", question: "What should stay?", options: [] }] } as never)
+    h.app.render()
+    await h.app.onInput("\x1b[200~keep the tests\x1b[201~")
+    h.app.render()
+    expect(h.text()).toContain("What should stay?")
+    expect(h.text()).toContain("keep the tests")
+  })
+
   test("typing leaves the actions, so enter sends what was typed", async () => {
     const h = await open(true)
     await h.key("\t")

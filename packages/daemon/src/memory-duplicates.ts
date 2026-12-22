@@ -32,6 +32,9 @@ const numbersOf = (text: string) => normalizeMemoryText(text).split(" ").filter(
 /** Words that turn a rule around. "t" is what "don't" and the like leave once their apostrophe is gone. */
 const NEGATIONS = new Set(["never", "not", "no", "t", "cannot", "avoid", "without", "nunca", "jamas", "evita", "evitar", "sin"])
 
+/** Words that make a rule hold in fewer cases. */
+const NARROWS = new Set(["only", "except", "unless", "if", "until", "solo", "solamente", "unicamente", "excepto", "salvo", "si", "hasta"])
+
 /** What a rule forbids: the topic word after each negation. Two texts on one topic that differ here contradict each other. */
 function forbiddenWords(text: string): Set<string> {
   const words = normalizeMemoryText(text).split(" ")
@@ -60,13 +63,18 @@ export function coveredBy(text: string, keeper: string): boolean {
 
 /**
  * Whether `keeper` says every word of `text` and little more, so `text` can go with no model to judge it: three topic words or more,
- * all of them (whole, not cut) in the keeper, the same numbers and the same things forbidden. A keeper with much more to say may be
- * a narrower rule ("run the tests" and "run the tests only on Linux, in the box"), so both stay.
+ * all of them (whole, not cut) in the keeper and in the same order, the same numbers and the same things forbidden. The order is part
+ * of what a rule says ("copy staging to production"). A keeper with much more to say may be a narrower rule ("run the tests" and
+ * "run the tests only on Linux, in the box"), so both stay.
  */
 export function saysAllOf(text: string, keeper: string): boolean {
-  const words = (value: string) => new Set(normalizeMemoryText(value).split(" ").filter((word) => word.length >= 2 && !FILLER.has(word)))
+  const words = (value: string) => normalizeMemoryText(value).split(" ").filter((word) => word.length >= 2 && !FILLER.has(word))
   const [a, b] = [words(text), words(keeper)]
-  return a.size >= 3 && overlap(a, b) === a.size && a.size / b.size >= 0.75 && numbersOf(text) === numbersOf(keeper) && forbidden(text) === forbidden(keeper)
+  let at = 0
+  for (const word of b) if (word === a[at]) at++
+  // A word that narrows the keeper makes it another rule, however short it is.
+  if (b.some((word) => NARROWS.has(word) && !a.includes(word))) return false
+  return new Set(a).size >= 3 && at === a.length && a.length / b.length >= 0.75 && numbersOf(text) === numbersOf(keeper) && forbidden(text) === forbidden(keeper)
 }
 
 /**

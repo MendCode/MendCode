@@ -9,9 +9,21 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+## v0.0.23 - 2026-12-22
+
+The session list, memory and long chats get most of this release. Chats can be tucked away or left for later, one window opens any chat, bot, project or device, and what waits for you is in one place. A message you write while MendCode works gets a quick answer without stopping the task. Memory merges what repeats and connects by itself, DeepSeek runs through its API, `/context` shows what fills a chat, and every request carries less fixed text.
+
+### Upgrade notes
+
+- Same code as v0.0.23-beta.1.
+
+## v0.0.23-beta.1 - 2026-12-22
+
+The session list, memory and long chats get most of this release. Chats can be tucked away or left for later, one window opens any chat, bot, project or device, and what waits for you is in one place. A message you write while MendCode works gets a quick answer without stopping the task. Memory merges what repeats and connects by itself, DeepSeek runs through its API, `/context` shows what fills a chat, and every request carries less fixed text.
+
 ### New
 
-- `Tab` in the focused session list goes through All, Recent and Search, and keeps going at a readable pace while you hold it. `]` and `[` jump between sections.
+- `Tab` goes through All, Recent and Search, in the session list and from an empty prompt, which keeps the keyboard; held down, it changes at a readable pace. `/view` still changes the view, and so does `Tab` where the list shows no tabs. `]` and `[` jump between sections.
 - Native sub-agents with their own sessions can prepare a context summary ahead of time.
 - The session list has All, Recent and Search tabs. Choose their look in Customize under Sidebar & panel. Nerd Fonts add icons to the section headings.
 - Recent groups chats by bot and project, keeping the open chat, work in progress, requests, unread replies and chats visited within the past hour.
@@ -25,7 +37,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - Update checks look beyond the first GitHub page when the requested channel or nightly build is missing.
 - `Alt+I` or `/needs-you` opens pending requests and agent notices across chats in the full terminal.
 - The AI tells a new chat from a sub-agent: ask for a chat, a session or a thread and it opens one of its own in your list, in the same project too and on the model you choose, and says which of the two it opened.
-
 - Dream shows its current step, pauses and retries. Agents can read the progress with `memory status` without starting another run.
 - DeepSeek V4 Flash and Pro are available through the API, with the model name `deepseek-flash` and a context of one million tokens. The reasoning they need to go on with tools is kept only in memory.
 - Chats on the DeepSeek API no longer stop with "The earlier reasoning is missing": they go on when the model answered without thinking, after a restart and after a change of model.
@@ -58,10 +69,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 - `/context` has a new layout: one bar up to the point where the chat compacts, parts that add up to what is used, and your largest messages and files. In Claude Code chats it lists the real MCP servers, agents, skills and memory files, and counts only what is there since the last compaction.
 - Confirm a specific first-turn assignment once when opening a session in another trusted project. This does not grant extra permissions.
-
-- Active keeps read chats visible for one hour after their last visit or activity, up from ten minutes.
-
-- Active keeps recent chats, and those with an answer you have not read, until you open them. In the quiet view, idle bots start folded.
+- Active keeps recent chats visible for one hour after their last visit or activity, up from ten minutes, and those with an answer you have not read until you open them. In the quiet view, idle bots start folded.
 - Opening a chat or queueing a message keeps its place in the sidebar; it moves up when the AI's turn starts.
 - The queue's controls sit in its frame, with the short answer under each message.
 - `ctrl+z` no longer takes MendCode off the screen with one press: the first says what it does and the second suspends it. A window opened without a shell is never suspended, because nothing could bring it back.
@@ -84,6 +92,38 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- **Needs you** lists what a sub-agent asks, and a notice you open can still be read whole, with its link.
+- Tucking away the last chat of an external agent opens a new one with that agent, and a chat that merely uses one of your agents stays in its folder.
+- After a lost connection, a chat that got a message meanwhile moves to its place in the list, and **Go to** never starts on the chat already open.
+- With DeepSeek, a sub-agent no longer makes its parent lose its earlier reasoning, and setup calls no external agent official by its name alone.
+- An instruction you took back or rewrote before it was read never lets the agent save a memory for every project.
+- A plain "yes" in another chat brings its short result back to the chat that asked.
+- A program tied to one folder can no longer bring back chats of another one by tying its own to them.
+- A quick answer that was being written when you took one of the messages back no longer carries it to the agent.
+- In a remote terminal, clicking the first folder of **Go to** opens that folder, not the path typed so far.
+- With Codex, a task you approved and cancelled before it was sent leaves nothing approved for the next message.
+- A chat opened with an effort that does not exist is refused, instead of opening on the default model.
+- When Claude Code cannot compact, its running process goes back to its normal compaction point, and a compaction long after the last call is no longer missed when the chat resumes.
+- Making the window taller while reading near the end no longer hides the last row without the button to jump to it.
+- A queued message you take back or rewrite no longer reaches the agent through the note about its quick answer, and a quick answer never starts a web search or another tool the provider runs.
+- Quick answers in Claude Code chats respect the budget, and what a failed one cost is counted.
+- `/context` no longer shows a message or a file larger than the whole context, and keeps the provider's count of the last call apart from Claude Code's estimate.
+- With several text boxes on screen, a click gives the typing to the one clicked, `ctrl+c` copies what you selected last, and a box scrolled away from its cursor shows none.
+- A program tied to one folder can no longer tuck away or snooze chats of another folder.
+- Pressing `x` twice quickly on the open chat no longer leaves you in one that was just put away, and an undo pressed while a move fails takes back nothing older.
+- Another hour for a snoozed chat is now the hour of the chats that went with it, two chats snoozed by name each come back at their own hour, and searches and filters work in Later.
+- `mendcode bot send` waits for the whole list of bots, prefers a bot's id over a name another one shows, and asks which one when two share it. An agent on another machine is no longer taken for the local bot of the same name.
+- A Hermes link moved to another account shows nothing of the account before.
+- A plan takes keys only once it is on screen, and a remote terminal starts in exactly the path you typed.
+- Dream no longer drops a memory you wrote or pinned as a repeat, a merged text waits for you when what it absorbs may not go, and with memory off no scheduled run reads your chats.
+- Two memories that say almost the same with a different condition or order are no longer taken for repeats.
+- Messages from a script or a bot no longer count as you having written in the chat, and get no quick answer; neither do your own `/commands`.
+- A secret in a long command stays hidden in notices, also where the text is cut.
+- An answer to another chat reaches it only when it is about what that chat asked, not whatever you write next.
+- Text pasted while a question waits goes to the question, and "to chat" in the side chat puts its card away.
+- A chat a sub-agent started keeps its row in the session list, and turning Active on moves the keyboard to the open chat when the row it was on leaves the list.
+- With an image provider that lacks its key, a ChatGPT login still makes images.
+- A plan the agent opens for review no longer leaves the chat in plan mode when you close it: the chat goes back to the access you had, and a question asked in plan mode gets an answer instead of another plan.
 - Packing a chat's context no longer makes a model alias, or an answer already given, show an older version of the model.
 - Two projects whose folders have the same name can both be registered, and a folder that cannot be registered says why.
 - A chat opened from another folder no longer stops to ask whether it may do the task it was opened for. Its permissions stay the same, it is told to always ask you before deleting, publishing, deploying, spending, writing to people, using credentials or changing permissions, and messages from other projects' chats that did not open it are treated as before.
@@ -93,13 +133,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - The `[not finished]` line a chat uses to tell another one that its work goes on no longer shows in the transcript, copies or exports.
 - A chat opened by another one that stops with a question now appears in Needs you, and the chat that opened it tells you. Worktrees of one repository are marked as one project.
 - Delivered messages show a quiet header instead of a badge and no longer offer Send now when nothing is waiting.
-
 - The agent list looks up missing activity in recent history without opening a child chat.
 - Active sub-agents stay visible in long task lists and refresh after reconnection. Scrolling through a long streaming answer avoids repeated layout.
-
 - Quick replies can see images attached to queued messages when the quick model supports vision.
 - Claude Code no longer reports a missing answer for a dedicated compaction turn.
-
 - Sub-agents launched together appear sooner, and long replies with diagrams and single-line display equations stream more smoothly.
 - A Hermes bot with only a pending delegation no longer shows as working.
 - Moving between chats no longer fails while no chat is open.

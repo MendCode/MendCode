@@ -29,7 +29,9 @@ for (const [width, height] of [[40, 18], [120, 40]] as const) {
   test(`${width} columnas: atajos, foco y grupos por identificador exacto`, () => {
     const models = [api, external, { ...external, id: "acp:deepseek-harness" }, { ...external, id: "acp:deepseek-harness-other" }]
     const detected = detectReady({ selectable: true, models, providers })
-    expect(detected.groups.map((group) => group.title)).toEqual(["DeepSeek API", agent.name, expect.not.stringContaining("oficial")])
+    expect(detected.groups.map((group) => group.title)).toEqual(["DeepSeek API", "DeepSeek Harness · ACP", expect.any(String)])
+    // Anyone can give an agent this id, with a program of their own.
+    expect(JSON.stringify(detected.groups)).not.toContain("official")
     expect(detected.options.filter((option) => option.group === "acp:deepseek-harness")).toHaveLength(2)
     const ctx = { detected, firstRun: true, width, height, loading: false, now: 0 }
     const start = { ...createOnboardingState({ firstRun: true, current: { model: api.id, theme: "mend", permission: "plan" } }), imports: ["acme"] }
@@ -83,7 +85,7 @@ for (const [width, height] of [[40, 18], [120, 40]] as const) {
         expect(h.sentOf("acp.registry").at(-1)).toMatchObject({ operation: "add", agentId: agent.id })
         expect(h.app.page).toBe("setup")
         h.app.render()
-        expect(h.text().join("\n")).toContain(agent.name)
+        expect(h.text().join("\n")).toContain("DeepSeek Harness · ACP")
         expect(h.text().join("\n")).toContain("ACP registry")
       }
       expect(h.sets()).toEqual([])

@@ -474,6 +474,9 @@ test("a message taken while the tools run shows as steering until the model read
   ;(await read()).read?.(true)
   await flush()
   expect(userMessages()).toHaveLength(1)
+  // The log says which queued message it was: the same words may be sent twice.
+  const added = s.h.events.filter((event) => event.type === "queue.added").at(-1) as { queueId: string }
+  expect(s.h.events.filter((event) => event.type === "item.started" && event.kind === "user_message").at(-1)).toMatchObject({ meta: { queueId: added.queueId } })
   expect(lastQueue(s)).toEqual([])
   ;(await read()).read?.(false)
   await flush()

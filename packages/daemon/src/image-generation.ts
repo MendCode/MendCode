@@ -53,6 +53,19 @@ export function imageGenSearchHint(input: { query: string; settings: Settings; e
   return undefined
 }
 
+/**
+ * Whether the provider's hosted image tool stands in for `image_gen`: without a credential of ours, or when the configured adapter
+ * lacks what it needs, so that neither route would be left. Turning images off removes both.
+ */
+export function hostedImageNeeded(input: { settings: Settings; credential: boolean; problem(settings: ImageGenerationSettings): string | undefined; env?: Record<string, string | undefined> }): boolean {
+  const env = input.env ?? process.env
+  if (env.MENDCODE_IMAGE_GEN === "0") return false
+  if (!input.credential) return true
+  const cfg = input.settings.image_generation
+  if (!cfg || cfg.enabled === false || cfg.enabled === undefined && selectImageProvider(env)) return false
+  return input.problem({ ...cfg, enabled: true }) !== undefined
+}
+
 /** Evaluated at turn start so settings/provider changes need no daemon restart. */
 export function createDaemonImageGenTool(input: {
   dir: string

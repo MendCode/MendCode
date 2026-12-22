@@ -4,7 +4,7 @@ import { createToolSearch } from "../../engine-native/src/tool-discovery"
 import type { Settings } from "@mendcode/protocol"
 import { imageSetupProblem, resolveImageAdapter, runTool } from "@mendcode/tools"
 import { createImageApi } from "../../tools/src/tools/image_api"
-import { createDaemonImageGenTool, imageGenImplicit, imageGenSearchHint } from "../src/image-generation"
+import { createDaemonImageGenTool, hostedImageNeeded, imageGenImplicit, imageGenSearchHint } from "../src/image-generation"
 
 const provider: ModelProvider = { id: "fake", model: "main", async *stream() {} }
 
@@ -96,4 +96,17 @@ test("an enabled image_gen that every call would fail is not offered, and says w
   expect(imageSetupProblem({ settings: settings.image_generation!, subscription: true })).toBeUndefined()
   const hint = imageGenSearchHint({ query: "image", settings, tierAllows: true, credential: false, problem: imageSetupProblem({ settings: settings.image_generation!, subscription: false })!, env: {} })
   expect(hint).toContain("ChatGPT login")
+})
+
+test("the hosted image tool stays while image_gen cannot run, and goes when it can or images are off", () => {
+  const needed = (image_generation: Settings["image_generation"], credential = true, env = {}) =>
+    hostedImageNeeded({ settings: { image_generation }, credential, env, problem: (cfg) => imageSetupProblem({ settings: cfg, subscription: true }) })
+  const keyless = { model: "openai/gpt-image-2", adapter: "openai-compatible" } as const
+  expect(needed({ enabled: true, ...keyless })).toBe(true)
+  expect(needed(keyless)).toBe(true)
+  expect(needed({ enabled: true, model: "chatgpt/gpt-image-2" })).toBe(false)
+  expect(needed(undefined)).toBe(false)
+  expect(needed(undefined, false)).toBe(true)
+  expect(needed({ enabled: false, ...keyless })).toBe(false)
+  expect(needed({ enabled: true, ...keyless }, true, { MENDCODE_IMAGE_GEN: "0" })).toBe(false)
 })

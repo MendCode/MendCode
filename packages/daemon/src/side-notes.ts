@@ -1,7 +1,8 @@
 import type { SessionId } from "@mendcode/protocol"
 import type { QueuedMessage, TurnInput } from "@mendcode/kernel"
 
-type Note = { message: string; answer: string }
+/** `queueIds`: the messages it answers. */
+type Note = { message: string; answer: string; queueIds?: readonly string[] }
 type Ear = Parameters<NonNullable<TurnInput["onQueued"]>>[0]
 
 const MESSAGE_CHARS = 300
@@ -18,7 +19,8 @@ const noteText = (notes: readonly Note[]) => [
 
 /**
  * What the user was told by a quick answer (`quick-reply.ts`) and the running agent does not know yet. It reaches the agent once: with the
- * next message it takes, on its own between two steps, or in front of its next turn. In memory only: the transcript never shows it.
+ * next message it takes, on its own between two steps, or in front of its next turn. The transcript never shows it. Waiting notes are
+ * kept in memory only; one the agent read is part of its own conversation from then on, like everything else it read.
  */
 export function createSideNotes() {
   const waiting = new Map<SessionId, Note[]>()
@@ -36,6 +38,12 @@ export function createSideNotes() {
     /** What the user was told and the agent has not read. */
     pending: (sessionId: SessionId): readonly Note[] => waiting.get(sessionId) ?? [],
     take,
+    /** The user took back or rewrote a message before the agent read it: nothing is said of the old words. */
+    withdraw(sessionId: SessionId, queueId: string) {
+      const notes = waiting.get(sessionId)?.filter((note) => !note.queueIds?.includes(queueId))
+      if (notes?.length) waiting.set(sessionId, notes)
+      else waiting.delete(sessionId)
+    },
     forget(sessionId: SessionId) { waiting.delete(sessionId) },
     /**
      * The turn's message intake with the notes in it. `whileTools`: the engine is another program (Claude Code) that reads what it is

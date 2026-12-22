@@ -17,7 +17,7 @@ Minimalist has no `/whatsnew`; use the prompt on the release page to get the sam
 
 ## Latest versions
 
-- **Unreleased**: `ctrl+k` opens [Go to](sidebar.md#go-to) for chats, bots, projects and devices. `/new` opens it on Projects. Try [command hints](commands.md#arguments), [Git cards](layout.md#git-cards) and the examples in `/whatsnew`.
+- **v0.0.23** (2026-12-22): `ctrl+k` opens [Go to](sidebar.md#go-to) for chats, bots, projects and devices. `/new` opens it on Projects. Try [command hints](commands.md#arguments), [Git cards](layout.md#git-cards) and the examples in `/whatsnew`. See [the v0.0.23 notes](../CHANGELOG.md#v0023---2026-12-22).
 - **v0.0.22** (2026-12-19): `/ports` forwards a hub port, `/btw` adds buttons and tool output, and [custom emoji](emoji.md) can be shared in packs. `/restart` switches to an installed build when you choose. See [the v0.0.22 notes](../CHANGELOG.md#v0022---2026-12-19).
 - **v0.0.21** (2026-11-27): long prompts scroll inside their box, hub chats stream as they run, `sync follow on|off` keeps a hub level in step and `sync parity` shows what differs. See [the v0.0.21 notes](../CHANGELOG.md#v0021---2026-11-27) and [sync](sync.md).
 - **v0.0.20** (2026-11-24): saved remotes and `remote setup` for a Linux VPS, session sync with a VPS, domain mode for several people, ACP models in `/model`, `mendcode upgrade` on Windows, and goals that wait for background commands. See [the v0.0.20 notes](../CHANGELOG.md#v0020---2026-11-24) and [VPS setup](vps.md).

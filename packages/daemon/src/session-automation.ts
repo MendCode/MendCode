@@ -72,8 +72,10 @@ export function createSessionAutomation(input: {
     const { place, offset: _offset, ...filters } = options
     const page = (offset: number) => {
       if (place !== "later") return store.listSessions({ ...filters, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}), directory: options.project ?? options.directory, limit: 500, offset })
-      const directory = options.project ?? options.directory
-      return around.away.slice(offset, offset + 500).flatMap((id) => { const row = store.sessionSummary(id); return row && (!directory || row.directory === directory) ? [row] : [] })
+      // The same questions as in the list, in the order they come back.
+      const ids = around.away.slice(offset, offset + 500)
+      const found = new Map(store.listSessions({ ...filters, directory: options.project ?? options.directory, ids, limit: 500 }).map((row) => [row.sessionId, row]))
+      return ids.flatMap((id) => found.get(id) ?? [])
     }
     // Bytes of `JSON.stringify(sessions)`, kept as entries are added: "[", "]" and a comma before every entry after the first.
     let bytes = 2

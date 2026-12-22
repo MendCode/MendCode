@@ -173,8 +173,10 @@ export function createKeys(ctx: AppContext, actions: {
   const fields = createFieldMouse(ctx, (box) => {
     const chat = sideChat(ctx)
     chat.kept = undefined
+    if (box === ctx.scratchEditor) chat.focused = false
     if (box !== chat.editor) return
     chat.focused = true
+    if (state.editingScratch) actions.endScratchEdit()
     state.sidebarFocus = false
     state.rightFocus = false
   })
@@ -379,9 +381,8 @@ export function createKeys(ctx: AppContext, actions: {
     // The left list's search takes every key but the mouse while it is open (ui/app/sidebar-search.ts).
     if (state.page === "chat" && key === "\t" && state.sidebarSearch?.isOpen()) {
       if (!tabSteps()) return
+      // The keyboard goes back to where Tab came from: the list or the prompt.
       state.sidebarSearch.close(true)
-      // The list keeps the keyboard, also when the search was opened from the prompt.
-      state.sidebarFocus = true
       return runButton("button:sidebar.all")
     }
     if (state.page === "chat" && state.sidebarSearch?.isOpen() && await state.sidebarSearch.key(key, actions)) return requestFrame()
@@ -669,7 +670,7 @@ export function createKeys(ctx: AppContext, actions: {
         else if (arrow === "\x1b[A" || arrow === "\x1b[B") state.sidebarSelected = stops[(index + (arrow === "\x1b[B" ? 1 : -1) + stops.length) % stops.length]
         // Tab goes through the All, Recent and Search tabs, where the list draws them.
         else if (key === "\t" && stops.includes("button:sidebar.all")) {
-          if (tabSteps()) await runButton(state.sidebarRecent ? "button:sidebar.search" : "button:sidebar.recent")
+          await nextListTab()
         }
         else if (multi && (key === "\t" || key === "]" || key === "[" || key === "\x1b[Z")) {
           // `]` and `[` (Tab too in a list without tabs, and Shift+Tab) land on the first row of the next and the previous section, wrapping; going back inside a section stops at its own first row first.
@@ -898,6 +899,8 @@ export function createKeys(ctx: AppContext, actions: {
     if (key === "\x1b" && !pendingPanelRequest() && actions.cancelWait()) return
     if (key === "\x1b") return onEscape()
     if (inline === "permission.next") return cyclePermission()
+    // With the list's tabs on screen, Tab is theirs from the empty prompt too, which keeps the keyboard; `/view` changes the view.
+    if (key === "\t" && inline === "view.next" && editor.isEmpty() && !pendingPanelRequest() && sidebarGeometry().sideWidth > 0 && state.sidebarBots?.live() && state.sidebarBots.stops().includes("button:sidebar.all")) return nextListTab()
     if (inline === "view.next" && editor.isEmpty() && !pendingPanelRequest()) return void await runSlash("/view")
     if (inline === "queue.send" && editor.isEmpty() && state.transcript.visibleCount === 0 && !state.transcript.queue.length) return void await runSlash("/sessions")
     if (inline === "queue.send" && (userQueue(state.transcript.queue)[0] || state.transcript.usageLimit)) return promoteQueued()
@@ -964,6 +967,11 @@ export function createKeys(ctx: AppContext, actions: {
     return true
   }
 
+  /** All, Recent, Search and around; the search itself answers the Tab that leaves it. */
+  async function nextListTab() {
+    if (tabSteps()) await runButton(state.sidebarRecent ? "button:sidebar.search" : "button:sidebar.recent")
+  }
+
   /** `/` in the focused list or `sidebar.search` from the chat: the list's search, loaded by its first use. */
   async function openSidebarSearch() {
     if (state.page !== "chat" || !actions.sidebarShown(input.screen.size.width)) return say("the session list is not shown here · /sidebar or a wider terminal shows it", "info")
@@ -1003,6 +1011,12 @@ export function createKeys(ctx: AppContext, actions: {
     if (action === "sidebar.active") {
       state.sidebarRecent = false
       actions.changeProfile({ sidebarActiveOnly: !state.tuiProfile.sidebarActiveOnly })
+      // The row the keyboard was on may have left the list; the open chat never does.
+      if (state.sidebarFocus && state.sidebarSelected && state.sidebarBots?.live()) {
+        // The rows held still for the reader are of the list before this key.
+        state.sidebarBots.follow([])
+        if (!state.sidebarBots.stops().includes(state.sidebarSelected)) state.sidebarSelected = state.sessionId
+      }
       return requestFrame()
     }
     if (action === "selection.quote") { mouseSelection.quote(); return requestFrame() }

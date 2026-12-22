@@ -29,6 +29,10 @@ describe("/context for a session Claude Code or Codex runs", () => {
     const report = harnessContextReport({ harness: "Codex", model: "gpt", history, lastUsage: usage(181_331), compactAtTokens: 239_000 })
     expect(report.categories).toMatchObject([{ id: "messages", tokens: 181_331 }])
     expect(total(report.sections)).toBe(181_331)
+    // One message is no larger than all of them.
+    expect(report.largest.map((entry) => entry.tokens)).toEqual([181_331])
+    const read = harnessContextReport({ harness: "Codex", model: "gpt", history: held(item("tool_call", "o".repeat(800_000), { meta: { tool: "read: a.ts" } })), lastUsage: usage(50_000), compactAtTokens: 239_000 })
+    expect(read.files).toMatchObject([{ path: "a.ts", tokens: 50_000 }])
     expect(harnessContextReport({ harness: "Codex", model: "gpt", history, compactAtTokens: 100 }).measuredTokens).toBeUndefined()
   })
 
@@ -52,10 +56,10 @@ describe("/context for a session Claude Code or Codex runs", () => {
     expect(history.byRole.user.count + history.byRole.assistant.count).toBe(0)
   })
 
-  test("what Claude Code itself reports wins over every estimate", () => {
-    const live = { usedTokens: 60_000, measured: true, compactAtTokens: 417_000, categories: [{ id: "memory", label: "memory", chars: 40_000, tokens: 10_000, count: 2 }, { id: "messages", label: "messages", chars: 200_000, tokens: 50_000 }], memoryFiles: [{ id: "file:a", label: "a", chars: 40_000, tokens: 10_000 }] }
-    const report = harnessContextReport({ harness: "Claude Code", model: "m", history: held(item("user_message", "hi")), live, lastUsage: usage(1), contextWindow: 1_000_000, compactAtTokens: 1 })
-    expect(ContextReport.parse(report)).toMatchObject({ measuredTokens: 60_000, compactAtTokens: 417_000, memoryFiles: [{ label: "a" }] })
+  test("what Claude Code itself reports wins over every estimate, and the last call's count stays the measured one", () => {
+    const live = { usedTokens: 60_000, compactAtTokens: 417_000, categories: [{ id: "memory", label: "memory", chars: 40_000, tokens: 10_000, count: 2 }, { id: "messages", label: "messages", chars: 200_000, tokens: 50_000 }], memoryFiles: [{ id: "file:a", label: "a", chars: 40_000, tokens: 10_000 }] }
+    const report = harnessContextReport({ harness: "Claude Code", model: "m", history: held(item("user_message", "hi")), live, lastUsage: usage(61_500), contextWindow: 1_000_000, compactAtTokens: 1 })
+    expect(ContextReport.parse(report)).toMatchObject({ measuredTokens: 61_500, estimatedTokens: 60_000, compactAtTokens: 417_000, memoryFiles: [{ label: "a" }] })
     expect(total(report.categories)).toBe(60_000)
     expect(report.categories!.find((entry) => entry.id === "messages")).toMatchObject({ tokens: 50_000, count: 1 })
   })

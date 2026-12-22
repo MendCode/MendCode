@@ -1567,6 +1567,8 @@ const botParts = lazyValue(() => {
     updatedAt: z.number().int().nonnegative(),
     /** Where the chat stands in a list: when a person last wrote in it, else when it was made. A reply never changes it. */
     orderAt: z.number().int().nonnegative().optional(),
+    /** An external bot's chat through an agent the user set up by hand: it reaches a bot of that name, maybe on another machine. */
+    byHand: z.literal(true).optional(),
   })
   /** One bot's sessions in one project directory. Several folders at once are several groups. */
   const project = z.strictObject({ directory: z.string().max(4096), state, sessions: z.array(session) })

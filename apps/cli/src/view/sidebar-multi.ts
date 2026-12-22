@@ -335,27 +335,41 @@ function build(raw: MultiInput): Built {
 }
 
 /** `only`: the sessions a held list draws; every group lists those instead of its own preview. */
+/**
+ * Per kept order, the time of the last message each chat was seen to hold in the queue: taken back, it started no turn, and one that did
+ * start is ranked by its turn (`since`). This terminal notes a message as it sends it, a moment before the daemon does: `QUEUE_SLACK_MS`.
+ */
+const QUEUE_SLACK_MS = 5_000
+const heldChats = new WeakMap<Map<string, number>, Map<string, number>>()
 // A bot-only row can become a full summary (or a partial activity push) on click.
 // Keep its original position across those sources until a real turn starts.
 function rankedChats(input: MultiInput): MultiInput {
   const ranks = input.chatRanks
   if (!ranks) return input
+  const held = heldChats.get(ranks) ?? new Map<string, number>()
+  heldChats.set(ranks, held)
   const present = new Set<string>()
   for (const bot of [...(input.bots?.bots ?? []), ...(input.bots?.external ?? [])]) {
     for (const project of bot.projects ?? []) for (const member of project.sessions) {
       present.add(member.sessionId)
-      if (!ranks.has(member.sessionId) && member.orderAt !== undefined) ranks.set(member.sessionId, member.orderAt)
+      if (member.orderAt === undefined) continue
+      const rank = ranks.get(member.sessionId)
+      // At rest, a newer message than the kept place is of a turn whose start was never told here (a lost connection).
+      if (rank === undefined || (member.status === "idle" && member.orderAt > Math.max(rank, held.get(member.sessionId) ?? 0))) ranks.set(member.sessionId, member.orderAt)
     }
   }
   const sessions = input.sessions.map(session => {
     if (session.parentId) return session
     const id = session.sessionId
     present.add(id)
-    const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0)
+    const human = session.lastHumanAt ?? 0
+    if (session.queued) held.set(id, human + QUEUE_SLACK_MS)
+    const missed = session.state === "idle" && !session.queued && human > (held.get(id) ?? 0)
+    const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0, missed ? human : 0)
     ranks.set(id, rank)
     return rank === sessionOrderAt(session) ? session : { ...session, orderAt: rank }
   })
-  if (ranks.size > 2000) for (const id of ranks.keys()) if (!present.has(id)) ranks.delete(id)
+  if (ranks.size > 2000) for (const id of ranks.keys()) if (!present.has(id)) { ranks.delete(id); held.delete(id) }
   return { ...input, sessions }
 }
 
@@ -543,7 +557,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const under = from.under(id)
       const active = input.activeOnly && from === families
       const children = input.icons || depth === FAMILY_LEVELS ? [] : depth === FAMILY_LEVELS - 1 ? under : from.childrenOf(id)
-      const kids = children.filter((kid) => !kid.parentId && (!active || keep(kid)))
+      // A sub-agent has no row; the chats it started take its place.
+      const chats = (list: readonly MultiSession[]): MultiSession[] => list.flatMap((kid) => kid.parentId ? (children === under ? [] : chats(from.childrenOf(kid.sessionId))) : [kid])
+      const kids = chats(children).filter((kid) => !active || keep(kid))
       const key = familyKey(id)
       const any = (kid: MultiSession, match: (member: MultiSession) => boolean) => match(kid) || from.under(kid.sessionId).some(match)
       const asks = (kid: MultiSession) => any(kid, (member) => waitsOnYou(mark(member)))

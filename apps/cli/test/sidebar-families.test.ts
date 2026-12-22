@@ -32,6 +32,15 @@ describe("a chat another one started", () => {
     expect(at("Chat deep")).toBe(at("Chat grand"))
   })
 
+  test("a chat a sub-agent started takes that sub-agent's place, at any depth and in Active too", () => {
+    const list = [chat("mother"), chat("agent", { parentId: "mother" }), chat("inner", { parentId: "agent" }), chat("asked", { launchedBy: "agent", state: "waiting_approval" }), chat("far", { launchedBy: "inner", state: "generating" })]
+    for (const activeOnly of [false, true]) {
+      const drawn = rows(list, { activeOnly })
+      for (const title of ["Chat asked", "Chat far"]) expect(rowOf(drawn, title)).toHaveLength(1)
+      for (const title of ["Chat agent", "Chat inner"]) expect(rowOf(drawn, title)).toEqual([])
+    }
+  })
+
   test("a fork, a chat whose starter is not in the list and a circle of chats stand at the top level", () => {
     const list = rows([chat("mother"), chat("fork", { forkedFrom: "mother" }), chat("orphan", { launchedBy: "gone" }), chat("a", { launchedBy: "b" }), chat("b", { launchedBy: "a" })], { previewCount: 10 })
     for (const title of ["Chat fork", "Chat orphan", "Chat a", "Chat b"]) {

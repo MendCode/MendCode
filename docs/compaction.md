@@ -311,7 +311,8 @@ context is back under the point, background work, unsolicited replies and pendin
 A message sent with the conversation already past the point (the model changed to one with a lower point, or a background task
 held the compaction) is answered first: its process starts with a window that has room for what the conversation holds, still
 inside the margin kept before the real window, and the compaction follows the turn. A process already about to compact is
-started again for that. With no safe room, or after a failed `/compact`, Claude Code compacts first, as before.
+started again for that. With no safe room, or after a failed `/compact`, Claude Code compacts first, as before; a process that had
+the extra room is started again without it.
 
 A failed `/compact` leaves the answer intact and suppresses more
 end-of-turn requests until the context drops below the point or another compaction resets it. With automatic compaction

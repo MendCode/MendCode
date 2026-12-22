@@ -82,7 +82,7 @@ type ActiveTurn = {
 const MAX_AGENT_ITEMS = 500
 
 type Message =
-  | { kind: "command"; command: ActorCommand; authorityText?: string; origin?: SessionOrigin; cancelledBy?: CancelAuthor; attended?: true; reply(result: ActorResult): void }
+  | { kind: "command"; command: ActorCommand; authorityText?: string; origin?: SessionOrigin; cancelledBy?: CancelAuthor; attended?: true; program?: true; reply(result: ActorResult): void }
   | { kind: "interrupt"; reason: InterruptReason; cause?: InterruptCause; reply(): void }
   | { kind: "pause"; paused: boolean; keepHeld?: boolean; reply(paused: boolean): void }
   | { kind: "restart.release"; reply(released: boolean): void }
@@ -191,6 +191,8 @@ export function createSessionActor(options: SessionActorOptions) {
   /** Pause after the running turn: nothing new starts until `resume`, whatever is queued or submitted meanwhile. */
   let paused = false
   let permissionMode: PermissionMode = options.permissionMode ?? "ask"
+  /** The user's own mode while a plan the agent opened for review keeps the turn read-only; the turn's end gives it back. */
+  let modeBeforeReview: PermissionMode | undefined
   let draining = false
   let disposed = false
 
@@ -470,6 +472,15 @@ export function createSessionActor(options: SessionActorOptions) {
     settleIdle()
   }
 
+  /** A plan review never leaves the session in a plan mode the user did not choose. */
+  function leaveReviewMode() {
+    const mode = modeBeforeReview
+    modeBeforeReview = undefined
+    if (!mode || permissionMode !== "plan") return
+    permissionMode = mode
+    emit({ type: "session.permission", sessionId, mode })
+  }
+
   function finish(turn: ActiveTurn) {
     turn.scope.dispose()
     active = undefined
@@ -487,7 +498,7 @@ export function createSessionActor(options: SessionActorOptions) {
   function showRead(each: (typeof sent)[number]) {
     sent.splice(sent.indexOf(each), 1)
     const { entry, turnId, itemId, text } = each
-    emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message" })
+    emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message", meta: { queueId: entry.queueId } })
     emit({ type: "item.completed", sessionId, itemId, status: "ok", text, ...(entry.authorityText !== undefined ? { authorityText: entry.authorityText } : {}), ...(entry.attachments.length ? { attachments: entry.attachments } : {}) })
   }
 
@@ -510,6 +521,7 @@ export function createSessionActor(options: SessionActorOptions) {
     }
     turn.grace?.cancel()
     abandonPending(turn)
+    leaveReviewMode()
     // Already announced at the cancel: the engine has now stopped, so what waits can start.
     if (turn.cancelBy) return finish(turn)
     if (turn.interruptReason) {
@@ -715,7 +727,7 @@ export function createSessionActor(options: SessionActorOptions) {
   const queueFull = (): ActorResult => ({ ok: false, code: "busy", message: `[ACTOR]: the queue already holds ${MAX_QUEUE_ENTRIES} messages; send this one after some of them ran` })
 
   /** `origin`: who sent the message, decided by the daemon from the connection; a caller that names none is the daemon's own work. */
-  function onCommand(command: ActorCommand, authorityText?: string, origin: SessionOrigin = "auto", cancelledBy?: CancelAuthor, attended?: true): ActorResult {
+  function onCommand(command: ActorCommand, authorityText?: string, origin: SessionOrigin = "auto", cancelledBy?: CancelAuthor, attended?: true, program?: true): ActorResult {
     if (command.sessionId !== sessionId) return { ok: false, code: "unknown_session", message: "[ACTOR]: command for another session" }
     switch (command.type) {
       case "user.submit": {
@@ -735,7 +747,7 @@ export function createSessionActor(options: SessionActorOptions) {
           ? { text: `[while the session was stopped, this happened]\n${waited.map((notice) => notice.text).join("\n\n")}\n\n[the user's message]\n${command.text}`, displayText: command.displayText ?? command.text, authorityText: authorityText ?? command.text }
           : {}
         // Stored first: a message the store refuses (too large once serialized) changes nothing and is answered as refused.
-        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin }))
+        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin, ...(program ? { program } : {}) }))
         if (stored) return stored
         for (const notice of waited) queue.splice(queue.indexOf(notice), 1)
         const entry: QueueEntry = { queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), ...(delivery ? { delivery } : {}), ...(attended ? { attended } : {}) }
@@ -755,7 +767,7 @@ export function createSessionActor(options: SessionActorOptions) {
         if (waiting() >= MAX_QUEUE_ENTRIES) return queueFull()
         const queueId = ids("queue")
         const local = command.local ? { local: true as const } : {}
-        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.command, attachments: [], shell: true, ...local, ...(command.messageId ? { messageId: command.messageId } : {}), origin }))
+        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.command, attachments: [], shell: true, ...local, ...(command.messageId ? { messageId: command.messageId } : {}), origin, ...(program ? { program } : {}) }))
         if (stored) return stored
         queue.push({ queueId, text: command.command, attachments: [], shell: true, ...local, ...(command.messageId ? { messageId: command.messageId } : {}) })
         held = false
@@ -914,6 +926,8 @@ export function createSessionActor(options: SessionActorOptions) {
         return { ok: true, result: { queueId } }
       }
       case "session.permission.set": {
+        // The user's own choice stands, plan mode included.
+        modeBeforeReview = undefined
         if (command.mode === permissionMode) return { ok: true }
         permissionMode = command.mode
         emit({ type: "session.permission", sessionId, mode: command.mode, byClientId: command.clientId })
@@ -957,7 +971,7 @@ export function createSessionActor(options: SessionActorOptions) {
         // A command always gets its answer: one that throws is refused instead of leaving its caller waiting.
         let result: ActorResult
         try {
-          result = onCommand(message.command, message.authorityText, message.origin, message.cancelledBy, message.attended)
+          result = onCommand(message.command, message.authorityText, message.origin, message.cancelledBy, message.attended, message.program)
         } catch (error) {
           result = { ok: false, code: "internal", message: `[ACTOR]: ${error instanceof Error ? error.message : String(error)}` }
         }
@@ -977,6 +991,7 @@ export function createSessionActor(options: SessionActorOptions) {
       case "engine.permission":
         // Only the live turn may change the mode; a late request from a finished turn is dropped.
         if (!isLive(message.turnId) || message.mode === permissionMode) return
+        modeBeforeReview = message.mode === "plan" ? permissionMode : undefined
         permissionMode = message.mode
         emit({ type: "session.permission", sessionId, mode: message.mode })
         return
@@ -1093,7 +1108,7 @@ export function createSessionActor(options: SessionActorOptions) {
         }
         // In the log under its own queue id first: whoever kept it finds it there after a crash and does not send it again.
         if (joined) emit({ type: "queue.added", sessionId, queueId: joined.queueId, text: joined.text, attachments: [], notice: true })
-        emit({ type: "item.started", sessionId, turnId: turn.turnId, itemId, kind: "user_message", ...(!entry || entry.notice ? { meta: { notice: true } } : {}) })
+        emit({ type: "item.started", sessionId, turnId: turn.turnId, itemId, kind: "user_message", meta: !entry || entry.notice ? { notice: true } : { queueId: entry.queueId } })
         emit({ type: "item.completed", sessionId, itemId, status: "ok", text, ...(entry?.authorityText !== undefined ? { authorityText: entry.authorityText } : {}), ...(entry?.attachments.length ? { attachments: entry.attachments } : {}) })
         for (const each of taken) if (each.queued) queue.splice(queue.indexOf(each.queued), 1)
         emitQueue()
@@ -1130,9 +1145,9 @@ export function createSessionActor(options: SessionActorOptions) {
 
   return {
     sessionId,
-    /** `attended`: the daemon saw it typed in the user's own local terminal (`TurnInput.authority.attended`). */
-    handle(command: ActorCommand, authorityText?: string, origin?: SessionOrigin, attended?: boolean) {
-      return new Promise<ActorResult>((reply) => post({ kind: "command", command, ...(authorityText !== undefined ? { authorityText } : {}), ...(origin ? { origin } : {}), ...(attended ? { attended: true as const } : {}), reply }))
+    /** `attended`: the daemon saw it typed in the user's own local terminal (`TurnInput.authority.attended`). `program`: sent with a token no person types with. */
+    handle(command: ActorCommand, authorityText?: string, origin?: SessionOrigin, attended?: boolean, program?: boolean) {
+      return new Promise<ActorResult>((reply) => post({ kind: "command", command, ...(authorityText !== undefined ? { authorityText } : {}), ...(origin ? { origin } : {}), ...(attended ? { attended: true as const } : {}), ...(program ? { program: true as const } : {}), reply }))
     },
     /** A `turn.cancel` another session asked for (`threads` interrupt): the same cancel and hold, and `turn.cancelled` names that session. */
     cancelFrom(command: Extract<ActorCommand, { type: "turn.cancel" }>, cancelledBy: CancelAuthor) {

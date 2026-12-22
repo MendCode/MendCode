@@ -274,7 +274,8 @@ function scratchRows(input: LiveInput): { rows: Line[]; scratch?: NonNullable<Li
   const hint = scratch.editing ? "esc prompt" : scratch.readOnly ? "read-only" : "tab edit"
   const elapsed = elapsedText(input)
   const area = { top: compact ? 1 : 1, left: compact ? 0 : 2, width: textWidthRoom, rows: room, first }
-  const cursor = column !== undefined && current ? { row: area.top + Math.max(0, Math.min(room - 1, cursorIndex - first)), col: area.left + column } : undefined
+  // Scrolled away from it there is no caret: the row shown is not where typing goes.
+  const cursor = column !== undefined && current && cursorIndex >= first && cursorIndex < first + room ? { row: area.top + cursorIndex - first, col: area.left + column } : undefined
   const out = { ...area, ...(cursor ? { cursor } : {}) }
   if (compact) return { rows: [fit([{ text: lead(input), fg: "primary" }, { text: "Scratchpad", fg: "text", bold: true }, { text: ` · ${hint}${elapsed ? ` · ${elapsed}` : ""}`, fg: "muted" }], width), ...body.map((line) => fit(line, width))], scratch: out }
   return { rows: boxed({ title: "Scratchpad", right: `${hint}${elapsed ? ` · ${elapsed}` : ""}`, rows: body, width, tone: scratch.editing ? "borderActive" : "border" }), scratch: out }

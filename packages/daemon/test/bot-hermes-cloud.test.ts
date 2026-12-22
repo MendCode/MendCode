@@ -17,7 +17,7 @@ afterEach(() => {
   offerConnectorAgents("hermes-", {})
 })
 
-type Cloud = { down?: number | undefined; office?: boolean; working: Record<string, { title?: string; since?: number; reason?: string }>; profiles: string[]; seen: string[] }
+type Cloud = { down?: number | undefined; office?: boolean; working: Record<string, { title?: string; since?: number; reason?: string }>; profiles: string[]; seen: string[]; token?: string; noChats?: boolean }
 
 /** A cloud account of Hermes: its bots, its office and the chats of each, behind the device token. */
 function fakeCloud(over: Partial<Cloud> = {}, active = true) {
@@ -29,9 +29,10 @@ function fakeCloud(over: Partial<Cloud> = {}, active = true) {
       const url = new URL(request.url)
       cloud.seen.push(url.pathname + url.search)
       if (cloud.down) return new Response("down", { status: cloud.down })
-      if (request.headers.get("authorization") !== `Bearer ${LINK_TOKEN}`) return new Response("no", { status: 401 })
+      if (request.headers.get("authorization") !== `Bearer ${cloud.token ?? LINK_TOKEN}`) return new Response("no", { status: 401 })
       if (url.pathname === "/api/profiles") return Response.json({ profiles: cloud.profiles.map((name) => ({ name, display_name: name === "ada" ? "Ada" : name, model: "gpt-x" })) })
       if (url.pathname === "/api/plugins/company/chats/waiting") return cloud.office ? Response.json({ bots: cloud.working }) : new Response("no", { status: 404 })
+      if (url.pathname === "/api/sessions" && cloud.noChats) return new Response("no", { status: 500 })
       if (url.pathname === "/api/sessions") return Response.json({ sessions: [{ id: `${url.searchParams.get("profile")}-1`, title: "Cloud chat", started_at: 1000, last_active: 2000, is_active: active }] })
       if (url.pathname === "/api/sessions/ada-1/messages") return Response.json({ messages: [{ role: "user", content: "How is it going?", timestamp: 1000 }, { role: "assistant", content: "Almost done", timestamp: 1001 }] })
       return new Response("not found", { status: 404 })
@@ -91,8 +92,43 @@ describe("a Hermes linked to a cloud account", () => {
     const all = [chat("ses_000000000000000A", "acp:my-ada/openai:x"), chat("ses_000000000000000B", "acp:my-adam")]
     const report = await listBots({ dir: home, agents: () => ({ directory: home, agents: [], problems: [] }), sessions: () => [], sessionsOfModel: (model: string) => all.filter((session) => session.model.model.startsWith(model)), connectors: () => [connector] } as never, {} as never)
     expect(report.external.find((bot) => bot.id === "ada")!.projects?.flatMap((project) => project.sessions.map((session) => session.sessionId as string))).toEqual(["ses_000000000000000A"])
+    expect(report.external.find((bot) => bot.id === "ada")!.projects![0]!.sessions[0]).toMatchObject({ byHand: true })
     expect(report.external.find((bot) => bot.id === "kai")!.projects ?? []).toEqual([])
     expect(BotListReport.safeParse(report).success).toBe(true)
+  })
+
+  test("an agent that runs on another machine, or with another Hermes folder, is not this computer's bot of that name", async () => {
+    const { home, root } = linkedHome("http://127.0.0.1:1", ["ada", "kai"])
+    rmSync(join(root, "cloud-link.json"))
+    const agents = () => ({ "far-ada": { command: "ssh", args: ["box", "hermes -p ada acp"] }, "other-kai": { command: "hermes", args: ["-p", "kai", "acp"], env: { HERMES_HOME: "/somewhere/else" } }, "same-kai": { command: "hermes", args: ["-p", "kai", "acp"], env: { HERMES_HOME: join(root, "profiles", "kai") } } })
+    const bots = await connect(home, root, Date.now, { agents }).list({ fresh: true })
+    expect(Object.fromEntries(bots.map((bot) => [bot.id, bot.also]))).toEqual({ default: undefined, ada: undefined, kai: ["acp:same-kai"] })
+  })
+
+  test("another account on the same server shows nothing of the one before", async () => {
+    const cloud = fakeCloud({ working: { ada: { title: "Invoices" } } })
+    const { home, root } = linkedHome(cloud.url)
+    const connector = connect(home, root)
+    expect((await connector.list({ fresh: true })).find((bot) => bot.id === "ada")!.activity).toHaveLength(1)
+    while (connector.pending?.()) await Bun.sleep(5)
+    Object.assign(cloud, { token: "vdt_other-fake-token", noChats: true, working: {} })
+    writeFileSync(join(root, "cloud-link.json"), JSON.stringify({ url: cloud.url, device_token: cloud.token }), { mode: 0o600 })
+    const ada = (await connector.list({ fresh: true, bot: "ada" })).find((bot) => bot.id === "ada")!
+    expect([ada.activity, ada.recent]).toEqual([undefined, undefined])
+  })
+
+  test("a fresh list asked while a plain one runs still asks the account", async () => {
+    const cloud = fakeCloud()
+    const { home, root } = linkedHome(cloud.url)
+    let clock = 10_000_000
+    const connector = connect(home, root, () => clock)
+    await connector.list({ fresh: true })
+    while (connector.pending?.()) await Bun.sleep(5)
+    clock += 60_000
+    cloud.seen.length = 0
+    await connector.list()
+    await connector.list({ fresh: true, bot: "kai" })
+    expect(cloud.seen.some((path) => path.startsWith("/api/sessions?profile=kai"))).toBe(true)
   })
 
   test("a chat with a cloud bot runs in the cloud", async () => {

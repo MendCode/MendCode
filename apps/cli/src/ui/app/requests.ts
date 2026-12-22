@@ -386,7 +386,7 @@ export function createRequests(ctx: AppContext, actions: {
     const row = Math.max(0, visual.findLastIndex((line) => line.start <= editor.cursorOffset))
     const line = visual[row]!
     const before = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(line.text)].slice(0, editor.cursorOffset - line.start).map((cell) => cell.segment).join("")
-    return { lines: visual.map((entry) => entry.text), row, col: textWidth(before), drawn: visual.map((entry, index) => fieldRow(editor, entry, { row: index, rows: visual.length })) }
+    return { lines: visual.map((entry) => entry.text), row, col: textWidth(before), drawn: visual.map((entry, index) => fieldRow(editor, entry, { row: index, rows: visual.length, cut: true })) }
   }
 
   /** Scrolls the pending approval's diff by a page; false when there is no overflowing preview to scroll. */

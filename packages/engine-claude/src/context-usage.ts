@@ -51,7 +51,6 @@ export function liveContextOf(reply: unknown): LiveContext | undefined {
   const compactAt = raw.isAutoCompactEnabled === true ? tokensOf(raw.autoCompactThreshold) : 0
   return {
     usedTokens: categories.reduce((sum, entry) => sum + entry.tokens, 0),
-    measured: typeof raw.apiUsage === "object" && raw.apiUsage !== null,
     ...(compactAt ? { compactAtTokens: compactAt } : {}),
     categories, mcpTools, agents, skills, memoryFiles,
   }

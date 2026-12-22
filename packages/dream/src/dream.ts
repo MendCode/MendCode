@@ -95,9 +95,9 @@ const DreamOutput = z.object({
 export type DreamProposal = z.infer<typeof Proposal>
 /**
  * A change to an existing saved memory. `text` is the new text (update) or the current text (archive). `keepId` is the memory that
- * already says what an archived one says; `merge` marks the update of such a memory, which takes in what the others add.
+ * already says what an archived one says; `merge`, on the update of such a memory, names the ones it takes in.
  */
-export type DreamRevision = { kind: "update" | "archive"; targetId: string; text: string; reason: string; keepId?: string; merge?: true }
+export type DreamRevision = { kind: "update" | "archive"; targetId: string; text: string; reason: string; keepId?: string; merge?: string[] }
 export type DreamLink = z.infer<typeof Link>
 
 /** The saved memories the model may revise: newest first, at most DREAM_LIMITS.memories and memoryChars in total. */
@@ -244,8 +244,10 @@ function parseRevisions(updates: unknown[], archives: unknown[], existing: Memor
     busy.add(archive.data.id)
     out.push({ kind: "archive", targetId: archive.data.id, text: targets.get(archive.data.id)!.text, reason: archive.data.why, ...(keepId ? { keepId } : {}) })
   }
-  const keepers = new Set(out.flatMap((revision) => revision.keepId ?? []))
-  return out.map((revision) => (revision.kind === "update" && keepers.has(revision.targetId) ? { ...revision, merge: true as const } : revision))
+  return out.map((revision) => {
+    const merge = revision.kind === "update" ? out.filter((other) => other.keepId === revision.targetId).map((other) => other.targetId) : []
+    return merge.length ? { ...revision, merge } : revision
+  })
 }
 
 function normalize(text: string) {

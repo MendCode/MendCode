@@ -180,7 +180,7 @@ function scratchBody(scratch: DockScratch, width: number, at: { left: number; in
     return [...fit(editor ? fieldRow(editor, line, { row: index, rows: BODY_ROWS }) : [{ text: line.text, fg: "text" }], room),{ text: lines.length > BODY_ROWS ? index === Math.round(first / Math.max(1, lines.length - BODY_ROWS) * (BODY_ROWS - 1)) ? "┃" : "│" : " ", fg: "border" }]
   })
   const current = lines[cursor]
-  at.input.onScratch?.({ left: at.left, width: room, rows: BODY_ROWS, first, ...(editor && current ? { cursor: { row: 3 + Math.max(0, Math.min(BODY_ROWS - 1, cursor - first)), col: at.left + textWidth([...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, editor.cursorOffset - current.start).map((s) => s.segment).join("")) } } : {}) })
+  at.input.onScratch?.({ left: at.left, width: room, rows: BODY_ROWS, first, ...(editor && current && cursor >= first && cursor < first + BODY_ROWS ? { cursor: { row: 3 + cursor - first, col: at.left + textWidth([...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, editor.cursorOffset - current.start).map((s) => s.segment).join("")) } } : {}) })
   return [header("Scratchpad", scratch.editing ? "esc prompt" : "/scratch", width), ...rows]
 }
 

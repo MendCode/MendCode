@@ -650,6 +650,18 @@ describe("claude engine turns", () => {
     h.engine.stop()
   })
 
+  test("a live process with extra room starts again with its own window once it could not compact, one time", async () => {
+    const sent: string[] = []
+    const h = engineWith([chat(sent, () => 300_000, "fails"), chat(sent, () => 300_000), chat(sent, () => 300_000)], { modelFor: () => ({ model: "opus" }), compactPolicy: roomy(() => 160_000), lastContext: () => 300_000 })
+    const { input } = turnInput()
+    await h.engine.runTurn(input)
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    await h.engine.compact(input)
+    for (let i = 0; i < 2; i++) await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+    expect(windowsOf(h)).toEqual([373_000, 233_000])
+    h.engine.stop()
+  })
+
   test("a turn that compacted and filled up again is compacted when it ends", async () => {
     const fake = fakeClaude({ onUser(api) {
       api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
@@ -3737,7 +3749,7 @@ describe("a question about the running turn, and what is in the context", () => 
       memoryFiles: [{ path: "/work/app/CLAUDE.md", type: "Project", tokens: 900 }], agents: [], isAutoCompactEnabled: true, autoCompactThreshold: 417_000, apiUsage: { input_tokens: 1 },
     }))
     const live = (await h.engine.liveContext!(h.sessionId))!
-    expect(live).toMatchObject({ usedTokens: 9_640, measured: true, compactAtTokens: 417_000, mcpTools: [{ label: "graft", tokens: 700, count: 1 }], memoryFiles: [{ label: "/work/app/CLAUDE.md", tokens: 900 }] })
+    expect(live).toMatchObject({ usedTokens: 9_640, compactAtTokens: 417_000, mcpTools: [{ label: "graft", tokens: 700, count: 1 }], memoryFiles: [{ label: "/work/app/CLAUDE.md", tokens: 900 }] })
     expect(live.categories.map((entry) => [entry.id, entry.tokens])).toEqual([["system", 3_000], ["mcp", 700], ["memory", 900], ["later", 40], ["messages", 5_000]])
     expect(await h.engine.liveContext!(ids("session"))).toBeUndefined()
     await h.finish()

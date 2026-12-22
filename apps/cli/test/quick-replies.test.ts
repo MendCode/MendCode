@@ -26,9 +26,10 @@ test("the answer stands under the waiting message, then under the same message i
 
 test("an answer belongs to one message: not to an earlier or a later one with the same words", () => {
   const replies = createQuickReplies()
-  replies.add({ queueId: "q", message: "ok", sentAt: 100, text: "Noted." })
-  expect(replies.under({ itemId: "before", text: "ok", at: 50 })).toBeUndefined()
-  expect(replies.under({ itemId: "mine", text: "ok", at: 120 })).toBe("Noted.")
-  expect(replies.under({ itemId: "after", text: "ok", at: 200 })).toBeUndefined()
-  expect(replies.under({ itemId: "mine", text: "ok", at: 120 })).toBe("Noted.")
+  replies.add({ sessionId: "s", queueId: "q", message: "ok", sentAt: 100, text: "Noted." })
+  expect(replies.under("other", { itemId: "elsewhere", text: "ok", at: 120 })).toBeUndefined()
+  expect(replies.under("s", { itemId: "before", text: "ok", at: 50 })).toBeUndefined()
+  expect(replies.under("s", { itemId: "mine", text: "ok", at: 120 })).toBe("Noted.")
+  expect(replies.under("s", { itemId: "after", text: "ok", at: 200 })).toBeUndefined()
+  expect(replies.under("s", { itemId: "mine", text: "ok", at: 120 })).toBe("Noted.")
 })

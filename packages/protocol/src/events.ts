@@ -71,6 +71,8 @@ export const QueueAdded = lazySchema(() => z.strictObject({
   turnOptions: TurnOptions.optional(),
   /** Who sent a message or ran a `!command` (set by the daemon). Absent on older rows; a notice or a compaction is the daemon's own. */
   origin: SessionOrigin.optional(),
+  /** With origin `tui`: it came through a token no person types with (an HTTP client, a bot). */
+  program: z.literal(true).optional(),
 }))
 
 export const QueueChanged = lazySchema(() => z.strictObject({

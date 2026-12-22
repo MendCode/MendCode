@@ -19,5 +19,5 @@ test("a bot's or a program's session waits only where a person has it open", () 
   expect(ask([screen({}, "b")])).toBe(false)
   expect(ask([screen({}, "a")])).toBe(true)
   // A script, an HTTP client, a read-only device and a session's own shell are nobody who answers.
-  expect(ask([screen({ dialogs: false }, "a"), screen({ dialogs: false, remoteAddress: "http", peer: {} }, "a"), screen({ dialogs: false, remoteAddress: "10.0.0.2", peer: { readOnly: true } }, "a"), screen({ agent: {} }, "a")], { human: true })).toBe(false)
+  expect(ask([screen({ dialogs: false }, "a"), screen({ dialogs: false, remoteAddress: "http", peer: {} }, "a"), screen({ dialogs: false, remoteAddress: "10.0.0.3", peer: { scope: "bot" } }, "a"), screen({ dialogs: false, remoteAddress: "10.0.0.2", peer: { readOnly: true } }, "a"), screen({ agent: {} }, "a")], { human: true })).toBe(false)
 })

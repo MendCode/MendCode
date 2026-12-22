@@ -109,9 +109,13 @@ describe("opening and closing", () => {
     await until(h, "scout")
     const view = () => /^ {3}\/ /.test(side(h)[0]!) ? "search" : sidebarText(h).includes("scout") ? "all" : "recent"
     const tab = async (after: number) => { h.clock.at += after; await h.type("\t"); return view() }
-    // The prompt has the keyboard: Tab is not the list's.
-    await tab(1000)
+    // From the empty prompt, which keeps the keyboard all the way around.
+    expect([await tab(1000), await tab(200), await tab(200)]).toEqual(["recent", "search", "all"])
     expect(sidebarText(h)).not.toContain("→ prompt")
+    // With text in the prompt Tab is not the list's.
+    await h.type("x")
+    expect(await tab(1000)).toBe("all")
+    await h.type("\x7f")
     await h.type(LEFT)
     expect([await tab(1000), await tab(200), await tab(200), await tab(200)]).toEqual(["recent", "search", "all", "recent"])
     expect(sidebarText(h)).toContain("tab view")
@@ -131,14 +135,16 @@ describe("opening and closing", () => {
     expect(seen).toEqual(["search", "all", "recent", "search", "all"])
   })
 
-  test("Tab leaves a search opened from the prompt with the list in hand, and ] and [ jump between sections", async () => {
+  test("Tab leaves a search opened from the prompt with the prompt in hand, and in the list ] and [ jump between sections", async () => {
     const h = searchApp()
     await until(h, "scout")
     await h.type("\x18<")
     expect(side(h)[0]).toMatch(/^ {3}\/ /)
     h.clock.at += 1000
     await h.type("\t")
-    expect(sidebarText(h)).toContain("tab view")
+    expect(sidebarText(h)).not.toContain("→ prompt")
+    await h.type(LEFT)
+    expect(sidebarText(h)).toContain("→ prompt")
     const row = () => side(h).find((line) => line.includes("›"))
     await h.type("]")
     const first = row()

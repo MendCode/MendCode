@@ -536,7 +536,7 @@ Press `ctrl+x`, release it, then press the next key within two seconds. Capital 
 | `g`, `G`, `x`, `k` | Timeline, history, export, message actions |
 | `u` or `z` | Undo a **sent message** and its file edits, not a draft edit. |
 | `r` | Redo the undone message. |
-| `b`, `B`, `<`, `A` | Toggle the session list, toggle the right panel, search the list, toggle Active |
+| `b`, `B`, `<` | Toggle the session list, toggle the right panel, search the list. In the focused list of every project, `w` alone toggles Active |
 | `/`, `i`, `f`, `Y` | Find in transcript, open the last diagram, fold or open details, copy a block |
 | `e`, `y`, `p`, `o` | External editor, copy the last answer, stash the prompt, restore the newest stash |
 | `;`, `-`, `{`, `}` | Open a file, close it, switch between file and panel, focus the right side |

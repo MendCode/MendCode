@@ -2,7 +2,7 @@ import type { SessionId, SessionPlaceItem, SessionPlaceResult, SessionSummary } 
 import { marksFor, type Line } from "../theme"
 import { fit, spread } from "../../view/deck"
 import { modalCard, modalLayout, type CardOverlay } from "../../view/modal-card"
-import { nextChat, nextInList } from "../../view/next-chat"
+import { externalModel, nextChat, nextInList } from "../../view/next-chat"
 import { parseSnooze, snoozeChoices, snoozeLabel, type SnoozeChoice } from "../../view/snooze-time"
 import { isAway, projectSessions, sidebarStops } from "../../view/sidebar"
 import { autoSettled } from "../../view/sidebar-marks"
@@ -39,7 +39,11 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
    * What the undo takes back: the chats with the places they had, the chat that was open and the row it was done on. Chats put in the same
    * place while the notice shows are one undo; `toast` is that notice.
    */
-  let last: { kind: SessionPlaceItem["place"]; moved: SessionPlaceItem[]; back: SessionId; working: number; waiting: number; row?: string; toast?: Toast } | undefined
+  let last: { kind: SessionPlaceItem["place"]; moved: SessionPlaceItem[]; back: SessionId; working: number; waiting: number; row?: string; toast?: Toast; /** The request it answers (`asked`). */ of: number } | undefined
+  /** The moves asked for so far: an undo pressed before the answer is for the newest of them, and for no older one if that fails. */
+  let asked = 0
+  /** The chat the last move opened by itself, where nobody chose to be. */
+  let landed: SessionId | undefined
   /** No key was pressed since the notice appeared: the key that undoes is still its own. */
   let fresh = false
   /** `typing`: a time is being written, so a digit is text and not the choice of that number. */
@@ -84,19 +88,22 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     const beside = tucked && nextInList({ rows, from: tucked.sessionId, gone: moved, find })
     if (beside) return deps.switchSession(beside)
     const seen = state.sidebarSeen
+    const hostOf = tucked && await state.sidebarBots?.hosts()
+    if (state.sessionId !== from) return
+    const owned = tucked && (hostOf?.(tucked) ?? externalModel(tucked)) !== undefined
     const pick = (sessions: readonly SessionSummary[]) => nextChat({
-      sessions, tucked, gone: moved, visits: { ...(state.visits ?? NO_VISITS), walk: [] },
+      sessions, tucked, hostOf, gone: moved, visits: { ...(state.visits ?? NO_VISITS), walk: [] },
       unread: (session) => session.updatedAt > (seen?.get(session.sessionId) ?? Number.POSITIVE_INFINITY),
     })
     let next = pick(known())
     if (!next) {
       // A terminal whose list is hidden may hold none of them: the daemon is asked once before a new chat is made.
-      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, limit: 100, ...(!tucked?.agent && input.directory ? { directory: tucked?.directory ?? input.directory } : {}) })
+      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, limit: 100, ...(!owned && input.directory ? { directory: tucked?.directory ?? input.directory } : {}) })
       if (state.sessionId !== from) return
       if (reply.ok) next = pick((reply.result?.sessions as SessionSummary[] | undefined) ?? [])
     }
     if (next) return deps.switchSession(next.sessionId)
-    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", directory: tucked?.directory ?? input.directory ?? "", title: "", ...(tucked?.agent ? { agent: tucked.agent } : {}), ...(reuseEmpty ? { reuseEmpty: true } : {}) })
+    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", directory: tucked?.directory ?? input.directory ?? "", title: "", ...(tucked?.agent ? { agent: tucked.agent } : {}), ...(tucked?.model && externalModel(tucked) ? { choice: tucked.model } : {}), ...(reuseEmpty ? { reuseEmpty: true } : {}) })
     let reply = await create(true)
     // The blank chat it would reuse may be one that was just put away.
     if (reply.ok && moved.has(String(reply.result?.sessionId))) reply = await create(false)
@@ -126,6 +133,7 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     if (going.has(id)) return
     const [from, openChat] = [state.sessionId, chatOf(state.sessionId)]
     going.add(id)
+    const of = ++asked
     // The selection goes on at once, so the next press is for the next chat: never a header, where the same key hides the project, nor a chat
     // of the other kind, which it would bring back.
     const held = find(target)
@@ -133,10 +141,10 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     const rows = place.place === "tucked" && !options.stay && id === openChat ? options.stops ?? rowsNow() : undefined
     const stops = options.stops?.filter((row) => { const chat = find(row); return chat !== undefined && isAway(chat) === (held !== undefined && isAway(held)) })
     if (stops) select(new Set([target]), target, stops)
-    await inTurn(() => moveNow({ id, target, place, from, openChat, ...options, ...(stops ? { stops } : {}), ...(rows ? { rows } : {}) })).finally(() => going.delete(id))
+    await inTurn(() => moveNow({ of, id, target, place, from, openChat, ...options, ...(stops ? { stops } : {}), ...(rows ? { rows } : {}) })).finally(() => going.delete(id))
   }
 
-  async function moveNow({ id, target, place, from, openChat, stops, rows, stay, reason }: From & { rows?: readonly string[]; id: SessionId; target: SessionId; place: Place; from: SessionId; openChat: SessionId; reason?: string | undefined }) {
+  async function moveNow({ of, id, target, place, from, openChat, stops, rows, stay, reason }: From & { of: number; rows?: readonly string[]; id: SessionId; target: SessionId; place: Place; from: SessionId; openChat: SessionId; reason?: string | undefined }) {
     let source = find(id)
     if (!source && place.place === "tucked" && id === openChat && !stay && state.tuiProfile.sidebarNextChat) {
       const list = await input.send({ type: "session.list", place: "list", limit: 100, ...(input.directory ? { directory: input.directory } : {}) })
@@ -153,8 +161,13 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     // Its family went with it: the row the selection moved on to may be one of them.
     if (stops && state.sidebarSelected && gone.has(state.sidebarSelected)) select(gone, target, stops)
     // Only whoever is still in the chat that went away is taken to the next one.
-    const leaves = !stay && state.tuiProfile.sidebarNextChat && (gone.has(openChat) || gone.has(from)) && state.sessionId === from
-    if (leaves && (!tucked || source)) await keepingList(() => openNext(gone, from, tucked ? source : undefined, rows))
+    const here = state.sessionId
+    const leaves = !stay && state.tuiProfile.sidebarNextChat && (here === from ? gone.has(openChat) || gone.has(from) : here === landed && (gone.has(chatOf(here)) || gone.has(here)))
+    if (leaves && (!tucked || source)) {
+      // The ones asked for after this one are on their way out too.
+      await keepingList(() => openNext(new Set([...gone, ...going]), here, tucked ? source : undefined, rows))
+      landed = state.sessionId
+    }
     const had = new Set(before?.moved.map((item) => item.sessionId))
     const moved = [...before?.moved ?? [], ...result.moved.filter((item) => !had.has(item.sessionId))]
     const [working, waiting] = [(before?.working ?? 0) + result.working, (before?.waiting ?? 0) + result.waiting]
@@ -167,13 +180,15 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
       ...(waiting ? ["a question is still open"] : []),
     ]
     const row = before ? before.row : stops ? target : undefined
-    tell(parts.join(" · "), { kind: place.place, moved, back: before?.back ?? from, working, waiting, ...(row ? { row } : {}) })
+    tell(parts.join(" · "), { kind: place.place, moved, back: before?.back ?? from, of, working, waiting, ...(row ? { row } : {}) })
   }
 
   /** Puts back what the last one moved, and opens the chat it was done from. */
-  const undo = () => inTurn(async () => {
+  const undo = (of?: number) => inTurn(async () => {
     const held = last
-    if (!held) return say("Nothing to undo", "info")
+    // It was for a move that did not happen, which has already said why.
+    if (held && of !== undefined && held.of !== of) return
+    if (!held) return of === undefined ? say("Nothing to undo", "info") : undefined
     last = undefined
     state.noticeAction = undefined
     for (let at = 0; at < held.moved.length; at += MOST_ITEMS) {
@@ -187,11 +202,11 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     requestFrame()
   })
 
-  const bring = (target: SessionId) => inTurn(async () => {
+  const bring = (target: SessionId, of = ++asked) => inTurn(async () => {
     const result = await send([{ sessionId: chatOf(target), place: "list" }], { family: true })
     if (!result) return
     if (!result.moved.length) return say("It is in the list", "info")
-    tell(result.moved.length > 1 ? `Back in the list · ${result.moved.length} chats` : "Back in the list", { kind: "list", moved: result.moved, back: state.sessionId, working: 0, waiting: 0 })
+    tell(result.moved.length > 1 ? `Back in the list · ${result.moved.length} chats` : "Back in the list", { kind: "list", moved: result.moved, back: state.sessionId, of, working: 0, waiting: 0 })
   })
 
   const tuck = (id: SessionId, options: From & { reason?: string | undefined } = {}) => move(id, { place: "tucked" }, options)
@@ -301,11 +316,12 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
   /** One key or a paste, before anything else reads it. The undo when it was its key; any other ends the offer, and the key is its own again. */
   function claim(key: string): Promise<void> | undefined {
     if (!fresh && !waitingLine) return undefined
+    const early = waitingLine > 0
     const taken = offering() && takesBack(state.bindings, key)
     fresh = false
     if (!taken) return undefined
     ctx.toasts.dismiss()
-    return undo()
+    return undo(early ? asked : undefined)
   }
   /** What the notice names for its undo: the key that works now in this terminal, or nothing when no key of this screen does. `undefined`: not its notice. */
   function undoKey(toast: Toast): string | undefined {

@@ -12,6 +12,8 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 /** Most sessions one command moves: the undo of it goes back in one command. */
 const MAX_MOVED = 2_000
 const MAX_DEPTH = 32
+/** The kept places are read this many at a time. */
+const PAGE = 5_000
 
 type Entry = {
   /** Present while it waits in Later: when it comes back, null for no hour. */
@@ -68,7 +70,7 @@ export function createSessionPlaces(input: {
   const placeOf = (id: SessionId): SessionPlaceItem["place"] => archived(id) ? "tucked" : entries.get(id)?.until !== undefined ? "later" : "list"
   const was = (id: SessionId): SessionPlaceItem => {
     const place = placeOf(id)
-    return { sessionId: id, place, ...(place === "later" ? { until: entries.get(id)!.until ?? null } : {}) }
+    return { sessionId: id, place, ...(place === "later" ? { until: entries.get(id)!.until ?? null } : {}), ...(place !== "list" && entries.get(id)?.by ? { by: entries.get(id)!.by! } : {}) }
   }
 
   /** One timer, for the chat due first; none while no chat has an hour. */
@@ -124,7 +126,7 @@ export function createSessionPlaces(input: {
     return [...found.values()]
   }
 
-  function place(items: SessionPlaceItem[], options: { family?: boolean | undefined; reason?: string | undefined } = {}): SessionPlaceResult {
+  function place(items: SessionPlaceItem[], options: { family?: boolean | undefined; reason?: string | undefined; /** The sessions whoever asks may move. */ within?: (id: SessionId) => boolean } = {}): SessionPlaceResult {
     const wanted = new Map(items.filter((item) => store.hasSession(item.sessionId)).map((item) => [item.sessionId, item]))
     const members = options.family ? family([...wanted.keys()]) : [...wanted.keys()].map((id) => ({ id, root: id, subagent: false }))
     const moved: SessionPlaceItem[] = []
@@ -133,15 +135,16 @@ export function createSessionPlaces(input: {
       const chosen = id === root
       // A sub-agent has no row of its own: it follows its parent.
       if (subagent && !chosen) continue
+      if (options.within && !options.within(id)) continue
       const before = was(id)
-      // A chat of the family the person put away on its own stays where they put it.
-      if (!chosen && (item.place === "list" ? entries.get(id)?.by !== root : before.place !== "list")) continue
+      // A chat of the family the person put away on its own stays where they put it; one that went with this chat follows it.
+      if (!chosen && entries.get(id)?.by !== root && (item.place === "list" || before.place !== "list")) continue
       if (item.place === "list") {
         if (!bring(id, false)) continue
       } else if (item.place === "tucked") {
         if (before.place === "tucked") continue
         store.setSessionArchived(id, true)
-        const by = chosen ? launcherIn(id, wanted) : root
+        const by = chosen ? tiedTo(item, options.within) : root
         write(id, by ? { by } : undefined)
         if (chosen && options.reason) input.reason(id, redactSecrets(options.reason).text.slice(0, 400))
         if (!input.working(id) && !input.asking(id)) input.ended(id)
@@ -149,7 +152,7 @@ export function createSessionPlaces(input: {
         const until = item.until ?? null
         if (before.place === "later" && before.until === until) continue
         if (before.place === "tucked") { store.setSessionArchived(id, false); input.reason(id, undefined) }
-        const by = chosen ? launcherIn(id, wanted) : root
+        const by = chosen ? tiedTo(item, options.within) : root
         write(id, { until, ...(by ? { by } : {}) })
       }
       moved.push(before)
@@ -158,19 +161,16 @@ export function createSessionPlaces(input: {
     for (const item of moved) input.changed(item.sessionId)
     return { moved, working: members.filter((member) => input.working(member.id)).length, waiting: members.filter((member) => input.asking(member.id)).length }
   }
-  /** The first chat up the line that the same command moves: putting a family back where it was ties it together again. */
-  function launcherIn(id: SessionId, wanted: ReadonlyMap<SessionId, unknown>) {
-    let top: SessionId | undefined
-    if (wanted.size > 1) for (const up of launchers(id)) if (wanted.has(up)) top = up
-    return top
-  }
+  /** Only what the undo says ties a chat named on its own: two put away together by hand come back each at its own hour. */
+  // A tie brings the other chat back too, so it holds only to one this chat was started from, that whoever asks may move.
+  const tiedTo = ({ sessionId, by }: SessionPlaceItem, within?: (id: SessionId) => boolean) => by && launchers(sessionId).includes(by) && within?.(by) !== false ? by : undefined
   function launchers(id: SessionId) {
     const line: SessionId[] = []
     for (let up = store.sessionLauncher(id); up && up !== id && !line.includes(up) && line.length < MAX_DEPTH; up = store.sessionLauncher(up)) line.push(up)
     return line
   }
 
-  for (const row of store.meta.list(PLACE_KEY, 10_000)) {
+  for (let rows = store.meta.list(PLACE_KEY, PAGE); rows.length; rows = rows.length < PAGE ? [] : store.meta.list(PLACE_KEY, PAGE, rows.at(-1)!.key)) for (const row of rows) {
     const id = row.key.slice(PLACE_KEY.length) as SessionId
     const entry = parse(row.value)
     const old = entry.until === undefined && !entry.by && (entry.back ?? 0) < clock.now() - BACK_KEPT_MS && !input.ruled(id)

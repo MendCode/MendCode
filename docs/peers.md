@@ -99,6 +99,7 @@ The target may have to ask its user first, or leave something running. Its first
 
 - The message asks the target to end such an answer with the line `[not finished]`. That line is only for the chats: the screen, copies, exports and the reply leave it out. An answer that opens or closes with a question counts too.
 - After a question, only a turn the user starts continues it. After `[not finished]`, any turn does.
+- A turn the user starts continues it only when its answer is about that work: the sender opened the chat, or the answer shares words with the message or with what was answered before. What the user talks about besides it stays in that chat.
 - It ends with the first answer that leaves nothing open, after five more answers or 24 hours, or when the sender writes to that session again. It survives a daemon restart.
 - What the target says once the work has ended stays there. Sessions on other machines send back one answer.
 

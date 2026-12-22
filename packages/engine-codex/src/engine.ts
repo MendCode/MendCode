@@ -395,12 +395,14 @@ export function createCodexEngine(options: {
       // Resume the same Codex conversation after a daemon restart; fall back to a new thread if it is gone.
       const resumed = await rpc!.request("thread/resume", { threadId: bound, excludeTurns: true, ...settings }).catch(() => undefined)
       if (resumed?.thread?.id) {
-        threads.set(sessionId, String(resumed.thread.id))
+        if (!confirmedAssignment) threads.set(sessionId, String(resumed.thread.id))
         return String(resumed.thread.id)
       }
     }
     const started = await rpc!.request("thread/start", settings)
     const threadId = String(started.thread.id)
+    // A thread that carries the user's yes to one task belongs to the turn that sends that task: kept only once it goes out (`runTurn`).
+    if (confirmedAssignment) return threadId
     threads.set(sessionId, threadId)
     options.bindings?.set(sessionId, threadId)
     return threadId
@@ -425,6 +427,7 @@ export function createCodexEngine(options: {
       const language = await Promise.resolve(options.replyLanguage?.(input.sessionId, input.authority?.synthetic ? "" : input.text)).catch(() => undefined)
       const text = [input.text, planNote, language ? `(${language})` : undefined].filter(Boolean).join("\n")
       if (input.signal.aborted) return { status: "ok" }
+      if (input.confirmedAssignment) threads.set(input.sessionId, threadId)
       return new Promise<TurnOutcome>((resolve) => {
         let settled = false
         const turn: ActiveTurn = {
@@ -468,13 +471,17 @@ export function createCodexEngine(options: {
           })
           .then((response) => {
             const id = response?.turn?.id
+            if (input.confirmedAssignment) options.bindings?.set(input.sessionId, threadId)
             if (id && !turn.codexTurnId) {
               turn.codexTurnId = id
               turnsByCodexTurn.set(id, turn)
               if (input.signal.aborted) void rpc?.request("turn/interrupt", { threadId, turnId: id }).catch(() => turn.finish({ status: "ok" }))
             }
           })
-          .catch((error: Error) => turn.finish({ status: "error", code: "codex_request", message: error.message }))
+          .catch((error: Error) => {
+            if (input.confirmedAssignment && threads.get(input.sessionId) === threadId) threads.delete(input.sessionId)
+            turn.finish({ status: "error", code: "codex_request", message: error.message })
+          })
       })
     },
     needsCompaction: () => false,

@@ -18,15 +18,21 @@ const queue = (...ids: string[]) => event({ type: "queue.changed", queue: ids.ma
 const said = (itemId: string, kind: string, text: string, meta?: object) => [event({ type: "item.started", itemId, turnId: "t", kind, ...(meta ? { meta } : {}) }), event({ type: "item.completed", itemId, status: "ok", text })]
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+const Q = { queueId: "q", text: "m" }
+const shown = (text: string, id = "u") => said(id, "user_message", text)
+
 describe("what became of a message", () => {
   test("waits, is read, is answered by the agent, or meets the end of the turn", () => {
-    expect(messageState([queue("q")], "q")).toBe("waiting")
+    expect(messageState([queue("q")], Q)).toBe("waiting")
     // What the agent says before it read the message answers nothing.
-    expect(messageState([queue("q"), ...said("a", "agent_message", "hm")], "q")).toBe("waiting")
-    expect(messageState([queue("q"), queue()], "q")).toBe("read")
-    expect(messageState([queue("q"), queue(), ...said("a", "agent_message", "sub", { agentParent: "x" })], "q")).toBe("read")
-    expect(messageState([queue("q"), queue(), ...said("a", "agent_message", "yes")], "q")).toBe("settled")
-    expect(messageState([queue("q"), event({ type: "turn.completed", turnId: "t" })], "q")).toBe("settled")
+    expect(messageState([queue("q"), ...said("a", "agent_message", "hm")], Q)).toBe("waiting")
+    expect(messageState([queue("q"), ...shown("m"), queue()], Q)).toBe("read")
+    expect(messageState([queue("q"), ...shown("m"), queue(), ...said("a", "agent_message", "sub", { agentParent: "x" })], Q)).toBe("read")
+    expect(messageState([queue("q"), ...shown("m"), queue(), ...said("a", "agent_message", "yes")], Q)).toBe("settled")
+    expect(messageState([queue("q"), event({ type: "turn.completed", turnId: "t" })], Q)).toBe("settled")
+    // Taken back, or rewritten, while it waited.
+    expect(messageState([queue("q"), queue()], Q)).toBe("settled")
+    expect(messageState([queue("q"), event({ type: "queue.edited", queueId: "q", text: "other" }), queue("q")], Q)).toBe("settled")
   })
 })
 
@@ -71,11 +77,12 @@ describe("the request", () => {
 describe("when it answers", () => {
   function setup(answer: () => Promise<string | undefined> = async () => "noted") {
     const log: SessionEvent[] = []
+    const waiting: string[] = []
     const prompts: string[] = []
     const replies: Array<{ queueId: string; text: string }> = []
     const quick = createQuickReplies({
       now: () => 0, enabled: () => true, title: () => "t", afterStep: () => true, wait: { first: 15, second: 30 },
-      queued: (_, id) => messageState(log, id) === "waiting",
+      queued: (_, id) => messageState(log, { queueId: id, text: "" }) === "waiting",
       events: { tail: () => log, after: (_, from) => log.filter((entry) => entry.seq > from) },
       told: () => [],
       ask: async ({ question }) => { prompts.push(question); return answer() },
@@ -84,7 +91,8 @@ describe("when it answers", () => {
     cleanups.push(() => quick.stop())
     const send = (queueId: string, text: string, attachments: object[] = []) => {
       const added = event({ type: "queue.added", queueId, text, attachments, origin: "tui" })
-      log.push(added, queue(queueId))
+      waiting.push(queueId)
+      log.push(added, queue(...waiting))
       quick.added(added as never)
     }
     return { log, prompts, replies, send, quick }
@@ -99,10 +107,32 @@ describe("when it answers", () => {
     expect(replies).toMatchObject([{ queueId: "q2", text: "noted" }])
   })
 
+  test("one the user takes back or rewrites is not answered, and the one before it still is", async () => {
+    const { log, prompts, replies, send } = setup()
+    send("q1", "first"); send("q2", "second")
+    log.push(queue("q1"))
+    await pause(60)
+    expect(prompts[0]).not.toContain("second")
+    expect(replies).toMatchObject([{ queueId: "q1" }])
+  })
+
+  test("one taken back while the answer is written is in no answer: what is left is asked again", async () => {
+    let calls = 0
+    const { log, prompts, replies, send } = setup(async () => {
+      if (++calls === 1) { log.push(queue("q2")); return "about both" }
+      return "about the second"
+    })
+    send("q1", "delete it all"); send("q2", "second")
+    await pause(60)
+    expect(prompts[0]).toContain("delete it all")
+    expect(prompts[1]).not.toContain("delete it all")
+    expect(replies).toMatchObject([{ queueId: "q2", text: "about the second" }])
+  })
+
   test("no call when the agent answers within the wait, read or not", async () => {
     const { log, prompts, send } = setup()
     send("q1", "hello")
-    log.push(queue(), ...said("a", "agent_message", "hi"))
+    log.push(...shown("hello"), queue(), ...said("a", "agent_message", "hi"))
     await pause(70)
     expect(prompts).toEqual([])
   })
@@ -118,14 +148,14 @@ describe("when it answers", () => {
   test("a message read without a word is answered after the second wait", async () => {
     const { log, prompts, replies, send } = setup()
     send("q1", "hello")
-    log.push(queue())
+    log.push(...shown("hello"), queue())
     await pause(80)
     expect(prompts[0]).toContain("have read the message")
     expect(replies.length).toBe(1)
   })
 
   test("an answer that comes after the agent's own, a failed call and a stopped daemon show nothing", async () => {
-    const late = setup(async () => { late.log.push(queue(), ...said("a", "agent_message", "hi")); return "late" })
+    const late = setup(async () => { late.log.push(...shown("hello"), queue(), ...said("a", "agent_message", "hi")); return "late" })
     late.send("q1", "hello")
     const failed = setup(async () => { throw new Error("offline") })
     failed.send("q1", "hello")
@@ -202,7 +232,9 @@ describe("in the daemon", () => {
     expect(taken[1]).toContain('The user wrote "how is it going?" and was told "Going well."')
     expect(taken[1]).toEndWith("how is it going?")
     await until(() => events.filter((entry) => entry.type === "turn.completed").length === 2)
-    expect(JSON.stringify(events.filter((entry) => entry.type === "item.completed" && "text" in entry && entry.text === "how is it going?"))).not.toContain("MendCode note")
+    const asked = events.filter((entry) => entry.type === "item.started" && entry.kind === "user_message").map((entry) => "itemId" in entry && entry.itemId)
+    expect(asked).toHaveLength(2)
+    expect(events.flatMap((entry) => (entry.type === "item.completed" && entry.itemId === asked[1] ? [entry.text] : []))).toEqual(["how is it going?"])
     await client.send({ type: "user.submit", sessionId, text: "/say next", attachments: [] })
     await until(() => taken.length === 3)
     expect(taken[2]).toBe("/say next")
@@ -217,6 +249,40 @@ describe("in the daemon", () => {
     await pause(QUICK_REPLY.waitMs + 400)
     expect(helper).toEqual([])
     expect(globals.some((entry) => entry.type === "quick.reply")).toBe(false)
+  }, 15_000)
+
+  test("a message taken back or rewritten after its answer leaves nothing for the agent to read", async () => {
+    for (const change of ["remove", "edit"] as const) {
+      const { client, sessionId, events, globals, taken } = await boot("balanced")
+      await client.send({ type: "user.submit", sessionId, text: "/tool 2500", attachments: [] })
+      await until(() => events.some((entry) => entry.type === "turn.started"))
+      const sent = await client.send({ type: "user.submit", sessionId, text: "drop the table", attachments: [] })
+      const queueId = (sent.ok ? sent.result?.queueId : "") as never
+      await until(() => globals.some((entry) => entry.type === "quick.reply"))
+      expect(await client.send(change === "remove" ? { type: "queue.remove", sessionId, queueId } : { type: "queue.edit", sessionId, queueId, text: "/say keep it" })).toMatchObject({ ok: true })
+      if (change === "remove") await client.send({ type: "user.submit", sessionId, text: "/say keep it", attachments: [] })
+      await until(() => taken.length === 2)
+      expect(taken[1]).toBe("/say keep it")
+    }
+  }, 25_000)
+
+  test("a chat of another program asks for nothing once the budget is spent", async () => {
+    const { client, sessionId, events, calls } = await boot("balanced")
+    await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await client.send({ type: "settings.set", patch: { budgets: { mode: "api-usage", stopUsd: 1, suppliedUsd: 2, prices: { "engine default": { input: 1, output: 1 } } } } })).toMatchObject({ ok: true })
+    await client.send({ type: "user.submit", sessionId, text: "how is it going?", attachments: [] })
+    await pause(QUICK_REPLY.waitMs + 400)
+    expect(calls).toEqual([])
+  }, 15_000)
+
+  test("a custom command written while a turn runs is no question to answer", async () => {
+    const { client, sessionId, events, calls } = await boot("balanced")
+    await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    await client.send({ type: "user.submit", sessionId, text: "Review the diff and report.", displayText: "/check the diff", attachments: [] })
+    await pause(QUICK_REPLY.waitMs + 400)
+    expect(calls).toEqual([])
   }, 15_000)
 
   test("minimalist makes no call", async () => {

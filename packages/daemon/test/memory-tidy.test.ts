@@ -34,6 +34,9 @@ test("without a model only a memory another one says in full goes", () => {
   // One different word may be the whole point.
   expect(gone([memory("Deploy the web app to staging with the release script"), memory("Deploy the web app to production with the release script")])).toEqual([])
   expect(gone([memory("Always run the linter before each commit"), memory("Never run the linter before each commit")])).toEqual([])
+  // The same words the other way around, or with one that narrows them, are another rule.
+  expect(gone([memory("Copy staging database to production"), memory("Copy production database to staging")])).toEqual([])
+  expect(gone([memory("Run every database migration test"), memory("Run every database migration test only")])).toEqual([])
   expect(gone([memory("Run the checks"), memory("Run the checks only on the Linux box with one process")])).toEqual([])
   // The user's own, pinned ones, and another project's stay.
   expect(gone([memory(long.text, { source: "user" }), memory(long.text, { pinned: true })])).toEqual([])

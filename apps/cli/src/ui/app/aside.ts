@@ -468,6 +468,8 @@ export function createAside(ctx: AppContext, actions: { /** The command the prom
         ctx.editor.insert(`${ctx.editor.text.trim() ? "\n\n" : ""}From the side chat:\n\n${answer.trim()}\n`)
         chat.focused = false
         chat.action = undefined
+        // Over the prompt the card would hide the draft and keep the keys.
+        if (!sideInPanel(state, input.screen.size.width)) closeAside(chat)
         break
       }
       case "fold": {
