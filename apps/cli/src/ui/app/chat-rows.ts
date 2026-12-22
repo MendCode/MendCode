@@ -69,6 +69,8 @@ import { bodyHighlight,footerHighlight, bodyPoint, highlightLine, drawnCol, prom
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
 import { overlayRule, ruleRight } from "../../view/status-line"
+import { commandField } from "../../view/commands"
+import { commandColor } from "../../view/command-paint"
 import { BUSY, DOUBLE_ESC_MS, MAX_EDITOR_ROWS } from "./constants"
 import { internalQueued, queuePolicy } from "./queue-policy"
 import { readableText } from "../../view/reply-comments"
@@ -207,7 +209,16 @@ export function createChatRows(ctx: AppContext, actions: {
     // notice names /whatsnew where the tier has it (docs/whats-new.md); the build that changed is the one running now.
     const updateText = state.updateReady ? `${g.ok} New build installed ${g.sep} /restart to switch` : state.updated ? `${g.ok} Updated to the new build${featureOn(state.settingsNow, "whats_new") ? ` ${g.sep} /whatsnew` : ""}` : ""
     const updateOnRule = updateText !== "" && !asking && rich && preset !== "minimal" && frame.top.length === 1
-    const promptRule: Line[] = asking ? [] : toastSpans?.length ? [overlayRule(frame.top[0]!, toastSpans, ruleOffset)] : overlay === "above" && workingBuilt?.length ? [overlayRule(frame.top[0]!, workingBuilt, ruleOffset)] : statusRule?.length ? [overlayRule(frame.top[0]!, statusRule, ruleOffset)] : frame.top
+    const promptRule: Line[] = asking ? [] : toastSpans?.length ? [overlayRule(frame.top[0]!, toastSpans, ruleOffset)] : overlay === "above" && workingBuilt?.length ? [overlayRule(frame.top[0]!, workingBuilt, ruleOffset)] : statusRule?.length ? [overlayRule(frame.top[0]!, statusRule, ruleOffset)] : [...frame.top]
+    // A command that exists is coloured as it is typed; once it has its space, the field it opens is named on the rule, or in its guide where there is no rule.
+    const typedCommand = asking || state.shellMode || state.editingGoal ? undefined : actions.slashMenu.command()
+    const field = commandField(typedCommand)
+    const fieldOnRule = field !== undefined && rich && preset !== "minimal" && frame.top.length === 1
+    if (fieldOnRule) {
+      const name: Line = [{ text: typedCommand!.command.name, fg: commandColor(), bold: true }, { text: ` ${g.sep} ${field.label}`, fg: "muted" }]
+      promptRule[0] = promptRule[0] === frame.top[0] ? overlayRule(promptRule[0]!, name, ruleOffset) : ruleRight(promptRule[0]!, name)
+    }
+    const promptCommand = typedCommand ? { end: typedCommand.end, ...(field ? { field: rich, ...(field.hint ? { hint: fieldOnRule ? field.hint : `${field.label}: ${field.hint}` } : {}) } : {}) } : undefined
     const promptTop: Line[] = updateOnRule && promptRule.length === 1 ? [ruleRight(promptRule[0]!, [{ text: updateText, fg: "success" }])] : promptRule
     const frameBottom: Line[] = asking ? [] : frame.bottom
     // While the card's field has the editor, the editor wraps at the field's width (set by the card).
@@ -374,7 +385,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const bodyDrawn = !asking && !replacement && !rawReplacement && !selected && !editor.isEmpty() && ctx.views.hasCustom("prompt.body")
       ? ctx.views.custom("prompt.body", { rows: shown.map((line) => ({ text: line.text })), first: firstRow, total: visual.length, cursor: { row: cursorAt - firstRow, col: textWidth(cursorText) }, shell: state.shellMode }, { width: Math.max(1, width - frame.inset - (frame.rightEdge ?? PROMPT_MARGIN)), height: shown.length })
       : undefined
-    const framed: Line[] = asking ? request!.rows : replacement?.lines ?? rawReplacement ?? shown.map((line, i) => frame.row(promptRow({ text: line.text, ...(bodyDrawn?.lines[i] ? { body: bodyDrawn.lines[i]! } : {}), ...(selected ? { selection: { start: Math.max(0, selected.start - line.start), end: Math.max(0, Math.min(line.end, selected.end) - line.start) } } : {}), first: firstRow + i === 0, rich, glyphs: g, lead, shell: state.shellMode, tokens: looks, ...(shownPlaceholder && editor.isEmpty() ? { placeholder: shownPlaceholder } : {}) })))
+    const framed: Line[] = asking ? request!.rows : replacement?.lines ?? rawReplacement ?? shown.map((line, i) => frame.row(promptRow({ text: line.text, ...(bodyDrawn?.lines[i] ? { body: bodyDrawn.lines[i]! } : {}), ...(selected ? { selection: { start: Math.max(0, selected.start - line.start), end: Math.max(0, Math.min(line.end, selected.end) - line.start) } } : {}), first: firstRow + i === 0, rich, glyphs: g, lead, shell: state.shellMode, tokens: looks, ...(promptCommand ? { command: promptCommand } : {}), ...(shownPlaceholder && editor.isEmpty() ? { placeholder: shownPlaceholder } : {}) })))
     // `inside`: the status sits at the right end of the prompt's first row, only where the typed text leaves room for it. The text and the
     // cursor do not move, and a prompt another module draws (an extension's replacement) is left alone.
     if (overlay === "inside" && workingBuilt && !replacement && !rawReplacement && shown.length) {

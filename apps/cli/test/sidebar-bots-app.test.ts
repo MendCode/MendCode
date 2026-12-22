@@ -103,12 +103,23 @@ describe("flag off and default settings: today's sidebar, nothing new asked", ()
 })
 
 describe("flag on: the bots section and the bot's icon in its project", () => {
+  test("Sessions groups an external chat known only through the report's projects", async () => {
+    const externalId = ids("session")
+    const session = { sessionId: externalId, title: "External review", directory: "/work/app", createdAt: NOW, updatedAt: NOW, lastSeq: 4, state: "idle", queued: 0 } as SessionSummary
+    const h = chatApp({ height: 40, more: [session], extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: [{ origin: "connector", id: "reviewer", name: "Remote Reviewer", state: "idle", projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: externalId, title: session.title, status: "idle", updatedAt: NOW }] }] }], problems: [] }) : undefined })
+    await until(h, "Bots")
+    await h.type("/sessions\r")
+    await h.type("\x0c")
+    const page = h.text().map((row) => row.slice(SIDEBAR_WIDTH)).join("\n")
+    expect(page).toContain("Bots · Remote Reviewer (1)")
+    expect(page).toContain("External review")
+  })
   test("a row per bot with its state; the bot's chat lives under the bot, not in the project", async () => {
     const h = chatApp()
     await until(h, "Bots")
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/^ {3}● calm +mendcode +● working \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/^ {3}▾ ● calm +● working +2 \+ │$/)
     expect(side(h)[rowOf(h, "scout")]).toMatch(/scout +mendcode +◌ idle \+ │$/)
-    // Bots first by default; Chrome (the bot's, and the open one) sits under calm's chats row, after the Bots heading.
+    // Bots first by default; Chrome (the bot's, and the open one) sits under calm's row, after the Bots heading.
     expect(rowOf(h, "Bots")).toBeLessThan(rowOf(h, "Projects"))
     expect(rowOf(h, "Chrome")).toBeGreaterThan(rowOf(h, "calm"))
     expect(rowOf(h, "Chrome")).toBeLessThan(rowOf(h, "Projects"))
@@ -197,10 +208,10 @@ describe("the lists follow pushes without asking", () => {
     const { h, push, count, frame, base } = await live()
     push(h.ids.current, { state: "idle", title: "Chrome" })
     await frame()
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle +\d+ \+ │$/)
     push(h.ids.current, { state: "waiting_approval", title: "Chrome" })
     await frame()
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/… waiting \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/… waiting +\d+ \+ │$/)
     expect(count()).toEqual(base)
   })
 
@@ -270,7 +281,7 @@ describe("the lists follow pushes without asking", () => {
     release!()
     await Bun.sleep(10)
     await frame()
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle +\d+ \+ │$/)
   })
 })
 
@@ -601,13 +612,13 @@ describe("the bot card", () => {
     await onBot(h)
     expect(sidebarText(h)).toContain("Docs pass")
     await h.type("\r")
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(sidebarText(h)).not.toContain("Docs pass")
     await h.type("\r")
     expect(sidebarText(h)).toContain("Docs pass")
     await steady(h)
     await h.type(click(8, rowOf(h, "calm")))
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(h.sentOf("session.create")).toHaveLength(0)
     expect(h.app.sessionId).toBe(h.ids.current)
   })
@@ -618,7 +629,7 @@ describe("the bot card", () => {
     await h.type("n")
     for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     expect(screenText(h)).toContain("Chat with calm")
-    expect(screenText(h)).toMatch(/› app +\/work\/ +open/)
+    expect(screenText(h)).toMatch(/› ▪ +app +\/work\/app +open/)
     expect(screenText(h)).toContain("api")
     expect(h.sentOf("session.create")).toHaveLength(0)
     await h.type("\r")
@@ -639,8 +650,7 @@ describe("the bot card", () => {
     await h.type(click(row.lastIndexOf("+"), rowOf(h, "calm")))
     for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("api")
-    expect(screenText(h)).toContain("MATCHES")
-    expect(screenText(h)).toMatch(/› api/)
+    expect(screenText(h)).toMatch(/› ▪ +api/)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/other/api", reuseEmpty: true })
     expect(h.app.sessionId).toBe(h.ids.created)
@@ -649,7 +659,7 @@ describe("the bot card", () => {
     // Esc in the picker starts nothing and gives the list back.
     await h.type("\x1b[D")
     await h.type("N")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("New chat"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("\x1b")
     expect(sidebarText(h)).toContain("Bots")
     expect(h.sentOf("session.create")).toHaveLength(1)
@@ -771,6 +781,32 @@ describe("the bot card", () => {
     expect(h.text().join("\n")).toContain("zenith")
   })
 
+  describe("the model row of a chat that runs as a bot", () => {
+    const opus = { id: "claude-opus", name: "Claude Opus", efforts: ["low", "medium", "high"], engine: "claude", defaultEffort: "medium" }
+    const open = async (report: Record<string, unknown>, bot: Record<string, unknown> = {}) => {
+      const h = chatApp({ height: 30, profile: { statusRight: "model,reasoning" }, extra: (command) => command.type === "agents.list" ? { ok: true, result: { directory: "/work/app", current: "calm", agents: [{ name: "calm", mode: "primary", model: "claude-opus", source: "user", bot: { shape: "square", color: "success", origin: "mendcode" }, ...bot }], problems: [] } } as never : command.type === "models.list" ? { ok: true, result: { engine: "mixed", selectable: true, models: [opus, { id: "gpt-6.3-astra", name: "GPT-6.3-Astra", efforts: ["medium", "high"] }], defaults: { model: "gpt-6-luna" }, roles: {}, ...report } } as never : undefined })
+      await until(h, "Bots")
+      await Bun.sleep(30)
+      h.app.render()
+      return h.text().join("\n")
+    }
+
+    test("a model picked in the chat stays on the row, not the bot's own", async () => {
+      const picked = { model: "gpt-6.3-astra", effort: "high" }
+      const text = await open({ session: picked, effective: picked })
+      expect(text).toContain("Astra")
+      expect(text).toContain("high")
+      expect(text).not.toContain("Opus")
+    })
+
+    test("a bot without an effort shows the model's default one, and its own when it names one", async () => {
+      const text = await open({ effective: { model: "claude-opus" } })
+      expect(text).toContain("Opus")
+      expect(text).toContain("medium")
+      expect(await open({ effective: { model: "claude-opus" } }, { effort: "low" })).toContain("low")
+    })
+  })
+
   test("the first message of a bot's new chat gives the session the bot's agent, before the message goes", async () => {
     const h = chatApp()
     await onBot(h)
@@ -803,27 +839,27 @@ describe("the bot card", () => {
     expect(h.sentOf("user.submit")).toHaveLength(1)
   })
 
-  test("a new chat with a bot sits under the bot's chats the moment its summary arrives, never under Projects; folded chats stay folded and carry its bar", async () => {
+  test("a new bot chat stays under Bots without a duplicate in Projects", async () => {
     const h = chatApp({ height: 60 })
     await onBot(h)
     // Fold calm's chats first: starting a chat does not open them again.
     await h.type(" ")
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     await chatWithBot(h)
     await h.type("hello bot\r")
     // The daemon pushes the new session as an ordinary summary (no agent in it).
     h.app.onGlobal({ type: "session.activity", gseq: 1, at: NOW, sessionId: h.ids.created, directory: "/work/app", title: "hello bot", state: "generating", updatedAt: NOW } as never)
     h.app.render()
     expect(sidebarText(h)).not.toContain("hello bot")
-    // The folded row holds the open chat (its bar) and counts the one that works out of sight.
-    expect(side(h)[rowOf(h, "▸ chats")]).toMatch(/^ ▌ +▸ chats +1 active \d+ │$/)
+    // The folded row holds the open chat (its bar) and says the bot works.
+    expect(side(h)[rowOf(h, "▸ ● calm")]).toMatch(/^ ▌ ▸ ● calm +● working +\d+ \+ │$/)
     expect(side(h)[rowOf(h, "▾ app")]).toMatch(/▾ app +1 \+ │$/)
     // Opened by hand, the chat is there, once, under the bot.
     await h.type("\x1b[D")
     await h.type("b")
     await h.type(" ")
     const text = sidebarText(h)
-    expect(text).toContain("▾ chats")
+    expect(text).toContain("▾ ● calm")
     expect(text.indexOf("hello bot")).toBeGreaterThan(text.indexOf("Bots"))
     expect(text.indexOf("hello bot")).toBeLessThan(text.indexOf("Projects"))
     expect(text.match(/hello bot/g)).toHaveLength(1)
@@ -842,42 +878,41 @@ describe("the bot card", () => {
     expect(text).toContain("hello bot")
   })
 
-  test("a click anywhere on a bot's chats row folds and opens them, and starts no chat", async () => {
+  test("a click anywhere on a bot's row folds and opens its chats, and starts no chat", async () => {
     const h = chatApp({ height: 40 })
     // A MendCode bot's chats start open; a click on the arrow folds them, another opens them.
-    await until(h, "▾ chats")
+    await until(h, "▾ ● calm")
     expect(sidebarText(h)).toContain("Docs pass")
-    const glyph = side(h)[rowOf(h, "▾ chats")]!.indexOf("▾")
+    const glyph = side(h)[rowOf(h, "▾ ● calm")]!.indexOf("▾")
     await steady(h)
-    await h.type(click(glyph, rowOf(h, "▾ chats")))
+    await h.type(click(glyph, rowOf(h, "▾ ● calm")))
     h.app.render()
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(sidebarText(h)).not.toContain("Docs pass")
-    await h.type(click(glyph, rowOf(h, "▸ chats")))
+    await h.type(click(glyph, rowOf(h, "▸ ● calm")))
     h.app.render()
     expect(sidebarText(h)).toContain("Docs pass")
     expect(h.sentOf("session.create")).toHaveLength(0)
-    await h.type(click(glyph + 3, rowOf(h, "▾ chats")))
+    await h.type(click(glyph + 3, rowOf(h, "▾ ● calm")))
     h.app.render()
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(h.sentOf("session.create")).toHaveLength(0)
     expect(h.app.sessionId).toBe(h.ids.current)
   })
 
-  test("Space or Enter on a bot or on its chats row folds the chats; `n` on the chats row asks where to chat with the bot", async () => {
+  test("Space or Enter on a bot folds its chats, with no row between them and the bot; `n` asks where to chat with it", async () => {
     const h = chatApp({ height: 40 })
     await onBot(h)
     await h.type(" ")
     h.app.render()
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(sidebarText(h)).not.toContain("Docs pass")
     await h.type(" ")
     h.app.render()
     expect(sidebarText(h)).toContain("Docs pass")
-    await h.type("\x1b[B")
-    expect(sidebarText(h)).toContain("↵ fold  n chat")
+    expect(rowOf(h, "Chrome")).toBe(rowOf(h, "calm") + 1)
     await h.type("\r")
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(h.sentOf("session.create")).toHaveLength(0)
     await h.type("\r")
     expect(sidebarText(h)).toContain("Docs pass")
@@ -985,11 +1020,11 @@ describe("a failed refresh never empties the list", () => {
     await until(h, "Projects")
     await until(h, "stale")
     expect(headingOf(h, "Projects")).toContain("stale")
-    expect(sidebarText(h)).not.toContain("api")
+    expect(sidebarText(h)).not.toContain("▾ api")
     const asked = h.sentOf("session.list").length
     failing = false
     h.clock.at += 7_000
-    await until(h, "api")
+    await until(h, "▾ api")
     expect(h.sentOf("session.list").length).toBeGreaterThan(asked)
     expect(headingOf(h, "Projects")).not.toContain("stale")
   })
@@ -998,7 +1033,7 @@ describe("a failed refresh never empties the list", () => {
     let broken = false
     const ada = { origin: "hermes", id: "ada", name: "Ada", identity: { origin: "hermes" }, state: "idle", chat: "acp:hermes-ada" }
     const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: broken ? [] : [ada], problems: broken ? [{ file: "connector:hermes", message: "[HERMES]: Hermes does not answer" }] : [] }) : undefined })
-    await until(h, "hermes · 1")
+    await until(h, "▸ hermes")
     expect(headingOf(h, "Bots")).not.toContain("stale")
     broken = true
     const asked = h.sentOf("bot.list").length
@@ -1007,7 +1042,7 @@ describe("a failed refresh never empties the list", () => {
     await Bun.sleep(10)
     h.app.render()
     expect(h.sentOf("bot.list").length).toBeGreaterThan(asked)
-    expect(sidebarText(h)).toContain("hermes · 1")
+    expect(sidebarText(h)).toMatch(/▸ hermes +1 │/)
     expect(headingOf(h, "Bots")).toContain("stale")
   })
 })
@@ -1016,7 +1051,7 @@ describe("bots the daemon kept stale", () => {
   test("are asked for again within seconds, not at the slow safety interval", async () => {
     const ada = { origin: "hermes", id: "ada", name: "Ada", identity: { origin: "hermes" }, state: "idle", chat: "acp:hermes-ada", stale: true }
     const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: [ada], problems: [] }) : undefined })
-    await until(h, "hermes · 1")
+    await until(h, "▸ hermes")
     const asked = h.sentOf("bot.list").length
     h.clock.at += 7_000
     for (let turn = 0; turn < 60 && h.sentOf("bot.list").length === asked; turn++) { h.app.render(); await Bun.sleep(5) }

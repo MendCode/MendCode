@@ -69,6 +69,8 @@ export function createSessionAutomation(input: {
       for (const candidate of candidates) {
         // `waiting`: an approval or a question still open. Checked before the full detail, so a scan of every session stays cheap.
         if (options.state === "waiting" && !store.pendingRequestsOf(candidate.sessionId).length) continue
+        // What works or has a queue is known without the detail, which reads several tables per session: asked on every bot turn, over every session there is.
+        if (options.active === true && !candidate.queued && ["idle", "error"].includes(input.foreground(candidate.sessionId) ?? "idle")) continue
         const session = detail(candidate.sessionId)!
         const active = session.queued > 0 || !["idle", "error"].includes(session.state)
         const state = options.state === "busy" ? active : options.state === "waiting" ? session.status.startsWith("waiting_") : options.state === undefined ||options.state === session.state || options.state === session.status

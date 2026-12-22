@@ -1346,7 +1346,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     now: () => clock.now(),
     // The main session's mode, but a full-access one counts as `smart` here; the engine then runs only read-only commands in a side session (`tasks.readOnly`), whatever the mode (docs/btw.md).
-    permission: (main) => capPermission(capPermission(livePermission(main), agents.port().primary(main)?.permission), "smart"),
+    permission: (main) => capPermission(capPermission(livePermission(main), agents.port().primary(main, undefined, { prompt: false })?.permission), "smart"),
     async submit(side, text, mode) {
       const actor = actorFor(side)
       if (!actor) throw new Error("side session is gone")
@@ -1534,7 +1534,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     background: (task) => { sessionBackground.register(task.taskId, { state: task.state === "running" ? "working" : task.state === "cancelled" || task.state === "interrupted" ? "stopped" : task.state, summary: task.result.slice(0, 4000) }) },
     agent: (parent, name, command) => command ? !agents.selectable(store.sessionDirectory(parent)!, name, true) : agents.port().subagents(store.sessionDirectory(parent)!).some((agent) => agent.name === name),
-    permission: (parent) => capPermission(livePermission(parent), agents.port().primary(parent)?.permission),
+    permission: (parent) => capPermission(livePermission(parent), agents.port().primary(parent, undefined, { prompt: false })?.permission),
     // The PR reviewer's limits: no AGENTS.md/CLAUDE.md of any level, no memory, no skills; a Claude Code child loads only the user's
     // settings and, unlike a review, runs none of the user's hooks.
     bare: (child) => void runLimits.configure(child, { noContextFiles: true, noMemory: true, noHooks: true, noAgentPrompt: true, excludeTools: ["skill"] }),
@@ -1961,7 +1961,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const profile = agents.port().primary(turn.sessionId, turn.selection?.agent)
       // After a compaction (whichever engine did it) the first turn is told where the plan file is, not given the plan.
       const planNote = planFiles.afterCompaction(turn.sessionId)
-      const routed = withHandoff(external ? withExternalAgent(turn, profile, () => agents.port().primary(turn.sessionId, turn.selection?.agent)) : turn, planNote ? [...carried.blocks, planNote.text] : carried.blocks)
+      const routed = withHandoff(external ? withExternalAgent(turn, profile, () => agents.port().primary(turn.sessionId, turn.selection?.agent, { prompt: false })) : turn, planNote ? [...carried.blocks, planNote.text] : carried.blocks)
       const key = model.model.startsWith("acp:") ? acpAgentKey(model.model) as `acp:${string}` : modelEngine(model, catalog) ?? options.info?.engine
       let lease: ReturnType<NonNullable<typeof threadBridge>["open"]> | undefined
       try {
@@ -1978,7 +1978,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             engine: bridgeKey, turn: routed, allowed, threads: threads.port(turn.sessionId),
             receipts: { project: directory, run: createOrchestrationReceipts(store.meta).run },
             models: catalog.list(true).map((info) => ({ id: info.id, engine: info.engine ?? (info.id.startsWith("acp:") ? acpAgentKey(info.id) : "native") })),
-            authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: () => agents.port().primary(turn.sessionId, turn.selection?.agent), sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
+            authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: () => agents.port().primary(turn.sessionId, turn.selection?.agent, { prompt: false }), sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
             create: async (title) => {
               const id = ids("session")
               const safe = captured(turn.sessionId, title)
@@ -3133,6 +3133,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     engine.release?.(sessionId)
   }
 
+  /**
+   * The user writes in an idle chat whose model is an external agent: its process starts now (`EnginePort.prepare`), since one on another
+   * machine takes seconds. Not for a chat the hub runs, nor with the thread bridge on, whose turns start a process of their own.
+   */
+  function prepareEngine(sessionId: SessionId) {
+    const model = store.sessionModel(sessionId)?.model
+    if (!engine.prepare || !model?.startsWith("acp:") || syncHubOf?.(sessionId)) return
+    const snapshot = actors.get(sessionId)?.snapshot()
+    if (snapshot?.turnId || snapshot?.queue.length) return
+    const bot = agentModelOf(sessionId, catalog)
+    if (bot && bot.model !== model || threadMcpEnabled(store.settings.get(), acpAgentKey(model) as BridgeEngine, options.safeMode)) return
+    engine.prepare(sessionId)
+  }
+
   function actorFor(sessionId: SessionId) {
     const existing = actors.get(sessionId)
     if (existing) return existing
@@ -4285,6 +4299,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     store.deleteSession(sessionId)
     // What this chat's prompts copied to this machine (a hub) goes with it.
     if (existsSync(path.join(options.dir, "uploads", sessionId))) void import("./sync/uploads").then(({ dropUploads }) => dropUploads(options.dir, sessionId))
+    // The summary written ahead for its next Claude Code compaction, if one was waiting.
+    const readySummary = path.join(options.dir, "claude-ahead", "ready", `${sessionId}.json`)
+    if (existsSync(readySummary)) rmSync(readySummary, { force: true })
     // A blank chat no terminal heard of (`quietEmpties`) is not announced: no list holds it.
     if (!quietEmpties.has(sessionId)) globalSink.append({ type: "session.removed", sessionId })
     secrets.drop(sessionId)
@@ -7273,6 +7290,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (before?.preview !== after?.preview || before?.attachments !== after?.attachments || before?.images !== after?.images || (before === undefined) !== (after === undefined)) {
           publishActivity(command.sessionId, actors.get(command.sessionId)?.snapshot().foreground ?? "idle", true, after ?? null)
         }
+        if (after && !connection.peer) prepareEngine(command.sessionId)
         return reply(connection, command.id, { ok: true })
       }
       case "draft.get": {
@@ -7556,7 +7574,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         try {
           switch (command.type) {
-            case "bot.list": return reply(connection, command.id, { ok: true, result: await service.listBots(context) })
+            case "bot.list": return reply(connection, command.id, { ok: true, result: await service.listBots(context, command) })
             case "bot.create": {
               const outcome = command.generate ? await generateAgentOutcome(command, connection.signal) : undefined
               const created = await service.createBot({ dir: options.dir, command, ...(outcome ? { outcome } : {}), exists: (name) => context.agents().agents.some((agent) => agent.name === name), write: createAgentFile })
@@ -7663,7 +7681,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const rebuilt = switchedTo === "native" && idle ? importForeign(command.sessionId!, resolveModel({ role: "main", session, roles, catalog })) : undefined
         const handoff = rebuilt ? { from: rebuilt.from, to: resolveModel({ role: "main", session, roles, catalog }).model, turns: rebuilt.turns, omitted: rebuilt.omitted, tokens: rebuilt.tokens, rebuilt: true as const } : switchedTo ? portable.preview({ sessionId: command.sessionId!, key: switchedTo }) : undefined
         // A session on an agent that names a model runs on that one (the engine gives the agent's model priority), so that is the model the report shows as in force.
-        const bound = sessionId && catalog.selectable ? agentModelOf(sessionId, catalog) : undefined
+        const agentChoice = sessionId && catalog.selectable ? agentModelOf(sessionId, catalog) : undefined
+        const bound = agentChoice && usableEffort(agentChoice, catalog)
         const listed = modelsReport({ engine: options.info?.engine ?? "unknown", catalog, roles, session, sessionKnown: sessionId !== undefined, resolve: modelResolutions.apply })
         // Where the native engine packs a session on each model under the settings in force; a model another engine runs has none.
         const compactProviders = catalog.selectable ? options.providers?.list(true) ?? [] : []

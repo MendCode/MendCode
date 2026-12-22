@@ -485,6 +485,8 @@ export type ToolCardInput = {
    * by kind (read 3 lines, grep 3 matches, a shell's last 3 lines, a JSON result as its shape). Without it the level decides.
    */
   density?: "line" | "brief"
+  /** The full view: a git command's card shows its files, commits and refs instead of the raw output (`git-output.ts`). */
+  git?: boolean
   /** Draw an edit's rows side by side (`splitDiffAt` the transcript's width); a file that only gains or only loses lines stays unified. */
   splitDiff?: boolean
   /** False leaves the rule at the card's left blank (the `toolRail` setting); the body keeps its place. */

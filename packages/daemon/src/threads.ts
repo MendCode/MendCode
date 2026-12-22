@@ -7,7 +7,7 @@ import { excerpt } from "./session-recall"
 import { sessionStatsText } from "./session-stats-text"
 import { foreignRef, foreignSourceName, type ForeignLine, type ForeignThreads } from "./thread-foreign"
 import { MAX_PEER_SESSIONS } from "./peers"
-import { compactList, sessionListLines, shortSuffix, type ListRow } from "./session-list-text"
+import { compactList, BOTS_ELSEWHERE, sessionListLines, shortSuffix, type ListRow } from "./session-list-text"
 
 /** What `@thread` attaches: the newest messages, each cut, the whole capped by an estimate of 4 characters per token. */
 export const THREAD_SNAPSHOT = { messages: 6, tokens: 3_000, messageChars: 900, requestChars: 1_500, checkpointChars: 3_000 } as const
@@ -401,6 +401,7 @@ export function createThreads(input: ThreadsInput) {
           // Sessions of the devices connected to this hub, marked with their device; another project's or folder's list leaves them out.
           const devices = where?.directory === undefined && where?.project === undefined ? (input.peers(from).remoteList?.(where) ?? []).slice(0, Math.min(MAX_PEER_SESSIONS, Math.max(1, Math.floor(limit ?? DEVICE_LISTED)))) : []
           if (devices.length) lines.push(...compactList({ header: DEVICE_HEADER, now, rows: devices.map((session): ListRow => ({ id: session.shortId ?? session.sessionId, state: session.state, at: session.updatedAt, title: session.title, folder: `@${session.device}`, note: session.folder })) }))
+          if (where?.scope === "all" || where?.state !== undefined) lines.push(BOTS_ELSEWHERE)
           if (!others.length) return { ok: true, output: lines.join("\n") }
           const keys = others.map((chat) => chat.id)
           const foreign = compactList({

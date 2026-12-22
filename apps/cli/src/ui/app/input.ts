@@ -23,6 +23,9 @@ export const PASTE_BURST_MS = 40
 const PASTE_BURST_LINES = 2
 const PASTE_BURST_CHARS = 48
 
+/** How long a sent message waits for the daemon's copy before the chat shows it itself. */
+const SENT_SHOWS_AFTER_MS = 120
+
 export function createInput(ctx: AppContext, actions: {
   recordSlash?: (name: string) => void
   rewind: ReturnType<typeof import("./session").createSession>["rewind"]
@@ -158,7 +161,7 @@ export function createInput(ctx: AppContext, actions: {
       else if (state.page === "chat") {
         // The left list's search takes a paste as it takes keys (keys.ts): into its query, never the prompt behind it.
         if (state.sidebarSearch?.paste(token.text)) continue
-        if (state.sidebarPicker?.paste(token.text)) continue
+        if (state.goTo?.paste(token.text)) continue
         if (state.promptSearch && actions.composer.searchPaste(token.text)) continue
         if (state.find && !state.palette && actions.findPaste(token.text)) continue
         if (state.palette) {
@@ -214,6 +217,8 @@ export function createInput(ctx: AppContext, actions: {
 
   /** The message Esc Esc is taking back: a send waits for it so the resent text does not queue behind a turn that is still stopping. */
   let retracting: Promise<void> | undefined
+  /** The turn an Esc Esc is already stopping, until the daemon answered: more Esc on it wait for that answer instead of stopping it again. */
+  let stoppingTurn: TurnId | undefined
 
   /**
    * The attachments of a prompt with each file's path made readable where the chat runs (the daemon copies it to the hub for a hub's
@@ -422,6 +427,9 @@ export function createInput(ctx: AppContext, actions: {
     const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
     const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
     if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
+    // Sent to an idle chat of this machine, the daemon's own copy comes in milliseconds. When it is busy and does not, the message shows as sent meanwhile.
+    const late = !executable && stillHere && !optimistic && !inChat ? { transcript: state.transcript, key: clientRequestId } : undefined
+    const lateTimer = late ? setTimeout(() => { late.transcript.sending.add({ key: late.key, text: shownText, at: now() }); requestFrame() }, SENT_SHOWS_AFTER_MS) : undefined
     const putBack = () => { state.attachments = sending; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
     /** What went with the message does not go with the next one. Another chat opened meanwhile has its own comments: those are not touched. */
     const spend = () => { if (attached && state.sessionId === submissionSession) ctx.comments.sent(attached.comments); ide.markSent() }
@@ -431,7 +439,11 @@ export function createInput(ctx: AppContext, actions: {
       reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
+      clearTimeout(lateTimer)
     }
+    // Not sent, or answered without a turn: it leaves the chat (the prompt, the outbox or the notice has it). Taken: its own item replaces it.
+    if (late && reply.ok && reply.result?.handled !== true && !reply.result?.task) late.transcript.sending.sent(late.key, reply.result?.queueId)
+    else late?.transcript.sending.drop(late.key)
     // The link was down (no reply, a closed connection): the daemon may or may not have the message. It is kept once, with its
     // request id, and sent again when the connection is back; the daemon answers a repeated id with the first answer.
     // The daemon holds it because the machine that runs the chat is out of reach: it stays a waiting row, asked about until it went
@@ -574,12 +586,31 @@ export function createInput(ctx: AppContext, actions: {
       if (actions.composer.backtrackEscape()) requestFrame()
       return
     }
+    if (stoppingTurn === turnId) {
+      state.notice = "stopping · waiting for the daemon to answer"
+      return requestFrame()
+    }
     // The first Esc arms the cancel; the working row shows `[esc again to interrupt]` until the window closes.
     if (now() - state.escArmedAt > DOUBLE_ESC_MS) {
       state.escArmedAt = now()
       return requestFrame()
     }
     state.escArmedAt = 0
+    stoppingTurn = turnId
+    state.notice = "stopping…"
+    requestFrame()
+    try {
+      await stopTurn(turnId)
+    } finally {
+      if (stoppingTurn === turnId) stoppingTurn = undefined
+      if (state.notice.startsWith("stopping")) {
+        state.notice = ""
+        requestFrame()
+      }
+    }
+  }
+
+  async function stopTurn(turnId: TurnId) {
     // Nothing answered yet (a typo caught in time): the message is taken back, as if never sent, and waits in the prompt to fix.
     // Not while sub-agents run: the undo cancels them with the turn, and the interrupt below spares them until a third Esc.
     const unanswered = retractable(turnId)

@@ -33,10 +33,10 @@ Replaced and cleared goals stay in the history: the newest 20 per session.
 | `/goal edit` | puts the objective in the prompt (a long one is read from its file): enter saves, esc drops the edit, ctrl+j adds a line |
 | `/goal pause` | pauses |
 | `/goal resume` | asks ("Resume paused goal?", also for blocked, usage-limited and stalled goals), `y` resumes |
-| `/goal off` or `/goal clear` | removes the goal (it stays in the history) |
+| `/goal cancel`, `/goal off` or `/goal clear` | removes the goal (it stays in the history) |
 | `/goal budget <tokens\|off>` | sets or removes the budget; raising it on a `budget_limited` goal reactivates it |
 
-Only a bare `pause`, `resume`, `off`, `clear`, `edit` or `budget <n>` is a subcommand: "pause the deploy after the tests" is an objective. `resume` refuses a `budget_limited` goal (raise the budget) and a `complete` one (start another).
+Only a bare `pause`, `resume`, `cancel`, `off`, `clear`, `edit` or `budget <n>` is a subcommand: "pause the deploy after the tests" is an objective. `resume` refuses a `budget_limited` goal (raise the budget) and a `complete` one (start another).
 
 ### Long objectives and secrets
 
@@ -48,7 +48,9 @@ Pasted secrets in an objective become `‹secret:N›` markers first, like any p
 
 - **Indicator** in the status row (balanced), the footer (full) or a line above the prompt (minimal). While it works, `◎ goal 12k/50k · 4m` shows tokens, budget and time including the running turn.
 - **Steering marker**: each automatic turn starts with a thin `◆ goal · continuing` line. The real steering text goes to the model only.
-- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing (with the reason). Pause, resume and usage changes only move the indicator. The "Goal set" card ends with how to stop it: `/goal pause` holds it, `/goal off` removes it.
+- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing: a line across the chat with the state in its middle and, centered under it, the objective, the time and the tokens, and the reason when there is one.
+- **Buttons** on the last card of the goal in force, which follows it as it changes: `pause` or `resume`, `edit` and `cancel`. A click runs one. From the keyboard, `/goal` opens the summary with the same buttons: Tab or the arrows choose, Enter runs. A completed goal and older cards have none.
+- **`goal · continuing`**: one quiet line across the chat when the goal goes on by itself. It is not repeated on its following turns until you write or a new card shows.
 
 The indicator can also show `◎ goal · paused`, `· blocked`, `· usage limit`, `· budget reached`, `· complete`, or `· stalled`. The footer shows it even when the `/footer` segments leave `goal` out.
 

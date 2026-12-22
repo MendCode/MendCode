@@ -106,7 +106,7 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   overlap_notes: { label: "Overlap notes: calls at the same time in one repository", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "/tier overlap_notes off", doc: "docs/overlap.md" },
   // Parses each file an edit tool wrote with the runtime's own parsers; a clean file adds nothing to the result, a broken one a few lines.
   syntax_check: { label: "Syntax check after every edit", tier: "minimalist", mode: "tier", cost: [], legacy: true, own: "/tier syntax_check off", doc: "docs/syntax-check.md" },
-  // Calls: one, only when the user types `/whatsnew` (`/whatsnew all` and `/changelog` call nothing). No tool, no prompt text. Minimalist keeps only the copyable prompt of the release notes.
+  // Calls: one, only when the user confirms `p` in `/whatsnew` (opening it, `/whatsnew all` and `/changelog` call nothing). No tool, no prompt text. Minimalist keeps only the copyable prompt of the release notes.
   // image_gen found by tool_search with no `image_generation` setting, while a ChatGPT login or an OpenAI key exists. Minimalist keeps it off unless configured.
   image_default: { label: "image_gen without configuration", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier image_default off · image_generation.enabled", doc: "docs/attachments.md" },
   whats_new: { label: "What's new for you", tier: "balanced", mode: "tier", cost: ["calls"], legacy: true, own: "/whatsnew · /whatsnew all · /tier whats_new off", doc: "docs/whats-new.md" },

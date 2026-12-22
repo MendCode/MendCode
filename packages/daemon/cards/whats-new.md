@@ -10,11 +10,11 @@ That pasted prompt is read only. Answer it:
   2. What the user does: their memories (memory tool, list), their recent sessions (sessions tools: titles and summaries), their settings (mendcode_settings get).
   3. At most five changes that fit what they do, one or two short sentences each, in the user's language. Name the command or setting each one uses. Change nothing: if they want a setting, they ask, and mendcode_settings propose shows it for their Apply.
 
-The user types: /whatsnew (the changes since their last look and one model call that picks the ones that fit them; the cost shows before and after; each pick's action is previewed and needs a second Enter) · /whatsnew all (every change, no call) · /changelog (highlights per version, new since the last look marked). Feature whats_new: balanced and full; /tier whats_new on|off. Minimalist has only the release page's prompt.
+The user types: /whatsnew (highlights of this version picked for their setup, with an example and buttons, and every change with / to search; no model call) · /whatsnew all (every change) · /changelog (highlights per version, new since the last look marked). In /whatsnew, p asks a model for suggestions, after its cost and a second p. Feature whats_new: balanced and full; /tier whats_new on|off. Minimalist has only the release page's prompt.
 
-What /whatsnew sends: this project's saved memories, the settings in effect with secrets hidden and recent session titles, only to the provider of the model the call runs on (the aside role, else the session's model). Local terminals only. Counted in /usage as the whatsNew role.
+What p in /whatsnew sends: this project's saved memories, the settings in effect with secrets hidden and recent session titles, only to the provider of the model the call runs on (the aside role, else the session's model). Local terminals only. Counted in /usage as the whatsNew role.
 
-The model's answer is saved in whats-new-cache.json of the data directory under the version and the newest changelog section's hash: running /whatsnew again calls no model until either changes. Short page: at most 8 changes (New, Fixed, Changed) and a "more:" line; /whatsnew all lists the rest.
+The model's answer is saved in whats-new-cache.json of the data directory under the version and the newest changelog section's hash: p again calls no model until either changes. Which highlights were seen, tried or put away ("not for me") is kept in tui/whats-new.json; "not for me" hides one for good.
 
 Not possible: a changelog of a version newer than the running build (it is packed into the build), applying a pick without its preview and confirmation, or changing settings from the pasted prompt alone.
 

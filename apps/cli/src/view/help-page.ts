@@ -1,6 +1,6 @@
 import type { Line } from "../ui/theme"
 import { DEFAULT_BINDINGS, inlineKeyNames, keymapHelp, ACTION_LABEL, type Bindings, type KeyAction } from "../ui/keymap"
-import { keyText } from "../ui/key-labels"
+import { goToKey, keyText } from "../ui/key-labels"
 import { SLASH_COMMANDS, type SlashCommand } from "./commands"
 import { panelGrid } from "./deck"
 import { pickerFrame } from "./picker-frame"
@@ -49,6 +49,7 @@ export function helpKeyRows(bindings: Bindings = DEFAULT_BINDINGS): Row[] {
     ["↑ / ↓", "move between rows · previous prompts at the first and last"],
     ...actionRow(bindings, "queue.send"),
     ...actionRow(bindings, "queue.drop"),
+    ...(bindings.inline.get("\x0b") === "queue.drop" ? [[goToKey(), goToKey() === "ctrl+k" ? "go to a chat, bot, project or device (empty prompt, nothing queued)" : "go to a chat, bot, project or device"] as Row] : []),
     ["tab", "complete /command"],
     ...actionRow(bindings, "permission.next"),
     ...pairRow(bindings, "scroll.top", "scroll.bottom", "", "start of the chat / latest (empty prompt)"),

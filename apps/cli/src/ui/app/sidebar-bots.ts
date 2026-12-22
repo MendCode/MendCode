@@ -1,10 +1,12 @@
 import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
-import type { PickRequest } from "./new-chat-picker"
-import { ACTIVE_PREVIEW, isActiveSession, botChatsName, botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, isBotChatsId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold } from "../../view/sidebar-multi"
+import type { GoChats, GoToRequest, HubStart } from "./go-to"
+import { ACTIVE_PREVIEW, isActiveSession, botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold } from "../../view/sidebar-multi"
 import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, type ProjectInspection } from "../../view/sidebar-projects"
 import { markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
+import { shownState } from "../../view/bot-state-mark"
 import { mergeActivity, type ActivityEvent } from "../../view/session-activity"
+import { botChoice } from "../../view/model-label"
 import { sessionOrderAt } from "../../view/session-label"
 import { sidebarListsAll, sidebarSectionsWith } from "../../view/tui-profile"
 import { readFile, stat } from "node:fs/promises"
@@ -38,8 +40,10 @@ export type SidebarBots = ReturnType<typeof createSidebarBots>
 const BOTS_WINDOW_MS = 1000
 const JITTER_MS = 1500
 const SAFETY_MS = 60_000
-/** A list that failed is asked again this soon (jittered), not at the slow safety refresh; what it showed before stays meanwhile. */
+/** A list that failed is asked again this soon (jittered), twice as long after each failure up to the slow safety refresh; what it showed before stays meanwhile. */
 const RETRY_MS = 5_000
+/** An answer whose apps were still being asked is followed by one that waits for them, at most this many times in a row. */
+const FOLLOW_UPS = 2
 /** The list's own refreshes wait this long after the last key. */
 export const KEYS_REST_MS = 400
 const DURING_MAX = 200
@@ -99,6 +103,10 @@ export function createSidebarBots(ctx: AppContext) {
   let botsLoaded = false
   let othersLoaded = false
   let loadingBots = false
+  let followUps = 0
+  let retryMs = RETRY_MS
+  /** `r`: the next list waits for the apps the bots live in. */
+  let wantsFresh = false
   /** A chat was deleted while a bot list was being asked for: the answer may still hold it, so the list is asked again. */
   let removedWhileLoading = false
   /** Pushes that came while a bot list was being asked for, in order (at most `DURING_MAX`): the answer may predate them. */
@@ -164,6 +172,7 @@ export function createSidebarBots(ctx: AppContext) {
   function refresh() {
     release()
     stale = true
+    wantsFresh = true
     pump()
     requestFrame()
   }
@@ -219,7 +228,7 @@ export function createSidebarBots(ctx: AppContext) {
   /** Whether this list draws now; a flag turned off or a setting changed back hands the list to the classic one. */
   const live = () => botsOn() || allProjects()
 
-  async function loadBots() {
+  async function loadBots(fresh = false) {
     lastBotsAskAt = now()
     botsDueAt = undefined
     botsLoaded = true
@@ -227,7 +236,7 @@ export function createSidebarBots(ctx: AppContext) {
     loadingBots = true
     during.length = 0
     try {
-      const reply = await askBotList(input)
+      const reply = await askBotList(input, { fresh })
       // A failed ask keeps the bots drawn; an answer whose connector failed keeps that connector's bots from the last one (stale).
       botsStale = !reply.ok
       if (reply.ok) {
@@ -237,6 +246,9 @@ export function createSidebarBots(ctx: AppContext) {
         botsStale = next.external.length > answered.external.length || answered.external.some((bot) => bot.stale === true)
         botsGood = true
         report = next
+        // Shown at once with what is known; the newer answer takes its place when the apps have given it.
+        if (!answered.refreshing) followUps = 0
+        else if (followUps < FOLLOW_UPS) { followUps++; queueMicrotask(() => void loadBots(true).catch(() => undefined)) }
         // The answer is older than the pushes that came while it was on its way: they move the new report as they moved the old one.
         for (const event of during) report = patchBotReport(report, event, now()) ?? report
         botOfSession = botIndex(report)
@@ -268,11 +280,15 @@ export function createSidebarBots(ctx: AppContext) {
    */
   function loadAll(fresh = true) {
     stale = false
+    const asksApps = wantsFresh
+    wantsFresh = false
+    followUps = 0
     safetyAt = now() + SAFETY_MS + ctx.random() * JITTER_MS
     const missing = () => (botsOn() && !input.remote && (!botsGood || botsStale)) || (allProjects() && (!othersGood || othersStale))
     const wasMissing = missing()
-    void Promise.all([botsOn() ? loadBots() : undefined, allProjects() ? loadOthers() : undefined]).then(() => {
-      if (botsStale || othersStale) { safetyAt = Math.min(safetyAt ?? Number.POSITIVE_INFINITY, now() + RETRY_MS + ctx.random() * JITTER_MS); arm() }
+    void Promise.all([botsOn() ? loadBots(asksApps) : undefined, allProjects() ? loadOthers() : undefined]).then(() => {
+      if (botsStale || othersStale) { safetyAt = Math.min(safetyAt ?? Number.POSITIVE_INFINITY, now() + retryMs + ctx.random() * JITTER_MS); retryMs = Math.min(SAFETY_MS, retryMs * 2); arm() }
+      else retryMs = RETRY_MS
       if (fresh || (wasMissing && !missing())) { release(); requestFrame() }
     }).catch(() => undefined)
   }
@@ -405,7 +421,7 @@ export function createSidebarBots(ctx: AppContext) {
   /**
    * Chats this terminal started with a bot, by session id: the bot's name, or an external bot's row id. They sit under the bot from the
    * first frame that lists them (never under Projects), before any pushed summary or bot list says so. Starting one never opens a
-   * folded `chats` row: the row carries the open chat's bar instead.
+   * folded bot: its row carries the open chat's bar instead.
    */
   const chatHosts = new Map<string, string>()
   /** The newest blank chat this terminal opened for a bot in a folder (by bot and folder), while it may still hold an unsent message. */
@@ -416,13 +432,13 @@ export function createSidebarBots(ctx: AppContext) {
   }
 
   /** Whose chat a session is, with the look its bot carries (a MendCode bot's identity, or the generated one of an external bot); undefined for any other session. */
-  function chatLook(sessionId: string, known?: SessionSummary): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined {
+  function chatLook(sessionId: string, known?: Pick<SessionSummary, "agent" | "model">): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined {
     if (!botsOn() || !report) return undefined
     const session = known ?? sessions().find((candidate) => candidate.sessionId === sessionId)
     const named = chatHosts.get(sessionId) ?? botOfSession.get(sessionId) ?? (session?.agent !== undefined && report.bots.some((bot) => bot.name === session.agent) ? session.agent : undefined)
     const bot = named === undefined ? undefined : report.bots.find((candidate) => candidate.name === named)
-    if (bot) return { name: bot.name, shape: bot.identity.shape, color: bot.identity.color }
-    const external = report.external.find((candidate) => externalBotId(candidate) === named || (session?.model !== undefined && candidate.chat === session.model.model) || candidate.projects?.some((project) => project.sessions.some((member) => member.sessionId === sessionId)))
+    if (bot) return { name: bot.identity.displayName ?? bot.name, shape: bot.identity.shape, color: bot.identity.color }
+    const external = report.external.find((candidate) => externalBotId(candidate) === named || (session?.model !== undefined && reachesBot(candidate, session.model.model)))
     return external ? { name: external.name, shape: external.identity?.shape, color: external.identity?.color } : undefined
   }
 
@@ -451,6 +467,9 @@ export function createSidebarBots(ctx: AppContext) {
     return visits
   }
 
+  /** Active lists sessions: the projects always, and the bots where the list shows them. An extension's section waits for the full list. */
+  const activeSections = (activeOnly: boolean, sections: MultiInput["sections"]): MultiInput["sections"] => !activeOnly ? sections : sections.includes("projects") ? sections.filter((section) => section === "projects" || section === "bots") : [...sections.filter((section) => section === "bots"), "projects"]
+
   /** What the held rows were built for: another profile, flag or shape of the list is another list, taken as it is. */
   let heldFor: unknown[] = []
   function model(over: Partial<MultiInput> & { height: number; icons: boolean }): MultiInput {
@@ -470,9 +489,9 @@ export function createSidebarBots(ctx: AppContext) {
       working: state.tuiProfile.sidebarWorking,
       buttons: state.tuiProfile.sidebarButtons,
       now: now(),
-      ...(botsOn() && report && !activeOnly ? { bots: report } : {}),
-      // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone. Only the active sessions list in the Active view: projects alone.
-      sections: activeOnly ? ["projects"] : sidebarSectionsWith(state.tuiProfile, { botsOn: botsOn(), extension: state.ext?.active ? state.ext.sidebarSectionIds() : [] }),
+      ...(botsOn() && report ? { bots: report } : {}),
+      // Without the flag the bots-only sections and layouts have nothing to show: the list is the projects alone. The Active view keeps the bots and the projects of the list, in their order.
+      sections: activeSections(activeOnly, sidebarSectionsWith(state.tuiProfile, { botsOn: botsOn(), extension: state.ext?.active ? state.ext.sidebarSectionIds() : [] })),
       scope: allProjects() ? "all" : "folder",
       open,
       // Every active session lists: the preview cut and the age window are for the full list.
@@ -534,46 +553,45 @@ export function createSidebarBots(ctx: AppContext) {
   const pageOf = (key: string) => pageMore({ bump: () => revealed.set(key, (revealed.get(key) ?? 0) + REVEAL_PAGE), reset: () => revealed.delete(key) })
   const toggleMore = (id: string) => pageOf(moreDirectory(id))
 
-  /** Whether a row folds and how it is drawn now (a group, a bot's chats, a bot of whom the chats are asked); undefined for any other row. */
+  /** Whether a row folds and how it is drawn now (a project, a bot, another app's bots); undefined for any other row. */
   const foldState = (id: string) => multiFoldState(drawnModel(), id)
   /** Space, `←`/`→` on a header and a click on its arrow: folds an open header, opens a folded one. */
   function toggleFold(id: string) {
     const current = foldState(id)
     if (!current) return
     if (isGroupId(id)) open.set(groupDirectory(id), current !== "open")
-    else open.set(isBotId(id) ? botKey(botName(id)) : isBotChatsId(id) ? hostKey(botChatsName(id)) : id, current !== "open")
+    else open.set(isBotId(id) ? botKey(botName(id)) : id, current !== "open")
     release()
     requestFrame()
   }
   const toggleBotMore = (name: string) => pageOf(hostKey(name))
 
   /**
-   * Enter or a click on a row: a header (a project, a bot, its chats row, another app's bots) folds or opens and starts nothing, a more
-   * row reveals a page, the `+ New chat…` row opens the folder picker, a row of what a bot does in its own app opens it to read, a
+   * Enter or a click on a row: a header (a project, a bot, another app's bots) folds or opens and starts nothing, a more
+   * row reveals a page, the `+ New chat…` row opens the "Go to" window on its projects, a row of what a bot does in its own app opens it to read, a
    * session opens. A chat is started only by `newChat` (the `+` that ends a row, or `n`).
    */
   async function activate(id: string, deps: SidebarDeps) {
-    if (isNewChatId(id)) return pickFolder(undefined, deps)
+    if (isNewChatId(id)) return goTo(deps, "projects")
     if (isMoreProjectsId(id)) return pageMore({ bump: () => { projectsRevealed += REVEAL_PAGE }, reset: () => { projectsRevealed = 0 } })
     if (isMoreId(id)) return toggleMore(id)
     if (isBotMoreId(id)) return toggleBotMore(botMoreName(id))
-    if (isGroupId(id) || isExternalGroupId(id) || isBotChatsId(id) || isBotId(id) || isExternalBotId(id)) return toggleFold(id)
+    if (isGroupId(id) || isExternalGroupId(id) || isBotId(id) || isExternalBotId(id)) return toggleFold(id)
     if (isExternalActivityId(id)) return openActivity(id)
     state.sidebarFocus = false
     await deps.switchSession(id as SessionId)
   }
 
-  /** The bot a row belongs to: a bot's own row, its chats row, or one of its chats. The name of a MendCode bot or the row id of another app's. */
-  function hostOfRow(id: string): string | undefined {
+  /** The bot a row belongs to: a bot's own row, or one of its chats. The name of a MendCode bot or the row id of another app's. */
+  function hostOfRow(id: string, known?: SessionSummary): string | undefined {
     if (isBotId(id)) return botName(id)
     if (isExternalBotId(id)) return id
-    if (isBotChatsId(id)) return botChatsName(id)
     if (isBotMoreId(id)) return botMoreName(id)
     if (isGroupId(id) || isMoreId(id) || isMoreProjectsId(id) || isNewChatId(id) || isExternalGroupId(id) || isExternalActivityId(id)) return undefined
-    const session = sessions().find((candidate) => candidate.sessionId === id)
+    const session = known ?? sessions().find((candidate) => candidate.sessionId === id)
     const named = chatHosts.get(id) ?? botOfSession.get(id) ?? (session?.agent !== undefined && report?.bots.some((bot) => bot.name === session.agent) ? session.agent : undefined)
     if (named !== undefined) return named
-    const external = report?.external.find((candidate) => (session?.model !== undefined && candidate.chat === session.model.model) || candidate.projects?.some((project) => project.sessions.some((member) => member.sessionId === id)))
+    const external = report?.external.find((candidate) => (session?.model !== undefined && reachesBot(candidate, session.model.model)) || candidate.projects?.some((project) => project.sessions.some((member) => member.sessionId === id)))
     return external ? externalBotId(external) : undefined
   }
 
@@ -586,15 +604,15 @@ export function createSidebarBots(ctx: AppContext) {
     if (isGroupId(id)) return startFolderChat(groupDirectory(id), deps)
     if (isMoreId(id)) return startFolderChat(moreDirectory(id), deps)
     const host = hostOfRow(id)
-    if (host !== undefined) return pickFolder(host, deps)
+    if (host !== undefined) return pickBotFolder(host, deps)
     const session = isNewChatId(id) || isMoreProjectsId(id) || isExternalGroupId(id) || isExternalActivityId(id) ? undefined : sessions().find((candidate) => candidate.sessionId === id)
     if (session) return startFolderChat(session.directory, deps)
-    return pickFolder(undefined, deps)
+    return goTo(deps, "projects")
   }
   const openedCanonical = () => probe.canonical(openedDirectory())
 
-  /** The folders a new chat can start in without typing: the open one, then every folder with a session, the one a person wrote in last first. */
-  function knownFolders(list: readonly SessionSummary[]): string[] {
+  /** When each folder a chat can start in was last written in by a person; hidden, scratch and dot folders are not among them. */
+  function folderTimes(list: readonly SessionSummary[]): Map<string, number> {
     const latest = new Map<string, number>()
     for (const session of list) {
       if (session.archivedAt !== undefined || !probe.eligible(session.directory)) continue
@@ -602,66 +620,121 @@ export function createSidebarBots(ctx: AppContext) {
       if (hiddenSet().has(directory)) continue
       latest.set(directory, Math.max(latest.get(directory) ?? 0, sessionOrderAt(session)))
     }
+    return latest
+  }
+  /** The folders a new chat can start in without typing: the open one, then every folder with a session, the one a person wrote in last first. */
+  function knownFolders(latest: ReadonlyMap<string, number>): string[] {
     const opened = openedDirectory()
     const ranked = [...latest].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([directory]) => directory).filter((directory) => directory !== opened && directory !== openedCanonical())
     return [...(opened ? [opened] : []), ...ranked]
   }
 
-  /** The sessions the modal ranks its recent folders from: the list's own, or, when it holds one folder only, a bounded ask for the newest of every folder. */
-  async function recentSessions(): Promise<readonly SessionSummary[]> {
-    if (allProjects()) return sessions()
-    const reply = await input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).catch(() => undefined)
-    const asked = reply?.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
-    return asked ?? sessions()
+  /** The sessions of every folder for the "Go to" window: undefined when the list already holds them fresh, else one bounded ask. */
+  function askSessions(): Promise<readonly SessionSummary[]> | undefined {
+    if (allProjects() && othersGood && !othersStale && !stale) return undefined
+    return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then((reply) => {
+      const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
+      if (!asked) return sessions()
+      const known = new Set(asked.map((session) => session.sessionId))
+      return [...asked, ...state.sessions.filter((session) => !known.has(session.sessionId))]
+    }, () => sessions())
   }
+  /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */
+  const askBots = () => !botsOn() || input.remote || (botsGood && !botsStale && !stale) ? undefined : loadBots().catch(() => undefined)
 
-  /** The "New chat" modal (ui/app/new-chat-picker.ts), loaded by its first use; `host` makes it "Chat with <bot>". */
-  async function pickFolder(host: string | undefined, deps: SidebarDeps) {
-    const external = host !== undefined && isExternalBotId(host) ? externalOf(host) : undefined
-    if (host !== undefined && isExternalBotId(host) && !external) return say("that bot is gone from the list · /bot list shows them", "warning")
-    if (external && !external.chat) return say(`${external.name} cannot be chatted with from here`, "warning")
-    state.sidebarPicker ??= (await import("./new-chat-picker")).createNewChatPicker(ctx)
-    const recent = await recentSessions()
-    await state.sidebarPicker.show({
-      title: host === undefined ? "New chat" : `Chat with ${external?.name ?? host}`,
-      folders: knownFolders(recent),
+  /** What every form of the window needs to offer folders, from a list of sessions. */
+  function folderRequest(list: readonly SessionSummary[], latest = folderTimes(list)): Pick<GoToRequest, "folders" | "base" | "home" | "remote" | "hubFolders"> {
+    return {
+      folders: knownFolders(latest),
       base: openedDirectory() || home,
       home,
       remote: Boolean(input.remote),
-      hubFolders: new Set(recent.filter((session) => session.hub !== undefined && session.archivedAt === undefined && probe.eligible(session.directory)).map((session) => probe.canonical(session.directory))),
-      ...(host === undefined && !input.remote ? { ...hubStartOf(recent, deps), findHub: () => findHub(recent, deps) } : {}),
-      async start(directory) {
-        release()
-        if (host === undefined) return startFolderChat(directory, deps)
-        state.sidebarFocus = false
-        const sessionId = external ? await createExternalSession(external, directory) : await createBotSession(host, directory)
-        if (!sessionId) return
-        await deps.switchSession(sessionId)
-        startNewChatPanel(ctx)
-      },
+      hubFolders: new Set(list.filter((session) => session.hub !== undefined && session.archivedAt === undefined && probe.eligible(session.directory)).map((session) => probe.canonical(session.directory))),
+    }
+  }
+
+  const goToWindow = async () => state.goTo ??= (await import("./go-to")).createGoTo(ctx)
+
+  /**
+   * The "Go to" window (ui/app/go-to.ts, loaded by its first use) over every chat, bot, project and device. It opens at once on what this
+   * terminal holds; the daemon is asked once for what is missing, and nothing is asked for while the user types.
+   */
+  async function goTo(deps: SidebarDeps, tab?: GoToRequest["tab"]) {
+    const opening = await goToWindow()
+    const make = (list: readonly SessionSummary[]): GoToRequest => {
+      const latest = folderTimes(list)
+      const chats: GoChats = {
+        sessions: list,
+        ...(botsOn() && report ? { bots: report } : {}),
+        current: state.sessionId,
+        folderAt: latest,
+        botOf(session) {
+          const host = hostOfRow(session.sessionId, session)
+          const look = host === undefined ? undefined : chatLook(session.sessionId, session)
+          return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
+        },
+        async open(sessionId) {
+          state.sidebarFocus = false
+          await deps.switchSession(sessionId)
+        },
+        chatWith: (id, directory) => startBotChat(isBotId(id) ? botName(id) : id, directory ?? (openedDirectory() || home), deps),
+      }
+      return {
+        title: "Go to", ...(tab ? { tab } : {}), ...folderRequest(list, latest), chats,
+        ...(!input.remote ? { ...hubStartOf(list, deps), findHub: () => findHub(list, deps) } : {}),
+        start: (directory) => startFolderChat(directory, deps),
+      }
+    }
+    const asked = askSessions()
+    const bots = askBots()
+    await opening.show(make(sessions()), asked || bots ? Promise.all([asked, bots]).then(([list]) => make(list ?? sessions())) : undefined)
+  }
+
+  /** The window for a bot's new chat: the same one, asking only for the folder ("Chat with <bot>"). */
+  async function pickBotFolder(host: string, deps: SidebarDeps) {
+    const external = isExternalBotId(host) ? externalOf(host) : undefined
+    if (isExternalBotId(host) && !external) return say("that bot is gone from the list · /bot list shows them", "warning")
+    if (external && !external.chat) return say(`${external.name} cannot be chatted with from here`, "warning")
+    const opening = await goToWindow()
+    const make = (list: readonly SessionSummary[]): GoToRequest => ({
+      title: `Chat with ${external?.name ?? report?.bots.find((bot) => bot.name === host)?.identity.displayName ?? host}`,
+      ...folderRequest(list),
+      start: (directory) => startBotChat(host, directory, deps),
     })
-    requestFrame()
+    await opening.show(make(sessions()), askSessions()?.then(make))
+  }
+
+  /** A chat with a bot (its name, or the row id of another app's) in that folder. */
+  async function startBotChat(host: string, directory: string, deps: SidebarDeps) {
+    const external = isExternalBotId(host) ? externalOf(host) : undefined
+    if (isExternalBotId(host) && !external) return say("that bot is gone from the list · /bot list shows them", "warning")
+    release()
+    state.sidebarFocus = false
+    const sessionId = external ? await createExternalSession(external, directory) : await createBotSession(host, directory)
+    if (!sessionId) return
+    await deps.switchSession(sessionId)
+    startNewChatPanel(ctx)
   }
 
   /**
-   * The sync hub the modal may browse and start chats on (docs/sync.md, "Start on the hub"): known from the chats it owns that this machine holds
+   * The sync hub the window may browse and start chats on (docs/sync.md, "Start on the hub"): known from the chats it owns that this machine holds
    * (their `hub` and `hubDirectory`), the newest folder first, so nothing is asked of the daemon to show it. The chat runs on the model of the open chat.
    */
-  function hubStartOf(list: readonly SessionSummary[], deps: SidebarDeps): { hubStart?: NonNullable<PickRequest["hubStart"]> } {
+  function hubStartOf(list: readonly SessionSummary[], deps: SidebarDeps): { hubStart?: HubStart } {
     const owned = list.filter((session) => session.hub !== undefined && session.archivedAt === undefined).sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a))
     const name = owned[0]?.hub
     return name ? { hubStart: hubWith(name, [...new Set(owned.flatMap((session) => session.hubDirectory ? [session.hubDirectory] : []))], deps) } : {}
   }
 
-  /** The hub this machine syncs with when none of its chats names one yet (a fresh device): asked once, after the modal is up. */
-  async function findHub(list: readonly SessionSummary[], deps: SidebarDeps): Promise<NonNullable<PickRequest["hubStart"]> | undefined> {
+  /** The hub this machine syncs with when none of its chats names one yet (a fresh device): asked once, after the window is up. */
+  async function findHub(list: readonly SessionSummary[], deps: SidebarDeps): Promise<HubStart | undefined> {
     if (hubStartOf(list, deps).hubStart) return undefined
     const reply = await input.send({ type: "sync.control", input: { action: "status" } })
     const status = reply.ok ? reply.result as { mode?: unknown; remote?: unknown } | undefined : undefined
     return status?.mode === "device" && typeof status.remote === "string" ? hubWith(status.remote, [], deps) : undefined
   }
 
-  function hubWith(name: string, folders: readonly string[], deps: SidebarDeps): NonNullable<PickRequest["hubStart"]> {
+  function hubWith(name: string, folders: readonly string[], deps: SidebarDeps): HubStart {
     const model = state.effectiveModel
     return {
       name,
@@ -746,20 +819,24 @@ export function createSidebarBots(ctx: AppContext) {
     await loadBots()
     const external = externalOf(id)
     if (!external) return say("that bot is gone from the list · /bot list shows them", "warning")
+    let known = external
     const { createBotCard, foldersFor } = await import("../../view/bot-card-page")
-    const bot = { name: external.name, description: external.description ?? "", identity: external.identity ?? { origin: external.origin }, ...(external.model ? { model: external.model } : {}), file: "", state: external.state, projects: external.projects ?? [] }
+    const viewOf = (external: ExternalBotInfo) => ({
+      bot: { name: external.name, description: external.description ?? "", identity: external.identity ?? { origin: external.origin }, ...(external.model ? { model: external.model } : {}), file: "", state: external.state, projects: external.projects ?? [] },
+      external: { app: external.app, place: external.place, doing: external.doing, offline: shownState(external) === "offline", running: external.activity, chats: external.recent },
+    })
+    const view = viewOf(external)
     state.botCard?.stop()
     const close = () => { card.stop(); if (state.botCard === card) state.botCard = undefined; state.page = "chat"; requestFrame() }
     const card = createBotCard({
-      bot,
-      folders: foldersFor(bot, [...new Set(sessions().map((session) => session.directory))]),
-      external: { app: external.app, running: external.activity, chats: external.recent },
+      ...view,
+      folders: foldersFor(view.bot, [...new Set(sessions().map((session) => session.directory))]),
       actions: {
         redraw: requestFrame,
         close,
         async openAppChat(session) {
           close()
-          await (await import("./bot-activity")).openBotActivity(ctx, { bot: external, session, known: [...(external.activity ?? []), ...(external.recent ?? [])].find((chat) => chat.id === session) })
+          await (await import("./bot-activity")).openBotActivity(ctx, { bot: external, session, known: [...(known.activity ?? []), ...(known.recent ?? [])].find((chat) => chat.id === session) })
         },
         async openSession(sessionId) {
           close()
@@ -781,6 +858,12 @@ export function createSidebarBots(ctx: AppContext) {
     state.botCard = card
     state.page = "bot"
     requestFrame()
+    // A cloud bot's page opens with what is known and takes its chats as the account has them now.
+    if (external.place !== "cloud") return
+    void askBotList(input, { fresh: true, bot: external.id }).then((reply) => {
+      const now = reply.ok ? (reply.result as BotListReport).external.find((bot) => externalBotId(bot) === id) : undefined
+      if (now && state.botCard === card) { known = now; card.update(viewOf(now)) }
+    }).catch(() => undefined)
   }
 
   /** The daemon opens the app (`open -a` on macOS; elsewhere it says it cannot): the terminal client starts no process. */
@@ -817,8 +900,8 @@ export function createSidebarBots(ctx: AppContext) {
     noteChat(sessionId, name)
     // The blank chat it reuses may be the one already open (the home screen's), so no session switch reloads the model: the row
     // under the prompt names the bot's model now.
-    const model = report?.bots.find((bot) => bot.name === name)?.model
-    if (model && state.sessionId === sessionId) { state.effectiveModel = { model }; requestFrame() }
+    const choice = botChoice<ModelChoice>(report?.bots.find((bot) => bot.name === name), { models: state.modelReport?.models })
+    if (choice && state.sessionId === sessionId) { state.effectiveModel = choice; requestFrame() }
     return sessionId as SessionId
   }
 
@@ -911,5 +994,5 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, releaseChat, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, newChatAnywhere: (deps: SidebarDeps) => pickFolder(undefined, deps), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, botNames, releaseChat, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

@@ -36,6 +36,7 @@ test("accept does not apply; planning-only Enter accepts; reject sends a reason 
     const h = await planHarness(100, 30, action === "plan" ? "plan" : "implementation")
     if (action === "reject") { await h.app.onKey("r"); await h.type("Missing tests"); await h.app.onKey("\r") }
     else await h.app.onKey(action === "accept" ? "a" : action === "plan" ? "\r" : "\x1b")
+    if (action === "accept") expect(h.text().join("\n")).toContain("plan accepted, not started")
     expect(h.sentOf("request.resolve").at(-1)).toMatchObject({ decision: { action: action === "plan" ? "accept" : action, ...(action === "reject" ? { reason: "Missing tests" } : {}) } })
   }
 })

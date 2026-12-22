@@ -8,6 +8,7 @@ import type { BotFormState } from "../../view/bot-form"
 import { activeTheme, colorDepth } from "../theme"
 import { createTextPageState, preload } from "../lazy-pages"
 import { loadEditorLauncher } from "../external-editor"
+import { askBotList } from "./bot-list-ask"
 import type { AppContext } from "./context"
 
 const strip = (message: string) => message.replace(/^\[(?:BOT|BOTS|DAEMON)\]:\s*/, "")
@@ -148,7 +149,8 @@ export async function runBotCommand(ctx: AppContext, args: string, options: { fr
   }
 
   if (words.kind === "list") {
-    const reply = await input.send({ type: "bot.list" })
+    const first = await askBotList(input)
+    const reply = first.ok && (first.result as BotListReport).refreshing ? await askBotList(input, { fresh: true }) : first
     if (!reply.ok) return fail(strip(reply.error.message))
     const report = reply.result as BotListReport
     if (report.bots.length || report.external.length) state.botsKnown = true
@@ -180,7 +182,7 @@ export async function runBotCommand(ctx: AppContext, args: string, options: { fr
       say("writing the bot…")
       const drafted = await input.send({ type: "bot.draft", directory, ...(words.name ? { name: words.name } : {}), description: words.description })
       if (!drafted.ok) return fail(strip(drafted.error.message))
-      const draft = drafted.result as { name: string; description: string; prompt: string; shape?: BotShape; color?: BotColor; fallback?: string }
+      const draft = drafted.result as { name: string; displayName?: string; description: string; prompt: string; shape?: BotShape; color?: BotColor; fallback?: string }
       if (draft.fallback) say(`the model's draft was not used: ${draft.fallback} · the plain template is in the form`, "warning")
       return openBotForm(ctx, newBotForm({ ...common, draft }))
     }

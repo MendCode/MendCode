@@ -1,5 +1,6 @@
 import type { TuiActions } from "@mendcode/extension-api"
 import { EDIT_ACTIONS, EDIT_KEYS, type EditAction } from "../view/editor-actions"
+import { CMD_K } from "./keyboard-protocol"
 import { keyText, preferChord } from "./key-labels"
 
 /**
@@ -20,6 +21,8 @@ export type KeyAction =
   | "message.undo" | "message.redo" | "session.timeline" | "session.export" | "sidebar.toggle" | "panel.toggle" | "scratch.edit"
   // The left list's search (`/` in the focused list): sessions, projects and bots by name.
   | "sidebar.search" | "sidebar.active"
+  // The "Go to" window over every chat, bot, project and device (docs/sidebar.md).
+  | "goto.open"
   // The last mermaid diagram of the session, full screen (/diagram).
   | "diagram.open" | "messages.open"
   | "session.history" | "variant.list" | "extensions.open" | "scroll.line-up" | "scroll.line-down" | "scroll.half-up" | "scroll.half-down" | "message.next" | "message.previous" | "message.last-user" | "messages.conceal"
@@ -50,7 +53,7 @@ export const KEY_ACTIONS: readonly KeyAction[] = [
   "new", "sessions", "model", "theme", "compact", "quit", "agents", "help", "usage", "changes", "dock", "model.next", "effort.next",
   "palette", "tools.expand", "permission.next", "view.next", "queue.send", "queue.drop", "queue.flip", "image.paste", "scroll.top", "scroll.bottom", "scroll.up", "scroll.down",
   "edit.undo", "edit.redo", "stash.push", "stash.pop", "editor.open", "message.copy", "drafts.restore",
-  "message.undo", "message.redo", "session.timeline", "session.export", "sidebar.toggle", "sidebar.search", "sidebar.active", "panel.toggle", "scratch.edit", "diagram.open", "messages.open",
+  "message.undo", "message.redo", "session.timeline", "session.export", "sidebar.toggle", "sidebar.search", "sidebar.active", "goto.open", "panel.toggle", "scratch.edit", "diagram.open", "messages.open",
   "session.history", "variant.list", "extensions.open", "scroll.line-up", "scroll.line-down", "scroll.half-up", "scroll.half-down", "message.next", "message.previous", "message.last-user", "messages.conceal",
   "session.child.first", "session.child.next", "session.child.previous", "session.parent", "transcript.find", "voice.toggle", "details.toggle", "block.copy",
   "effort.previous", "history.search", "queue.edit", "shortcuts.toggle", "backtrack.open", "history.previous", "history.next",
@@ -144,6 +147,7 @@ export const DIRECT_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x1bl": "comment.list", "\x1b[108;3u": "comment.list", // alt+l: the pending comments as a list
   "\x1b[12;2~": "model.previous", "\x1b[1;2Q": "model.previous", "\x1a": "terminal.suspend",
   "\x14": "dock", // ctrl+t
+  [CMD_K]: "goto.open", // cmd+k, where the terminal hands it over; ctrl+k does the same on an empty prompt with nothing queued (ui/app/keys.ts)
   "\x06": "transcript.find", // ctrl+f (the arrow keys still move the prompt cursor)
   "\x1bOQ": "model.next", // F2
   "\x1b[12~": "model.next",
@@ -185,7 +189,7 @@ export const INLINE_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x1b[Z": "permission.next", // shift+tab
   "\t": "view.next", // tab on an empty prompt (a menu or text keeps tab for completion)
   "\x13": "queue.send", // ctrl+s
-  "\x0b": "queue.drop", // ctrl+k
+  "\x0b": "queue.drop", // ctrl+k; with nothing queued it opens "Go to" (ui/app/keys.ts)
   "\x1b[13;6u": "queue.flip", // ctrl+shift+enter: send this one message the other way (ctrl+enter stays a newline)
   "\x1b[27;6;13~": "queue.flip",
   "\x16": "image.paste", // ctrl+v
@@ -337,6 +341,7 @@ export const ACTION_LABEL: Readonly<Record<KeyAction, string>> = {
   "sidebar.toggle": "toggle the sidebar",
   "sidebar.search": "search the session list (sessions, projects, bots)",
   "sidebar.active": "list only the active sessions (working or waiting), or all",
+  "goto.open": "go to a chat, bot, project or device",
   "panel.toggle": "toggle the right panel",
   "scratch.edit": "edit the scratch note",
   "diagram.open": "open the last diagram full screen",
@@ -395,6 +400,7 @@ export function keyName(seq: string): string | undefined {
   if (letter) return `${modifier(letter[2]!)}+${letter[1] === "13" ? "enter" : String.fromCharCode(Number(letter[1]))}`
   const tilde = /^\x1b\[(3|12);([2-7])~$/.exec(seq)
   if (tilde) return `${modifier(tilde[2]!)}+${tilde[1] === "3" ? "delete" : "f2"}`
+  if (seq === CMD_K) return "cmd+k"
   if (seq === "\x1b[1;2Q") return "shift+f2"
   if (/^\x1b[\x01-\x1a]$/.test(seq)) return `ctrl+alt+${String.fromCharCode(seq.charCodeAt(1) + 96)}`
   const modified = /^\x1b\[(\d+);7u$/.exec(seq)
@@ -426,7 +432,8 @@ export function keymapHelp(bindings: Bindings = DEFAULT_BINDINGS): Array<{ keys:
   }
   // F2 arrives as two sequences: one row per distinct name and meaning.
   const direct = new Map<string, { keys: string; label: string }>()
-  for (const [seq, bound] of bindings.direct) direct.set(`${describe(seq)}\0${boundLabel(bound)}`, { keys: keyText("label" in bound ? bound.label : describe(seq)), label: boundLabel(bound) })
+  // ⌘K as shipped is in the help's own "Go to" row, which names it only once this terminal has sent it (`goToKey`).
+  for (const [seq, bound] of bindings.direct) if (seq !== CMD_K || boundLabel(bound) !== ACTION_LABEL["goto.open"]) direct.set(`${describe(seq)}\0${boundLabel(bound)}`, { keys: keyText("label" in bound ? bound.label : describe(seq)), label: boundLabel(bound) })
   return [...chords.values(), ...direct.values()]
 }
 

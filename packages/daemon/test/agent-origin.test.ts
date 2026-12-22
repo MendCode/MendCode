@@ -28,6 +28,9 @@ describe("what an agent-origin client may ask", () => {
     expect(agentCommandClass("user.submit")).toBe("capped")
     // The project backlog is the user's list: a session reads it and never writes it.
     expect(agentCommandClass("backlog.get")).toBe("open")
+    // Bots: a session sees who works and reads a bot's chat, as it does any session; making, changing or deleting one is the user's.
+    expect(["bot.list", "bot.activity"].map(agentCommandClass)).toEqual(["open", "open"])
+    expect(["bot.create", "bot.save", "bot.delete", "bot.duplicate", "bot.draft", "bot.memory"].map(agentCommandClass)).toEqual(Array(6).fill("owner"))
     // Memory: the read-only view is open to a session's shell; the control plane (edit, delete, config, imports) stays the user's.
     expect(agentCommandClass("memory.inspect")).toBe("open")
     expect(agentCommandClass("memory.control")).toBe("owner")

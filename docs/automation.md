@@ -542,8 +542,10 @@ mendcode workflow save-run <id> <name>         # keep a run's script as a saved 
 mendcode workflow events|artifacts|receipt <id> [--limit N] [--before SEQ]
 mendcode workflow export <id> [--format json|markdown]
 
-mendcode bot list [--json]                     # every bot: state, chats, schedules (read only)
-mendcode bot show NAME [--json]                # one bot's chats by folder, and its schedules
+mendcode bot list [--json]                     # every bot: who works and on what, chats, schedules
+mendcode bot show NAME [--json]                # one bot's chats by folder and in its app, and its schedules
+mendcode bot send NAME "text" [--new] [--async] [--timeout SECONDS] [--json]   # talk to a bot, print its answer
+mendcode bot read NAME [CHAT] [--limit N] [--json]   # the newest messages of one of its chats
 
 mendcode area [list]
 mendcode area add <name> <folder>... [--permission ask|edits|full]

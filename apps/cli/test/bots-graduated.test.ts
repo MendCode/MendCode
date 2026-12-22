@@ -24,7 +24,7 @@ function botApp({ agentFile = false, settings = {}, profile = {}, hermesHome, ru
     { sessionId: chat, title: "Review the diff", directory: "/work/app", createdAt: NOW - 4 * 60 * MINUTE, updatedAt: NOW - 3 * 60 * MINUTE, lastSeq: 0, state: "idle", queued: 0, agent: "calm" },
     ...others,
   ]
-  const report = { bots: [{ name: "calm", description: "A calm reviewer", identity: { shape: "circle", color: "success", origin: "mendcode" }, file: "/d/agents/calm.md", state: "idle", projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: chat, title: "Review the diff", status: "idle", updatedAt: NOW }] }] }], external: [], problems: [] }
+  const report = { bots: [{ name: "calm", description: "A calm reviewer", identity: { shape: "circle", color: "success", origin: "mendcode" }, file: "/d/agents/calm.md", state: "idle", projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: chat, title: "Review the diff", status: "idle", updatedAt: NOW - 3 * 60 * MINUTE }] }] }], external: [], problems: [] }
   const dataDir = tempDir()
   const clock = { at: NOW }
   writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...profile })

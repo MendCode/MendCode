@@ -1,0 +1,13 @@
+{
+  "id": "bots",
+  "title": "Bots that looked idle",
+  "headline": "A bot shows when it is working",
+  "text": "A Hermes bot another chat is asking now shows as working, with that conversation listed under it.",
+  "example": ["BOTS", "● helper  working", "  Review the release notes  now", "◌ writer  idle"],
+  "command": "/bot",
+  "audience": "people with bots",
+  "change": "A Hermes bot in the sidebar shows working",
+  "rank": 3,
+  "for": "bots",
+  "fixed": true
+}

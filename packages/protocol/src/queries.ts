@@ -1535,10 +1535,12 @@ export { InteractionReport, MemorySideChatResponse } from "./interaction-http"
  * test. Everything is built on first use, and it lives here (not in a module of its own) so start-up loads no extra module.
  */
 const botName = lazyValue(() => z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/))
+const botDisplayName = () => z.string().min(1).max(40).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
 
 const botParts = lazyValue(() => {
   const state = z.enum(["working", "waiting", "idle", "problem"])
   const identity = z.strictObject({
+    displayName: botDisplayName().optional(),
     shape: z.enum(BOT_SHAPES).optional(),
     color: z.enum(BOT_COLORS).optional(),
     avatar: z.string().min(1).max(4096).optional(),
@@ -1606,8 +1608,14 @@ const botParts = lazyValue(() => {
     model: z.string().max(100).optional(),
     /** The model id that starts a chat with it (`acp:hermes-<profile>`); absent when the connector cannot chat. */
     chat: z.string().min(1).max(100).optional(),
+    /** Agents the user set up by hand (`acp:<name>`) that run this same bot: their chats are the bot's too. */
+    also: z.array(z.string().min(1).max(100)).max(20).optional(),
     /** The app the bot lives in, as `open -a` names it, for "Open in <app>". */
     app: z.string().min(1).max(100).optional(),
+    /** Where the bot lives, when its app has some in the user's cloud account: there, or only on this machine. */
+    place: z.enum(["cloud", "local"]).optional(),
+    /** What a working bot is on, in its app's own words, and since when. */
+    doing: z.strictObject({ title: z.string().max(200).optional(), since: z.number().int().nonnegative().optional() }).optional(),
     /** The MendCode sessions on its chat model, by folder, as a MendCode bot's chats are (the daemon fills it; the app's own server-side history is not read). */
     projects: z.array(project).optional(),
     /** The state the app itself reported, before its MendCode chats are counted: it stands whenever those chats are all idle. */
@@ -1616,13 +1624,15 @@ const botParts = lazyValue(() => {
     activity: z.array(appSession).max(8).optional(),
     /** The newest sessions it has finished in its own app (the running ones are in `activity`), newest first (at most 30). Read-only: the app's own history, not MendCode sessions. */
     recent: z.array(appSession).max(30).optional(),
-    /** The app did not answer the last refresh: this is the last list it gave, kept so the bot stays usable; lists mark it. */
+    /** The app did not answer the last refresh: this is the last list it gave, kept so the bot stays usable. What it does now is not known: an `idle` here reads as offline. */
     stale: z.boolean().optional(),
   })
   const report = z.strictObject({
     bots: z.array(info),
     external: z.array(external),
     problems: z.array(z.strictObject({ file: z.string(), message: z.string() })),
+    /** An app's newer answer is on its way: `bot.list` with `fresh` waits for it. */
+    refreshing: z.boolean().optional(),
   })
   return { state, identity, session, project, schedule, info, external, report }
 })
@@ -1641,8 +1651,11 @@ export type BotListReport = z.infer<BotParts["report"]>
 
 const botBase = { id: CommandId, clientId: ClientId }
 
-/** Read-only. Ack: `BotListReport`. */
-export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list") }))
+/**
+ * Read-only. Answers at once with what is known; `fresh` waits for the apps the bots live in (seconds when one is in the cloud), and
+ * `bot` (an external bot's id) also reads that bot's own chats again. Ack: `BotListReport`.
+ */
+export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list"), fresh: z.boolean().optional(), bot: z.string().min(1).max(200).optional() }))
 
 /**
  * Writes `~/.mendcode/agents/<name>.md` with a `bot:` block and `permission: smart`. With `generate` the configured model writes
@@ -1653,7 +1666,8 @@ export const BotCreate = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.create"),
   directory: z.string().min(1).max(4096),
-  name: botName().optional(),
+  name: z.union([botName(), botDisplayName()]).optional(),
+  displayName: botDisplayName().optional(),
   description: z.string().trim().min(1).max(300),
   generate: z.boolean().optional(),
   model: z.string().min(1).max(100).regex(/^\S+$/).optional(),
@@ -1674,6 +1688,7 @@ export const BotSave = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.save"),
   name: botName(),
+  displayName: botDisplayName().optional(),
   create: z.boolean(),
   description: z.string().trim().min(1).max(300).optional(),
   /** The personality: the markdown body of the agent file. */
@@ -1694,7 +1709,7 @@ export const BotDraft = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.draft"),
   directory: z.string().min(1).max(4096),
-  name: botName().optional(),
+  name: z.union([botName(), botDisplayName()]).optional(),
   description: z.string().trim().min(1).max(300),
   model: z.string().min(1).max(100).regex(/^\S+$/).optional(),
 }))

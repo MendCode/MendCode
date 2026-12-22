@@ -12,6 +12,8 @@ import type { createAgents } from "./agents"
 import { noteRecent } from "../../view/model-prefs"
 import type { PermissionMode, ModelsReport, SessionId } from "@mendcode/protocol"
 import { workflowOf } from "../../view/session-label"
+import { configureKeyLabels, keyLabelState } from "../key-labels"
+import { CMD_K } from "../keyboard-protocol"
 import { COMMENT_KEY, KEY_ACTIONS, LEADER_TIMEOUT_MS, resolveKey, type BindingAction } from "../keymap"
 import { sidebarButtonExtension } from "@mendcode/protocol/wire"
 import { mouseGesture } from "../mouse-gestures"
@@ -95,6 +97,8 @@ export function createKeys(ctx: AppContext, actions: {
   tuiActions: TuiActions
   rewind: ReturnType<typeof createSession>["rewind"]
   confirmGoalPrompt: ReturnType<typeof createGoal>["confirmGoalPrompt"]
+  goalAction: ReturnType<typeof createGoal>["goalAction"]
+  goalCardKey: ReturnType<typeof createGoal>["goalCardKey"]
   /** ctrl+s with the usage-limit bar open (false when it is not) and a click on one of its chips. */
   limitKey: () => Promise<boolean>
   limitClick: (row: number, col: number) => Promise<boolean>
@@ -154,7 +158,7 @@ export function createKeys(ctx: AppContext, actions: {
     // A loopback address in a chat the hub runs is the hub's own: forward its port first (docs/sync.md, "Ports of a hub chat").
     if (loopbackPort(url) !== undefined && [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)) { void portsFor(ctx).then((ports) => ports.click(url)); return }
     void input.send({ type: "url.open", url }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message}`) })
-  }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }), openChild: (taskId) => void actions.openAgent(taskId).then(() => ctx.requestFrame()) })
+  }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }), goalAction: (action) => void actions.goalAction(action), openChild: (taskId) => void actions.openAgent(taskId).then(() => ctx.requestFrame()) })
   const vim = ctx.vim
   const optionKeys = createOptionKeys(ctx)
   /** A session row of the list opens its chat; a workflow's run opens on /workflows, where its tasks are. */
@@ -167,6 +171,14 @@ export function createKeys(ctx: AppContext, actions: {
     await actions.switchSession(id)
   }
   const rowActions = { ...actions, switchSession: openRow }
+  /** ctrl+k as shipped (a rebound key keeps only its own meaning), on an empty prompt with nothing queued and nothing to answer. */
+  const opensGoTo = (key: string) => key === "\x0b" && state.bindings.inline.get(key) === "queue.drop" && editor.isEmpty() && state.transcript.queue.length === 0 && !state.shellMode && !actions.pendingPanelRequest()
+  /** The "Go to" window over everything (ui/app/go-to.ts); the inline screen has no cards and opens the sessions instead. */
+  async function openGoTo() {
+    if (input.screen.inline) return void await actions.runSlash("/sessions")
+    state.sidebarBots ??= (await import("./sidebar-bots")).createSidebarBots(ctx)
+    await state.sidebarBots.goTo(rowActions)
+  }
   /** Vim mode applies to the prompt while the setting is on; switching it off drops back to plain insert. */
   function vimOn() {
     if (!state.tuiProfile.vimMode && vim.mode !== "insert") vim.reset()
@@ -329,8 +341,10 @@ export function createKeys(ctx: AppContext, actions: {
     if (state.page === "chat" && state.promptSearch && await actions.composer.searchKey(key)) return requestFrame()
     // The left list's search takes every key but the mouse while it is open (ui/app/sidebar-search.ts).
     if (state.page === "chat" && state.sidebarSearch?.isOpen() && await state.sidebarSearch.key(key, actions)) return requestFrame()
-    // The "New chat in…" folder picker does the same (ui/app/new-chat-picker.ts).
-    if (state.page === "chat" && state.sidebarPicker?.isOpen() && await state.sidebarPicker.key(key)) return requestFrame()
+    if (key === CMD_K && !keyLabelState().cmdKWorks) configureKeyLabels({ cmdKWorks: true })
+    // The "Go to" window does the same (ui/app/go-to.ts); its own key closes it.
+    if (state.page === "chat" && state.goTo?.isOpen() && globalKey && "action" in globalKey && globalKey.action === "goto.open") return state.goTo.close()
+    if (state.page === "chat" && state.goTo?.isOpen() && await state.goTo.key(key)) return requestFrame()
     if (state.page === "compaction" && state.compactionView?.editing) return pageKey(key)
     const { width, height } = input.screen.size
     // The keymap editor waiting for a key takes ctrl+c too (it is reserved, and says so) instead of quitting.
@@ -384,6 +398,8 @@ export function createKeys(ctx: AppContext, actions: {
     const slotKey = state.bindings.direct.get(key)
     const slotAction = slotKey && "action" in slotKey && (slotKey.action === "panel.focus" || slotKey.action === "file.switch") ? slotKey.action : undefined
     if (slotAction) return runKeyAction(slotAction)
+    // So is the "Go to" key, from the prompt, a list or a panel; an approval or a question keeps the keyboard until it is answered.
+    if (state.page === "chat" && !state.palette && !state.modelQuick && slotKey && "action" in slotKey && slotKey.action === "goto.open") return runKeyAction("goto.open")
     if (key !== "\x1b}" && key !== "\x1b{" && await actions.fileOpen.key(key)) return
     if (key !== "\x1b}" && await actions.rightKey(key)) return
     if (actions.asideKey(key)) return
@@ -520,6 +536,13 @@ export function createKeys(ctx: AppContext, actions: {
       return requestFrame()
     }
     const click = screenClick ? { ...screenClick, col: screenClick.col - offset } : undefined
+    if (click && state.page === "whatsnew" && state.whatsNew) {
+      const hit = state.whatsNew.hits?.find((hit) => hit.row === click.row && click.col >= hit.from && click.col < hit.to)
+      if (hit) {
+        state.whatsNew.clicked = hit.target
+        return pageKey("\r")
+      }
+    }
     if (click && state.page === "chat" && actions.compactionLive.click(click)) return requestFrame()
     // A click on a row of the Agents strip opens that sub-agent: its session, or its thread when it lives inside this one.
     const agentHit = click && state.page === "chat" && state.agentsArea ? state.agentsArea.ids[click.row - state.agentsArea.top] : undefined
@@ -581,6 +604,7 @@ export function createKeys(ctx: AppContext, actions: {
         state.sidebarInputAt = now()
         // Up from the first row wraps to the last and down from the last to the first.
         if (key === "/") await openSidebarSearch()
+        else if (opensGoTo(key)) await openGoTo()
         else if (multi && key === "w") toggleActiveOnly()
         else if (multi && key === "\r" && stops[index] && isActiveToggleId(stops[index]!)) toggleActiveOnly()
         else if (multi && key === "\r" && stops[index] && isButtonId(stops[index]!)) await runButton(stops[index]!)
@@ -629,6 +653,8 @@ export function createKeys(ctx: AppContext, actions: {
       if (state.requestArea && hit) return state.requestArea.kind === "approval" ? pickApproval(hit.index) : pickQuestion(hit.index)
       const chip = state.sendChipArea
       if (chip && click.row === chip.row && click.col >= chip.from && click.col < chip.to) return promoteQueued()
+      const goalButton = state.goalPrompt && state.goalButtons?.row === click.row ? state.goalButtons.regions.find((region) => click.col >= region.from && click.col < region.to) : undefined
+      if (goalButton) return actions.goalAction(goalButton.action)
       if (await actions.limitClick(click.row, click.col)) return
       if (state.noticeArea && click.row === state.noticeArea.row && state.noticeAction) {
         const run = state.noticeAction.run
@@ -725,6 +751,7 @@ export function createKeys(ctx: AppContext, actions: {
       state.goalPrompt = undefined
       return requestFrame()
     }
+    if (state.goalPrompt && await actions.goalCardKey(key)) return
     if (state.goalPrompt && state.goalPrompt.kind !== "summary" && key === "y" && editor.isEmpty()) {
       await confirmGoalPrompt()
       return requestFrame()
@@ -761,8 +788,8 @@ export function createKeys(ctx: AppContext, actions: {
     // Enter on a half-typed argument word (`/pr rev`) takes the highlighted one, like a half-typed command; a word that only contains what was typed
     // (`/sandbox on`, read-only) is never taken for it, and on a blank word Enter runs the command as typed.
     const typedArgument = editor.text.trim().toLowerCase()
-    const halfArgument = chosen?.argument && !chosen.argument.path && /\S$/.test(editor.text) && typedArgument !== `/${chosen.name}` && `/${chosen.name}`.startsWith(typedArgument)
-    if (chosen && (key === "\t" || key === "\r" && ((!parseSlash(editor.text) && editor.text !== `/${chosen.name}`) || halfArgument || state.suggestion > 0))) return complete(Math.min(state.suggestion, suggestions.length - 1), key === "\t")
+    const halfArgument = chosen?.argument && !chosen.argument.path && !chosen.argument.prose && /\S$/.test(editor.text) && typedArgument !== `/${chosen.name}` && `/${chosen.name}`.startsWith(typedArgument)
+    if (chosen && (key === "\t" || key === "\r" && ((!parseSlash(editor.text) && editor.text !== `/${chosen.name}`) || halfArgument || state.suggestion > 0 || chosen.argument && actions.slashMenu.picked()))) return complete(Math.min(state.suggestion, suggestions.length - 1), key === "\t")
     if (mentionActive && (key === "\t" || key === "\r")) return completeMention(Math.min(state.mentionSuggestion, state.mentionResults.length - 1))
     if (mentionActive && key === "\x1b") return closeMentions()
     if (mentionActive && (key === "\x1b[A" || key === "\x1b[B")) {
@@ -814,6 +841,7 @@ export function createKeys(ctx: AppContext, actions: {
       return requestFrame()
     }
     if (inline === "queue.drop" && editor.isEmpty() && state.transcript.queue.length > 0) return dropLastQueued()
+    if (opensGoTo(key)) return openGoTo()
     if (inline === "queue.flip") return sendFlipped()
     if (inline === "tools.expand") state.transcript.toggleTools()
     else if ((inline === "scroll.up" || inline === "scroll.down") && scrollApproval(inline === "scroll.up" ? -1 : 1)) {
@@ -968,6 +996,7 @@ export function createKeys(ctx: AppContext, actions: {
     else if (action === "view.next") await runSlash("/view")
     else if (action === "queue.send") await promoteQueued()
     else if (action === "queue.drop") await dropLastQueued()
+    else if (action === "goto.open") { if (state.page === "chat" && !pendingPanelRequest()) await openGoTo() }
     else if (action === "queue.flip") await sendFlipped()
     else if (action === "image.paste") await pasteClipboardImage()
     else if (action === "edit.undo") undoEdit("undo")

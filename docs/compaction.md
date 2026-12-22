@@ -304,9 +304,12 @@ with `--plugin-dir` from `claude-ahead/` in the data folder:
    compaction, a `/compact` with instructions, a tail longer than half the point, a summary older than `ahead_max_turns` turns, or a
    failed request. At most three summaries start between two compactions.
 
-The card reads as any Claude Code compaction, with a duration of a few milliseconds. Nothing is stored: a new process starts with no
-summary. Needs a known compaction window (`claude_compact` on, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set); `classic` or `off` starts
-Claude Code without the module.
+The card reads as any Claude Code compaction, with a duration of a few milliseconds. MendCode starts a `claude` process per turn, so
+a ready summary waits for the session's next one in `claude-ahead/ready/<session>.json` in the data folder: it is checked against the
+conversation when it is taken up, emptied once a compaction used it, and removed with the session. A compaction that finds its summary
+still being written waits 25 seconds for it, then lets Claude Code start its own beside it and takes the first one done (Claude Code
+drops a hook after 40 seconds of its own time). Needs a known compaction window (`claude_compact` on, or
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` set); `classic` or `off` starts Claude Code without the module.
 
 Replayed on the 776 recorded compactions (`bun benchmarks/claude-compaction-ahead.ts`; numbers only, in
 `benchmarks/fixtures/claude-compaction-shapes.json`): the turn's wait went from 64.5 s at the median (p90 86.9 s, none under 3 s)

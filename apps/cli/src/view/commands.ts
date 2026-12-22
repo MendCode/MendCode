@@ -2,7 +2,8 @@ import type { Line } from "../ui/theme"
 import { FEATURES, featureState, slashTier, tierIncludes, type FeatureId, type SlashGroupId, type SlashPreference, type Tier, type TierSettings } from "@mendcode/protocol/wire"
 import { SLASH_TIERS, SLASH_TIER_CAPS, slashMatch } from "./slash-match"
 import { POPUP_ROWS, popupWindowStart, renderPopup } from "./popup"
-import { argumentMatches } from "./slash-arguments"
+import { argumentField, argumentMatches, hasArguments, hintWords } from "./slash-arguments"
+import { FIELDS, type SlashKnown } from "./slash-fields"
 import { pathMatches, takesPath } from "./path-arguments"
 
 export type SlashCommand = {
@@ -24,10 +25,12 @@ export type SlashCommand = {
   /** From a terminal extension (`api.command`): runs in this terminal, and is inserted as text like a custom one. */
   ext?: true
   mcp?: true
+  /** What a command that is not built in says it expects: the `argument-hint` of a command file, skill, package or MCP prompt. */
+  hint?: string
   /** Set on the catalog the command editor shows: the tier does not list it unless the user's `hidden: false` does. */
   tierHidden?: true
   /** A row of a command's argument words (`/pr publish`, view/slash-arguments.ts): `more` when another word follows it. */
-  argument?: { more: boolean; /** A path: Tab writes it without a space (a directory ends with `/`), and Enter sends the line as typed. */ path?: true }
+  argument?: { more: boolean; /** The value in force. */ now?: true; /** Free text may be typed here: Enter takes the word only once it was picked with the arrows. */ prose?: true; /** A path: Tab writes it without a space (a directory ends with `/`), and Enter sends the line as typed. */ path?: true }
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
@@ -206,13 +209,38 @@ export function runsOnSelect(command: SlashCommand) {
   return command.custom !== true && command.ext !== true && !ARGUMENT_COMMANDS.has(command.name)
 }
 
-const OPTIONAL_ARGUMENTS = new Set(["ports", "bot", "limit","daemon", "pr", "context-window", "rename", "view", "agent", "model", "permissions", "fork", "recap", "export", "import", "sandbox", "add-dir", "fast", "autoflow", "advisor", "output-style", "language", "experimental", "tier", "sidebar", "find", "stash", "copy", "diagram", "mcp", "mcps", "footer", "theme", "pet", "mascot", "prompt-chrome", "presentation", "message-rendering", "submit-scroll", "timestamps", "scrollbar", "jump-to-latest", "activity", "comments", "prompt-mode", "username", "queue", "compound", "release-channel", "tsm", "mflow", "remote-control", "vim", "multiline", "prompt-history", "backlog", "whatsnew"])
+/** Whether anything may follow the name: what `slash-fields.ts` declares, plus the commands that are not built in. */
 export function takesArguments(command: SlashCommand) {
-  return command.name === "panel" || !runsOnSelect(command) || OPTIONAL_ARGUMENTS.has(command.name)
+  return !runsOnSelect(command) || command.name in FIELDS
 }
 
 function names(command: SlashCommand) {
   return [command.name, ...command.aliases, ...(command.hiddenAliases ?? [])]
+}
+
+const BUILTIN_WORDS = new Map([...SLASH_COMMANDS].flatMap((command) => names(command).map((name) => [name, command] as const)))
+
+/**
+ * The command a line starts with, while it is typed and in the sent message: a built-in or one of `custom`, by name or alias. `end` is where
+ * its word ends and `args` what follows the space, undefined until there is one. A path (`/Users/x`) or an unknown name is no command.
+ */
+export function commandAt(text: string, custom: readonly SlashCommand[] = []): { command: SlashCommand; end: number; args?: string } | undefined {
+  if (text.charCodeAt(0) !== 47) return undefined
+  const match = /^\/([^\s/]+)(?=\s|$)/.exec(text)
+  if (!match) return undefined
+  const word = match[1]!.toLowerCase()
+  // An extension may take the place of a built-in.
+  const command = custom.find((candidate) => candidate.ext && candidate.name === word) ?? BUILTIN_WORDS.get(word) ?? custom.find((candidate) => candidate.name === word || candidate.aliases.includes(word))
+  if (!command) return undefined
+  const end = match[0].length
+  return { command, end, ...(text.length > end ? { args: text.slice(end).replace(/^\s/, "") } : {}) }
+}
+
+/** The field a typed command opens after its space: what goes there, named and guided. */
+export function commandField(at: ReturnType<typeof commandAt>): { label: string; hint?: string } | undefined {
+  if (!at || at.args === undefined) return undefined
+  if (!at.command.ext && !at.command.custom && at.command.name in FIELDS) return argumentField(at.command.name, at.args.slice(0, 200))
+  return at.command.hint ? { label: "arguments", ...(at.args ? {} : { hint: at.command.hint }) } : undefined
 }
 
 /** Matches "/name" or "/alias" optionally followed by args. Leading space, "//" and unknown names are not commands. */
@@ -307,13 +335,17 @@ export function slashRefusal(text: string, settings: TierSettings, prefs: readon
  * The commands `text` matches, best match first. Among equal matches the ones used before come first, the most used ahead
  * (`/s` with `/sessions` in the recents puts it over `/settings`); an exact name or alias still wins over a used prefix.
  */
-export function slashSuggestions(text: string, custom: SlashCommand[] = [], catalog?: SlashCommand[], recents: ReadonlyArray<{ name: string; count: number; last: number }> = [], directory?: string, hubFolders?: (head: string) => readonly string[] | undefined): SlashCommand[] {
+export function slashSuggestions(text: string, custom: SlashCommand[] = [], catalog?: SlashCommand[], recents: ReadonlyArray<{ name: string; count: number; last: number }> = [], directory?: string, hubFolders?: (head: string) => readonly string[] | undefined, known?: SlashKnown): SlashCommand[] {
   const typed = /^\/(\S+)\s+([\s\S]*)$/.exec(text)
   if (typed) {
     const command = (catalog ?? slashCatalog(custom)).find((candidate) => names(candidate).includes(typed[1]!.toLowerCase()))
-    if (!command || command.custom || command.ext) return []
+    if (!command) return []
+    if ((command.custom || command.ext) && !hasArguments(command.name)) {
+      const partial = typed[2]!.toLowerCase()
+      return hintWords(command.hint).filter((word) => word.toLowerCase().startsWith(partial)).map((word) => ({ name: `${command.name} ${word}`, group: command.group, aliases: [], summary: "", argument: { more: false } }))
+    }
     if (takesPath(command.name)) return pathMatches({ command: command.name, args: typed[2]!, base: directory, ...(hubFolders ? { hubFolders } : {}) }).map((match) => ({ name: match.name, group: command.group, aliases: [], summary: match.summary, argument: { more: false, path: true as const } }))
-    return argumentMatches(command.name, typed[2]!).map((option) => ({ name: option.name, group: command.group, aliases: [], summary: option.summary, ...(option.feature ? { feature: option.feature } : {}), argument: { more: option.more === true } }))
+    return argumentMatches(command.name, typed[2]!, known).map((option) => ({ name: option.name, group: command.group, aliases: [], summary: option.summary, ...(option.feature ? { feature: option.feature } : {}), argument: { more: option.more === true, ...(option.now ? { now: true as const } : {}), ...(option.prose ? { prose: true as const } : {}) } }))
   }
   if (!text.startsWith("/") || text.startsWith("//") || /\s/.test(text)) return []
   const query = text.slice(1).toLowerCase()

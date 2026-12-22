@@ -2,6 +2,7 @@ import type { ColorName, Line, Span } from "../ui/theme"
 import { subagentColor } from "./agent-color"
 import type { ToolCardInput, ToolLevel } from "./tool-card"
 import { clip } from "./deck"
+import { gitView } from "./git-output"
 import { markFold, markGutter, markSoftWrapped } from "./line-meta"
 import { wrapSpans } from "./markdown"
 import { formatDuration, formatElapsed } from "./time"
@@ -382,17 +383,22 @@ function tail({ c, lines, cap, tone, verbatim = false }: { c: CardContext; lines
   return hidden > 0 ? [noteRow(c.body, `${c.marks.ellipsis} +${hidden.toLocaleString("en-US")} ${c.running ? "earlier " : ""}line${hidden === 1 ? "" : "s"}`), ...kept] : kept
 }
 
-/** `$ bun test  241 pass · 0 fail  12.4s` over the tail of its output. */
+/** Rows of a git command's card in the full view; the rest is behind a note that opens the whole output. */
+const GIT_ROWS = 10
+
+/** `$ bun test  241 pass · 0 fail  12.4s` over the tail of its output; in the full view a git command draws what it did (`git-output.ts`). */
 export function shellCard(c: CardContext, limits: { summary: number; preview: number; failed: number }): Line[] {
   const { input } = c
   const output = outputLines(input.text)
   const exit = input.exitCode
   const summary = c.running ? undefined : shellSummary({ command: c.detail, text: input.text, exitCode: exit })
   // A call kept to a row or to a short preview says the shape of what it printed instead of printing it: `json · 1,155 lines`.
-  const shape = (c.line || c.brief) && !c.running && !c.failed && !summary && output.length ? jsonShape(output) : undefined
+  const git = input.git && !c.running && !c.failed && c.level !== "full" && output.length ? gitView(c.detail, output) : undefined
+  const shape = (c.line || c.brief) && !c.running && !c.failed && !summary && !git && output.length ? jsonShape(output) : undefined
   // The one-row form has no body to show how much came out, so it says it.
-  const count = c.line && !summary && !shape && output.length ? plural(output.length, "line") : undefined
-  const facts: Array<string | Span> = [
+  const count = c.line && !summary && !shape && !git?.facts.length && output.length ? plural(output.length, "line") : undefined
+  const facts: Array<string | Span | Span[]> = [
+    ...(git?.facts.length ? [git.facts] : []),
     ...(summary ? [spanOf(summary)] : []),
     ...(shape ?? count ? [spanOf((shape ?? count)!)] : []),
     ...(exit ? [spanOf(`exit ${exit}`, "error")] : []),
@@ -404,6 +410,11 @@ export function shellCard(c: CardContext, limits: { summary: number; preview: nu
   const tone = c.design.colors.output
   if (c.running) return [...head, ...(output.length ? tail({ c, lines: output, cap: input.tailLines, tone, verbatim: true }) : [noteRow(c.body, "No output yet")])]
   if (!output.length || c.line) return head
+  if (git) {
+    const shown = git.rows.length > GIT_ROWS + 1 ? git.rows.slice(0, GIT_ROWS) : git.rows
+    const hidden = git.rows.length - shown.length
+    return [...head, ...shown.map((row): Line => [...c.body.prefix, ...clip(row, c.body.width)]), ...(hidden ? [noteRow(c.body, `${c.marks.ellipsis} +${plural(hidden, "line")}`)] : [])]
+  }
   const passing = summary !== undefined && !c.failed
   if (c.level === "full") return [...head, ...pagedLines({ lines: output, c, tone, dim: !c.failed, verbatim: true })]
   // A passing run's summary in the header says everything its output would; the rows come when the card is opened.

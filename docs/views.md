@@ -146,6 +146,7 @@ Drawn once per finished item. Actions: none.
 | `style` | `layout`, `icon`, `lead`, `label`, `tint` |
 | `variant` | `message | shell | notice` |
 | `local?`, `attachments?`, `images`, `username`, `expanded` | Message presentation data |
+| `command?` | The message starts with a slash command that exists: how many characters its word has |
 | `comments?` | Sent comments on an answer (docs/editor.md): `comments` (`n`, `of`, `quote`, `cut`, `text`), `note`, `head?`, `tail?`, with the `layout?` and `collapse?` settings the built-in draws them by |
 
 The terminal draws a set of comments, including the typed message and card, even when a `message.user` view is installed.

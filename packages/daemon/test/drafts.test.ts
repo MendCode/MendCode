@@ -7,6 +7,11 @@ import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import { remoteTokens } from "../src/remote"
+import { createEngineRouter } from "../src/engine-router"
+import { withCodexEngine } from "../src/codex-router"
+import { withRunLimitGuard } from "../src/run-limit-guard"
+import { withAcpEngine } from "@mendcode/engine-acp"
+import { withPiEngine } from "@mendcode/engine-pi"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -273,5 +278,36 @@ describe("sending while the daemon is away", () => {
     await first.stop()
     await until(() => client.unanswered === 0)
     expect(await client.send({ type: "session.list", limit: 1 })).toMatchObject({ ok: false })
+  })
+})
+
+describe("a chat with an external agent", () => {
+  test("starting to write gets its process ready, through every engine in front of it; an empty prompt and a chat on another model do not", async () => {
+    const dir = tempDir()
+    const prepared: string[] = []
+    const daemon = await startDaemon({
+      dir, socketPath: path.join(dir, "mendd.sock"),
+      engine: ({ clock, store }) => {
+        const faux = createFauxEngine({ clock, deltaMs: 1 })
+        const never = async () => { throw new Error("not used") }
+        // The order main.ts stacks them in.
+        const acp = withAcpEngine({
+          usesAcp: (id) => store.sessionModel(id)?.model.startsWith("acp:") === true,
+          acp: async () => ({ ...faux, prepare: (id: SessionId) => void prepared.push(id) }),
+          base: createEngineRouter({ primary: faux, claude: never, usesClaude: () => false }),
+        })
+        return withRunLimitGuard({ limits: () => undefined, route: () => ({ model: "", engine: undefined }), base: withPiEngine({ base: withCodexEngine({ base: acp, usesCodex: () => false, create: never }), usesPi: () => false, pi: never }) })
+      },
+    })
+    cleanups.push(() => daemon.stop())
+    const client = await connect(daemon.socketPath)
+    const external = await createSession(client)
+    const plain = await createSession(client)
+    daemon.store.setSessionModel(external, { model: "acp:helper" })
+    await client.send({ type: "draft.set", sessionId: plain, text: "hello" })
+    await client.send({ type: "draft.set", sessionId: external, text: "" })
+    await client.send({ type: "draft.set", sessionId: external, text: "hello" })
+    await until(() => prepared.length > 0)
+    expect(prepared).toEqual([external])
   })
 })

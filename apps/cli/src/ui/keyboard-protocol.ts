@@ -15,6 +15,8 @@ export const KEYBOARD_QUERY = "\x1b[?u\x1b[c"
 export const KEYBOARD_FLAGS = 1 | 4 | 8 | 16
 export const KEYBOARD_PUSH = `\x1b[>${KEYBOARD_FLAGS}u`
 export const KEYBOARD_POP = "\x1b[<u"
+/** ⌘K as a terminal that hands it over writes it (the keyboard protocol's form, and what `/terminal-setup` has the others send). */
+export const CMD_K = "\x1b[107;9u"
 
 export type KeyboardState = "idle" | "asked" | "on" | "refused"
 
@@ -60,6 +62,8 @@ export function translateKey(seq: string, altBound: (seq: string) => boolean = (
   if (code >= 57358 && code <= 57360 || code >= 57441 && code <= 57454) return ""
   // Cmd+V (super, bit 8) reaches the app only when the terminal had no text to paste (an image alone on the clipboard): it is Ctrl+V, the image paste.
   if (other === SUPER && modifiers === SUPER && codepoint(base ?? code).toLowerCase() === "v") return "\x16"
+  // Cmd+K is one sequence whatever layout and lock keys the report names: the "Go to" window's key (keymap.ts, CMD_K).
+  if (other === SUPER && modifiers === SUPER && codepoint(base ?? code).toLowerCase() === "k") return CMD_K
   if (other) return seq
   if (code >= KEYPAD_FIRST && code < KEYPAD_FIRST + KEYPAD.length) return modifiers & ~SHIFT ? seq : KEYPAD[code - KEYPAD_FIRST]!
   if (code >= 57344) return seq

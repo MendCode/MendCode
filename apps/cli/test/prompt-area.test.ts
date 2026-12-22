@@ -318,6 +318,31 @@ describe("prompt area in the app", () => {
     now += 1
   })
 
+  test("Esc pressed again and again while the daemon is busy takes the message back once and says it is stopping", async () => {
+    let free!: () => void
+    const busy = new Promise<void>((resolve) => { free = resolve })
+    const message = ids("item")
+    const { app, text, ev, turnId, sent } = harness({
+      now: () => NOW,
+      send: (async (command: { type: string }) => {
+        await busy
+        return command.type === "session.undo" ? { ok: true, result: { turnIds: [turnId], itemId: message, files: { restored: [], removed: [], skipped: [] }, history: { messages: 1, tracked: true }, shellUntracked: false, notes: [], prompt: { text: "su dale", attachments: [] }, canRedo: true, changes: [] } } : { ok: true, result: {} }
+      }) as never,
+    })
+    ev({ type: "turn.started", turnId, queueId: ids("queue") })
+    ev({ type: "item.started", turnId, itemId: message, kind: "user_message" })
+    ev({ type: "item.completed", itemId: message, status: "ok", text: "su dale" })
+    ev({ type: "foreground.state", state: "generating", turnId })
+    const pressed = Array.from({ length: 20 }, () => app.onKey("\x1b"))
+    await Bun.sleep(5)
+    expect(text().some((row) => row.includes("stopping"))).toBe(true)
+    free()
+    await Promise.all(pressed)
+    await Bun.sleep(5)
+    expect(sent.filter((command) => command.type === "session.undo")).toHaveLength(1)
+    expect(app.editor.text).toBe("su dale")
+  })
+
   test("Esc Esc before the model answered takes the message back: an undo of it, its text in the prompt to fix, no cancel left over", async () => {
     let now = NOW
     const message = ids("item")

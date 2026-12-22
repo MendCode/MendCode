@@ -61,6 +61,8 @@ export type UserMessageModel = MessageCommon & Readonly<{
   /** Absent when the message has none recorded; `images` then counts pasted pictures. */
   attachments?: readonly Attachment[]
   images: number
+  /** The message starts with a slash command that exists: the characters of its word (`/goal` is 5), so a view can set it apart. */
+  command?: number
   username: string
   /** The reader opened the long message (ctrl+o); otherwise a very long one is cut with a "more characters" row. */
   expanded: boolean

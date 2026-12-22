@@ -512,14 +512,22 @@ export const AGENT_HELP = text([
 ])
 
 export const BOT_HELP = text([
-  `usage: ${P} bot list|show NAME [--dir D] [--json]`,
+  `usage: ${P} bot <command> [--dir D] [--json]`,
   "",
-  "  list                    every bot (yours and other apps'): state, chats,",
-  "                          how many run or wait for you, schedules",
-  "  show NAME               one bot: its chats by folder with their status,",
-  "                          and its schedules",
+  "  list                    every bot (yours and other apps'), the ones at work",
+  "                          first: what on and since when, chats, schedules",
+  "  show NAME               one bot: what it does, its chats here by folder and",
+  "                          in its own app, and its schedules",
+  '  send NAME "text"        talk to it and print its answer; goes on with its',
+  "                          last chat at rest in this folder, or starts one",
+  "    --new                 always a new chat",
+  "    --async               do not wait for the answer",
+  "    --timeout SECONDS     stop waiting (the bot goes on)",
+  "  read NAME [CHAT]        the newest messages of a chat (its last one)",
+  "    --limit N             how many messages of an app's chat, 1-100",
   "",
-  "Read only. A bot exists once an agent file has a bot: block or Hermes is here.",
+  "A bot exists once an agent file has a bot: block or Hermes is here. One that",
+  "lives in the cloud is asked there; offline means its app did not answer.",
   "Make, edit and teach them with /bot in the terminal.",
 ])
 

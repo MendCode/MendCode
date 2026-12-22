@@ -180,7 +180,7 @@ export function createRender(ctx: AppContext, actions: {
       : built
     const paint = overlay?.rows.length ? overlay : undefined
     // An extension modal (`api.modal`) is a card over the chat or the page, through the `overlay` slot like the other cards; it hides the caret.
-    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : !paint ? state.sidebarPicker?.overlay({ width, height, ascii: state.tuiProfile.accessible || asciiChrome(state) }) : undefined
+    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : !paint ? state.goTo?.overlay({ width, height, ascii: state.tuiProfile.accessible || asciiChrome(state) }) : undefined
     const modal = modalBuilt?.rows.length ? card(modalBuilt.title ?? "", modalBuilt) : undefined
     const layered = (rows: Line[]) => (paint ? composeOverlay(rows, paint, width) : modal ? overlayLines(rows, modal.rows, { row: modal.top, col: modal.left }, width) : rows)
     // A toast floats over everything, the palette included (v1: z 4000 over the dialogs' 3000).
@@ -231,7 +231,8 @@ export function createRender(ctx: AppContext, actions: {
       const withAside = asideCard ? overlayLines(rows, asideCard.rows, { row: asideCard.top, col: asideCard.left }, chatCols) : rows
       const rewind = state.palette || asideCard || !state.rewindCard ? undefined : card("Rewind", renderRewindCard({ card: state.rewindCard, width: chatCols, bottom }))
       const withRewind = rewind ? overlayLines(withAside, rewind.rows, { row: rewind.top, col: rewind.left }, chatCols) : withAside
-      const goalView = state.palette || asideCard || rewind || !state.goalPrompt ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom }))
+      const goalView = state.palette || asideCard || rewind || !state.goalPrompt ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom, plain: g.goal === "@" || state.accessible || state.mode === "minimal" }))
+      state.goalButtons = goalView?.buttons
       const withGoal = goalView ? overlayLines(withRewind, goalView.rows, { row: goalView.top, col: goalView.left }, chatCols) : withRewind
       const returnView = state.palette || asideCard || rewind || goalView || !state.returnPrompt ? undefined : card("Return", renderInfoCard({ card: returnPromptCard(state.returnPrompt), width: chatCols, bottom }))
       const withReturn = returnView ? overlayLines(withGoal, returnView.rows, { row: returnView.top, col: returnView.left }, chatCols) : withGoal

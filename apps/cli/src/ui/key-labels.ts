@@ -11,10 +11,10 @@ import type { ALT_LABELS } from "../view/tui-profile"
 export type AltLabel = (typeof ALT_LABELS)[number]
 /** What replaces `alt`: `opt` and `⌥` for a Mac, `alt` as it is. */
 export type AltWord = "alt" | "opt" | "⌥"
-/** `altWorks`: Option is known to send Alt in this session (an Alt key arrived, or the terminal reports keys for real). Unknown is false. */
-export type KeyLabelState = { setting: AltLabel; platform: string | undefined; altWorks: boolean }
+/** `altWorks`: Option is known to send Alt in this session (an Alt key arrived, or the terminal reports keys for real). Unknown is false. `cmdKWorks`: ⌘K has reached the app in this session (most terminals keep it to clear the screen). */
+export type KeyLabelState = { setting: AltLabel; platform: string | undefined; altWorks: boolean; cmdKWorks: boolean }
 
-const INITIAL: KeyLabelState = { setting: "auto", platform: undefined, altWorks: false }
+const INITIAL: KeyLabelState = { setting: "auto", platform: undefined, altWorks: false, cmdKWorks: false }
 let current: KeyLabelState = INITIAL
 
 /** True for the platform whose keyboards have Option instead of Alt (`process.platform` of macOS). */
@@ -32,9 +32,12 @@ export function altWord(setting: AltLabel, platform: string | undefined): AltWor
  * Sets what hints say. A key that is present replaces the old value, even with `undefined` (a new app with no platform goes back to
  * canonical hints); a key that is absent keeps it (a profile change does not touch the platform).
  */
-export function configureKeyLabels(next: { setting?: AltLabel; platform?: string | undefined; altWorks?: boolean }) {
-  current = { setting: next.setting ?? current.setting, platform: "platform" in next ? next.platform : current.platform, altWorks: next.altWorks ?? current.altWorks }
+export function configureKeyLabels(next: { setting?: AltLabel; platform?: string | undefined; altWorks?: boolean; cmdKWorks?: boolean }) {
+  current = { setting: next.setting ?? current.setting, platform: "platform" in next ? next.platform : current.platform, altWorks: next.altWorks ?? current.altWorks, cmdKWorks: next.cmdKWorks ?? current.cmdKWorks }
 }
+
+/** The key a hint names for the "Go to" window: `⌘K` once it has reached the app, else the `ctrl+k` every terminal sends. */
+export const goToKey = (): string => current.cmdKWorks ? "⌘K" : "ctrl+k"
 
 /**
  * True on a Mac where nothing has shown yet that Option sends Alt: a hint with room for one key then names the `ctrl+x` chord of an action,

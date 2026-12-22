@@ -27,7 +27,7 @@ describe("the Alt label", () => {
 
   test("nothing is configured until the app does it: hints are canonical whatever the host is", () => {
     expect(keyText("alt+q comment")).toBe("alt+q comment")
-    expect(keyLabelState()).toEqual({ setting: "auto", platform: undefined, altWorks: false })
+    expect(keyLabelState()).toEqual({ setting: "auto", platform: undefined, altWorks: false, cmdKWorks: false })
   })
 
   test("opt rewrites every alt+ token and keeps the rest of the hint", () => {

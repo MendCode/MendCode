@@ -1,18 +1,19 @@
 import { configLines, createTerminalSetupState, detectTerminal, terminalGuides } from "../lazy-pages"
 import { isMac } from "../key-labels"
 import { applyConfigEdit, canApply, nodeConfigFiles, planConfigEdit, type ConfigEnvironment, type ConfigPlan } from "../terminal-config"
+import type { SetupTopic } from "../../view/terminal-setup-page"
 import type { AppContext } from "./context"
 
 /**
  * `/terminal-setup`: shows how to make Shift+Enter a newline for this terminal and what the terminal sends for a key pressed on the page.
- * On a Mac it also shows how to make Option send Alt (tab switches between the two), and the key check tells the two outcomes apart.
+ * On a Mac it also shows how to make Option send Alt and how to have ⌘K handed over for "Go to" (tab goes through the three), and the key check says which outcome this terminal gives.
  * For kitty, Ghostty and Alacritty `a` adds the shown line to the terminal's config file: it asks first (`y` writes, any other key cancels),
  * never changes a line that is there, and says how to reload.
  */
 export function createTerminalSetup(ctx: AppContext, actions: { loadPage(): Promise<void> }) {
   const { state, env, requestFrame, input } = ctx
   /** The plan the confirmation is asking about; the write uses it only if the files still read the same. */
-  let pending: { plan: Extract<ConfigPlan, { kind: "write" }>; kind: ReturnType<typeof detectTerminal>["kind"]; topic: "option" | "enter" } | undefined
+  let pending: { plan: Extract<ConfigPlan, { kind: "write" }>; kind: ReturnType<typeof detectTerminal>["kind"]; topic: SetupTopic } | undefined
 
   async function openTerminalSetup() {
     await actions.loadPage()
@@ -32,7 +33,7 @@ export function createTerminalSetup(ctx: AppContext, actions: { loadPage(): Prom
     const context = environment()
     const guide = terminalGuides(detectTerminal(env))[s.guide]
     if (!context || !guide || !canApply(guide.kind)) return false
-    const topic = isMac(input.platform) && s.topic === "option" ? "option" : "enter"
+    const topic: SetupTopic = isMac(input.platform) && s.topic || "enter"
     const plan = planConfigEdit({ kind: guide.kind, topic, lines: configLines(guide.kind, topic), context })
     delete s.lastKey
     if (plan.kind === "write") {
@@ -69,8 +70,8 @@ export function createTerminalSetup(ctx: AppContext, actions: { loadPage(): Prom
     else if (key === "\x1b[A" || key === "\x1bOA") s.guide = (s.guide + count - 1) % count
     else if (key === "\x1b[B" || key === "\x1bOB") s.guide = (s.guide + 1) % count
     else if (key === "\t" && isMac(input.platform)) {
-      if (s.topic) delete s.topic
-      else s.topic = "option"
+      if (s.topic === "goto") delete s.topic
+      else s.topic = s.topic === "option" ? "goto" : "option"
       delete s.lastKey
     }
     else s.lastKey = key

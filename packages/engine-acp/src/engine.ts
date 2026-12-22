@@ -12,6 +12,10 @@ export const ACP_PROTOCOL_VERSION = 1
 export const DEFAULT_PROCESS_IDLE_MS = 10 * 60_000
 /** A session no client shows any more keeps its agent process this long (several hundred MB each): enough to switch back. */
 export const RELEASED_PROCESS_IDLE_MS = 60_000
+/** A process started while the user writes waits this long for the message, counted again at each saved draft. */
+export const PREPARED_PROCESS_IDLE_MS = 2 * 60_000
+/** An agent that did not start while the user wrote is not tried again before this, except by a message. */
+const PREPARE_RETRY_MS = 60_000
 /** How long a cancelled prompt may take to answer before the turn is ended anyway. */
 const CANCEL_GRACE_MS = 5_000
 const INITIALIZE_TIMEOUT_MS = 60_000
@@ -50,6 +54,8 @@ type Connection = {
   acpSessionId?: string
   /** The agent session was created by `session/new` and has had no prompt yet: the next one carries `appendSystem`. */
   unprompted?: boolean
+  /** Started while the user wrote, and no message came yet. */
+  prepared?: boolean
   capabilities: { loadSession: boolean; image: boolean; audio: boolean; embedded: boolean; http: boolean; systemContext: boolean }
   /** The command the agent's `authMethods` name for signing in, when it names one. */
   signIn?: string
@@ -184,6 +190,8 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
   const processIdleMs = options.processIdleMs ?? DEFAULT_PROCESS_IDLE_MS
   const connections = new Map<SessionId, Connection>()
   const isolatedEngines = new Set<ReturnType<typeof createAcpEngine>>()
+  /** When each agent last failed to start ahead of a message. */
+  const prepareFailed = new Map<string, number>()
 
   function close(connection: Connection) {
     if (connection.closed) return
@@ -329,7 +337,6 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
     noteConfig(connection, created.configOptions)
     noteModels(connection, created.models)
     noteModes(connection, created.modes)
-    options.bindings?.set(sessionId, agent, created.sessionId)
     return created.sessionId
   }
 
@@ -378,6 +385,7 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       connection = undefined
     }
     connection ??= open(input.sessionId, agent, config)
+    connection.prepared = false
     connection.idle?.cancel()
     // A bridge must not leave a bearer-bearing process waiting for initialization after cancellation.
     const cancelStart = () => close(connection!)
@@ -507,6 +515,8 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       }
       // A loaded session already holds it in its history.
       const context = connection.unprompted ? options.appendSystem?.(options.cwdFor(input.sessionId), input.sessionId) : undefined
+      // Kept from its first message on: a session started ahead and never written to is not resumed, or its first message would miss the context.
+      if (connection.unprompted) options.bindings?.set(input.sessionId, agent, acpSessionId)
       connection.unprompted = false
       // An agent that takes system text gets it apart, so its chat neither shows it nor titles the conversation with it.
       const asSystem = context !== undefined && connection.capabilities.systemContext
@@ -592,6 +602,27 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
     needsCompaction: () => false,
     // The agent manages its own context.
     compact: async () => ({ status: "ok" }),
+    prepare(sessionId) {
+      const running = connections.get(sessionId)
+      if (running?.turn) return
+      const agent = options.agentFor(sessionId)
+      const config = agent === undefined ? undefined : options.agents.get(agent)
+      if (agent === undefined || !config) return
+      // A process kept from an earlier turn has its own, longer wait.
+      if (running && (running.agent !== agent || !running.prepared)) return
+      if (!running && clock.now() - (prepareFailed.get(agent) ?? Number.NEGATIVE_INFINITY) < PREPARE_RETRY_MS) return
+      let connection = running
+      if (!connection) {
+        try { connection = open(sessionId, agent, config) } catch { prepareFailed.set(agent, clock.now()); return }
+        connection.prepared = true
+        const started = connection
+        // The message that follows starts it again and reports why.
+        started.ready.catch(() => { if (!started.closed) prepareFailed.set(agent, clock.now()); close(started) })
+      }
+      const waiting = connection
+      waiting.idle?.cancel()
+      waiting.idle = clock.setTimer(Math.min(PREPARED_PROCESS_IDLE_MS, processIdleMs), () => { if (!waiting.turn) close(waiting) })
+    },
     release(sessionId) {
       const connection = connections.get(sessionId)
       if (!connection || connection.closed || connection.turn) return

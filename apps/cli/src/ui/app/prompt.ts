@@ -504,7 +504,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   function suggestionPool(): SlashCommand[] {
     const commands = [...customCommands, ...(input.diagnostics ? DIAGNOSTIC_COMMANDS.filter((command) => !input.remote?.readOnly || command.name !== "snapshot") : [])]
     if (!state.ext || !extOn()) return commands
-    const own = state.ext.commands().map(({ name, description }): SlashCommand => ({ name, group: "more", aliases: [], summary: description, ext: true }))
+    const own = state.ext.commands().map(({ name, description, hint }): SlashCommand => ({ name, group: "more", aliases: [], summary: description, ext: true, ...(hint ? { hint } : {}) }))
     return [...commands.filter((command) => !own.some((mine) => mine.name === command.name)), ...own]
   }
 
@@ -514,7 +514,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       if (!input.directory) return
       const reply = await input.send({ type: "commands.list", directory: input.directory })
       const list = reply.ok ? ((reply.result?.commands as Array<{ name: string; description: string; argumentHint: string; source?: string; workflow?: "script" | "plan" }>) ?? []) : []
-      customCommands = list.filter((c) => !(c.source === "builtin" && COMMIT_TEMPLATES.has(c.name))).map((c) => ({ name: c.name, group: "more", aliases: [], summary: [c.argumentHint, c.description].filter(Boolean).join("  "), custom: true as const, ...(c.workflow ? { workflow: c.workflow } : {}), ...(c.source === "mcp" ? { mcp: true as const } : {}) }))
+      customCommands = list.filter((c) => !(c.source === "builtin" && COMMIT_TEMPLATES.has(c.name))).map((c) => ({ name: c.name, group: "more", aliases: [], summary: [c.argumentHint, c.description].filter(Boolean).join("  "), custom: true as const, ...(c.argumentHint ? { hint: c.argumentHint } : {}), ...(c.workflow ? { workflow: c.workflow } : {}), ...(c.source === "mcp" ? { mcp: true as const } : {}) }))
       requestFrame()
       if (!input.remote?.readOnly) void input.send({ type: "commands.discover", directory: input.directory }).then((discovered) => {
         if (!discovered.ok) return
@@ -524,7 +524,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
           const existing = customCommands.find((command) => command.name === prompt.name)
           if (existing && !existing.mcp) continue
           customCommands = customCommands.filter((command) => command.name !== prompt.name)
-          customCommands.push({ name: prompt.name, group: "more", aliases: [], summary: [prompt.argumentHint, prompt.description].filter(Boolean).join("  "), custom: true, ...(existing?.mcp ? { mcp: true as const } : {}) })
+          customCommands.push({ name: prompt.name, group: "more", aliases: [], summary: [prompt.argumentHint, prompt.description].filter(Boolean).join("  "), custom: true, ...(prompt.argumentHint ? { hint: prompt.argumentHint } : {}), ...(existing?.mcp ? { mcp: true as const } : {}) })
         }
         if (state.page === "chat" && /^\/[a-z0-9][a-z0-9:_-]*$/i.test(editor.text)) requestFrame()
       }).catch(() => undefined)

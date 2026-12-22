@@ -8,7 +8,7 @@ Choose where to read them:
 |---|---|---|---|
 | The GitHub release page (beta, stable, the Nightly) | the notes, then a prompt to copy into any session | none | every tier |
 | `/changelog` | each version's highlights, what is new since your last look marked, the same prompt at the end | none | balanced, full (no tier: listed) |
-| `/whatsnew` | the changes since your last look, and the ones that fit what you do, each with an action | one | balanced, full (`whats_new`) |
+| `/whatsnew` | what is worth trying first, each with an example and its command, and every change | only with `p`, after its cost | balanced, full (`whats_new`) |
 | `/whatsnew all` | every change of the bundled changelog, searchable | none | balanced, full (`whats_new`) |
 
 The changelog is packed into the build: nothing is fetched to show it.
@@ -42,36 +42,37 @@ The release notes add the block themselves, so CHANGELOG.md carries no copy of i
 
 ## `/whatsnew`
 
-Run `/whatsnew` without arguments to open a page with two parts:
+Run `/whatsnew` to see what is worth trying in this version. Nothing is sent to a model when you open it.
 
-| Part | What you see |
+The header names the running version on the left and counts its changes by kind on the right. A version's changes are its own, its betas' and the unreleased ones; "more" counts those the changelog lists without a kind. Earlier versions are not counted there: they come after them in **Everything**.
+
+| In the list | What it is |
 |---|---|
-| **For you** | At most five picks from one model call, each one line on the change and why it fits you. |
-| **The changes since your last look** | Changes grouped by version (`Unreleased · in <build>` for a nightly or local build). With nothing new, or on a first look, it takes the newest section. |
+| **For you** | Up to four highlights, the most striking first. |
+| **Fixed for you** | Up to three fixes, with a green check. A fix of something you do not have is left out. |
+| **Everything** | Every change: this version's by New, Fixed and Changed, then the earlier versions. `/` searches them all. |
 
-The page lists at most 8 changes, grouped New, Fixed, Changed, one line each, and ends with `more: N other changes` pointing to `/whatsnew all`. The call carries one line per change, at most 80 lines.
+From 100 columns the list is on the left and what you picked on the right: its example as you would see it on screen and its buttons, or the changes when you pick **Everything**. A narrower terminal shows the list first; Enter opens the detail and Esc goes back.
 
-The answer is saved in the data directory (`whats-new-cache.json`) under the installed version and a hash of the newest changelog section. Running `/whatsnew` again, in any terminal, reuses it with no model call and the page says `saved summary`; a new version or changed changelog content asks again. Your settings checks run again on every use. If the model is unavailable, the page shows the error and the top changes without picks.
+A dot marks what you have not seen and a hollow grey one what you have. The last row counts them: `● ● ● ○  3 of 4 seen`.
 
-While the call runs, the page shows the model and estimated tokens. When it ends, it shows the tokens the provider counted (input and output) and the cost when known.
+"Why you see this" appears only for something the terminal can count: your chats on a hub, the folders with a chat, your chats or your bots. A highlight about something you do not have goes after the others, and a command you tried from here goes last.
+
+Press `p` to ask the model for suggestions from your setup. The keys' row shows the model and the estimated tokens first; `p` again sends the request and Esc cancels it. The suggestions then appear at the top of the list, with the tokens counted and the price when known. The rest of the page stays if the request fails.
 
 The call is counted in `/usage` under the `whatsNew` role. It runs on the `aside` role when one is set (`/model roles`), else on the session's model, on the native engine.
 
-Use `/whatsnew all` to list every change of every version without a model call.
+### Buttons
 
-### Actions
+Tab moves between the buttons of a highlight, Enter runs the filled one, and a click runs any of them.
 
-A pick can carry one action:
-
-1. Press Enter on the pick to see its action.
-2. Press Enter again to do it, or Esc to leave everything as it is.
-
-| Action | What confirmation does |
+| Button | What it does |
 |---|---|
-| **A settings change** | Shows `key: before → after`, validated first the way `mendcode_settings propose` validates one. Enter saves it with `settings.set`, so every terminal gets it. |
-| **A command to try** | Enter puts it in the prompt. It does not run until you press Enter there. |
+| **try it now** | Puts the command in the prompt without running it. A `mendcode` command opens the prompt's shell mode. |
+| **read more** | Opens the whole item of the changelog. |
+| **not for me** | Hides this highlight for good. |
 
-A settings change that is not valid, would change nothing, or touches spend limits (`budgets`) loses its action and keeps its text.
+A suggestion of the model that changes a setting shows the change and asks with a second Enter before it applies. One that is not valid, would change nothing, or touches spend limits (`budgets`) has no action and keeps its text.
 
 ### Keys
 
@@ -79,15 +80,19 @@ The page follows the standard [pages](layout.md#pages-one-set-of-keys) keys:
 
 | Key | Does |
 |---|---|
-| `/` | Filter picks and changes. |
-| `↑`, `↓` | Move. |
-| Enter | Preview a pick or open a change in full. |
+| `↑`, `↓` | Move in the list, or in the changes. |
+| Enter | Run the filled button, or open a change whole. In a narrow terminal, open the detail first. |
+| Tab | Choose a button. |
+| `/` | Search every change of every version. |
+| `p` | Show the cost of the suggestions; press it again to ask. |
+| `m` | Mark everything seen. |
+| `PgUp`, `PgDn` | Scroll a detail taller than the screen. |
 | `g`, `G` | Go to the ends. |
-| Esc | Clear the box first, then go back. |
+| Esc | Clear the search, then go back. |
 
 ## What is read and where it goes
 
-`/whatsnew` reads these sources on this machine only:
+Only explicit model personalization reads these sources on this machine:
 
 | Source | What is read |
 |---|---|
@@ -103,7 +108,7 @@ A remote terminal cannot ask; `/whatsnew all` still works there.
 
 The terminal keeps `<data dir>/tui/changelog-seen`: the newest version it showed and short ids of the `Unreleased` items it showed. A nightly's changes have no version of their own.
 
-Both `/changelog` and `/whatsnew` update it. The notice `Updated to the new build`, shown once after a restart into a new build, names `/whatsnew` where the tier has it.
+`/changelog` updates that marker. `/whatsnew` keeps what you have seen, hidden and tried in `tui/whats-new.json`. Opening the page marks nothing: a highlight is seen once you move through it or open its detail, a change once you open it, and `m` marks them all. The notice `Updated to the new build` names `/whatsnew` where the tier has it.
 
 ## Turning it off
 
@@ -113,4 +118,17 @@ Without a tier it is on, as the other features that existed before tiers.
 
 ## How it works
 
-The three places use the same parser and the same one-line highlights: `packages/protocol/src/changelog.ts`, also used by `scripts/release-notes.ts`.
+The changes come from `packages/protocol/src/changelog.ts`, also used by `scripts/release-notes.ts`. Highlights are written by hand in `apps/cli/src/whats-new-highlights/`, one JSON file each: adding a file adds a highlight. They are packed into the build and loaded only by this page.
+
+| Field | What it holds |
+|---|---|
+| `id` | What is remembered as seen or hidden. |
+| `title` | The row of the list, at most 30 characters. |
+| `headline`, `text` | The detail's first line and one or two sentences. |
+| `example` | Up to six lines, as the screen shows them. |
+| `command` | What **try it now** puts in the prompt. |
+| `audience` | Who it is for. |
+| `change` | Words of its changelog item, which **read more** opens. |
+| `rank` | 1 leads the list. |
+| `for` | `hub`, `bots`, `folders` or `chats`: what you need to have for it to say why you see it. |
+| `fixed` | `true` for a fix. |

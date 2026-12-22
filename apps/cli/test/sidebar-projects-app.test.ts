@@ -293,21 +293,21 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
     await until(h, "▾ api")
     await h.type(LEFT)
     await goTo(h, /^›\s+\+ New chat/)
-    expect(side(h).at(-1)).toContain("↵ pick a folder")
+    expect(side(h).at(-1)).toContain("↵ pick where")
     await h.type("\r")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
-    expect(screenText(h)).toMatch(/› app +\/work\/ +open/)
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(screenText(h)).toMatch(/› ▪ +app +\/work\/app +open/)
     // Every project listed is offered, hidden and scratch folders are not.
     for (const name of ["api", "site", "r1"]) expect(screenText(h)).toContain(name)
     expect(screenText(h)).not.toContain(".ssh")
     await h.type("site")
-    expect(screenText(h)).toMatch(/› site/)
+    expect(screenText(h)).toMatch(/› ▪ +site/)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/work/site", reuseEmpty: true, title: "" })
     // A path: the directories of the disk, read as `/cd` reads them; Enter on one starts the chat there, listed or not.
     await h.type(LEFT)
     await h.type("N")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type(`${h.dataDir}/`)
     expect(screenText(h)).toContain("FOLDERS")
     expect(screenText(h)).toContain("› ")
@@ -316,7 +316,7 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
     // A path that is no directory starts nothing: Enter on its `create folder` row only asks once more.
     await h.type(LEFT)
     await h.type("N")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("/no/such/place/at/all")
     expect(screenText(h)).toContain("create folder all")
     await h.type("\r")

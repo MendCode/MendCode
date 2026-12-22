@@ -141,6 +141,7 @@ export const BUILTIN_VIEWS: { [S in Exclude<keyof ViewModels, "prompt.frame" | "
     ...(m.meta ? { meta: m.meta } : {}),
     ...(m.compact ? { compact: true } : {}),
     ...(m.density ? { density: m.density } : {}),
+    ...(m.mode === "full" ? { git: true } : {}),
     ...(m.summary ? { summary: m.summary } : {}),
     ...(m.render ? { render: m.render as unknown as RenderNode, ...(m.mapDetail ? { mapDetail: m.mapDetail } : {}) } : {}),
     ...(m.elapsedMs !== undefined ? { elapsedMs: m.elapsedMs } : {}),
