@@ -43,16 +43,39 @@ test("abrir y encolar conservan la posición del chat; solo el inicio del turno 
   expect(order("s2")).toEqual(["s1", "s2"])
 })
 
-test("un turno que empezó y terminó sin conexión también sube el chat", () => {
+const placeOf = () => {
   const chatRanks = new Map<string, number>()
-  const order = (s1: Record<string, unknown>) => multiStops({ ...base, bots: undefined, chatRanks, current: "s2", sections: ["projects"], sessions: [session("s1", "Older", "/work/app", { createdAt: 1, lastHumanAt: NOW - 9 * MINUTE, ...s1 }), session("s2", "Newer", "/work/app", { createdAt: 1, lastHumanAt: NOW - 4 * MINUTE })] as never }).filter((id) => id === "s1" || id === "s2")
-  expect(order({})).toEqual(["s2", "s1"])
-  // En cola y luego retirado: ningún turno empezó, aunque el servicio lo anotara un instante después.
-  expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(["s2", "s1"])
-  expect(order({ lastHumanAt: NOW + 20 })).toEqual(["s2", "s1"])
+  return (s1: Record<string, unknown>, now = NOW) => multiStops({ ...base, now, bots: undefined, chatRanks, current: "s2", sections: ["projects"], sessions: [session("s1", "Older", "/work/app", { createdAt: 1, lastHumanAt: NOW - 9 * MINUTE, ...s1 }), session("s2", "Newer", "/work/app", { createdAt: 1, lastHumanAt: NOW - 4 * MINUTE })] as never }).filter((id) => id === "s1" || id === "s2")
+}
+const up = ["s1", "s2"], kept = ["s2", "s1"]
+
+test("un turno que empezó y terminó sin conexión también sube el chat", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(kept)
   // Se perdió la conexión con uno en cola, y al volver hay otro posterior ya contestado.
-  expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(["s2", "s1"])
-  expect(order({ lastHumanAt: NOW + MINUTE })).toEqual(["s1", "s2"])
+  expect(order({ lastHumanAt: NOW + MINUTE }, NOW + MINUTE)).toEqual(up)
+})
+
+test("un mensaje retirado de la cola no sube el chat, y el siguiente sí", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(kept)
+  // El servicio lo anotó un instante después que esta terminal.
+  expect(order({ lastHumanAt: NOW + 20 }, NOW + 20)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 2000 }, NOW + 3000)).toEqual(up)
+})
+
+test("un aviso de cola sin la hora del mensaje tampoco lo sube al retirarlo", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1 }, NOW)).toEqual(kept)
+  expect(order({}, NOW + 5000)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW - 30 }, NOW + 6000)).toEqual(kept)
+  // Otro más en cola, también sin su hora.
+  expect(order({ queued: 1, lastHumanAt: NOW - 30 }, NOW + MINUTE)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + MINUTE - 30 }, NOW + 2 * MINUTE)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 3 * MINUTE }, NOW + 4 * MINUTE)).toEqual(up)
 })
 const text = (over: Partial<MultiInput> = {}) => draw(over).rows.map(plain)
 
