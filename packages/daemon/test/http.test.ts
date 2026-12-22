@@ -129,6 +129,14 @@ test("local workspace provisioner persists and routes canonical directories; no 
   const workspace = registered.workspace
   expect(workspace.type).toBe("local")
   expect(createWorkspaces(h.dir, h.project).list()).toContainEqual(workspace)
+  // Two projects may share a name; the same directory twice, or one that is not there, says which it was.
+  const namesake = realpathSync(tempDir())
+  const add = async (directory: string) => (await h.request("/experimental/workspace", { value: { name: "review", directory, adapter: "local" } }))!
+  const second = await (await add(namesake)).json()
+  expect(second.workspace).toMatchObject({ name: "review", directory: namesake })
+  expect(second.workspace.id).not.toBe(workspace.id)
+  expect(await (await add(project)).text()).toContain("the directory is already registered")
+  expect(await (await add(path.join(namesake, "missing"))).text()).toContain("does not exist")
   expect(statSync(path.join(h.dir, "http-workspaces.json")).mode & 0o777).toBe(0o600)
   const headers = { "X-Mendcode-Workspace": workspace.id }
   const selected = await h.command({ type: "session.create", directory: project }, { headers })

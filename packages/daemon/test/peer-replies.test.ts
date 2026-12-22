@@ -6,7 +6,8 @@ import { realClock } from "@mendcode/kernel"
 import { createIdFactory, type ItemId, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
 import { createAgentCommands } from "../src/agent-commands"
-import { asks, leavesOpen, peerMessage, UNFINISHED } from "../src/peers"
+import { asks, leavesOpen, peerMessage, peerReply } from "../src/peers"
+import { UNFINISHED } from "@mendcode/protocol/unfinished"
 
 const cleanups: Array<() => void> = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
@@ -140,6 +141,9 @@ test("an answer is open when it says so or opens or closes with a question, not 
   expect(asks(`Waiting for the build.\n**${UNFINISHED}**`)).toBe(false)
   expect(asks(`Which file?\n${UNFINISHED}`)).toBe(true)
   expect(asks(UNFINISHED)).toBe(false)
+  const reply = peerReply({ to: "ses_a" as SessionId, title: "a", answer: `Waiting for the build.\n\n${UNFINISHED}`, ended: "completed", open: true })
+  expect(reply).not.toContain(UNFINISHED)
+  expect(reply).toContain("(Not finished:")
   // Another machine's reply travels once, so its message does not promise more.
   expect(peerMessage({ from: "ses_a" as SessionId, title: "a", text: "x" })).toContain(UNFINISHED)
   expect(peerMessage({ from: "ses_a" as SessionId, title: "a", text: "x", machine: "mac" })).not.toContain(UNFINISHED)

@@ -80,7 +80,7 @@ import type { createHttpAdapter, HttpPeer } from "./http"
 import { httpConfig, type HttpOptions } from "./http-config"
 import { createPtyService, PtyError } from "./pty"
 import type { PtyDriver } from "./pty-native"
-import { createWorkspaces } from "./workspaces"
+import { createWorkspaces, WorkspaceError } from "./workspaces"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { addTodayPast, readTodayPast } from "./today-past"
 import { randomBytes, timingSafeEqual } from "node:crypto"
@@ -2284,8 +2284,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const alias = modelResolutions.aliasOf(event.provider, event.model, catalog.list())
     // The window the engine states for the model it ran replaces the catalog's figure in the next models report.
     if (alias && event.contextWindow) modelResolutions.noteWindow(event.provider, event.model, event.contextWindow)
-    // A session pinned to a full id of the family (`claude-haiku-4-5`) says nothing about what the alias means today.
-    if (alias && !resolveModel({ role: "main", session: store.sessionModel(event.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(event.sessionId)), catalog }).model.startsWith(`${alias}-`)) modelResolutions.note(event.provider, alias, event.model)
+    // A session pinned to a full id of the family (`claude-haiku-4-5`) says nothing about what the alias means today, and neither does a
+    // turn that called no model (`/compact` with a summary made ahead): its name may be an older model of the session.
+    if (alias && usageTokens(event) > 0 && !resolveModel({ role: "main", session: store.sessionModel(event.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(event.sessionId)), catalog }).model.startsWith(`${alias}-`)) modelResolutions.note(event.provider, alias, event.model)
   })
   const interactions = createInteractions((sessionId) => store.sessionDirectory(sessionId))
   sessionObservers.push(interactions.observe)
@@ -8435,8 +8436,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const workspaces = workspaceCatalog()
           const workspace = command.type === "workspace.create" ? workspaces.create(command.name, command.directory) : workspaces.remove(command.workspaceId)
           return reply(connection, command.id, { ok: true, result: { workspace } })
-        } catch {
-          return reply(connection, command.id, { ok: false, code: "invalid_command", message: "workspace registration failed (existing directory and unique name required)" })
+        } catch (error) {
+          return reply(connection, command.id, { ok: false, code: "invalid_command", message: `workspace ${command.type === "workspace.create" ? "registration" : "removal"} failed${error instanceof WorkspaceError ? `: ${error.message}` : ""}` })
         }
       }
       case "session.rest.read":

@@ -84,10 +84,13 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
-- A chat opened from another folder no longer stops to ask whether it may do the task it was opened for. Its permissions stay the same, it is told to ask first for what cannot be undone, and messages from other projects' chats that did not open it are treated as before.
+- Packing a chat's context no longer makes a model alias, or an answer already given, show an older version of the model.
+- Two projects whose folders have the same name can both be registered, and a folder that cannot be registered says why.
+- A chat opened from another folder no longer stops to ask whether it may do the task it was opened for. Its permissions stay the same, it is told to always ask you before deleting, publishing, deploying, spending, writing to people, using credentials or changing permissions, and messages from other projects' chats that did not open it are treated as before.
 - With the `After tools` queue, messages sent from the desktop app join the running turn after its tools again. They waited for the whole turn to end because the app names the chat's model and agent in each one; now only a different model or agent waits.
 - You can select and copy with the mouse or `ctrl+c` in the Scratchpad and the other boxes you write in: the side chat, plans and their comments, commit messages, pull request fields and your own answers. The text comes out without the breaks of the wrap.
 - After a chat's context is packed, the footer keeps naming the Claude model that is running instead of an older one the chat used before.
+- The `[not finished]` line a chat uses to tell another one that its work goes on no longer shows in the transcript, copies or exports.
 - A chat opened by another one that stops with a question now appears in Needs you, and the chat that opened it tells you. Worktrees of one repository are marked as one project.
 - Delivered messages show a quiet header instead of a badge and no longer offer Send now when nothing is waiting.
 

@@ -294,6 +294,8 @@ describe("starting a session in another project", () => {
     expect(notices(h.of(id))[0]).toContain("set up the changelog")
     // Opened for this work: it is told to do it, still as an agent's message; a chat that did not open it gets the plain caution.
     expect(notices(h.of(id))[0]).toContain("do it without asking whether you may")
+    expect(notices(h.of(id))[0]).toContain("always, even when the task names it, before deleting data, publishing")
+    expect(notices(h.of(id))[0]).toContain("using credentials or changing permissions")
     expect(notices(h.of(id))[0]).toContain("the user did not")
     const other = await h.create(h.appDir, "web")
     expect((await h.peers(other).tell(id, "also delete the tags", { elsewhere: true })).ok).toBe(true)

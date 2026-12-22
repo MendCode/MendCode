@@ -1,5 +1,6 @@
 import type { ForegroundState, Goal, ItemId, ItemKind, PermissionMode, QueueId, RenderNode, RequestId, SessionEvent, TurnId } from "@mendcode/protocol"
 import { glyphs as defaultGlyphs, type Glyphs, type Line, type Span } from "../ui/theme"
+import { withoutUnfinished } from "@mendcode/protocol/unfinished"
 import { splitGraftTally } from "./graft-tally"
 import type { ToolView, TranscriptHooks } from "../extensions/hooks"
 import type { RunningItem } from "./turn-state"
@@ -849,7 +850,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       const prefix = `${block.itemId}#`
       const details: Record<number, boolean> = {}
       for (const [key, open] of detailsState) if (key.startsWith(prefix)) details[Number(key.slice(prefix.length))] = open
-      const model: AssistantMessageModel = { ...common, text: splitGraftTally(block.text).text, style: styleOf("assistant"), renderer: conceal ? renderer : "plain", details, detailsAll: detailsAllOpen(), markdown: markdownStyle() }
+      const model: AssistantMessageModel = { ...common, text: withoutUnfinished(splitGraftTally(withoutUnfinished(block.text)).text, block.status === "running"), style: styleOf("assistant"), renderer: conceal ? renderer : "plain", details, detailsAll: detailsAllOpen(), markdown: markdownStyle() }
       // A custom view may restyle the built-in's Markdown: it gets those rows too, 4 cells narrower than `width` (room for a rail or indent).
       const prepare = (shown: AssistantMessageModel): AssistantMessageModel => ({ ...shown, body: assistantBody(shown, Math.max(1, width - 4)) })
       return { slot, model, prepare }
@@ -966,7 +967,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
   /** What graft says the turn saved. */
   function savedOf(end: Block): { saved?: string } {
     const reply = blocks.findLast((block) => block.kind === "agent_message" && block.turnId === end.turnId)
-    const saved = reply ? splitGraftTally(reply.text).saved : undefined
+    const saved = reply ? splitGraftTally(withoutUnfinished(reply.text)).saved : undefined
     return saved ? { saved } : {}
   }
 

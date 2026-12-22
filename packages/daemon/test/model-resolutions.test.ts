@@ -19,7 +19,7 @@ const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn() })
 
 /** A daemon whose engine answers every turn like Claude Code: the usage of the answer names what `reported` resolved the alias to. */
-async function boot(dir: string, reported: { model: string; contextWindow?: number }) {
+async function boot(dir: string, reported: { model: string; tokens?: number; contextWindow?: number }) {
   const daemon = await startDaemon({
     dir, socketPath: path.join(dir, "d.sock"), extensionsEnabled: false, log() {}, models: catalog, info: { engine: "native" },
     engine: () => ({
@@ -30,7 +30,7 @@ async function boot(dir: string, reported: { model: string; contextWindow?: numb
         const itemId = input.newItemId()
         input.emit({ type: "item.started", itemId, kind: "agent_message" })
         input.emit({ type: "item.completed", itemId, status: "ok", text: "fake answer" })
-        input.emit({ type: "usage", provider: "claude", model: reported.model, input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, ...(reported.contextWindow ? { context: 2, contextWindow: reported.contextWindow } : {}) })
+        input.emit({ type: "usage", provider: "claude", model: reported.model, input: reported.tokens ?? 1, output: reported.tokens ?? 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, ...(reported.contextWindow ? { context: 2, contextWindow: reported.contextWindow } : {}) })
         return { status: "ok" }
       },
     }),
@@ -88,6 +88,14 @@ describe("the id an engine alias resolved to is remembered", () => {
     while (Date.now() < deadline && resolvedOf(await listed(second), "claude-opus") !== "claude-opus-5-6") await new Promise((resolve) => setTimeout(resolve, 20))
     expect(resolvedOf(await listed(second), "claude-opus")).toBe("claude-opus-5-6")
     expect(JSON.parse(readFileSync(path.join(dir, "model-resolutions.json"), "utf8"))).toEqual({ "claude:claude-opus": "claude-opus-5-6" })
+
+    // A turn that called no model (a compaction made ahead) may still name an older one: the alias keeps its model.
+    Object.assign(reported, { model: "claude-opus-5-5", tokens: 0, contextWindow: 1_000_000 })
+    await second.client.send({ type: "user.submit", sessionId: second.sessionId, text: "compact", attachments: [] })
+    const file = () => readFileSync(path.join(dir, "model-resolutions.json"), "utf8")
+    const recorded = Date.now() + 5_000
+    while (Date.now() < recorded && !file().includes("#window")) await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(JSON.parse(file())).toEqual({ "claude:claude-opus": "claude-opus-5-6", "claude:claude-opus-5-5#window": "1000000" })
   })
 })
 
