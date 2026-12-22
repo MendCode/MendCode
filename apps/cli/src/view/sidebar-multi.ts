@@ -336,9 +336,10 @@ function build(raw: MultiInput): Built {
 
 /** `only`: the sessions a held list draws; every group lists those instead of its own preview. */
 /**
- * Per kept order, the chats seen with a message in the queue, and the time of that message once the queue emptied: taken back, it started
- * no turn, and one that did start is ranked by its turn (`since`).
+ * Per kept order, the time of the last message each chat was seen to hold in the queue: taken back, it started no turn, and one that did
+ * start is ranked by its turn (`since`). This terminal notes a message as it sends it, a moment before the daemon does: `QUEUE_SLACK_MS`.
  */
+const QUEUE_SLACK_MS = 5_000
 const heldChats = new WeakMap<Map<string, number>, Map<string, number>>()
 // A bot-only row can become a full summary (or a partial activity push) on click.
 // Keep its original position across those sources until a real turn starts.
@@ -362,8 +363,7 @@ function rankedChats(input: MultiInput): MultiInput {
     const id = session.sessionId
     present.add(id)
     const human = session.lastHumanAt ?? 0
-    if (session.queued) held.set(id, Infinity)
-    else if (session.state === "idle" && held.get(id) === Infinity) held.set(id, human)
+    if (session.queued) held.set(id, human + QUEUE_SLACK_MS)
     const missed = session.state === "idle" && !session.queued && human > (held.get(id) ?? 0)
     const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0, missed ? human : 0)
     ranks.set(id, rank)
