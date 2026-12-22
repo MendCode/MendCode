@@ -596,7 +596,7 @@ export const McpChanged = lazySchema(() => z.strictObject({
 }))
 
 export const AsideChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("aside.changed"), gseq: z.number().int().nonnegative(), sessionId: SessionId, thread: AsideThread }))
-/** A short answer to a message typed while a turn runs (feature `quick_replies`): never stored and never part of the model's context; `message` and `sentAt` say which message it stands under. */
+/** A short answer to a message typed while a turn runs (feature `quick_replies`): from a copy of the chat's conversation, never stored; the agent gets a note of it. `message` and `sentAt` say which message it stands under. */
 export const QuickReply = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("quick.reply"), gseq: z.number().int().nonnegative(), sessionId: SessionId, queueId: QueueId, message: z.string().max(200), sentAt: z.number().int().nonnegative(), text: z.string().max(1_000) }))
 export const SidebarChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("sidebar.changed"), directory: z.string().optional(), widgets: SidebarSpec }))
 

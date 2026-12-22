@@ -11,6 +11,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### New
 
+- `Tab` in the focused session list goes through All, Recent and Search, and keeps going at a readable pace while you hold it. `]` and `[` jump between sections.
 - Native sub-agents with their own sessions can prepare a context summary ahead of time.
 - The session list has All, Recent and Search tabs. Choose their look in Customize under Sidebar & panel. Nerd Fonts add icons to the section headings.
 - Recent groups chats by bot and project, keeping the open chat, work in progress, requests, unread replies and chats visited within the past hour.
@@ -31,10 +32,10 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - `/acp` offers the official DeepSeek Harness (`dsh --profile acp`) apart from `/connect deepseek`. You install `dsh` yourself.
 - In `/setup` and its model list, `c` opens the API providers and `a` the ACP registry. Cancelling keeps your draft without saving it.
 - Computer Use says when it needs a direct request from you instead of suggesting another automatic try.
-- `/tuck` puts a chat away without deleting it and opens the one before it in the same bot or folder: `alt+t` (`⌥T` on a Mac) from the chat or `x` in the list. `alt+g` (`⌥G`), `u` in the list or a click takes it back. `/settle` and `/archive` do the same.
+- `/tuck` puts a chat away without deleting it and opens the one right under it in the sidebar: `alt+t` (`⌥T` on a Mac) from the chat or `x` in the list. `alt+g` (`⌥G`), `u` in the list or a click takes it back. `/settle` and `/archive` do the same.
 - `/snooze` leaves a chat for later: `2h`, `tomorrow`, `monday 9:00` or no hour. `alt+v` (`⌥V` on a Mac) does it from the chat and `l` in the list; Enter takes the first choice and a number takes another. The chat comes back at its time, when it needs an answer, or when you write in it.
 - Chats started by another chat appear under it. Sub-agents show their activity on the parent instead of taking up rows. Opening a visible chat keeps the list in place.
-- Write while MendCode works and it answers you right away, under your message, without stopping the task: how it is going, or that your new request is noted. A cheap model writes it from a few facts, outside the chat's context. On in balanced and full; `/tier quick_replies off` turns it off
+- Write while MendCode works and it answers you right away, under your message, without stopping the task: how it is going, or that your new request is noted. The chat's own model answers from a copy of the conversation, without running tools, and the agent is told what you were answered. On in balanced and full; `/tier quick_replies off` turns it off
 - Go to: one window to search and open any chat, bot, project or device, with a tab for each. `ctrl+k` on an empty prompt opens it, and `⌘K` on a Mac once the terminal hands it over (`/terminal-setup` has the setting). `Ctrl+N` on a row starts a new chat there.
 - Bots can have a display name with capitals, spaces and accents, separate from their command identifier.
 - Bot chats list in one place, under their bot in the Bots section, and Projects keeps only the chats without a bot. Both sections line up the same way, and a bot's name is no longer cut inside a word.
@@ -55,6 +56,7 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Changed
 
+- `/context` has a new layout: one bar up to the point where the chat compacts, parts that add up to what is used, and your largest messages and files. In Claude Code chats it lists the real MCP servers, agents, skills and memory files, and counts only what is there since the last compaction.
 - Confirm a specific first-turn assignment once when opening a session in another trusted project. This does not grant extra permissions.
 
 - Active keeps read chats visible for one hour after their last visit or activity, up from ten minutes.
@@ -82,6 +84,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ### Fixed
 
+- A chat opened from another folder no longer stops to ask whether it may do the task it was opened for. Its permissions stay the same, it is told to ask first for what cannot be undone, and messages from other projects' chats that did not open it are treated as before.
+- With the `After tools` queue, messages sent from the desktop app join the running turn after its tools again. They waited for the whole turn to end because the app names the chat's model and agent in each one; now only a different model or agent waits.
+- You can select and copy with the mouse or `ctrl+c` in the Scratchpad and the other boxes you write in: the side chat, plans and their comments, commit messages, pull request fields and your own answers. The text comes out without the breaks of the wrap.
+- After a chat's context is packed, the footer keeps naming the Claude model that is running instead of an older one the chat used before.
+- A chat opened by another one that stops with a question now appears in Needs you, and the chat that opened it tells you. Worktrees of one repository are marked as one project.
 - Delivered messages show a quiet header instead of a badge and no longer offer Send now when nothing is waiting.
 
 - The agent list looks up missing activity in recent history without opening a child chat.

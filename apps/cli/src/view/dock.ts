@@ -2,7 +2,7 @@ import { glyph, type ColorName, type Glyphs, type Line } from "../ui/theme"
 import { beside, clip, fit, boxPanel } from "./deck"
 import { formatElapsed } from "./time"
 import { textWidth, wrap } from "./wrap"
-import { editorRows } from "./editor"
+import { editorRows, editorTop, fieldRow } from "./editor"
 
 /**
  * v1's session widgets dock (`ctrl+t`, util/session-bottom-dock.ts, routes/session/index.tsx:5402-5880): a row of
@@ -175,17 +175,12 @@ function scratchBody(scratch: DockScratch, width: number, at: { left: number; in
   editor?.setVisualWidth(room)
   const lines = editor?.visualLines() ?? editorRows(scratch.lines.join("\n"), room, true)
   const cursor = editor ? Math.max(0, lines.findLastIndex((line) => line.start <= editor.cursorOffset)) : 0
-  const first = Math.max(0, cursor - BODY_ROWS + 1)
-  const selected = editor?.selection
+  const first = editor ? editorTop(editor, lines, BODY_ROWS) : 0
   const rows = lines.slice(first, first + BODY_ROWS).map((line, index): Line => {
-    const chars = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(line.text)].map((s) => s.segment)
-    const from = selected ? Math.max(0, selected.start - line.start) : 0
-    const to = selected ? Math.max(0, Math.min(chars.length, selected.end - line.start)) : 0
-    const spans: Line = selected && to > from ? [{ text: chars.slice(0, from).join(""), fg: "text" }, { text: chars.slice(from, to).join(""), fg: "background", bg: "primary" }, { text: chars.slice(to).join(""), fg: "text" }] : [{ text: line.text, fg: "text" }]
-    return [...fit(spans, room), { text: lines.length > BODY_ROWS ? index === Math.round(first / Math.max(1, lines.length - BODY_ROWS) * (BODY_ROWS - 1)) ? "┃" : "│" : " ", fg: "border" }]
+    return [...fit(editor ? fieldRow(editor, line, { row: index, rows: BODY_ROWS }) : [{ text: line.text, fg: "text" }], room),{ text: lines.length > BODY_ROWS ? index === Math.round(first / Math.max(1, lines.length - BODY_ROWS) * (BODY_ROWS - 1)) ? "┃" : "│" : " ", fg: "border" }]
   })
   const current = lines[cursor]
-  at.input.onScratch?.({ left: at.left, width: room, rows: BODY_ROWS, first, ...(editor && current ? { cursor: { row: 3 + cursor - first, col: at.left + textWidth([...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, editor.cursorOffset - current.start).map((s) => s.segment).join("")) } } : {}) })
+  at.input.onScratch?.({ left: at.left, width: room, rows: BODY_ROWS, first, ...(editor && current ? { cursor: { row: 3 + Math.max(0, Math.min(BODY_ROWS - 1, cursor - first)), col: at.left + textWidth([...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, editor.cursorOffset - current.start).map((s) => s.segment).join("")) } } : {}) })
   return [header("Scratchpad", scratch.editing ? "esc prompt" : "/scratch", width), ...rows]
 }
 

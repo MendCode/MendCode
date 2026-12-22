@@ -51,6 +51,7 @@ export function helpKeyRows(bindings: Bindings = DEFAULT_BINDINGS): Row[] {
     ...actionRow(bindings, "queue.drop"),
     ...(bindings.inline.get("\x0b") === "queue.drop" ? [[goToKey(), goToKey() === "ctrl+k" ? "go to a chat, bot, project or device (empty prompt, nothing queued)" : "go to a chat, bot, project or device"] as Row] : []),
     ["tab", "complete /command"],
+    ["tab (chat list)", "next view: All, Recent, Search"],
     ...actionRow(bindings, "permission.next"),
     ...pairRow(bindings, "scroll.top", "scroll.bottom", "", "start of the chat / latest (empty prompt)"),
     ["gg / G", "start of the chat / latest (vim normal mode, empty prompt)"],

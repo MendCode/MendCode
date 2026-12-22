@@ -2,9 +2,10 @@ import type { SessionId, SessionPlaceItem, SessionPlaceResult, SessionSummary } 
 import { marksFor, type Line } from "../theme"
 import { fit, spread } from "../../view/deck"
 import { modalCard, modalLayout, type CardOverlay } from "../../view/modal-card"
-import { nextChat } from "../../view/next-chat"
+import { nextChat, nextInList } from "../../view/next-chat"
 import { parseSnooze, snoozeChoices, snoozeLabel, type SnoozeChoice } from "../../view/snooze-time"
-import { isAway } from "../../view/sidebar"
+import { isAway, projectSessions, sidebarStops } from "../../view/sidebar"
+import { autoSettled } from "../../view/sidebar-marks"
 import { NO_VISITS } from "../../view/visits"
 import type { Toast } from "../../view/toast"
 import { takeBackKey, takesBack } from "../keymap"
@@ -75,7 +76,13 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     if (focused) [state.sidebarFocus, state.sidebarSelected] = [true, row]
   }
 
-  async function openNext(moved: ReadonlySet<string>, from: SessionId, tucked?: SessionSummary) {
+  /** The rows of the list from top to bottom, as it stands on the screen (or would, while it is hidden). */
+  const rowsNow = (): readonly string[] => state.sidebarBots?.live() ? state.sidebarBots.stops() : sidebarStops(projectSessions(autoSettled(state.sessions, state.sessionId), input.directory ?? "", state.sessionId), false)
+
+  /** `rows`: the list as it stood before the chat left it; the chat under it opens. Without its row there, `nextChat` chooses. */
+  async function openNext(moved: ReadonlySet<string>, from: SessionId, tucked?: SessionSummary, rows: readonly string[] = []) {
+    const beside = tucked && nextInList({ rows, from: tucked.sessionId, gone: moved, find })
+    if (beside) return deps.switchSession(beside)
     const seen = state.sidebarSeen
     const pick = (sessions: readonly SessionSummary[]) => nextChat({
       sessions, tucked, gone: moved, visits: { ...(state.visits ?? NO_VISITS), walk: [] },
@@ -122,12 +129,14 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     // The selection goes on at once, so the next press is for the next chat: never a header, where the same key hides the project, nor a chat
     // of the other kind, which it would bring back.
     const held = find(target)
+    // Read before the chat goes: its own row is what "the next one" is counted from.
+    const rows = place.place === "tucked" && !options.stay && id === openChat ? options.stops ?? rowsNow() : undefined
     const stops = options.stops?.filter((row) => { const chat = find(row); return chat !== undefined && isAway(chat) === (held !== undefined && isAway(held)) })
     if (stops) select(new Set([target]), target, stops)
-    await inTurn(() => moveNow({ id, target, place, from, openChat, ...options, ...(stops ? { stops } : {}) })).finally(() => going.delete(id))
+    await inTurn(() => moveNow({ id, target, place, from, openChat, ...options, ...(stops ? { stops } : {}), ...(rows ? { rows } : {}) })).finally(() => going.delete(id))
   }
 
-  async function moveNow({ id, target, place, from, openChat, stops, stay, reason }: From & { id: SessionId; target: SessionId; place: Place; from: SessionId; openChat: SessionId; reason?: string | undefined }) {
+  async function moveNow({ id, target, place, from, openChat, stops, rows, stay, reason }: From & { rows?: readonly string[]; id: SessionId; target: SessionId; place: Place; from: SessionId; openChat: SessionId; reason?: string | undefined }) {
     let source = find(id)
     if (!source && place.place === "tucked" && id === openChat && !stay && state.tuiProfile.sidebarNextChat) {
       const list = await input.send({ type: "session.list", place: "list", limit: 100, ...(input.directory ? { directory: input.directory } : {}) })
@@ -145,7 +154,7 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     if (stops && state.sidebarSelected && gone.has(state.sidebarSelected)) select(gone, target, stops)
     // Only whoever is still in the chat that went away is taken to the next one.
     const leaves = !stay && state.tuiProfile.sidebarNextChat && (gone.has(openChat) || gone.has(from)) && state.sessionId === from
-    if (leaves && (!tucked || source)) await keepingList(() => openNext(gone, from, tucked ? source : undefined))
+    if (leaves && (!tucked || source)) await keepingList(() => openNext(gone, from, tucked ? source : undefined, rows))
     const had = new Set(before?.moved.map((item) => item.sessionId))
     const moved = [...before?.moved ?? [], ...result.moved.filter((item) => !had.has(item.sessionId))]
     const [working, waiting] = [(before?.working ?? 0) + result.working, (before?.waiting ?? 0) + result.waiting]

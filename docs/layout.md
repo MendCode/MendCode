@@ -248,7 +248,7 @@ With no comments, none of this takes a row or costs a frame. Transcript rows are
 
 Hover over the topbar's context bar to replace it in place with `used / limit`, as in v1. Clicking keeps that inline detail; `/context` opens the full page.
 
-`/context` also shows context rent: every tool schema the request carries (chars / 4, grouped by owner: built-in, `mcp:<server>`, `extension:<name>`) against calls still in history. Unused owners are flagged, with a hint when a big one was never called.
+`/context` also shows what the tool definitions cost: every tool schema the request carries (chars / 4, grouped by owner: built-in, `mcp:<server>`, `extension:<name>`) against the calls since the last compaction. Owners never called are marked, with a hint when a big one was never called.
 
 A tool a tier turned off is not offered, costs nothing and is not listed.
 The `forecast` footer segment (`~9 turns to compact`, from the context at the end of the last turns; shown after three turns of
@@ -528,6 +528,10 @@ A double click selects the word under the pointer (letters, digits and `_`, plus
 and a triple click the whole wrapped line, in the transcript or the prompt; like a drag, releasing copies it (`copyOnSelect`) or keeps it for
 `ctrl+c`. Two presses count as a double click when they land on the same cell within 450 ms.
 
+The other boxes you write in select and copy the same way: the [Scratchpad](editor.md#scratchpad-editor), the side chat, the note for a
+compaction, a plan and its comments, a commit message, the pull request and publish fields, your own answer to a question, the memory
+assistant and the export's file name. `ctrl+c` copies what is selected there, with the mouse or with Shift and the arrows.
+
 ### Mouse scrolling and paste
 
 While you are scrolled up, the
@@ -673,25 +677,25 @@ Running or failed commands keep their usual shell output. So do unrecognized res
 
 ## Context report (UI-8)
 
-`/context` shows a ten-column, 100-cell window map and a category legend: system prompt, native tools,
-MCP schemas, custom agents, memory, skills, retained messages, free space and the autocompact buffer.
-Each category has its own glyph and theme role.
+`/context` answers three questions: how full the context is, what fills it, and what to do about it.
 
-Figures are estimates from the actual report; the
-last measured call is labeled separately. The full buffer stays marked when usage enters it, with
-a separate count of tokens inside the buffer. Unknown windows use the compact threshold and explicitly
-omit buffer estimates. The model and session id come from the report.
+The bar runs from empty to the point where the session compacts, one color per part. Below it, each part with its size and share:
+system prompt, built-in tools, MCP servers, agents, memory files, skills, messages and what is free. The parts add up to exactly what is used.
+The model's window is only mentioned when it differs from the compaction point.
 
-Wide terminals put the largest messages beside the window and resource sections. Small terminals stack the page.
+The total is the provider's count of the last call. Sizes marked `≈` are estimates (chars / 4), scaled down when they come to more than
+that count. What cannot be known is left out instead of shown as unavailable.
+
+From 110 columns the lists (memory files, MCP servers, skills, agents, extensions, tool definitions) stand beside the parts; below that they follow them.
 
 | Key | Does |
 |---|---|
-| `tab`, Shift+Tab, `1`/`2` | Sections/Largest navigation |
+| `tab`, Shift+Tab, `1`/`2`/`3` | Overview, Largest, Files |
 | `r` | Refresh |
 | Esc/`q` | Return |
-| PageUp/PageDown | Reveal resource rows or messages |
+| PageUp/PageDown | Scroll |
 
-Suggestions appear only for recorded large tool results, successful repeated file reads or actual pressure at the compact threshold.
+"Worth a look" appears only for recorded large tool results, successful repeated file reads, big tool owners never called or actual pressure at the compaction point.
 
 ### Report fields
 

@@ -8,7 +8,7 @@ import type { ModelsReport, SessionEvent, SessionId, SessionSummary } from "@men
 import type { PeerPort, ThreadPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
 import { sessionsTool, tellTool } from "../src/peer-tools"
-import { MAX_WAITING_PER_SESSION } from "../src/peers"
+import { MAX_WAITING_PER_SESSION, peerMessage } from "../src/peers"
 import { threadsTool } from "../src/thread-tool"
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -256,8 +256,31 @@ describe("a new chat in the same project", () => {
 })
 
 describe("starting a session in another project", () => {
+  test("a linked worktree is marked local in both directions, without granting a cross-folder tell", async () => {
+    const h = await boot()
+    const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-C", h.appDir, ...args]).exitCode).toBe(0)
+    git("init", "-q")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base")
+    git("worktree", "add", "--detach", h.otherDir)
+    const a = await h.create(h.appDir, "api")
+    const b = await h.create(h.otherDir, "linked")
+    expect((await h.peers(a).tell(b, "no grant")).ok).toBe(false)
+    expect((await h.peers(a).tell(b, "hello", { elsewhere: true })).ok).toBe(true)
+    await until(() => notices(h.of(a)).length === 1)
+    expect(notices(h.of(b))[0]).toContain("in this project")
+    expect(notices(h.of(a))[0]).not.toContain("another project")
+  })
+
+  test("another machine never receives a local start notice", () => {
+    const notice = peerMessage({ from: "remote" as SessionId, title: "other", machine: "device", text: "hello", opened: true })
+    expect(notice).toContain("agent of another machine, not by the user")
+    expect(notice).not.toContain("without asking whether you may")
+  })
+
   test("opens a session in the folder, sends the first message as a marked notice and returns the answer", async () => {
     const h = await boot()
+    expect(Bun.spawnSync(["git", "init", "-q", h.appDir]).exitCode).toBe(0)
+    expect(Bun.spawnSync(["git", "init", "-q", h.otherDir]).exitCode).toBe(0)
     const a = await h.create(h.appDir, "api")
     const started = await h.threads(a).start!({ directory: h.otherDir, text: "set up the changelog", title: "changelog" })
     expect(started.ok).toBe(true)
@@ -269,6 +292,14 @@ describe("starting a session in another project", () => {
     await until(() => completed(h.of(id)) === 1)
     expect(notices(h.of(id))[0]).toContain(`in another project (${JSON.stringify(h.appDir)})`)
     expect(notices(h.of(id))[0]).toContain("set up the changelog")
+    // Opened for this work: it is told to do it, still as an agent's message; a chat that did not open it gets the plain caution.
+    expect(notices(h.of(id))[0]).toContain("do it without asking whether you may")
+    expect(notices(h.of(id))[0]).toContain("the user did not")
+    const other = await h.create(h.appDir, "web")
+    expect((await h.peers(other).tell(id, "also delete the tags", { elsewhere: true })).ok).toBe(true)
+    await until(() => notices(h.of(id)).length === 2)
+    expect(notices(h.of(id))[1]).toContain("does not carry the user's authority")
+    expect(notices(h.of(id))[1]).not.toContain("do it without asking")
     expect(h.of(id).filter((event) => event.type === "queue.added").every((event) => event.type === "queue.added" && event.notice === true)).toBe(true)
     await until(() => notices(h.of(a)).length === 1)
     expect(notices(h.of(a))[0]).toContain(`[reply from session ${id} "changelog" in another project`)

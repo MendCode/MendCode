@@ -6,8 +6,11 @@ import { readableText } from "./reply-comments"
 import { truncateEnd } from "./session-list"
 import { queuedNotice } from "./pr-notice"
 import { HUB_AWAY_QUEUE } from "./hub-away"
+import { wrap } from "./wrap"
 
 export const QUEUE_SHOWN = 3
+const ANSWER_ROWS = 4
+const ANSWER_WIDTH = 96
 const SEND = " ↗ Send now  ctrl+s "
 const HELD_INDENT = "  "
 /** Cells of another session's title in the held label, so the panel's title still fits a narrow terminal. */
@@ -51,7 +54,14 @@ export function renderQueuePanel(input: { width: number; /** Short answers given
     body.push(framed([{ text: prefix, fg: "primary" }, { text, fg: "body" }, ...chips]))
     if (answer) {
       const lead = `  ${input.lead ?? "↳"} `
-      body.push(framed([{ text: lead, fg: "accent" }, { text: truncateEnd(answer, Math.max(1, Math.min(76, inner - lineWidth([{ text: lead }])))), fg: "muted" }]))
+      const leadWidth = lineWidth([{ text: lead }])
+      const textWidth = Math.max(1, Math.min(ANSWER_WIDTH, inner - leadWidth))
+      const lines = wrap(answer, textWidth)
+      // The whole answer stands under the message once the agent reads it; here a long one shows its start.
+      lines.slice(0, ANSWER_ROWS).forEach((line, row) => body.push(framed([
+        { text: row === 0 ? lead : " ".repeat(leadWidth), fg: "accent" },
+        { text: row === ANSWER_ROWS - 1 && lines.length > ANSWER_ROWS ? `${truncateEnd(line, textWidth - 1)}…` : line, fg: "muted" },
+      ])))
     }
   })
   if (previews.length > QUEUE_SHOWN) body.push(framed([{ text: `+${previews.length - QUEUE_SHOWN} more`, fg: "muted" }]))

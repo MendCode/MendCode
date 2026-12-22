@@ -1,6 +1,7 @@
 import { COLOR_NAMES, DEFAULT_THEME, resolveThemeName, THEMES, type ColorName, type Theme } from "../themes"
 import mendcode from "../themes/mendcode"
 import type { TerminalMode } from "./terminal-mode"
+import type { FIELD, FieldMark } from "../view/editor"
 
 export type { ColorName, Theme }
 
@@ -105,7 +106,7 @@ const envTheme = process.env.MENDCODE_THEME
 if (envTheme) setTheme(envTheme)
 
 /** `fgHex`/`bgHex` (#rgb or #rrggbb) are for content colors such as swatches and pet pixels; they win over the theme roles `fg`/`bg`. */
-export type Span = { text: string; fg?: ColorName; fgHex?: string; bg?: ColorName; bgHex?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; /** An OSC 8 hyperlink target (see ui/hyperlink.ts); the screen draws it when links are on. */ link?: string }
+export type Span = { text: string; fg?: ColorName; fgHex?: string; bg?: ColorName; bgHex?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; /** An OSC 8 hyperlink target (see ui/hyperlink.ts); the screen draws it when links are on. */ link?: string; /** The editable box this text belongs to, for the mouse; never drawn, compared or sent to a custom view. */ [FIELD]?: FieldMark }
 export type Line = Span[]
 
 const GLYPH_SETS = {

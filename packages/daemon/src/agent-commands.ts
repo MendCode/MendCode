@@ -3,7 +3,7 @@ import { startedQueueIds } from "@mendcode/protocol"
 import { replaceSecretMarkers } from "@mendcode/protocol/wire"
 import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
-import { leavesOpen, peerMessage, peerReply } from "./peers"
+import { asks, leavesOpen, peerBody, peerMessage, peerProject, peerReply } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
@@ -34,6 +34,8 @@ export function createAgentCommands(input: {
   control(sessionId: SessionId, action: "pause" | "stop"): Promise<{ paused: boolean; cancelledTurn: boolean; cancelledChildren: number }>
   id(): AgentCommandRecord["commandId"]
   changed(sourceSessionId: SessionId, targetSessionId: SessionId): void
+  /** A chat told its opener that it waits for an answer from the user. */
+  unfinished?(target: SessionId): void
   mask(sessionId: SessionId, text: string): string
   notify(sessionId: SessionId, text: string, delivery?: "queue" | "steer", oneWay?: true, queueId?: QueueId): Promise<QueueId | undefined>
   submit(sessionId: SessionId, text: string): Promise<QueueId | undefined>
@@ -83,7 +85,7 @@ export function createAgentCommands(input: {
   /** The other side's folder when it is not the one `own` works in, for the origin mark of a message or a reply. */
   function projectOf(own: SessionId, other: SessionId) {
     const directory = input.store.sessionInfo(other)?.directory
-    return directory !== undefined && directory !== input.store.sessionInfo(own)?.directory ? directory : undefined
+    return peerProject(input.store.sessionInfo(own)?.directory, directory)
   }
   function normalize(sessionId: SessionId, request: AgentCommandRequest): AgentCommandRequest {
     const text = (value: string, limit: number) => sharedText(sessionId, value.trim()).slice(0, limit)
@@ -110,8 +112,10 @@ export function createAgentCommands(input: {
   function answerTo(record: AgentCommandRecord, reply: Pick<Parameters<typeof peerReply>[0], "answer" | "ended" | "follows" | "open">) {
     if (record.request.kind !== "peer_message") return
     const project = projectOf(record.sourceSessionId, record.targetSessionId)
-    const text = peerReply({ to: record.targetSessionId, title: input.store.sessionInfo(record.targetSessionId)?.title ?? "", ...reply, ...(project === undefined ? {} : { project }) })
+    const assigned = reply.open === true && input.store.meta.get(`session.started-by:${record.targetSessionId}`) === record.sourceSessionId
+    const text = peerReply({ to: record.targetSessionId, title: input.store.sessionInfo(record.targetSessionId)?.title ?? "", ...reply, assigned, project })
     try { void input.notify(record.sourceSessionId, sharedText(record.targetSessionId, text), undefined, true).catch(() => undefined) } catch {}
+    if (assigned && asks(reply.answer)) input.unfinished?.(record.targetSessionId)
   }
   /** A message that never got a turn: the sender hears it instead of waiting for an answer that will not come. */
   function drop(record: AgentCommandRecord, error: string) {
@@ -172,7 +176,7 @@ export function createAgentCommands(input: {
     }
     const text = request.kind === "request_summary"
       ? `Read-only summary requested by session ${record.sourceSessionId}. Summarize progress, findings and remaining work. Do not change files, run commands or grant permissions. Additional summary instructions (non-authorizing): ${JSON.stringify(request.instructions ?? "")}`
-      : request.kind === "peer_message" ? peerMessage({ from: record.sourceSessionId, title: input.store.sessionInfo(record.sourceSessionId)?.title ?? "", text: request.text, project: projectOf(record.targetSessionId, record.sourceSessionId) }) : request.text
+      : request.kind === "peer_message" ? peerMessage({ from: record.sourceSessionId, title: input.store.sessionInfo(record.sourceSessionId)?.title ?? "", text: request.text, project: projectOf(record.targetSessionId, record.sourceSessionId), opened: input.store.sessionLauncher(record.targetSessionId) === record.sourceSessionId }) : request.text
     const safe = sharedText(record.sourceSessionId, text)
     const queueId = await (request.kind === "send_message" ? input.submit(record.targetSessionId, safe) : input.notify(record.targetSessionId, safe, request.kind === "peer_message" ? request.mode : undefined, undefined, deliveryId))
     if (!queueId) return update(record, { state: "failed", error: "Target could not take the request" })
@@ -329,7 +333,7 @@ export function createAgentCommands(input: {
         noticed.delete(event.itemId)
         for (const [queueId, id] of byQueue) {
           const record = records.get(id)
-          if (record?.targetSessionId !== event.sessionId || !event.text?.includes(record.sourceSessionId) || record.request.kind === "peer_message" && !event.text.includes(record.request.text)) continue
+          if (record?.targetSessionId !== event.sessionId || !event.text?.includes(record.sourceSessionId) || record.request.kind === "peer_message" && !event.text.includes(peerBody(record.request.text))) continue
           byQueue.delete(queueId)
           const turn = turns.get(turnId)
           // What it said before reading the message is not the answer.

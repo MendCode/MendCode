@@ -484,26 +484,33 @@ describe("sections are jumpable from the keyboard", () => {
     return h
   }
 
-  test("Tab jumps to the next section's first row and Shift+Tab to the previous one, wrapping at the ends", async () => {
+  test("] jumps to the next section's first row and [ or Shift+Tab to the previous one, wrapping at the ends", async () => {
     const h = await focused()
-    await h.type("\t")
+    await h.type("]")
     expect(picked(h)).toMatch(/calm/)
-    await h.type("\t")
+    await h.type("]")
     expect(picked(h)).toMatch(/^› [▾▸] app/)
     await h.type("\x1b[Z")
     expect(picked(h)).toMatch(/calm/)
-    await h.type("\x1b[Z")
+    await h.type("[")
     expect(picked(h)).toMatch(/^› [▾▸] app/)
   })
 
   test("up on the first row wraps to the last row and down on the last wraps to the first", async () => {
     const h = await focused()
-    await h.type("\t\t")
+    await h.type("]")
+    await h.type("]")
     expect(picked(h)).toMatch(/^› [▾▸] app/)
     await h.type(UP)
     expect(picked(h)).toMatch(/calm/)
     await h.type(DOWN)
     expect(picked(h)).toMatch(/^› [▾▸] app/)
+  })
+
+  test("in a list without the tabs, Tab keeps jumping between sections", async () => {
+    const h = await focused({ sidebarProjectCount: 3, sidebarPreviewCount: 1, sidebarNewChat: "row" })
+    await h.type("\t")
+    expect(picked(h)).toMatch(/calm/)
   })
 
   test("b jumps to the first bot", async () => {

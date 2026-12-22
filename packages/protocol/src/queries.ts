@@ -359,6 +359,10 @@ export const ContextReport = lazySchema(() => z.strictObject({
   /** Disjoint estimated slices, retaining the original sections for older clients. */
   categories: z.array(ContextSection).optional(),
   mcpTools: z.array(ContextSection).optional(),
+  /** What each custom agent, skill and instruction file adds, biggest first; at most 200 of each. Only where the engine names them. */
+  agents: z.array(ContextSection).max(200).optional(),
+  skills: z.array(ContextSection).max(200).optional(),
+  memoryFiles: z.array(ContextSection).max(200).optional(),
   /** Estimated tokens each extension adds (its tool schemas, already counted in `tools`), biggest first. */
   extensions: z.array(ContextSection).max(64).optional(),
   /** Per-tool schema cost against observed uses, most expensive first; at most 200. Absent from older daemons and engines. */

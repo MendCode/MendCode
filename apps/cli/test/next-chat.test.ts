@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionSummary } from "@mendcode/protocol"
-import { nextChat } from "../src/view/next-chat"
+import { nextChat, nextInList } from "../src/view/next-chat"
 import { parseSnooze, snoozeChoices, snoozeLabel } from "../src/view/snooze-time"
 
 const NOW = new Date(2026, 5, 10, 14, 0).getTime() // a Wednesday
@@ -29,6 +29,25 @@ describe("the chat that opens next", () => {
     const failed = chat("failed", { state: "error", lastHumanAt: 3 })
     expect(pick([failed, recent])).toBe("recent")
     expect(pick([failed, recent], ["failed"])).toBe("failed")
+  })
+})
+
+describe("the chat under it in the list", () => {
+  const chats = [chat("a"), chat("b", { state: "generating" }), chat("c", { directory: "/other" }), chat("child", { parentId: "c" as never }), chat("away", { archivedAt: 5 })]
+  const next = (rows: string[], from: string, gone: string[] = [from]) => nextInList({ rows, from, gone: new Set(gone), find: (id) => chats.find((one) => one.sessionId === id) }) as string | undefined
+  const rows = ["button:new", "bot:x", "a", "b", "folder:/other", "child", "c", "away"]
+
+  test("the one below, working or in another folder, past headers and sub-agents", () => {
+    expect(next(rows, "a")).toBe("b")
+    expect(next(rows, "b")).toBe("c")
+  })
+  test("from the last one, the one above; past the ones that went along", () => {
+    expect(next(rows, "c")).toBe("b")
+    expect(next(rows, "a", ["a", "b"])).toBe("c")
+  })
+  test("none when it stands alone or its row is not drawn", () => {
+    expect(next(["bot:x", "a"], "a")).toBeUndefined()
+    expect(next(["b", "c"], "a")).toBeUndefined()
   })
 })
 

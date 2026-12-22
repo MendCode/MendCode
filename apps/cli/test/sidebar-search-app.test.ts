@@ -104,6 +104,50 @@ describe("opening and closing", () => {
     expect(h.text().join("\n")).not.toContain("docs")
   })
 
+  test("Tab goes All, Recent, Search and around; held down it moves at a pace that can be read", async () => {
+    const h = searchApp({ working: ["Client reconnect"] })
+    await until(h, "scout")
+    const view = () => /^ {3}\/ /.test(side(h)[0]!) ? "search" : sidebarText(h).includes("scout") ? "all" : "recent"
+    const tab = async (after: number) => { h.clock.at += after; await h.type("\t"); return view() }
+    // The prompt has the keyboard: Tab is not the list's.
+    await tab(1000)
+    expect(sidebarText(h)).not.toContain("→ prompt")
+    await h.type(LEFT)
+    expect([await tab(1000), await tab(200), await tab(200), await tab(200)]).toEqual(["recent", "search", "all", "recent"])
+    expect(sidebarText(h)).toContain("tab view")
+    // Typing in Search does not hold Tab there, and what was typed is gone with it.
+    await tab(200)
+    for (const char of "docs") await h.type(char)
+    expect(sidebarText(h)).toContain("tab all")
+    expect(await tab(200)).toBe("all")
+    expect(sidebarText(h)).toContain("→ prompt")
+    expect(await tab(200)).toBe("recent")
+    expect(await tab(200)).toBe("search")
+    expect(side(h)[0]).not.toContain("docs")
+    // Held down: a report every 30 ms for 1.8 s changes the view four times, not sixty.
+    h.clock.at += 1000
+    const seen = [view()]
+    for (let i = 0; i < 60; i++) { const next = await tab(30); if (next !== seen.at(-1)) seen.push(next) }
+    expect(seen).toEqual(["search", "all", "recent", "search", "all"])
+  })
+
+  test("Tab leaves a search opened from the prompt with the list in hand, and ] and [ jump between sections", async () => {
+    const h = searchApp()
+    await until(h, "scout")
+    await h.type("\x18<")
+    expect(side(h)[0]).toMatch(/^ {3}\/ /)
+    h.clock.at += 1000
+    await h.type("\t")
+    expect(sidebarText(h)).toContain("tab view")
+    const row = () => side(h).find((line) => line.includes("›"))
+    await h.type("]")
+    const first = row()
+    await h.type("]")
+    expect(row()).not.toBe(first)
+    await h.type("[")
+    expect(row()).toBe(first)
+  })
+
   test("Recent, All and Search take clicks and keep the draft", async () => {
     const h = searchApp({ working: ["Client reconnect"] })
     await until(h, "scout")

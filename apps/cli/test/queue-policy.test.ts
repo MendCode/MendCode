@@ -71,7 +71,9 @@ test("la cola integra controles en los bordes y separa la respuesta del mensaje"
   expect(rows.join("\n")).toContain("+1 more")
   expect(panel.sendChip?.row).toBe(rows.findIndex((row) => row.includes("↗ Send")))
   const compact = renderQueuePanel({ width: 90, previews: ["message ".repeat(30)], replies: new Map([[0, "answer ".repeat(50)]]), held: false })
-  expect(compact.rows).toHaveLength(4)
+  // The message keeps one row; its answer takes up to four and says there is more.
+  expect(compact.rows).toHaveLength(7)
+  expect(compact.rows[5]!.map(span => span.text).join("")).toContain("answer…")
   expect(compact.rows[2]!.map(span => span.text).join("")).toContain("│    ↳ answer")
 })
 

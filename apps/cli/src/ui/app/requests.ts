@@ -10,6 +10,7 @@ import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { questionFieldWidth, singleQuestion, type QuestionDraft, type QuestionField } from "../../view/question-batch"
 import { textWidth } from "../../view/wrap"
+import { fieldRow } from "../../view/editor"
 import type { QuestionInfo } from "@mendcode/protocol"
 
 export function createRequests(ctx: AppContext, actions: {
@@ -385,7 +386,7 @@ export function createRequests(ctx: AppContext, actions: {
     const row = Math.max(0, visual.findLastIndex((line) => line.start <= editor.cursorOffset))
     const line = visual[row]!
     const before = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(line.text)].slice(0, editor.cursorOffset - line.start).map((cell) => cell.segment).join("")
-    return { lines: visual.map((entry) => entry.text), row, col: textWidth(before) }
+    return { lines: visual.map((entry) => entry.text), row, col: textWidth(before), drawn: visual.map((entry, index) => fieldRow(editor, entry, { row: index, rows: visual.length })) }
   }
 
   /** Scrolls the pending approval's diff by a page; false when there is no overflowing preview to scroll. */

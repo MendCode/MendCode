@@ -3,7 +3,7 @@ import type { CompactionSnapshot, UsageSample } from "./compaction-facts"
 import type { ArcadeView } from "./arcade/types"
 import type { TuiProfile } from "./tui-profile"
 import { clip, fit, spread } from "./deck"
-import { editorRows } from "./editor"
+import { editorRows, editorTop, fieldRow } from "./editor"
 import { formatElapsed } from "./time"
 import { textWidth } from "./wrap"
 
@@ -262,15 +262,10 @@ function scratchRows(input: LiveInput): { rows: Line[]; scratch?: NonNullable<Li
   scratch.editor?.setVisualWidth(textWidthRoom)
   const lines = scratch.editing && scratch.editor ? scratch.editor.visualLines() : editorRows(scratch.text, textWidthRoom, true)
   const cursorIndex = scratch.editing && scratch.editor ? Math.max(0, lines.findLastIndex((line) => line.start <= scratch.editor!.cursorOffset)) : 0
-  const first = Math.max(0, cursorIndex - room + 1)
-  const selected = scratch.editing ? scratch.editor?.selection : undefined
+  const first = scratch.editing && scratch.editor ? editorTop(scratch.editor, lines, room) : 0
   const body = lines.slice(first, first + room).map((line, index): Line => {
-    const chars = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(line.text)].map((s) => s.segment)
-    const from = selected ? Math.max(0, selected.start - line.start) : 0
-    const to = selected ? Math.max(0, Math.min(chars.length, selected.end - line.start)) : 0
-    const spans: Line = selected && to > from ? [{ text: chars.slice(0, from).join(""), fg: "text" }, { text: chars.slice(from, to).join(""), fg: "background", bg: "primary" }, { text: chars.slice(to).join(""), fg: "text" }] : [{ text: line.text, fg: "text" }]
     const mark = lines.length > room ? (index === Math.round((first / Math.max(1, lines.length - room)) * (room - 1)) ? "┃" : "│") : " "
-    return [...fit(spans, textWidthRoom), { text: mark, fg: "border" }]
+    return [...fit(scratch.editing && scratch.editor ? fieldRow(scratch.editor, line, { row: index, rows: room }) : [{ text: line.text, fg: "text" }], textWidthRoom), { text: mark, fg: "border" }]
   })
   if (!scratch.editing && scratch.text.trim() === "") body[0] = [{ text: scratch.readOnly ? "read-only terminal" : "empty · tab to write a project note while you wait", fg: "muted" }]
   while (body.length < room) body.push([])
@@ -279,7 +274,7 @@ function scratchRows(input: LiveInput): { rows: Line[]; scratch?: NonNullable<Li
   const hint = scratch.editing ? "esc prompt" : scratch.readOnly ? "read-only" : "tab edit"
   const elapsed = elapsedText(input)
   const area = { top: compact ? 1 : 1, left: compact ? 0 : 2, width: textWidthRoom, rows: room, first }
-  const cursor = column !== undefined && current ? { row: area.top + cursorIndex - first, col: area.left + column } : undefined
+  const cursor = column !== undefined && current ? { row: area.top + Math.max(0, Math.min(room - 1, cursorIndex - first)), col: area.left + column } : undefined
   const out = { ...area, ...(cursor ? { cursor } : {}) }
   if (compact) return { rows: [fit([{ text: lead(input), fg: "primary" }, { text: "Scratchpad", fg: "text", bold: true }, { text: ` · ${hint}${elapsed ? ` · ${elapsed}` : ""}`, fg: "muted" }], width), ...body.map((line) => fit(line, width))], scratch: out }
   return { rows: boxed({ title: "Scratchpad", right: `${hint}${elapsed ? ` · ${elapsed}` : ""}`, rows: body, width, tone: scratch.editing ? "borderActive" : "border" }), scratch: out }

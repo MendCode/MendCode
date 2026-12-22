@@ -1,5 +1,5 @@
 import type { AsideArchive, AsideThread } from "@mendcode/protocol"
-import { createEditor, graphemes } from "../../view/editor"
+import { createEditor, fieldLine, graphemes } from "../../view/editor"
 import { textWidth } from "../../view/wrap"
 import { modelWithEffort, sessionModelId } from "../../view/model-label"
 import { boxPanel, clip, fit, spread } from "../../view/deck"
@@ -252,7 +252,7 @@ export function sideChatRows(chat: SideChatState, width: number, height: number,
   while (body.length < height - (keyed ? 5 : 4)) body.push([])
   body.push([{ text: "─".repeat(inner), fg: "border" }], chat.view !== "chat"
     ? fit([{ text: "› ", fg: "muted" }, { text: "esc to go back to the side chat", fg: "muted" }], inner)
-    : fit([{ text: "› ", fg: chat.focused ? "primary" : "muted" }, { text: sideInput(chat.draft, chat.editor.cursor.col, width - 6).text || (chat.focused ? "Ask…" : keyText("ctrl+] to type")), fg: chat.focused && chat.draft ? "text" : "muted" }], inner))
+    : fit([{ text: "› ", fg: chat.focused ? "primary" : "muted" }, ...(chat.draft ? fieldLine(chat.editor, width - 6).line.map((span) => chat.focused ? span : { ...span, fg: "muted" as const }) : [{ text: chat.focused ? "Ask…" : keyText("ctrl+] to type"), fg: "muted" as const }])], inner))
   if (keyed) body.push(spread([{ text: `  ${sideKeys(chat, inner - 2)}`, fg: "muted" }], [{ text: "read only", fg: "muted", dim: true }], inner))
   return boxPanel({ body, width, height, compact: true, active: chat.focused })
 }

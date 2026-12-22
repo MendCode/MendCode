@@ -1,6 +1,6 @@
 import type { QueueId, SessionId } from "@mendcode/protocol"
 import { canonicalDir, type PeerStart, type ThreadPort } from "@mendcode/tools"
-import { peerMessage } from "./peers"
+import { peerMessage, peerProject } from "./peers"
 import type { createSessionStarter } from "./session-start"
 
 type Proposal = { from: SessionId; preview: string; confirmed: boolean; valid(): boolean }
@@ -65,7 +65,7 @@ export function threadAssignments(deps: {
             const source = deps.info(from), target = deps.info(to)
             const expected = deps.starter.destination(from, request.directory)
             if (!source || !target || !expected.ok || target.directory !== expected.directory || !p.valid()) return
-            const notice = peerMessage({ from, title: source.title, project: source.directory, text: request.text.trim() })
+            const notice = peerMessage({ from, title: source.title, project: peerProject(target.directory, source.directory), opened: true, text: request.text.trim() })
             first.set(to, { queueId: deps.queueId(), notice, valid: () => p.valid() && deps.mode(to) === expected.mode && deps.info(to)?.directory === expected.directory })
           } })
         } finally { if (opened) first.delete(opened) }

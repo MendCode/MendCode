@@ -123,6 +123,11 @@ export type SessionActorOptions = {
   permissionMode?: PermissionMode
   /** Read live: a settings change affects the next submission/tool boundary without recreating the actor. */
   queueMode?(): NonNullable<Settings["queue"]>["mode"]
+  /**
+   * Whether the running turn already has the model and agent a message names (the app names both in every message): it then joins the turn
+   * like one that names none. Without it, a message that names any waits for a turn of its own.
+   */
+  runsAs?(turnId: TurnId, selection: NonNullable<TurnInput["selection"]>): boolean
   /** False when this session's engine has no injection boundary (Claude Code, Codex, ACP): `steer` then queues. Default true. */
   canSteer?(): boolean
   /**
@@ -320,6 +325,9 @@ export function createSessionActor(options: SessionActorOptions) {
     while (joined.length < MAX_JOINED_QUEUE_ENTRIES && queue[0] && joins(queue[0])) joined.push(queue.shift()!)
     return joined
   }
+
+  /** Whether a message can be read inside `turn`: it has no turn options and asks for no other model or agent than the ones that run. */
+  const fits = (entry: QueueEntry, turn: ActiveTurn) => !entry.turnOptions && (!entry.selection || options.runsAs?.(turn.turnId, entry.selection) === true)
 
   function start(entry: QueueEntry, joined: QueueEntry[] = []) {
     const turnId = ids("turn")
@@ -776,7 +784,7 @@ export function createSessionActor(options: SessionActorOptions) {
         emitQueue()
         if (active && !paused && !active.cancelBy && !active.interruptReason) {
           // An engine that takes the message mid-turn keeps what the turn started running; the message's own turn follows this one.
-          const plain = entry && !entry.shell && !entry.compact && !entry.selection && !entry.turnOptions && !entry.notice
+          const plain = entry && !entry.shell && !entry.compact && fits(entry, active) && !entry.notice
           if (active.handedOff) {} else if (plain && active.phase === "turn" && active.sendNow?.({ text: entry.text, attachments: entry.attachments })) active.handedOff = true
           else cancel(active, "promotion")
         } else settleIdle()
@@ -1055,9 +1063,9 @@ export function createSessionActor(options: SessionActorOptions) {
         // A steered message goes first; otherwise the policy decides, and a message marked `queue` always waits for the response.
         const steered = queue.find((candidate) => candidate.delivery === "steer")
         const first = steered ?? (options.queueMode?.() === "after-tools" && queue[0]?.delivery !== "queue" ? queue[0] : undefined)
-        // Shell, compaction and explicit model/agent selections need their own turn.
+        // Shell, compaction and another model, agent or turn options need their own turn.
         // After an answer without tools (`userOnly`) only the user's own message joins: a notice then gets its own turn, once the answer ended.
-        const entry = first && !first.shell && !first.compact && !first.selection && !first.turnOptions && !(message.userOnly && (first.notice || first.rides)) ? first : undefined
+        const entry = first && !first.shell && !first.compact && fits(first, turn) && !(message.userOnly && (first.notice || first.rides)) ? first : undefined
         // A notice kept outside the queue joins when no message of the user's is due at this boundary (that one goes alone, first).
         const outside = !message.userOnly && (!entry || entry.rides) && steerable() ? options.waitingNotice?.() : undefined
         if (!entry && !outside) return message.reply(undefined)

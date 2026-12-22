@@ -141,13 +141,6 @@ export function cheapSubagentModel(main: ModelChoice, catalog: ModelCatalog): Mo
   return undefined
 }
 
-/** The least effort a model has, for a one-line answer that must come at once; nothing for a model without one of these. */
-export function leastEffort(model: string, catalog: ModelCatalog): Pick<ModelChoice, "effort"> {
-  const efforts = catalogModel(catalog, model)?.efforts ?? []
-  const least = (["none", "minimal", "low"] as const).find((effort) => efforts.includes(effort))
-  return least ? { effort: least } : {}
-}
-
 /**
  * A choice whose effort the model does not support falls back to the model's default (or none); a model the catalog does not know is kept as asked.
  * A model named by its `mendcode models` reference (`claude/claude-opus`) comes back as its catalog id, the one engines and providers take.

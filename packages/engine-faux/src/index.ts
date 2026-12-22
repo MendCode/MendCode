@@ -1,4 +1,4 @@
-import type { Clock, EnginePort, TurnOutcome } from "@mendcode/kernel"
+import type { Clock, EnginePort, SideQuestion, TurnOutcome } from "@mendcode/kernel"
 
 /**
  * Deterministic engine for development, fixtures and tests (no network, no API keys).
@@ -15,8 +15,9 @@ import type { Clock, EnginePort, TurnOutcome } from "@mendcode/kernel"
  *   "/thread-check @thread:ID" – acknowledges only a daemon-expanded snapshot
  * Anything else is echoed back in small deltas.
  */
-export function createFauxEngine(options: { clock: Clock; deltaMs?: number }): EnginePort {
+export function createFauxEngine(options: { clock: Clock; deltaMs?: number; /** Answers a question about a running turn; without it the engine has no side answers. */ side?: (question: SideQuestion) => string }): EnginePort {
   const deltaMs = options.deltaMs ?? 5
+  const { side } = options
 
   const sleep = (ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve) => {
@@ -124,6 +125,7 @@ export function createFauxEngine(options: { clock: Clock; deltaMs?: number }): E
       input.emit({ type: "item.completed", itemId, status: "ok", text: reply })
       return { status: "ok" }
     },
+    ...(side ? { sideAnswer: async (question: SideQuestion) => ({ text: side(question), usage: { type: "usage" as const, provider: "faux", model: "echo", input: 10, output: 5, reasoning: 0, cacheRead: 1_000, cacheWrite: 0 } }) } : {}),
     needsCompaction: () => false,
     compact: async () => ({ status: "ok" }),
     // Explicitly synthetic, stateless data for the real /context path in offline PTY checks.
