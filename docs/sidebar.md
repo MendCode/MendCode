@@ -130,11 +130,11 @@ Two ways to take a chat out of the way without deleting anything. Both groups st
 
 | | From the chat | In the focused list | Command | Comes back |
 |---|---|---|---|---|
-| Tucked away | `⌘⇧S`, or `ctrl+x ctrl+x` | `x` | `/tuck [reason]` (`/archive` and `/settle` do the same) | when you bring it back, write in it, or someone in its family needs an answer |
-| Later | `⌘⇧L`, or `ctrl+x ctrl+l` | `l` | `/snooze 2h`, `/snooze tomorrow`, `/snooze monday 9:00`, `/snooze 17:30`, `/snooze someday` | at that time, and for the same reasons as a tucked one |
+| Tucked away | `alt+t` (`⌥T` on a Mac) | `x` | `/tuck [reason]` (`/archive` and `/settle` do the same) | when you bring it back, write in it, or someone in its family needs an answer |
+| Later | `alt+h` (`⌥H` on a Mac) | `l` | `/snooze 2h`, `/snooze tomorrow`, `/snooze monday 9:00`, `/snooze 17:30`, `/snooze someday` | at that time, and for the same reasons as a tucked one |
 | Undo | `ctrl+z` while the notice is new | `u` or `ctrl+z` | `/tuck undo` | |
 
-- The `⌘` keys need a terminal that hands them over (one with the kitty keyboard protocol that does not use them itself, as Ghostty, outside tmux). Help and notices name the key that works in yours; the `ctrl+x` ones work in all.
+- On a Mac whose terminal types a character for Option (`†` for `⌥T`), both keys still work on an empty prompt; with text in it they need [Option as Alt](editor.md#option-as-alt-on-a-mac). `⌘⇧S` and `⌘⇧L`, the app's own keys, do the same in a terminal that hands them over, as Ghostty outside tmux.
 - Later from a key, or `/snooze` alone, asks until when with the first choice marked: `Enter` takes it, a number takes that one, and the last row is for writing another time. A day without an hour is 9:00 in the morning; `someday` has no hour. `/snooze off` brings the chat back. The time is kept by the daemon, so it holds through a restart; one that passed while the machine was off comes back at the next start.
 - The keys are `session.tuck`, `session.snooze` and `session.tuck-undo` in [`keybindings.json`](extensions-tui.md). In the list `x` on a chat of either group brings it back, and on a project it hides the project, as before.
 - The whole family goes with the chat, except what was already put away on its own. What is working goes on working, and the notice says how many went, how many still work and whether a question is still open. A child that finishes does not bring the family back; one that asks something new does.

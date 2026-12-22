@@ -31,6 +31,7 @@ import { fit } from "../../view/deck"
 import { paneChildren } from "./session-children"
 import { attachSidebar, SIDEBAR_GAP } from "../../view/sidebar"
 import { renderAcpPage, renderAgentPicker, renderThemePicker, themeEntries, filterPalette, composeOverlay, renderToolsPage, renderChangesPage, renderContextPage, renderLoopsPage, renderMcpsPage, renderTasksPage, renderMemoryPage, renderMemoryAssistant, memoryAssistantCursor, renderPalette, renderModelQuick, renderSetupPage, renderStoragePage, renderUsagePage, renderAgentsPage, renderPackagesPage, renderPetPicker, renderWorkflowsPage, renderCustomizePage, renderSettingsPage, renderExtensionsPage, renderHooksPage, renderConnectPage, renderProvidersPage, renderSecretsPage, renderPermissionsPage, reviewerStatus, renderDiagramView, renderSidebarEditor } from "../lazy-pages"
+import { dreamTime } from "@mendcode/protocol/memory-config"
 import type { Settings } from "@mendcode/protocol"
 import { activeTheme, themeList, themeModeState, themeSelection } from "../theme"
 import { asciiLine } from "../ascii"
@@ -405,7 +406,7 @@ export function createRender(ctx: AppContext, actions: {
     else if (state.page === "tasks") body = renderTasksPage({ tasks: state.childTasks ?? [], selected: state.taskSelected ?? 0, scroll: state.taskScroll ?? 0, error: state.taskError ?? "", width, height: bodyHeight })
     else if (state.page === "memory-assistant" && state.memoryAssistant) body = renderMemoryAssistant({ chat: state.memoryAssistant, memories: state.memories, width, height: bodyHeight })
     else if (state.page === "memory")
-      body = renderMemoryPage({ memories: state.memories, state: state.memoryState, ...(memoryDirectory() ? { directory: memoryDirectory()! } : {}), width, height: bodyHeight, now: now(), glyphs: g, graph: state.memoryGraph, dream: { runs: state.dreamRuns, dreamAt: state.settingsNow.dreamAt }, data: memoryPageData(width, bodyHeight) })
+      body = renderMemoryPage({ memories: state.memories, state: state.memoryState, ...(memoryDirectory() ? { directory: memoryDirectory()! } : {}), width, height: bodyHeight, now: now(), glyphs: g, graph: state.memoryGraph, dream: { runs: state.dreamRuns, dreamAt: dreamTime(state.settingsNow) }, data: memoryPageData(width, bodyHeight) })
     else if (state.page === "context") body = renderContextPage({ report: state.contextReport, error: state.contextError, state: state.contextState, width, height: bodyHeight, glyphs: g })
     else if (state.page === "changes") {
       // A click on the page is resolved against the rows this frame drew. Inside the Git page the tabs row takes the first one.

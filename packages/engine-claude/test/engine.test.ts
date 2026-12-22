@@ -6,6 +6,9 @@ import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId }
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
 import { CANCEL_GRACE_MS, OFFLINE_CEILING_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
 
+// A run started from a Claude Code chat inherits that chat's own compaction window, which the engine honours over its policy.
+delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+
 const ids = createIdFactory()
 
 test("thread bridge flags are process-only, scrub traces/events, close each process and resume bindings", async () => {
@@ -517,6 +520,67 @@ describe("claude engine turns", () => {
     api.push({ type: "assistant", message: { id: call.id, role: "assistant", usage: { input_tokens: call.input, cache_read_input_tokens: call.cacheRead, cache_creation_input_tokens: call.cacheWrite, output_tokens: call.output }, content: [] }, parent_tool_use_id: parent })
     if (call.tool) api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_${call.id}`, content: "ok", is_error: false }] }, parent_tool_use_id: parent })
   }
+  for (const scenario of ["normal", "bridge", "below", "background", "failed", "off", "already packed"] as const) test(`turn-end compaction: ${scenario}`, async () => {
+    const sent: string[] = []
+    let window = 483_000
+    const transport = () => fakeClaude({ onUser(api, content) {
+      const text = content.map((part: { text?: string }) => part.text ?? "").join("")
+      sent.push(text)
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      if (text.startsWith("/compact")) {
+        if (scenario === "failed") return api.push(result({ subtype: "error_during_execution", is_error: true, errors: ["cannot compact"] }))
+        api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", post_tokens: 9000 } })
+      } else {
+        modelCall(api, { id: "main", input: 2, cacheRead: scenario === "below" ? 300_000 : 410_000, cacheWrite: 0, output: 5 })
+        modelCall(api, { id: "child", input: 1, cacheRead: 600_000, cacheWrite: 0, output: 7, parent: "agent" })
+        if (scenario === "background") api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "working" }] })
+        if (scenario === "already packed") api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", post_tokens: 9000 } })
+      }
+      api.push(result())
+    } })
+    const fake = transport()
+    const h = engineWith([fake, transport()], { compactPolicy: () => scenario === "off" ? undefined : { point: 400_000, window, auto: true } })
+    const { input, events } = turnInput()
+    const externalMcp = { args: [], cwd: "/work/app", scrub: (text: string) => text }
+    expect(await h.engine.runTurn(scenario === "bridge" ? { ...input, externalMcp } : input)).toEqual({ status: "ok" })
+    expect(sent).toEqual(["hello"])
+    if (scenario !== "off") expect(events.find((event) => event.type === "usage" && event.context !== undefined)).toMatchObject({ compactAt: 400_000 })
+    const due = scenario === "normal" || scenario === "failed" || scenario === "bridge"
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(due)
+    if (due) {
+      window = 470_000
+      const packed = await h.engine.compact(input)
+      expect(packed.status).toBe("ok")
+      if (scenario !== "failed") expect(packed).toMatchObject({ compacted: true })
+      expect(sent).toEqual(["hello", "/compact"])
+      expect(h.spawned).toHaveLength(scenario === "bridge" ? 2 : 1)
+      if (scenario !== "bridge") {
+        const messages = fake.written.filter((message) => message.type === "user")
+        expect(messages[1]!.uuid).not.toBe(messages[0]!.uuid)
+      }
+      if (scenario === "failed") await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+      expect(h.engine.needsCompaction(input.sessionId)).toBe(false)
+    }
+    h.engine.stop()
+  })
+
+  test("turn-end compaction stays on the model the turn was given", async () => {
+    const fake = fakeClaude({ onUser(api, content) {
+      const text = content.map((part: { text?: string }) => part.text ?? "").join("")
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      if (text.startsWith("/compact")) api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", post_tokens: 9000 } })
+      else modelCall(api, { id: "main", input: 2, cacheRead: 410_000, cacheWrite: 0, output: 5 })
+      api.push(result())
+    } })
+    const h = engineWith([fake], { modelFor: (_id: SessionId, override?: { model: string }) => ({ model: override ? "haiku" : "opus" }), compactPolicy: () => ({ point: 400_000, window: 483_000, auto: true }) })
+    const { input } = turnInput()
+    await h.engine.runTurn({ ...input, selection: { model: { model: "claude-haiku" } } })
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    expect(await h.engine.compact(input)).toMatchObject({ status: "ok", compacted: true })
+    expect(h.spawned).toHaveLength(1)
+    h.engine.stop()
+  })
+
   const longTurn = (windowTokens: number) => (api: FakeApi) => {
     api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
     modelCall(api, { id: "msg_1", input: 6, cacheRead: 40_000, cacheWrite: 2_000, output: 120, tool: true })
@@ -788,7 +852,7 @@ describe("claude engine turns", () => {
       let mode: "ahead" | "classic" = "ahead"
       let window: string | undefined = "272000"
       const { engine, spawned } = engineWith([fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer })], {
-        env: () => (window ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window } : undefined),
+        compactPolicy: () => window ? { point: 239_000, window: 301_875, auto: true } : undefined,
         ahead: { dir, config: () => ({ mode }), prompt: () => "## Goal" },
       })
       const sessions = [0, 1, 2].map(() => turnInput())
@@ -797,7 +861,7 @@ describe("claude engine turns", () => {
       const plugin = first.args[first.args.indexOf("--plugin-dir") + 1]!
       expect(plugin.startsWith(dir)).toBe(true)
       expect(await Bun.file(path.join(plugin, "hooks", "register.js")).exists()).toBe(true)
-      expect(first.env).toMatchObject({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "272000", MENDCODE_AHEAD_AT: String(Math.floor((272_000 - 33_000) * 0.8)), MENDCODE_AHEAD_POINT: "239000" })
+      expect(first.env).toMatchObject({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "301875", MENDCODE_AHEAD_AT: String(Math.floor((272_000 - 33_000) * 0.8)), MENDCODE_AHEAD_POINT: "239000" })
       expect(await Bun.file(first.env!.MENDCODE_AHEAD_PROMPT_FILE!).text()).toBe("## Goal")
       mode = "classic"
       await engine.runTurn(sessions[1]!.input)
@@ -3167,8 +3231,8 @@ describe("retainAgentTurns", () => {
     expect(kept.slice(1).map((entry) => entry.name)).toEqual(["short-14", "short-15", "short-16", "short-17", "short-18", "short-19", "short-20"])
   })
 
-  test("with every mapper still running, the oldest leaves; under the limit nothing leaves", () => {
-    expect(retainAgentTurns(Array.from({ length: 9 }, (_, n) => mapper(`m${n}`, true))).map((entry) => entry.name)).toEqual(["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"])
+  test("a mapper whose agents still run never leaves, however many there are; under the limit nothing leaves", () => {
+    expect(retainAgentTurns(Array.from({ length: 9 }, (_, n) => mapper(`m${n}`, true))).map((entry) => entry.name)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"])
     expect(retainAgentTurns([mapper("a", false), mapper("b", true)]).map((entry) => entry.name)).toEqual(["a", "b"])
   })
 })

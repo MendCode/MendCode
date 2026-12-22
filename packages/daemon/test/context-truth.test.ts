@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { ContextReport, type ModelInfo } from "@mendcode/protocol"
 import { harnessContextReport } from "../src/harness-context"
-import { claudeCompactEnv } from "../src/claude-models"
+import { claudeCompactPolicy } from "../src/claude-models"
 import { boot, openSession, say, type NativeHarness } from "./native-harness"
 
 const usageStep = [{ type: "text", delta: "ok" }, { type: "usage", usage: { input: 106, output: 20, reasoning: 0, cacheRead: 331_392, cacheWrite: 0 } }, { type: "finish", reason: "stop" }] as never
@@ -35,13 +35,13 @@ describe("/context says one true number", () => {
     expect(report.estimatedTokens).toBeGreaterThanOrEqual(60 * 1_500)
   })
 
-  test("2: Claude Code's compaction point is the window it is handed, before and after the first message", () => {
-    const settings = { compactAtTokens: 475_000 }
-    expect(claudeCompactEnv({ model: "claude-sonnet", settings: { compactAtTokens: 150_000 }, on: true, environment: {} })).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "150000" })
+  test("2: Claude Code reports the soft point rather than its raised process window", () => {
+    const policy = claudeCompactPolicy({ model: "claude-sonnet", settings: { compactAtTokens: 150_000 }, on: true, environment: {} })!
+    expect(policy.window).toBe(164_625)
     const claude: ModelInfo = { id: "claude-test", name: "Claude test", efforts: [], contextWindow: 200_000, engine: "claude" }
     expect(claude.contextWindow).toBe(200_000)
-    const unmeasured = harnessContextReport({ harness: "Claude Code", model: "claude-sonnet", turns: [], contextWindow: 1_000_000, compactAtTokens: 475_000 })
-    expect(unmeasured).toMatchObject({ compactAtTokens: 475_000, contextWindow: 1_000_000, harness: "Claude Code" })
+    const unmeasured = harnessContextReport({ harness: "Claude Code", model: "claude-sonnet", turns: [], contextWindow: 1_000_000, compactAtTokens: policy.point })
+    expect(unmeasured).toMatchObject({ compactAtTokens: 117_000, contextWindow: 1_000_000, harness: "Claude Code" })
     expect(unmeasured.measuredTokens).toBeUndefined()
     expect(unmeasured.categories?.some((entry) => entry.id === "harness")).toBe(false)
   })

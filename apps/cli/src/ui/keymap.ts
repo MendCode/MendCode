@@ -80,11 +80,6 @@ export const LEADER_CHORDS: Readonly<Record<string, KeyAction>> = {
   c: "compact",
   q: "quit",
   a: "agents",
-  // Tuck the chat away and leave it for later with ctrl held all along, for a terminal that keeps the ⌘ keys. `A` is the older way to tuck,
-  // which no help names (`quietChord`).
-  "\x18": "session.tuck",
-  "\x0c": "session.snooze",
-  A: "session.tuck",
   U: "usage",
   d: "changes",
   // v1's <leader>e (external editor) and <leader>y (copy message); v1 has no stash key, so p (park) and o (pop) are ours.
@@ -153,7 +148,9 @@ export const DIRECT_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x1b[12;2~": "model.previous", "\x1b[1;2Q": "model.previous", "\x1a": "terminal.suspend",
   "\x14": "dock", // ctrl+t
   [CMD_K]: "goto.open", // cmd+k, where the terminal hands it over; ctrl+k does the same on an empty prompt with nothing queued (ui/app/keys.ts)
-  [CMD_SHIFT_S]: "session.tuck", // cmd+shift+s and cmd+shift+l, where the terminal hands them over
+  "\x1bt": "session.tuck", "\x1b[116;3u": "session.tuck", // alt+t tucks the chat away, alt+h holds it for later: one press, in every terminal
+  "\x1bh": "session.snooze", "\x1b[104;3u": "session.snooze",
+  [CMD_SHIFT_S]: "session.tuck", // the app's own keys, cmd+shift+s and cmd+shift+l, where the terminal hands them over
   [CMD_SHIFT_L]: "session.snooze",
   "\x06": "transcript.find", // ctrl+f (the arrow keys still move the prompt cursor)
   "\x1bOQ": "model.next", // F2
@@ -435,11 +432,6 @@ function boundLabel(bound: Bound) {
   return "action" in bound ? actionLabel(bound.action) : `extension ${bound.owner}`
 }
 
-/** A chord that works and no help names: `ctrl+x A`, while `ctrl+x ctrl+x` does the same. */
-export const quietChord = (bindings: Bindings, key: string): boolean => {
-  const [old, named] = [bindings.leader.get("A"), bindings.leader.get(LEADER_KEY)]
-  return key === "A" && !!old && !!named && "action" in old && "action" in named && old.action === "session.tuck" && named.action === "session.tuck"
-}
 /** A ⌘ key as shipped that this terminal has not shown to hand over: the help leaves it out. One the user bound always shows. */
 export const keptByTerminal = (seq: string, bound: Bound) => !reaches(seq) && "action" in bound && bound.action === DIRECT_KEYS[seq]
 
@@ -462,7 +454,6 @@ export function takeBackKey(bindings: Bindings): string | undefined {
 export function keymapHelp(bindings: Bindings = DEFAULT_BINDINGS): Array<{ keys: string; label: string }> {
   const chords = new Map<string, { keys: string; label: string }>()
   for (const [key, bound] of bindings.leader) {
-    if (quietChord(bindings, key)) continue
     const row = { keys: `${describe(bindings.leaderKey)} ${describe(key)}`, label: boundLabel(bound) }
     chords.set(`${row.keys}\0${row.label}`, row)
   }
@@ -475,13 +466,13 @@ export function keymapHelp(bindings: Bindings = DEFAULT_BINDINGS): Array<{ keys:
 
 /** The one-line hint shown while the leader is armed. */
 export function leaderHint(bindings: Bindings = DEFAULT_BINDINGS): string {
-  return keyText(`${describe(bindings.leaderKey)} · ${[...new Set([...bindings.leader].filter(([key]) => !quietChord(bindings, key)).map(([key, bound]) => `${describe(key)} ${boundLabel(bound)}`))].join(" · ")}`)
+  return keyText(`${describe(bindings.leaderKey)} · ${[...new Set([...bindings.leader].map(([key, bound]) => `${describe(key)} ${boundLabel(bound)}`))].join(" · ")}`)
 }
 
 /** The chords bound to an action, as written in a hint: `ctrl+x w`. */
 export function chordNames(bindings: Bindings, action: BindingAction): string[] {
   const names: string[] = []
-  for (const [key, bound] of bindings.leader) if ("action" in bound && bound.action === action && !quietChord(bindings, key)) names.push(`${describe(bindings.leaderKey)} ${describe(key)}`)
+  for (const [key, bound] of bindings.leader) if ("action" in bound && bound.action === action) names.push(`${describe(bindings.leaderKey)} ${describe(key)}`)
   return names
 }
 

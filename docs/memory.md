@@ -222,6 +222,17 @@ Reviews do not depend on the engine: they read the daemon's stored events. They 
 | balanced | `memory_auto` fills the switches you never set: facts reach prompts and a selective review per session proposes new ones into Pending (approval stays on). Caps are 10 project and 50 total entries; a review every 10 substantive turns, at most 12 extractor calls a day. Dream and consolidation are not changed |
 | full | `memory_auto` also keeps decisions and the rules your corrections and complaints show, never the state of the work (with scores), saves proposals without a per-item approval, Dream consolidates Pending every night and archives duplicates, and the caps are 20 project and 100 total entries; a review every 6 substantive turns, at most 30 calls a day. `resume_context` adds a note of at most 1 800 characters to the system prompt of a new chat |
 
+### The daily tidy
+
+While memory is in use, in any tier, the daemon tidies it once a day with no model call and nothing to set up, first five minutes after it starts. Memories saved by earlier versions are included:
+
+- An agent memory that another of the same scope, project and category says in full (every word, the same numbers, the same things forbidden) is archived and can be restored. Yours and pinned ones are never touched. Repeats in other words need judgement and are left to [Dream](dream.md).
+- A memory without links is tied to those about the same topic.
+
+With `memoryRequireApproval` set to `true`, or `memoryMaintenance` set to `disabled` or `preview`, it only adds links.
+
+### What a tier changes
+
 Changing tier never deletes, archives or edits a saved memory or a pending proposal; it only changes what is filled in for the switches you never set.
 
 A switch present in your settings (global or project) always wins over the tier. `/tier memory_auto off` and `/tier resume_context off` turn either one off. `memoryReviewEveryTurns`, `memoryReviewIdleMinutes` and `memoryReviewDailyCap` set the review cadence in any tier.
@@ -238,7 +249,9 @@ The resume note (part of the system prompt, next to the memory block; nothing is
 | `project` | one directory | with the memory |
 | `session` | one session only; never injected or listed anywhere else | with the session |
 
-`memory.list` and `memory.search` show session memories only when asked: `session` is one session's id, or `all` for management views. Dream and the graph do not read them. Only you create a session memory (`memory.add` with `sessionId`); the agent's `remember` tool offers `project` and `user` only.
+`memory.list` and `memory.search` show session memories only when asked: `session` is one session's id, or `all` for management views. Dream and the graph do not read them. You create one with `memory.add` and `sessionId`; the agent does with `remember` and scope `session`.
+
+A memory the agent wants for every project (`user`) needs your word that it lasts: "always", "from now on", "remember", "I prefer" and the like, in English or Spanish, in your last two messages. Without it, or when you say it is only for now, MendCode keeps the memory in that chat and tells the agent so. `/remember --user` and what you approve in Pending are not affected.
 
 ### Changing a memory's scope
 
@@ -334,6 +347,8 @@ Entries carry `pinned` (absent = not pinned) and, for session scope, `sessionId`
 
 Saved memories can be linked to each other. The links make a graph that the agent reads with the `memory_graph` tool and that you see in the **Graph** tab.
 
+A memory gets its first links on its own, with no model call: when it is saved, it is tied as `related` to the one or two closest memories about the same topic, and each finished Dream run does the same for saved memories that still have none. One that is close to no other stays alone. Dream, the agent and you can add more.
+
 ## Links
 
 | kind | direction | meaning |
@@ -347,7 +362,7 @@ Saved memories can be linked to each other. The links make a graph that the agen
 - A memory has at most 16 links. A pair has at most one link: linking it again replaces the kind.
 - Deleting a memory removes its links. Archiving keeps them, but archived memories are not in the graph.
 - Every archive records a short reason (up to 200 characters; `memory.update` with `status: "archived"` needs `reason`, and the store refuses an archive without one). Memories archived before this stay without one.
-- Replacing a memory writes a `supersedes` link on its own: accepting a Dream `update` keeps the memory, archives a copy of the replaced text and links the kept memory to it; a consolidation or maintenance merge links the canonical memory to the archived duplicate. Accepting a Dream `archive` has no replacement, so it only records the reason.
+- Replacing a memory writes a `supersedes` link on its own: accepting a Dream `update` keeps the memory, archives a copy of the replaced text and links the kept memory to it; a consolidation or maintenance merge links the canonical memory to the archived duplicate. A Dream `archive` of a repeat links the memory that stays to it when it is merged; any other `archive` has no replacement, so it only records the reason.
 - The graph follows [areas](areas.md). Project memories of the directory and user memories of its area are nodes; another area's user memories are not.
 
 ## Health
@@ -502,6 +517,8 @@ Enforced in code: with `memoryRequireApproval` off (the "don't ask again" answer
 The same check sends an extractor fact to Pending. An explicit "remember X" in the message keeps its immediate, dialog-free save.
 
 A paraphrase with less overlap, or in another language, is not caught.
+
+The agent's own saves are held to the same check: one that says nearly the same as a saved memory of that scope returns the saved one, and the agent is told to update it if it has something new.
 
 Duplicate writes do not announce success. After-turn extraction deduplicates case, Unicode normalization and whitespace against visible retained facts, even when the model used a memory tool; unrelated extracted facts remain eligible.
 

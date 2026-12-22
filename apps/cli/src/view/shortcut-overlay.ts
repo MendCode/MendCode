@@ -1,5 +1,5 @@
 import type { Line } from "../ui/theme"
-import { keyName, keptByTerminal, quietChord, ACTION_LABEL, type Bindings, type KeyAction } from "../ui/keymap"
+import { keyName, keptByTerminal, ACTION_LABEL, type Bindings, type KeyAction } from "../ui/keymap"
 import { goToKey, keyText, preferChord } from "../ui/key-labels"
 import { panelGrid } from "./deck"
 import { truncateEnd } from "./session-list"
@@ -12,7 +12,7 @@ export function keysOf(bindings: Bindings, action: KeyAction): string[] {
   const name = (seq: string) => (keyName(seq) ?? JSON.stringify(seq).slice(1, -1)).replace(/^alt\+([A-Z])$/, (_, letter: string) => `alt+shift+${letter.toLowerCase()}`)
   for (const [seq, bound] of bindings.inline) if (bound === action) names.push(name(seq))
   for (const [seq, bound] of bindings.direct) if ("action" in bound && bound.action === action && !keptByTerminal(seq, bound)) names.push(name(seq))
-  for (const [key, bound] of bindings.leader) if ("action" in bound && bound.action === action && !quietChord(bindings, key)) names.push(`${name(bindings.leaderKey)} ${keyName(key) ?? key}`)
+  for (const [key, bound] of bindings.leader) if ("action" in bound && bound.action === action) names.push(`${name(bindings.leaderKey)} ${keyName(key) ?? key}`)
   return [...new Set(names)]
 }
 

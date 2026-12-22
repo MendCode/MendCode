@@ -92,7 +92,7 @@ test("a compaction.threshold of 0.8 is 80% of the window: the label says 80 and 
   // The recorded case: a nearly empty session (1% of the window).
   const limits = contextLimits({ report: { model: "gpt-6.1-sol", compactAtTokens, estimatedTokens: 0 }, catalog: [sol], providers: [], settings, lastUsage: usage({ input: 5000, cacheRead: 0, output: 0 }), environment: {} })
   expect(limits).toMatchObject({ compactAtTokens: 400_000, thresholdPercent: 80, forecast: { tokensLeft: 395_000 } })
-  expect(compactEstimateText(limits.forecast!, (tokens) => tokens.toLocaleString("en-US"))).toBe("compaction in 395,000 tokens · /compact to pack it now")
+  expect(compactEstimateText(limits.forecast!, (tokens) => tokens.toLocaleString("en-US"))).toBe("compaction point in 395,000 tokens · /compact to pack it now")
 })
 
 test("the estimate: tokens left, turns from three main turns of growth, and whether the terminal's notice is due", () => {

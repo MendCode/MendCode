@@ -38,13 +38,17 @@ for (const decision of ["save", "edit", "reject", "always"] as const) test(`mode
   expect((await h.client.send({ type: "request.resolve", sessionId: id, requestId: request.requestId, decision: answer })).ok).toBe(true)
   await until(() => h.store.turns.list(id).every((turn) => turn.status !== "running"))
   expect(saved(h)).toHaveLength(decision === "reject" ? 0 : 1)
+  // The card said "user": a yes there is the user's word, and needs no other.
+  if (decision !== "reject") expect(saved(h)[0]!.scope).toBe("user")
   expect(notices(h)).toHaveLength(decision === "reject" ? 0 : 1)
   if (decision === "edit") expect(saved(h)[0]?.text).toBe("My name is Alice")
   if (decision === "always") {
     expect(h.store.settings.get().memoryRequireApproval).toBe(false)
     await say(h, id, "Next")
     expect(requests(h)).toHaveLength(1)
-    expect(saved(h)).toHaveLength(2)
+    // Saved with no card, and nothing in the chat said it lasts: it stays in this chat instead of reaching every project.
+    expect(saved(h)).toHaveLength(1)
+    expect(h.store.memories.list({ directory: h.project, session: "all" }).find((entry) => entry.text === "Use pnpm")).toMatchObject({ scope: "session", status: "saved" })
   }
 })
 
@@ -85,7 +89,7 @@ test("extractor announces only committed saved facts, not pending or failed prop
   await until(() => count === 1 && h.store.extraction.list().length === 0)
   expect(notices(h)).toHaveLength(0)
   await h.client.send({ type: "settings.set", patch: { memoryRequireApproval: false } })
-  await say(h, id, "Another durable rule")
+  await say(h, id, "From now on, another durable rule")
   await say(h, id, "Yet another durable rule")
   await until(() => notices(h).length === 1)
   expect(notices(h)[0]).toMatchObject({ text: `Memory  saved · user · "Use bun 2"`, meta: { memoryChange: "saved", memoryText: "Use bun 2" } })

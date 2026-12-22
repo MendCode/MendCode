@@ -114,7 +114,7 @@ import { createPromptModes, graphAutopilotPart, graphLocatePart, visiblePlanPart
 import { renderingFor, renderingText, selfKnowledgeText, visiblePlanText } from "./prompt-guidance"
 import { foreignEngine, imageRefusal, invalidChoice, modelEngine, resolveModel, unusableRoles, usableEffort, type ModelCatalog } from "./models"
 import { withRunLimitGuard } from "./run-limit-guard"
-import { claudeAlias, claudeCompactEnv, claudeSubagentEnv, createClaudeDetection, createClaudeModelCatalog, probeClaude } from "./claude-models"
+import { claudeAlias, claudeCompactPolicy, claudeSubagentEnv, createClaudeDetection, createClaudeModelCatalog, probeClaude } from "./claude-models"
 import { createEngineRouter } from "./engine-router"
 import { withCodexEngine } from "./codex-router"
 import { threadMcpEnabled } from "./thread-mcp-policy"
@@ -122,7 +122,7 @@ import { createProviderService } from "./providers"
 import { createProviderAuth } from "./provider-auth"
 import { createCacheTtl } from "./cache-ttl"
 import { readUsageProfile } from "./usage-profile"
-import { windowOverride } from "./session-context-window"
+import { readContextWindow, windowOverride } from "./session-context-window"
 import { memoryExtractionPrompt } from "./memory-extract-prompt"
 import { wellFormed } from "./well-formed"
 import { createResumeSource } from "./memory-resume"
@@ -863,13 +863,15 @@ export const daemon = await startDaemon({
                 const settings = store.settings.get()
                 const subagent = claudeSubagentEnv({ model: model.model, subagent: rolesFor(settings, store.sessionDirectory(sessionId) || cwd).subagent, cheap: featureOn(settings, "cheap_subagents", { safeMode }), inherited: process.env.CLAUDE_CODE_SUBAGENT_MODEL })
                 const cache = claudeCacheEnv(settings)
-                // Compaction at MendCode's point (`claude_compact`), not near Claude Code's 1M window.
-                const compact = claudeCompactEnv({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }) })
                 const limited = claudeRunLimits(runLimits.get(sessionId)).env
                 const leanEnv = lean().env
                 // Claude Code's background Bash is not cut by default: its cap follows `processLimits.lifetimeMinutes` (none unset), unless the user's own environment sets one.
                 const background = claudeBackgroundEnv({ lifetimeMinutes: settings.processLimits?.lifetimeMinutes, inherited: process.env.BASH_MAX_TIMEOUT_MS })
-                return { ...cache, ...subagent, ...compact, ...limited, ...leanEnv, ...background }
+                return { ...cache, ...subagent, ...limited, ...leanEnv, ...background }
+              },
+              compactPolicy: (sessionId, model, reportedWindow) => {
+                const settings = store.settings.get()
+                return claudeCompactPolicy({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }), sessionWindow: readContextWindow(store.meta, sessionId), reportedWindow })
               },
               environment: credentialsFor,
               // An `/env` save reaches a running Claude Code's next Bash command. Its private updates folder is in the user's temporary

@@ -50,7 +50,7 @@ export function createOptionKeys(ctx: AppContext) {
   const live: Record<OptionBindingKey, () => boolean> = {
     q: () => afterSelection() || emptyPrompt(),
     l: () => ctx.comments.hasActive() && (afterSelection() || emptyPrompt()),
-    r: emptyPrompt, p: emptyPrompt, ",": emptyPrompt, ".": emptyPrompt,
+    r: emptyPrompt, p: emptyPrompt, ",": emptyPrompt, ".": emptyPrompt, t: emptyPrompt, h: emptyPrompt,
     "}": () => state.tuiProfile.rightSidebar && emptyPrompt(),
     b: () => false, s: () => false, m: () => false,
   }

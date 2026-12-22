@@ -1,6 +1,6 @@
 import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, claudeFastModel, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
 import { AGENT_CALLER_CAPABILITY } from "@mendcode/protocol"
-import { claudeAlias, claudeCompactEnv } from "./claude-models"
+import { claudeAlias, claudeCompactPolicy } from "./claude-models"
 import { recoverUsage } from "./usage-recovery"
 import { createConsole } from "./console"
 import { previewPastedEnvironment, readEnvironmentImport } from "./environment-import"
@@ -46,7 +46,7 @@ import { createTracing, validateOtlp, type OtlpExporter } from "./tracing"
 import { createMemoryModel, type MemoryOrigin } from "./memory-model"
 import { createMemoryControl } from "./memory-control"
 import { inspectRefusal } from "./memory-preview"
-import { consolidationCategories, fullMemoryTier, memorySettings } from "./memory-config"
+import { consolidationCategories, dreamTime, fullMemoryTier, memorySettings } from "./memory-config"
 import { daemonLogs } from "./daemon-logs"
 import { consolidateMemory } from "./memory-consolidation"
 import { retryDreamCall } from "./dream-retry"
@@ -119,9 +119,10 @@ import { createQuotaRefresh, windowsSpent, type RefreshProbe } from "./quota-ref
 import type { CodegraphStatus, CodegraphStatusHub } from "./codegraph-status"
 import { graphIndexMode } from "./graph-gate"
 import { normalizeQuotaRefresh, type QuotaRefreshProvider } from "@mendcode/protocol/wire"
-import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, structuredValidator } from "@mendcode/engine-native"
-import { expiredPending, memoryMaintenance } from "./memory-maintenance"
-import { closestMemories, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
+import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, saysItLasts, structuredValidator } from "@mendcode/engine-native"
+import { clearRepeats, expiredPending, memoryMaintenance } from "./memory-maintenance"
+import { closestLinks } from "./memory-links"
+import { closestMemories, coveredBy, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
 import { createChildTasks } from "./child-tasks"
 import { createTaskOwnerWake } from "./task-owner-wake"
@@ -390,6 +391,8 @@ const BUSY = new Set(["generating", "tool", "waiting_approval", "compacting", "c
 const MAX_LIVE_AGENTS = 99
 /** `meta` keys of engine sub-agents counted as running (`markAgent`); the most a start ends as orphaned. */
 const ENGINE_AGENT_MARK = "engine-agent:"
+/** How long after an engine says nothing runs in its background a sub-agent still counted there may take to report its end. */
+export const LOST_AGENT_MS = 30_000
 const MAX_ORPHANED_AGENTS = 200
 /** `session.tree`: nodes returned in all, how many forks get their unmerged count, and how deep sub-agents of sub-agents go. */
 const TREE_NODES = 400
@@ -644,7 +647,7 @@ export type DaemonOptions = RemoteListenerOptions & {
  * propose new ones. A proposal follows its category's policy: review (pending, the default), auto (saved) or never (dropped).
  */
 export type MemoryAccess = {
-  request(directory: string, input: import("@mendcode/protocol").MemoryModelInput, sessionId?: string): Record<string, unknown>
+  request(directory: string, input: import("@mendcode/protocol").MemoryModelInput, sessionId?: string, approved?: boolean): Record<string, unknown>
   saved(directory: string): MemoryEntry[]
   /** Saved memories visible to a session: its profile's user memories, its project's and (with `sessionId`) its own. */
   visible(input: { directory: string; sessionId?: SessionId }): MemoryEntry[]
@@ -1685,7 +1688,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     engineBackground: (sessionId, tasks, stop) => {
       const before = new Map((engineTasks.get(sessionId) ?? []).map((task) => [task.id, task.startedAt]))
       if (tasks.length) engineTasks.set(sessionId, tasks.map((task) => ({ ...task, startedAt: before.get(task.id) ?? clock.now() })))
-      else engineTasks.delete(sessionId)
+      else {
+        engineTasks.delete(sessionId)
+        endLostAgents(sessionId)
+      }
       if (tasks.length && stop) engineTaskStops.set(sessionId, stop)
       else engineTaskStops.delete(sessionId)
       // A stopping daemon's engines end their processes after the database closed: nobody is left to tell.
@@ -1780,7 +1786,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     inlineShell: (text) => inlineShells.find(text),
     emitGlobal: (event) => void globalSink.append(event),
     memory: {
-      request: (directory, input, sessionId) => modelMemory.request(directory, input, sessionId ? originOf(sessionId as SessionId) : undefined),
+      request: (directory, input, sessionId, approved) => modelMemory.request(directory, input, sessionId ? originOf(sessionId as SessionId) : undefined, approved),
       saved: (directory) => store.memories.list({ directory, status: "saved", profile: areaOf(store.settings.get(), directory) }),
       visible: ({ directory, sessionId }) => store.memories.list({ directory, status: "saved", profile: areaOf(store.settings.get(), directory), ...(sessionId ? { session: sessionId } : {}) }),
       related: ({ directory, sessionId, prompt, limit }) => store.memories.related({ text: prompt, directory, limit, profile: areaOf(store.settings.get(), directory), ...(sessionId ? { session: sessionId } : {}) }),
@@ -2098,7 +2104,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       let proposed = 0
       const notices: MemoryEntry[] = []
       extractedNotices = notices
-      // What the user asked in this turn: a fact that only restates it is the task, not a durable fact, so it waits for review.
+      // What the user asked in this turn: a fact that only restates it is the task, not a durable fact, so it waits for review. So does one for every project that the user never said lasts.
       const asked = job.text.split("\n").filter((line) => line.startsWith("user:")).map((line) => line.slice(5)).join(" ")
       for (const memory of memories.slice(0, 20)) {
         if (!memory.text.trim() || memory.text.length > 2_000) continue
@@ -2111,7 +2117,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // Almost the same as one already kept: that one is refreshed, not a second one made. One that was archived stays archived.
         const near = findNearDuplicate(known, memory.text, scope)
         if (near) { if (near.status !== "archived") store.memories.update(near.memoryId, {}); continue }
-        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) })
+        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) || scope === "user" && !saysItLasts(asked) })
         if (result.outcome !== "dropped") proposed++
         if (result.outcome === "saved" && result.memoryId) {
           const written = store.memories.get(result.memoryId as MemoryId)
@@ -2178,7 +2184,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (expired.action === "delete") { const before = store.memories.get(expired.memoryId); store.memories.delete(expired.memoryId); announceMemory(expired.memoryId, "deleted", before) }
       else { store.memories.update(expired.memoryId, { status: "archived", reason: "Proposal not decided in time" }); announceMemory(expired.memoryId, "updated") }
     }
+    linkCloseMemories(directory)
     return report
+  }
+  /** Ties saved memories that have no link to the closest ones (`only`: just that one), so the graph fills itself as they are saved. */
+  function linkCloseMemories(directory?: string, only?: MemoryEntry, profile = only?.profile ?? areaOf(store.settings.get(), directory)) {
+    if (memorySettings(store.settings.get(), directory).memoryEnabled === false) return
+    const entries = store.memories.list({ ...(directory ? { directory } : {}), status: "saved", profile }).filter((entry) => only?.scope !== "user" || entry.scope === "user")
+    const linked = new Set(store.memories.links(entries.map((entry) => entry.memoryId)).flatMap((link) => [link.from as string, link.to as string]))
+    for (const link of closestLinks(entries, linked, only?.memoryId)) linkMemories({ ...link, kind: "related" })
   }
   let catalogRest: Promise<ReturnType<typeof import("./catalog-rest").createCatalogRest>> | undefined
   const getCatalogRest = () => (catalogRest ??= import("./catalog-rest").then(({ createCatalogRest }) => createCatalogRest({
@@ -2336,7 +2350,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (event.type !== "item.completed") return false
     // A background agent's call completes as soon as it is launched; its end comes later as an `agentEnd` under that call.
     if (event.meta?.agentEnd === true && typeof event.meta.agentParent === "string") return noteAgent(id, `item:${event.meta.agentParent}`, false) && markAgent(id, event.meta.agentParent)
-    return event.meta?.background === true && event.status === "ok" ? false : noteAgent(id, `item:${event.itemId}`, false) && markAgent(id, event.itemId)
+    if (event.meta?.background === true && event.status === "ok") {
+      if (liveAgents.get(id)?.has(`item:${event.itemId}`)) backgroundCalls.add(event.itemId)
+      return false
+    }
+    return noteAgent(id, `item:${event.itemId}`, false) && markAgent(id, event.itemId)
   }
   /**
    * An engine's sub-agent counted as running is kept in `meta` too (`engine-agent:<session>:<call>` → its turn): a daemon that ended
@@ -2345,8 +2363,34 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function markAgent(sessionId: SessionId, itemId: string, turnId?: string) {
     const key = `${ENGINE_AGENT_MARK}${sessionId}:${itemId}`
     if (turnId) store.meta.set(key, turnId)
-    else store.meta.delete(key)
+    else {
+      store.meta.delete(key)
+      backgroundCalls.delete(itemId)
+    }
     return true
+  }
+  /** Calls counted in `liveAgents` that went to the background: the only ones `endLostAgents` may end. */
+  const backgroundCalls = new Set<string>()
+  const lostAgentChecks = new Set<SessionId>()
+  /** The engine runs nothing in the background any more: a background sub-agent still counted after a while ended unheard, and is ended here. */
+  function endLostAgents(sessionId: SessionId) {
+    const lost = () => [...liveAgents.get(sessionId) ?? []].filter((key) => key.startsWith("item:") && backgroundCalls.has(key.slice(5))).map((key) => key.slice(5) as import("@mendcode/protocol").ItemId)
+    if (lostAgentChecks.has(sessionId) || !lost().length) return
+    lostAgentChecks.add(sessionId)
+    const timer = clock.setTimer(LOST_AGENT_MS, () => {
+      lostAgentChecks.delete(sessionId)
+      if (stopped || engineTasks.has(sessionId)) return
+      for (const agentParent of lost()) {
+        const turnId = store.meta.get(`${ENGINE_AGENT_MARK}${sessionId}:${agentParent}`) as import("@mendcode/protocol").TurnId | undefined
+        const actor = turnId && actorFor(sessionId)
+        if (!actor) continue
+        const itemId = ids("item")
+        actor.agentEvent(turnId, { type: "item.started", itemId, kind: "agent_message", meta: { agentParent } })
+        actor.agentEvent(turnId, { type: "item.completed", itemId, status: "interrupted", text: "", meta: { agentParent, agentEnd: true, stoppedBy: "engine", endReason: "end not reported" } })
+        logLine("warn", `[DAEMON]: session ${sessionId} counted a sub-agent its engine no longer runs; marked interrupted`)
+      }
+    })
+    timer.unref?.()
   }
   /** The sub-agents a previous daemon left marked running: nothing runs them now, so each ends `interrupted`, "engine exited". */
   function endOrphanedAgents() {
@@ -2628,6 +2672,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const settings = memorySettings(store.settings.get(), directory)
         const evolutionRevision = store.evolution.policyRevision()
         const consolidationPolicy = policy ?? settings.dreamConsolidationPolicy ?? "disabled"
+        const mergesApply = consolidationPolicy === "auto-consolidate" || consolidationPolicy === "disabled" && settings.memoryRequireApproval === false
+        /** Memories whose merged text was not applied: the ones folded into them must not go before it is. */
+        const heldKeepers = new Set<string>()
         let closing: Parameters<typeof store.dreamRuns.finish>[1]
         try {
           const { runDream, profileDue, profileMemories } = await import("@mendcode/dream")
@@ -2665,7 +2712,22 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             },
             // A user-scope proposal belongs to the profile of the project Dream read; the category's policy decides what becomes of it.
             propose: (entry) => proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }).outcome,
-            revise: (entry) => void addRevision(entry),
+            // A repeat is merged at once when proposals need no approval here; the archived one can be restored. Anything else waits.
+            revise: (entry) => {
+              const revisionId = addRevision(entry)
+              const target = store.memories.get(entry.targetId as MemoryId)
+              if (!revisionId || !target || store.memories.get(revisionId)?.status !== "pending" || !mergesApply || target.pinned || target.source === "user") return
+              if (entry.merge) {
+                if (redactSecrets(entry.text).count || !coveredBy(target.text, entry.text)) { heldKeepers.add(entry.targetId); return }
+              } else {
+                const keeper = entry.keepId ? store.memories.get(entry.keepId as MemoryId) : undefined
+                if (!keeper || keeper.status !== "saved" || heldKeepers.has(keeper.memoryId) || keeper.scope !== target.scope || keeper.directory !== target.directory || keeper.profile !== target.profile || !coveredBy(target.text, keeper.text)) return
+              }
+              if (decidePendingMemory(revisionId, true) !== "done") return
+              if (entry.keepId) store.memories.link({ from: entry.keepId as MemoryId, to: target.memoryId, kind: "supersedes" })
+              return "saved"
+            },
+            link: (link) => consolidationPolicy !== "preview" && linkMemories({ from: link.from as MemoryId, to: link.to as MemoryId, kind: link.kind }) !== undefined,
             signal: job.signal,
             checkpoint: job.checkpoint,
             maxTokens: settings.dreamMaxTokens ?? DREAM_DEFAULT_MAX_TOKENS,
@@ -2718,7 +2780,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // A daemon that stopped mid-run is resumed at its next start (resumeInterruptedDreams), not reported as a model failure.
         if (job.signal.aborted && closing!.status === "failed") closing = { ...closing!, error: `${DREAM_INTERRUPTED}: the daemon stopped` }
         // Nightly compaction: exact duplicates among generated memories are archived with the pass (policy memoryMaintenance).
-        else if (closing!.status !== "failed") maintainMemory(directory)
+        else if (closing!.status !== "failed") { maintainMemory(directory); if (closing!.status === "done") linkCloseMemories() }
         const finished = store.dreamRuns.finish(run.runId, closing!)
         if (finished) { globalSink.append({ type: "dream.changed", run: finished }); finish(finished) }
       },
@@ -2731,7 +2793,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * At each check a newer window runs once for every project with a session updated in the last 24 h: `scheduled` when it is
    * on time, `recovered` when the daemon was down or the machine asleep (first check after it; several missed days are one
    * run). Checks happen at the window and at most every 15 minutes before it, so a wake from sleep is noticed soon. Turning
-   * the schedule on or changing its time never recovers a window retroactively. Off (no timer) while dreamAt is unset — P6.
+   * the schedule on or changing its time never recovers a window retroactively. Off (no timer) while `dreamTime` gives none — P6.
    */
   const DREAM_WINDOW_KEY = "dream.window"
   const DREAM_INTERRUPTED = "Interrupted"
@@ -2758,7 +2820,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function armDreamSchedule(reset = false, explicit = false): { status: string; reason: string; runs: Array<{ runId: number }>; skipped?: Array<{ directory: string; reason: string }> } {
     dreamTimer?.cancel()
     dreamTimer = undefined
-    const at = store.settings.get().dreamAt
+    const at = dreamTime(store.settings.get())
     const runs: Array<{ runId: number }> = []
     const skipped: Array<{ directory: string; reason: string }> = []
     if (!at || !options.dream || options.dev && !explicit) return { status: "skipped", reason: options.dev && at && options.dream ? "Development daemon" : !at ? "Schedule disabled" : "Dream is not configured", runs }
@@ -2844,6 +2906,41 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return result
   }
 
+  /**
+   * The daily memory tidy, with no model call: agent memories another one already says in full are archived (restorable) and those
+   * without a link are tied to the ones on their topic. Once a day, a while after the daemon starts, so it needs no setup and
+   * reaches what was saved before this existed. No timer while memory is not in use (P6).
+   */
+  const MEMORY_TIDY_KEY = "memory.tidy", MEMORY_TIDY_START_MS = 5 * 60_000, DAY_MS = 86_400_000
+  let memoryTidyTimer: TimerHandle | undefined
+  function armMemoryTidy() {
+    memoryTidyTimer?.cancel()
+    memoryTidyTimer = undefined
+    const settings = memorySettings(store.settings.get())
+    if (options.dev || settings.memoryEnabled === false || settings.memoryUse !== true) return
+    const last = Number(store.meta.get(MEMORY_TIDY_KEY) ?? 0)
+    memoryTidyTimer = clock.setTimer(Math.min(DAY_MS, Math.max(MEMORY_TIDY_START_MS, last + DAY_MS - clock.now())), () => {
+      store.meta.set(MEMORY_TIDY_KEY, String(clock.now()))
+      tidyMemories()
+      armMemoryTidy()
+    })
+  }
+  function tidyMemories() {
+    // What the user set wins: approval asked for by hand or maintenance turned down leaves the repeats to Pending and to them.
+    const mayArchive = (directory?: string) => {
+      const set = { ...store.settings.get(), ...(directory ? store.settings.get().memoryProjects?.[directory] : {}) }
+      return set.memoryEnabled !== false && set.memoryRequireApproval !== true && set.memoryMaintenance !== "disabled" && set.memoryMaintenance !== "preview"
+    }
+    for (const { memoryId, keep } of clearRepeats(store.memories.list({ status: "saved" }))) {
+      if (!mayArchive(store.memories.get(memoryId)?.directory)) continue
+      linkMemories({ from: keep, to: memoryId, kind: "supersedes" })
+      store.memories.update(memoryId, { status: "archived", reason: "Another memory already says this" })
+      announceMemory(memoryId, "updated")
+    }
+    const profiles = new Set(store.memories.list({ status: "saved" }).flatMap((entry) => entry.scope === "user" && entry.profile ? [entry.profile] : []))
+    for (const profile of [undefined, ...profiles]) linkCloseMemories(undefined, undefined, profile)
+  }
+
   /** Daily at 03:30 local while `retentionDays` is set (off, no timer, otherwise — P6). A missed window is not caught up. */
   const RETENTION_AT = { hours: 3, minutes: 30 }
   let retentionTimer: TimerHandle | undefined
@@ -2908,6 +3005,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const sharingMemory = createMemorySharing({ dir: options.dir, store, profile: (directory) => areaOf(store.settings.get(), directory), id: () => ids("memory"), changed: (memoryId) => announceMemory(memoryId, "added") })
 
   const modelMemory = createMemoryModel({ store, profile: (directory) => areaOf(store.settings.get(), directory), now: () => clock.now(), id: () => ids("memory"), categories: categoriesReport, changed: (memoryId, change, entry) => announceMemory(memoryId, change, entry), propose: proposeMemory,
+    // The last two messages: the rule may come just before an "ok, go on".
+    // A headless run has no typed message: its prompt is what the user said.
+    asked: (sessionId) => {
+      const typed = store.userMessages(sessionId, { limit: 2 })
+      return (typed.length ? typed : store.userMessages(sessionId, { limit: 2, origin: "cli" })).map((message) => message.text).join("\n")
+    },
     control: {
       categoryPolicy: (category, policy) => {
         const policies = { ...store.settings.get().memoryPolicies }
@@ -2974,6 +3077,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const entry = change === "deleted" ? before : change === "linked" ? undefined : store.memories.get(memoryId)
     const described = entry && !entry.details?.action ? { scope: entry.scope, status: entry.status, text: entry.text.replace(/\s+/g, " ").trim().slice(0, 200) } : {}
     globalSink.append({ type: "memory.changed", memoryId, change, ...described })
+    if ((change === "added" || change === "updated") && entry?.status === "saved" && entry.scope !== "session") linkCloseMemories(entry.directory, entry)
   }
 
   /**
@@ -4205,7 +4309,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if ("models" in patch || "areas" in patch || "experimental" in patch || "tier" in patch || "features" in patch) reasoning.port.invalidate()
     // MCP follows the tier, the profiles and the project trust: the cached config is dropped and servers that are no longer allowed stop.
     if ("tier" in patch || "features" in patch || "trustedToolDirs" in patch || "disabledProfiles" in patch || "disabledProfileResources" in patch) await options.mcp?.invalidate?.(undefined)
-    armDreamSchedule("dreamAt" in patch)
+    armDreamSchedule("dreamAt" in patch || "tier" in patch || "features" in patch)
+    armMemoryTidy()
     extraction.wake()
     armRetentionSchedule()
     if ("autoupdate" in patch) releases.wake()
@@ -4298,6 +4403,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   workflows.boot()
   armDreamSchedule()
   armRetentionSchedule()
+  armMemoryTidy()
   armWorktreeStartPass()
   // Images pasted and never sent leave a file no row owns; the first idle step after start removes week-old ones.
   let straysSwept = false
@@ -4812,7 +4918,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // Claude Code's catalog window (200k) is not what it serves (1M on some plans): until a call reports it, the window is unknown.
     const contextWindow = readContextWindow(store.meta, sessionId) ?? lastUsage?.contextWindow ?? (harness.name === "Claude Code" ? undefined : info?.contextWindow)
     // Where the process compacts: what it was started with (its last call says), else what the next one will be given, else its window.
-    const handed = harness.name === "Claude Code" ? Number(claudeCompactEnv({ model: harness.model, settings: store.settings.get(), on: featureOn(store.settings.get(), "claude_compact", { safeMode: options.safeMode === true }) })?.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || undefined : undefined
+    const handed = harness.name === "Claude Code" ? claudeCompactPolicy({ model: harness.model, settings: store.settings.get(), on: featureOn(store.settings.get(), "claude_compact", { safeMode: options.safeMode === true }) })?.point : undefined
     return harnessContextReport({ harness: harness.name, model: harness.model, turns, lastUsage, contextWindow, compactAtTokens: lastUsage?.compactAt ?? handed ?? contextWindow ?? DEFAULT_COMPACT_AT_TOKENS })
   }
   let restMutations: ReturnType<typeof createRestMutations> | undefined
@@ -4836,7 +4942,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       globalSink.append({ type: "settings.changed", settings })
       extensions.invalidateAll()
       options.mcp?.invalidate?.()
-      armDreamSchedule("dreamAt" in patch)
+      armDreamSchedule("dreamAt" in patch || "tier" in patch || "features" in patch)
+    armMemoryTidy()
       extraction.wake()
       armRetentionSchedule()
     },
@@ -5996,7 +6103,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "dream.control": {
         if (command.input.operation === "status") {
-          const at = store.settings.get().dreamAt
+          const at = dreamTime(store.settings.get())
           return reply(connection, command.id, { ok: true, result: { schedule: { enabled: Boolean(at), at: at ?? null, handled: store.meta.get(DREAM_WINDOW_KEY) ?? null, next: at ? windows(clock.now(), at).next : null }, runs: store.dreamRuns.list(command.directory).slice(0, 5), service: { kind: "integrated", configured: Boolean(options.dream) }, consolidator: { mode: options.models?.selectable && rolesFor(store.settings.get(), command.directory).memoryConsolidator ? "semantic" : "deterministic", model: rolesFor(store.settings.get(), command.directory).memoryConsolidator?.model ?? null }, callsProviders: false, readsSecrets: false } })
         }
         if (command.input.operation === "tick") return reply(connection, command.id, { ok: true, result: armDreamSchedule(false, true) })
@@ -7763,7 +7870,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const compactSettings = store.settings.get()
         // A model's `modelContext` (a window or compaction point made permanent for it) is listed beside the catalog's window.
         const withSetting = (model: ModelInfo) => { const contextSetting = modelContextOf(compactSettings, model); return contextSetting ? { ...model, contextSetting } : model }
-        const models = catalog.selectable ? listed.models.map((model) => { const compactAtTokens = model.engine === "claude" ? Number(claudeCompactEnv({ model: model.id, settings: compactSettings, on: featureOn(compactSettings, "claude_compact", { safeMode: options.safeMode === true }) })?.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || undefined : modelCompactAt({ model, providers: compactProviders, settings: compactSettings }); return withSetting(compactAtTokens ? { ...model, compactAtTokens } : model) }) : listed.models.map(withSetting)
+        const models = catalog.selectable ? listed.models.map((model) => { const compactAtTokens = model.engine === "claude" ? claudeCompactPolicy({ model: model.id, settings: compactSettings, on: featureOn(compactSettings, "claude_compact", { safeMode: options.safeMode === true }) })?.point : modelCompactAt({ model, providers: compactProviders, settings: compactSettings }); return withSetting(compactAtTokens ? { ...model, compactAtTokens } : model) }) : listed.models.map(withSetting)
         return reply(connection, command.id, { ok: true, result: { ...listed, ...(bound ? { effective: bound } : hubUsed ? { effective: hubUsed } : {}), models, ...(sessionId ? { reasoning: reasoning.report(store.sessionInfo(sessionId)!.directory, sessionId) } : {}), ...(handoff ? { handoff } : {}) } })
       }
       case "reasoning.status": {
@@ -7909,7 +8016,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // The standing work is named from the reviewer's own records: one still waiting to load after start is loaded now.
         if (prReviewDue && !prReview && prReviewOn()) await prReviewService()
         const entries = loops.list()
-        const at = store.settings.get().dreamAt
+        const at = dreamTime(store.settings.get())
         return reply(connection, command.id, { ok: true, result: {
           running: true, pid: process.pid, dataDir: options.dir, engine: options.info?.engine ?? "unknown",
           ...(options.buildId ? { buildId: options.buildId } : {}),
@@ -7932,7 +8039,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "daemon.tick": {
         if (command.scheduler === "dream") {
-          if (!command.execute) return reply(connection, command.id, { ok: true, result: { scheduler: "dream", execute: false, enabled: Boolean(store.settings.get().dreamAt), handled: store.meta.get(DREAM_WINDOW_KEY) ?? null } })
+          if (!command.execute) return reply(connection, command.id, { ok: true, result: { scheduler: "dream", execute: false, enabled: Boolean(dreamTime(store.settings.get())), handled: store.meta.get(DREAM_WINDOW_KEY) ?? null } })
           return reply(connection, command.id, { ok: true, result: armDreamSchedule(false, true) })
         }
         const due = loops.list().filter((loop) => loop.state === "active" && loop.nextWakeAt !== undefined && loop.nextWakeAt <= clock.now()).slice(0, command.limit ?? 10)
@@ -8625,7 +8732,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       standing: [
         ...(entries.some((loop) => loop.state === "active" || loop.state === "running" || loop.state === "needs_input") ? ["loops"] : []),
         ...(store.workflows.hasLive() ? ["workflows"] : []),
-        ...(store.settings.get().dreamAt ? ["dream"] : []),
+        // A time the user set keeps the daemon up for it; the one full brings is caught up at the next start instead.
+        ...(store.settings.get().dreamAt && dreamTime(store.settings.get()) ? ["dream"] : []),
         ...(usageLimit.scheduled() > 0 ? ["usage resume"] : []),
         ...(channels.enabled() ? ["channels"] : []),
         ...(remoteConfig ? ["remote"] : []),
@@ -8706,6 +8814,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     await release(async () => { if (compound) await (await compound).dispose() })
     release(() => dreamTimer?.cancel())
     release(() => retentionTimer?.cancel())
+    release(() => memoryTidyTimer?.cancel())
     release(() => worktreeStartTimer?.cancel())
     release(() => storagePasses.abort.abort())
     await release(() => Promise.all(storagePasses.running))

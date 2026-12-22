@@ -122,11 +122,10 @@ describe("tucking the open chat away", () => {
     expect(h.app.sessionId).toBe(h.id.open)
   })
 
-  test("ctrl+x A does it from the chat and keeps what was being written", async () => {
+  test("alt+t does it from the chat and keeps what was being written", async () => {
     const h = await app()
     await h.type("half a thought")
-    await h.app.onKey("\x18")
-    await h.app.onKey("A")
+    await h.app.onKey("\x1bt")
     await Bun.sleep(5)
     expect(h.places()).toHaveLength(1)
     expect(h.app.sessionId).toBe(h.id.recent)
@@ -176,7 +175,7 @@ describe("the keys that put away and take back", () => {
     return { ...h, count }
   }
 
-  for (const [name, seqs] of [["⌘⇧S", [CMD_SHIFT_S]], ["ctrl+x ctrl+x", ["\x18", "\x18"]]] as const) test(`${name} tucks away, ctrl+z takes it back while the notice is new`, async () => {
+  for (const [name, seqs] of [["⌘⇧S", [CMD_SHIFT_S]], ["alt+t", ["\x1bt"]], ["alt+t as CSI u", ["\x1b[116;3u"]]] as const) test(`${name} tucks away, ctrl+z takes it back while the notice is new`, async () => {
     const h = await keys()
     await h.type("half a thought")
     for (const seq of seqs) await h.app.onKey(seq)
@@ -191,7 +190,7 @@ describe("the keys that put away and take back", () => {
     expect([h.places().length, h.count.suspended]).toEqual([2, 1])
   })
 
-  for (const [name, seqs] of [["⌘⇧L", [CMD_SHIFT_L]], ["ctrl+x ctrl+l", ["\x18", "\x0c"]]] as const) test(`${name} then Enter leaves it for later`, async () => {
+  for (const [name, seqs] of [["⌘⇧L", [CMD_SHIFT_L]], ["alt+h", ["\x1bh"]], ["alt+h as CSI u", ["\x1b[104;3u"]]] as const) test(`${name} then Enter leaves it for later`, async () => {
     const h = await keys()
     for (const seq of [...seqs, "\r"]) await h.app.onKey(seq)
     expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "later", until: NOW + 3_600_000 }])
@@ -260,15 +259,24 @@ describe("the keys that put away and take back", () => {
     expect(h.places()).toHaveLength(2)
   })
 
-  test("the command menu names the key this terminal hands over", async () => {
+  test("the command menu names the one-press key, as the keyboard writes it", async () => {
     const h = await keys()
     await h.type("/tuck")
-    expect(h.screen()).toContain("ctrl+x ctrl+x")
-    await h.app.onKey("\x15")
-    await h.app.onKey(CMD_SHIFT_S)
-    await h.app.onKey(CTRL_Z)
-    await h.type("/tuck")
-    expect(h.screen()).toContain("⌘⇧S")
+    expect(h.screen()).toContain("alt+t")
+    const mac = await keys(undefined, { platform: "darwin" })
+    await mac.type("/snooze")
+    expect(mac.screen()).toContain("opt+h")
+    expect(mac.screen()).not.toContain("ctrl+x ctrl")
+  })
+
+  test("a Mac that types † for Option+T tucks on an empty prompt, and types it inside text", async () => {
+    const h = await keys(undefined, { platform: "darwin", keyboardLayout: () => "ABC" })
+    await h.app.onKey("†")
+    expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "tucked" }])
+    const writing = await keys(undefined, { platform: "darwin", keyboardLayout: () => "ABC" })
+    await writing.type("a")
+    await writing.app.onKey("†")
+    expect([writing.places().length, writing.app.editor.text]).toEqual([0, "a†"])
   })
 })
 

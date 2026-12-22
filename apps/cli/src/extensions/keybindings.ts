@@ -50,12 +50,6 @@ export function parseKeySpec(spec: string): KeySpec {
   const name = text.toLowerCase()
   const leader = /^leader\+(shift\+)?(.)$/iu.exec(text)
   if (leader) return { ok: true, target: { kind: "leader", key: leader[1] ? leader[2]!.toUpperCase() : leader[2]!.toLowerCase(), label: `ctrl+x ${leader[1] ? "shift+" : ""}${leader[2]!.toLowerCase()}` } }
-  // `leader+ctrl+x`: the chord with ctrl still held. Not the control keys that are another key (ctrl+i is tab) or that cancel.
-  const held = /^leader\+ctrl\+([a-z])$/.exec(name)
-  if (held) {
-    const key = String.fromCharCode(held[1]!.charCodeAt(0) - 96)
-    return key !== LEADER_KEY && RESERVED.has(key) ? { ok: false, error: `ctrl+${held[1]} is reserved` } : { ok: true, target: { kind: "leader", key, label: `ctrl+x ctrl+${held[1]}` } }
-  }
   if (["enter", "return", "esc", "escape", "tab", "backspace"].includes(name)) return { ok: false, error: `${name} is reserved` }
   const fn = FUNCTION_KEYS[name]
   if (fn) return { ok: true, target: { kind: "direct", seqs: fn, label: name } }

@@ -631,8 +631,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   disabledExtensions: z.array(z.string().max(64)).max(200).optional(),
   /** Single resources of installed profiles turned off (`user:pkg/skills/foo`, `project:pkg/commands/review`); `profiles.resource` edits it. */
   disabledProfileResources: z.array(z.string().max(300)).max(1000).optional(),
-  /** Daily local time ("HH:MM") for Dream in every project active in the last 24 h; off when unset. */
-  dreamAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  /** Daily local time ("HH:MM") for Dream in every project active in the last 24 h. Unset: 03:00 in full, off in the other tiers; "off" turns it off in any (`dreamTime`). */
+  dreamAt: z.string().regex(/^(off|([01]\d|2[0-3]):[0-5]\d)$/).optional(),
   /** Model tokens one Dream run may spend in all its calls; DREAM_DEFAULT_MAX_TOKENS when unset. The run stops cleanly and its report says so. */
   dreamMaxTokens: intIn(1_000, 2_000_000).optional(),
   /** What Evolution does while Dream runs; `off` when unset. */

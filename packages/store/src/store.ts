@@ -1783,9 +1783,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
      * daemon recorded with origin `tui` (docs/sessions.md). Text an agent, a script, an extension, a workflow or the daemon
      * queued has another origin or none and never appears; a notice, a compaction and a `!command` are not messages.
      * `since` is a time (only later messages) or a message id (only the ones after it; an unknown id filters nothing).
-     * Later edits to a queued text are not applied: the text is what was submitted.
+     * Later edits to a queued text are not applied: the text is what was submitted. `origin` `cli` reads the prompts of a
+     * headless run instead.
      */
-    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined } = {}): Array<{ id: string; text: string; at: number }> {
+    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined; origin?: "tui" | "cli" } = {}): Array<{ id: string; text: string; at: number }> {
       const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)))
       const sinceAt = typeof options.since === "number" ? options.since : undefined
       const rows = db.query<OwnEventRow, [string, number]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND type = 'queue.added' AND at > ? ORDER BY seq").all(sessionId, sinceAt ?? -1)
@@ -1795,7 +1796,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const decode = ownEvent(sessionId)
       const typed = older.concat(rows).flatMap((row) => {
         const event = decode(row)
-        if (event.type !== "queue.added" || event.origin !== "tui" || event.notice || event.compact || event.shell) return []
+        if (event.type !== "queue.added" || event.origin !== (options.origin ?? "tui") || event.notice || event.compact || event.shell) return []
         return [{ id: event.messageId ?? event.queueId, text: event.displayText ?? event.authorityText ?? event.text, at: event.at }]
       })
       const after = typeof options.since === "string" ? typed.findIndex((entry) => entry.id === options.since) : -1

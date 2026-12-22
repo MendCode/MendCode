@@ -88,7 +88,8 @@ describe("custom agents in the native engine", () => {
     })
     await engine.runTurn(turn({ text: "go", mode: () => "full" }).input)
     expect(log).toEqual([])
-    expect(roles).toEqual(["plan", "plan"])
+    // Both calls run on the plan role; "main" is the step check between them reading the compaction point.
+    expect(roles).toEqual(["plan", "main", "plan"])
     expect(requests[1]!.messages.at(-1)).toMatchObject({ isError: true, output: expect.stringContaining("plan mode is read-only") })
   })
 

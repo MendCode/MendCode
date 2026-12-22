@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { THEMES } from "./themes"
 import { readKeybindings } from "./extensions/keybindings"
-import { DEFAULT_BINDINGS, KEY_ACTIONS, LEADER_CHORDS, inlineKeyNames, keyName, quietChord } from "./ui/keymap"
+import { DEFAULT_BINDINGS, KEY_ACTIONS, LEADER_CHORDS, inlineKeyNames } from "./ui/keymap"
 import { readTuiProfile } from "./view/tui-profile"
 import { commandsLines } from "./docs-commands"
 import { FEATURE_PROVIDERS, featureLine, withSettings } from "./docs-live-features"
@@ -70,7 +70,7 @@ function themeFiles(dir: string) {
 }
 
 /** Key names of a chord: the leader (ctrl+x) then the character. */
-const chord = (key: string) => (key.startsWith("\x1b") || quietChord(DEFAULT_BINDINGS, key) ? undefined : `ctrl+x ${keyName(key) ?? key}`)
+const chord = (key: string) => (key.startsWith("\x1b") ? undefined : `ctrl+x ${key}`)
 
 /** The default key names of an action, without raw escape sequences (terminals send several spellings of one key). */
 function defaultKeys(action: (typeof KEY_ACTIONS)[number]) {

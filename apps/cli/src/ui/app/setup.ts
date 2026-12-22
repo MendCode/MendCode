@@ -1,4 +1,5 @@
 import type { SetupReport, Tier } from "@mendcode/protocol/wire"
+import { dreamTime } from "@mendcode/protocol/memory-config"
 import { createOnboardingState, createSetupPageState, detectReady, focusAfterCheck, type preload } from "../lazy-pages"
 import { activeTheme, setTheme, SYSTEM_THEME, themeSelection } from "../theme"
 import type { DaemonInfoReport, McpStatusReport, MemoryEntry, Settings } from "@mendcode/protocol"
@@ -38,7 +39,7 @@ export function createSetup(ctx: AppContext, actions: {
       view: state.mode,
       defaultPermission: state.settingsNow.defaultPermission ?? "ask",
       reducedMotion: state.reducedMotion,
-      ...(state.settingsNow.dreamAt ? { dreamAt: state.settingsNow.dreamAt } : {}),
+      ...(dreamTime(state.settingsNow) ? { dreamAt: dreamTime(state.settingsNow)! } : {}),
       ...(state.settingsNow.retentionDays ? { retentionDays: state.settingsNow.retentionDays } : {}),
       ...(state.recipes ? { recipes: state.recipes.recipes.filter((recipe) => !recipe.problem).map((recipe) => recipe.name) } : {}),
       ...(state.recipes?.active ? { recipe: state.recipes.active } : {}),

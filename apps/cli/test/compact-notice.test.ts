@@ -25,7 +25,7 @@ describe("the notice before a compaction", () => {
   test("is said once, at the call that crosses 80% of the compaction point, with the tokens left", () => {
     const usage = notes()
     expect(said(usage.apply(call("t1", 70_000)))).toEqual([])
-    expect(said(usage.apply(call("t2", 82_000)))).toEqual(["compaction in 18K tokens · /compact to pack it now"])
+    expect(said(usage.apply(call("t2", 82_000)))).toEqual(["compaction point in 18K tokens · /compact to pack it now"])
     expect(said(usage.apply(call("t3", 90_000)))).toEqual([])
     expect(said(usage.apply(call("t4", 79_000)))).toEqual([])
     expect(said(usage.apply(call("t5", 85_000)))).toEqual([])
@@ -34,17 +34,17 @@ describe("the notice before a compaction", () => {
   test("says about how many turns from the third turn of growth on, and only tokens before that", () => {
     const two = notes()
     two.apply(call("t1", 60_000))
-    expect(said(two.apply(call("t2", 81_000)))).toEqual(["compaction in 19K tokens · /compact to pack it now"])
+    expect(said(two.apply(call("t2", 81_000)))).toEqual(["compaction point in 19K tokens · /compact to pack it now"])
 
     const three = notes()
     three.apply(call("t1", 60_000))
     three.apply(call("t2", 70_000))
-    expect(said(three.apply(call("t3", 80_000)))).toEqual(["compaction in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now"])
+    expect(said(three.apply(call("t3", 80_000)))).toEqual(["compaction point in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now"])
 
     const next = notes({ percent: 95, autoCompact: true })
     next.apply(call("t1", 60_000))
     next.apply(call("t2", 78_000))
-    expect(said(next.apply(call("t3", 96_000)))).toEqual(["compaction in 4,000 tokens · next turn · /compact to pack it now"])
+    expect(said(next.apply(call("t3", 96_000)))).toEqual(["compaction point in 4,000 tokens · next turn · /compact to pack it now"])
   })
 
   test("several calls of one tool loop are one turn of data", () => {
@@ -52,7 +52,7 @@ describe("the notice before a compaction", () => {
     usage.apply(call("t1", 50_000))
     usage.apply(call("t1", 60_000))
     usage.apply(call("t2", 70_000))
-    expect(said(usage.apply(call("t2", 81_000)))).toEqual(["compaction in 19K tokens · /compact to pack it now"])
+    expect(said(usage.apply(call("t2", 81_000)))).toEqual(["compaction point in 19K tokens · /compact to pack it now"])
   })
 
   test("is armed again by a compaction, and by a context that fell well under the threshold", () => {
@@ -80,7 +80,7 @@ describe("the notice before a compaction", () => {
     expect(said(notes(off).apply(call("t1", 82_000)))).toEqual(["18K tokens to the compaction point · automatic compaction is off · /compact to pack it"])
     expect(said(notes(off).apply(call("t1", 150_000, { compactAt: 160_000 })))).toEqual([])
     expect(said(notes({ ...off, compactAtTokens: 160_000 }).apply(call("t1", 150_000, { compactAt: 160_000 })))).toHaveLength(1)
-    expect(said(notes(on).apply(call("t1", 150_000, { compactAt: 160_000 })))).toEqual(["compaction in 10K tokens · /compact to pack it now"])
+    expect(said(notes(on).apply(call("t1", 150_000, { compactAt: 160_000 })))).toEqual(["compaction point in 10K tokens · /compact to pack it now"])
   })
 
   test("an engine that compacts on its own is measured against its window, as the meter does, and is not told to /compact", () => {
@@ -124,14 +124,14 @@ describe("the notice before a compaction", () => {
     transcript.apply(call("t3", 80_000))
     const lines = transcript.viewport(100, 50)
     const shown = lines.map((line) => line.text).join("\n")
-    expect(shown).toContain("── compaction in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now")
+    expect(shown).toContain("── compaction point in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now")
     expect(shown).not.toContain("cache miss")
     const narrow = transcript.viewport(40, 50).map((line) => line.text)
     expect(narrow.every((line) => line.length <= 40)).toBe(true)
     expect(narrow.join(" ").replace(/\s+/g, " ")).toContain("/compact to pack it now")
     const silent = createTranscript({ glyphs: glyphs({}), appearance: { cacheNotices: false } })
     silent.apply(call("t1", 90_000))
-    expect(silent.viewport(100, 50).map((line) => line.text).join("\n")).not.toContain("compaction in")
+    expect(silent.viewport(100, 50).map((line) => line.text).join("\n")).not.toContain("compaction point in")
   })
 })
 
@@ -151,11 +151,11 @@ describe("the notice in the app", () => {
   test("balanced shows it in the transcript; no tier, minimalist and off do not", () => {
     const balanced = harness({ tier: "balanced" })
     balanced.usage("t1", 85_000)
-    expect(balanced.all()).toContain("compaction in 15K tokens · /compact to pack it now")
+    expect(balanced.all()).toContain("compaction point in 15K tokens · /compact to pack it now")
     for (const settings of [{}, { tier: "minimalist" }, { tier: "balanced", compactNoticePercent: "off" }]) {
       const quiet = harness(settings)
       quiet.usage("t1", 85_000)
-      expect(quiet.all()).not.toContain("compaction in")
+      expect(quiet.all()).not.toContain("compaction point in")
     }
   })
 })
@@ -194,8 +194,8 @@ describe("mendcode context: the estimate line", () => {
     expect(contextLimitsLines(limits)).toHaveLength(3)
     const lines = contextLimitsLines({ ...limits, forecast: { limit: "compaction", auto: true, tokensLeft: 30_000, turns: 3, perTurn: 10_000, noticePercent: 80, noticeDue: true } })
     expect(lines).toHaveLength(4)
-    expect(lines[3]).toBe("compaction in 30,000 tokens · about 3 turns (10,000 a turn) · /compact to pack it now · notice at 80% (reached)")
-    expect(forecastLine({ limit: "compaction", auto: true, tokensLeft: 90_000, noticeDue: false })).toBe("compaction in 90,000 tokens · /compact to pack it now · notice off")
+    expect(lines[3]).toBe("compaction point in 30,000 tokens · about 3 turns (10,000 a turn) · /compact to pack it now · notice at 80% (reached)")
+    expect(forecastLine({ limit: "compaction", auto: true, tokensLeft: 90_000, noticeDue: false })).toBe("compaction point in 90,000 tokens · /compact to pack it now · notice off")
     expect(forecastLine({ limit: "window", auto: true, tokensLeft: 30_000, turns: 1, perTurn: 20_000, noticePercent: 60, noticeDue: false })).toBe("30,000 tokens to the model window · about 1 turn (20,000 a turn) · the engine compacts it by itself · notice at 60%")
   })
 
@@ -204,6 +204,7 @@ describe("mendcode context: the estimate line", () => {
     expect(compactEstimate({ tokens: 80_000, limitTokens: 100_000, limit: "compaction", auto: true, samples: samples.slice(1) })).toEqual({ limit: "compaction", auto: true, tokensLeft: 20_000 })
     expect(compactEstimate({ tokens: 80_000, limitTokens: 100_000, limit: "compaction", auto: true, samples })).toEqual({ limit: "compaction", auto: true, tokensLeft: 20_000, turns: 2, perTurn: 10_000 })
     expect(compactEstimate({ tokens: 120_000, limitTokens: 100_000, limit: "compaction", auto: true, samples: [] }).tokensLeft).toBe(0)
-    expect(compactEstimateText({ limit: "compaction", auto: true, tokensLeft: 20_000, turns: 2, perTurn: 10_000 }, compact)).toBe("compaction in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now")
+    expect(compactEstimateText({ limit: "compaction", auto: true, tokensLeft: 0 }, compact)).toBe("compaction point reached · /compact to pack it now")
+    expect(compactEstimateText({ limit: "compaction", auto: true, tokensLeft: 20_000, turns: 2, perTurn: 10_000 }, compact)).toBe("compaction point in 20K tokens · about 2 turns (10K a turn) · /compact to pack it now")
   })
 })

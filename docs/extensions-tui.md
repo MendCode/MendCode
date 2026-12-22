@@ -450,7 +450,7 @@ Save bindings in `<data dir>/keybindings.json` as `{ "<key>": "<action>" | null 
 
 The file is also read at startup and whenever [`/keymap`](editor.md#keymap-editor) changes it. Invalid entries are reported once and skipped; the rest apply. With no file the defaults are unchanged.
 
-Keys (case-insensitive): `ctrl+<letter>`, `ctrl+space`, `ctrl+\`, `ctrl+]`, `ctrl+^`, `ctrl+_`, `alt+<char>` (`opt+<char>` and `option+<char>` are the same key, for a Mac keyboard; hints name it by the platform, the file's name is `alt`), `f1`…`f12`, `up down left right home end pgup pgdn insert delete`, `shift+tab`, `leader+<char>` and `leader+ctrl+<letter>` (the chord after `ctrl+x`), `cmd+<letter>` and `cmd+shift+<letter>` (only where the terminal hands them over; not `cmd+v`), or a raw sequence such as `"\u0007"`. Reserved (refused): `ctrl+c` (quit/clear), `ctrl+x` (leader), `enter`, `esc`, `tab`, `backspace`, `ctrl+j`, `ctrl+m`, `ctrl+i`, `ctrl+h`.
+Keys (case-insensitive): `ctrl+<letter>`, `ctrl+space`, `ctrl+\`, `ctrl+]`, `ctrl+^`, `ctrl+_`, `alt+<char>` (`opt+<char>` and `option+<char>` are the same key, for a Mac keyboard; hints name it by the platform, the file's name is `alt`), `f1`…`f12`, `up down left right home end pgup pgdn insert delete`, `shift+tab`, `leader+<char>` (the chord after `ctrl+x`), `cmd+<letter>` and `cmd+shift+<letter>` (only where the terminal hands them over; not `cmd+v`), or a raw sequence such as `"\u0007"`. Reserved (refused): `ctrl+c` (quit/clear), `ctrl+x` (leader), `enter`, `esc`, `tab`, `backspace`, `ctrl+j`, `ctrl+m`, `ctrl+i`, `ctrl+h`.
 
 Actions:
 
@@ -492,7 +492,7 @@ Actions:
 | `session.export` | `ctrl+x x` |
 | `sidebar.toggle` | `ctrl+x b` (same as `/sidebar`) |
 | `sidebar.search` | `ctrl+x <` (search the left list's sessions, projects and bots; `/` in the focused list does the same; see `sidebar.md`) |
-| `session.tuck` / `session.snooze` | `cmd+shift+s` or `ctrl+x ctrl+x` / `cmd+shift+l` or `ctrl+x ctrl+l` (tuck the open chat away, or ask until when it waits in Later; see `sidebar.md`) |
+| `session.tuck` / `session.snooze` | `alt+t` / `alt+h`, and `cmd+shift+s` / `cmd+shift+l` where the terminal hands them over (tuck the open chat away, or ask until when it waits in Later; see `sidebar.md`) |
 | `session.tuck-undo` | none (takes the last one back at any time; while its notice is new the keys of `terminal.suspend` and `edit.undo` do it) |
 | `sidebar.active` | none (the Active view is gone; a file that still binds it loads, and the key says so) |
 | `scratch.edit` | `ctrl+x s` (the dock's scratch note) |

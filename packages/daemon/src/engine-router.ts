@@ -10,20 +10,35 @@ import type { EnginePort } from "@mendcode/kernel"
 export function createEngineRouter(input: { primary: EnginePort; claude: () => Promise<EnginePort>; usesClaude(sessionId: SessionId, override?: ModelChoice): boolean }): EnginePort {
   const { primary } = input
   let claude: Promise<EnginePort> | undefined
-  const claudeEngine = () => (claude ??= input.claude().catch((error: unknown) => {
+  let loaded: EnginePort | undefined
+  const claudeEngine = () => (claude ??= input.claude().then((engine) => loaded = engine).catch((error: unknown) => {
     claude = undefined
     throw error
   }))
+  /** Sessions whose last turn ran on Claude Code through its own selection (an agent's model), not the session's model. */
+  const selected = new Set<SessionId>()
+  /** Of those, the ones whose compaction was just asked for: it belongs to Claude Code's conversation. */
+  const packing = new Set<SessionId>()
   return {
     async runTurn(turn) {
+      selected.delete(turn.sessionId)
+      packing.delete(turn.sessionId)
       if (!input.usesClaude(turn.sessionId, turn.selection?.model)) return primary.runTurn(turn)
+      if (!input.usesClaude(turn.sessionId)) selected.add(turn.sessionId)
       const engine = await claudeEngine().catch((error: unknown) => error as Error)
       if (engine instanceof Error) return { status: "error", code: "claude_unavailable", message: `[CLAUDE]: ${engine.message}` }
       return engine.runTurn(turn)
     },
     ...(primary.runShell ? { runShell: primary.runShell.bind(primary) } : {}),
     ...(primary.warm ? { warm: primary.warm.bind(primary) } : {}),
-    needsCompaction: (sessionId) => !input.usesClaude(sessionId) && primary.needsCompaction(sessionId),
+    needsCompaction: (sessionId) => {
+      if (input.usesClaude(sessionId)) return loaded?.needsCompaction(sessionId) ?? false
+      if (selected.delete(sessionId) && loaded?.needsCompaction(sessionId)) {
+        packing.add(sessionId)
+        return true
+      }
+      return primary.needsCompaction(sessionId)
+    },
     ...(primary.contextReport
       ? {
           contextReport: async (sessionId: SessionId) => {
@@ -33,7 +48,7 @@ export function createEngineRouter(input: { primary: EnginePort; claude: () => P
         }
       : {}),
     compact: async (compaction) => {
-      if (!input.usesClaude(compaction.sessionId, compaction.selection?.model)) return primary.compact(compaction)
+      if (!packing.delete(compaction.sessionId) && !input.usesClaude(compaction.sessionId, compaction.selection?.model)) return primary.compact(compaction)
       const engine = await claudeEngine().catch((error: unknown) => error as Error)
       if (engine instanceof Error) return { status: "error", code: "claude_unavailable", message: `[CLAUDE]: ${engine.message}` }
       return engine.compact(compaction)
@@ -48,7 +63,7 @@ export function createEngineRouter(input: { primary: EnginePort; claude: () => P
     refresh: async (sessionId) => (claude ? (await claude.catch(() => undefined))?.refresh?.(sessionId) : undefined),
     ...(primary.prepare ? { prepare: primary.prepare.bind(primary) } : {}),
     ...(primary.release ? { release: primary.release.bind(primary) } : {}),
-    ...(primary.forget ? { forget: primary.forget.bind(primary) } : {}),
+    forget(id) { selected.delete(id); packing.delete(id); primary.forget?.(id); loaded?.forget?.(id) },
     ...(primary.debugAgent ? { debugAgent: primary.debugAgent.bind(primary) } : {}),
     ...(primary.catalogTools ? { catalogTools: primary.catalogTools.bind(primary) } : {}),
     ...(primary.hostTools ? { hostTools: primary.hostTools.bind(primary) } : {}),
