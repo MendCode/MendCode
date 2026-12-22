@@ -107,6 +107,13 @@ describe("what the daemon records", () => {
     expect((await person.send({ type: "queue.promote", sessionId, queueId: queued() })).ok).toBe(true)
     for (let tries = 0; tries < 200 && daemon.store.queueOf(sessionId).length; tries++) await Bun.sleep(5)
     expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang", "say hello"])
+    // The words of one that was read, sent again and taken back, are not read twice.
+    const long = await person.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    expect(long.ok).toBe(true)
+    for (let tries = 0; tries < 200 && daemon.store.queueOf(sessionId).length; tries++) await Bun.sleep(5)
+    await person.send({ type: "user.submit", sessionId, text: "say hello", attachments: [] })
+    expect((await person.send({ type: "queue.remove", sessionId, queueId: queued() })).ok).toBe(true)
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang", "say hello", "/hang"])
   })
 
   test("session.list exposes origin and lastHumanAt, and a session made without a person has no lastHumanAt", async () => {

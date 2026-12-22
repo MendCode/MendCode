@@ -498,7 +498,7 @@ export function createSessionActor(options: SessionActorOptions) {
   function showRead(each: (typeof sent)[number]) {
     sent.splice(sent.indexOf(each), 1)
     const { entry, turnId, itemId, text } = each
-    emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message" })
+    emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message", meta: { queueId: entry.queueId } })
     emit({ type: "item.completed", sessionId, itemId, status: "ok", text, ...(entry.authorityText !== undefined ? { authorityText: entry.authorityText } : {}), ...(entry.attachments.length ? { attachments: entry.attachments } : {}) })
   }
 
@@ -1108,7 +1108,7 @@ export function createSessionActor(options: SessionActorOptions) {
         }
         // In the log under its own queue id first: whoever kept it finds it there after a crash and does not send it again.
         if (joined) emit({ type: "queue.added", sessionId, queueId: joined.queueId, text: joined.text, attachments: [], notice: true })
-        emit({ type: "item.started", sessionId, turnId: turn.turnId, itemId, kind: "user_message", ...(!entry || entry.notice ? { meta: { notice: true } } : {}) })
+        emit({ type: "item.started", sessionId, turnId: turn.turnId, itemId, kind: "user_message", meta: !entry || entry.notice ? { notice: true } : { queueId: entry.queueId } })
         emit({ type: "item.completed", sessionId, itemId, status: "ok", text, ...(entry?.authorityText !== undefined ? { authorityText: entry.authorityText } : {}), ...(entry?.attachments.length ? { attachments: entry.attachments } : {}) })
         for (const each of taken) if (each.queued) queue.splice(queue.indexOf(each.queued), 1)
         emitQueue()

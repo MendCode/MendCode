@@ -35,9 +35,9 @@ function boot() {
   const end = (turnId: TurnId, type = "turn.completed") => emit({ type, turnId })
   /** A whole turn the user starts in the worker's chat. */
   const userTurn = (answer: string, said = "and what about the other thing?") => { const turnId = start(); reads(turnId, said, false); say(turnId, answer); end(turnId) }
-  const ask = async (text: string) => { const record = await commands.create(asker, worker, { kind: "peer_message", text }); return { record, notice: sent.at(-1)! } }
+  const ask = async (text: string, from = asker) => { const record = await commands.create(from, worker, { kind: "peer_message", text }); return { record, notice: sent.at(-1)! } }
   const answers = () => sent.filter((each) => each.to === asker).map((each) => each.text)
-  return { store, commands: () => commands, restart: () => { commands = open(); commands.recover() }, emit, say, reads, start, end, userTurn, ask, answers, worker, asker }
+  return { store, sent, commands: () => commands, restart: () => { commands = open(); commands.recover() }, emit, say, reads, start, end, userTurn, ask, answers, worker, asker }
 }
 
 describe("every message between chats gets its answer", () => {
@@ -141,6 +141,23 @@ describe("every message between chats gets its answer", () => {
     expect(h.answers()).toHaveLength(3)
     h.userTurn("Done: 79 pass.", "you can fix that guard now")
     expect(h.answers()).toHaveLength(4)
+  })
+
+  test("two words about something else are no reply, and a yes with two chats waiting for one goes to neither", async () => {
+    const h = boot()
+    const wait = async (text: string, from?: SessionId) => { const turnId = h.start((await h.ask(text, from)).notice.queueId); h.say(turnId, "Do you allow me to fix it?"); h.end(turnId) }
+    await wait("fix the guard")
+    h.userTurn("Payroll: 1200, 3400.", "show payroll")
+    expect(h.answers()).toHaveLength(1)
+    const other = ids("session")
+    h.store.createSession({ id: other, directory: "/work/app", title: "other" })
+    await wait("fix the guard")
+    await wait("move the button", other)
+    const before = h.sent.length
+    h.userTurn("Fixed: 79 tests pass.", "yes")
+    expect(h.sent).toHaveLength(before)
+    h.userTurn("I will move the button.", "the button, move it")
+    expect(h.sent.slice(before).map((each) => each.to)).toEqual([other])
   })
 
   test("a message still in the queue is not taken as read because one that holds its words was", async () => {

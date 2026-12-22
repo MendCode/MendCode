@@ -67,6 +67,25 @@ test("DeepSeek conserva todas las respuestas solo en la sesión activa", async (
   expect(bodies).toHaveLength(6)
 })
 
+test("una copia de la conversación lleva también el razonamiento de sus respuestas", async () => {
+  const bodies: any[] = []
+  const provider = createChatCompletionsProvider({ id: "deepseek", model, baseUrl, fetch: async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    if (bodies.length !== 2) return response(`estado${bodies.length}`)
+    const chunk = (delta: object, finish_reason?: string) => `data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`
+    const call = { index: 0, id: "t", function: { name: "task", arguments: JSON.stringify({ description: "busca", prompt: "Busca", fork: true }) } }
+    return new Response(`${chunk({ reasoning_content: "estado2" })}${chunk({ tool_calls: [call] }, "tool_calls")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
+  } })
+  const engine = createNativeEngine({ provider, history: memoryHistory(), tools: [tool], subagents: true, cwdFor: () => "/srv/app", system: () => "", compactionPrompt: "Resume", retries: 0, permissionPolicy: () => ({ features: { task_fork: true } }) })
+  const first = turn({ text: "Hola" }).input
+  await engine.runTurn(first)
+  await engine.runTurn(turn({ text: "Lanza una copia", sessionId: first.sessionId }).input)
+  expect(bodies).toHaveLength(4)
+  const reasoning = (body: any) => body.messages.filter((m: any) => m.role === "assistant").map((m: any) => m.reasoning_content.match(/estado\d/)[0])
+  expect(reasoning(bodies[2])).toEqual(["estado1"])
+  expect(reasoning(bodies[3])).toEqual(["estado1", "estado2"])
+})
+
 test("un sub-agente dentro del turno no borra el razonamiento de quien lo lanzó", async () => {
   const bodies: any[] = []
   const provider = createChatCompletionsProvider({ id: "deepseek", model, baseUrl, fetch: async (_, init) => {

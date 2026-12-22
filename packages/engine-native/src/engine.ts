@@ -2865,7 +2865,8 @@ export function createNativeEngine(options: {
       },
     }
     const messages: ModelMessage[] = fork ? [...fork.messages, { role: "user", content: forkPrompt(args.prompt, profile) }] : [{ role: "user", content: args.prompt }]
-    childDeepseekTurns.set(messages, new Map())
+    // A fork starts from its parent's answers, so with a copy of their reasoning too.
+    childDeepseekTurns.set(messages, new Map(fork ? deepseekTurns.get(input.sessionId) : undefined))
     // The sub-agent gets the same project (MCP) tools the parent had this turn.
     // An in-process child (no daemon registry) holds the limits of the turn that launched it as well.
     const sessionLimits = options.runLimits?.(input.sessionId), turnExcluded = input.turnOptions?.excludeTools ?? []

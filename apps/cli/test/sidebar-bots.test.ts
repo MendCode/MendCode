@@ -47,7 +47,9 @@ test("un turno que empezó y terminó sin conexión también sube el chat", () =
   const chatRanks = new Map<string, number>()
   const order = (s1: Record<string, unknown>) => multiStops({ ...base, bots: undefined, chatRanks, current: "s2", sections: ["projects"], sessions: [session("s1", "Older", "/work/app", { createdAt: 1, lastHumanAt: NOW - 9 * MINUTE, ...s1 }), session("s2", "Newer", "/work/app", { createdAt: 1, lastHumanAt: NOW - 4 * MINUTE })] as never }).filter((id) => id === "s1" || id === "s2")
   expect(order({})).toEqual(["s2", "s1"])
-  expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(["s2", "s1"])
+  // En cola y luego retirado: ningún turno empezó.
+  expect(order({ queued: 1, lastHumanAt: NOW - 1 })).toEqual(["s2", "s1"])
+  expect(order({ lastHumanAt: NOW - 1 })).toEqual(["s2", "s1"])
   expect(order({ lastHumanAt: NOW })).toEqual(["s1", "s2"])
 })
 const text = (over: Partial<MultiInput> = {}) => draw(over).rows.map(plain)

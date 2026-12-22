@@ -24,12 +24,12 @@ export function agentCommandPolicy(kind: AgentCommandKind): AgentCommandPolicy {
   return { decision: "approval_required", permissions, reason: "Execution changes require explicit target approval." }
 }
 
-const REPLY = /^(yes|yeah|yep|sure|ok|okay|go|continue|do it|please|approved?|no|nope|don't|si|claro|dale|hazlo|adelante|procede|sigue|continua|de acuerdo|vale|aprobado|apruebo|autorizo)\b/
-/** Whether these words only answer a question ("yes, do it", "main"), with no matter of their own. */
+const REPLIES = new Set("yes yeah yep sure ok okay go ahead continue proceed do it please approve approved no nope not dont thanks si claro dale hazlo adelante procede sigue continua de acuerdo vale aprobado apruebo autorizo por favor gracias".split(" "))
+/** Whether these words only say yes or no to a question ("yes, do it"): one word about anything else and they do not. */
 export function repliesBarely(text: string): boolean {
-  const plain = text.trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")
-  const words = plain.split(/\s+/).filter(Boolean).length
-  return words > 0 && !/[?¿]/.test(plain) && (words <= 2 || (words <= 5 && REPLY.test(plain)))
+  if (/[?¿]/.test(text)) return false
+  const words = text.toLowerCase().normalize("NFD").replace(/[\p{M}'’]/gu, "").match(/[\p{L}\p{N}]+/gu) ?? []
+  return words.length > 0 && words.length <= 5 && words.every((word) => REPLIES.has(word))
 }
 
 /**
@@ -151,23 +151,23 @@ export function createAgentCommands(input: {
   }
   /**
    * Whether `answer` is about the work a message left open, and not whatever its user went on to talk about: the chat was opened by the
-   * sender for that work, the user's words are a bare reply to the question it had just asked, or what they and the answer say shares two
+   * sender for that work, the user's words are a bare reply (`bare`) to the only question left open, or what they and the answer say shares two
    * topic words with the message or with what was answered so far.
    */
-  function continuesWork(record: AgentCommandRecord, entry: Following, answer: string, said: string) {
+  function continuesWork(record: AgentCommandRecord, answer: string, said: string, bare: boolean) {
     if (input.store.meta.get(`session.started-by:${record.targetSessionId}`) === record.sourceSessionId) return true
-    if (entry.asked && !entry.aside && repliesBarely(said)) return true
+    if (bare) return true
     const topic = memoryStems(`${record.request.kind === "peer_message" ? record.request.text : ""} ${record.result ?? ""}`)
     let shared = 0
     for (const word of memoryStems(`${said} ${answer}`)) if (topic.has(word) && ++shared === 2) return true
     return false
   }
   /** The next answer of a target that had left a message open: it goes to the sender too, and closes the message unless it is still open. */
-  function carryOn(commandId: AgentCommandRecord["commandId"], answer: string, said: string | undefined) {
+  function carryOn(commandId: AgentCommandRecord["commandId"], answer: string, said: string | undefined, bare: boolean) {
     const entry = following.find((each) => each.commandId === commandId)
     const record = entry && records.get(commandId)
     if (!entry || !record || record.request.kind !== "peer_message" || !answer.trim()) return
-    if (said !== undefined && !continuesWork(record, entry, answer, said)) {
+    if (said !== undefined && !continuesWork(record, answer, said, bare)) {
       // They went on to something else: a later "yes" may be about that, not about this question.
       if (entry.asked && !entry.aside) follow(following.map((each) => each === entry ? { ...each, aside: true } : each))
       return
@@ -402,7 +402,11 @@ export function createAgentCommands(input: {
         const said = userTurns.get(event.turnId)
         userTurns.delete(event.turnId)
         continues.delete(event.turnId)
-        if (waiting && turn.state === "completed") for (const id of waiting) carryOn(id, turn.answer, said)
+        if (!waiting || turn.state !== "completed") return
+        // A "yes" names no question: with two chats waiting for one, nobody can tell whose it is.
+        const asking = following.filter((entry) => entry.target === event.sessionId && entry.asked && !entry.aside)
+        const meant = said !== undefined && asking.length === 1 && repliesBarely(said) ? asking[0]!.commandId : undefined
+        for (const id of waiting) carryOn(id, turn.answer, said, id === meant)
       }
     },
   }
