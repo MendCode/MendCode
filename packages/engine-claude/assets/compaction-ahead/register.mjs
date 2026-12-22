@@ -32,6 +32,8 @@ let config
 let entry
 let starts = 0
 let restored = false
+/** The newest row of the conversation as each of the last two requests was sent: what lies up to one of them is whole steps. */
+let sent = []
 
 async function settings($) {
   if (config) return config
@@ -55,9 +57,11 @@ async function readText($, file) {
 /**
  * What identifies a stretch of the conversation across reads: a 53-bit digest of every message's role, whole text and tool call ids. A
  * call's id is its own for ever, so its input and its result need no reading (and Claude Code may clear an old result in between).
+ * The order of the messages does not count: a compaction lists the results of a step after all its calls, a read as they arrived.
  */
 export function fingerprint(messages) {
-  let [a, b] = [0xdeadbeef, 0x41c6ce57]
+  let [a, b] = [0, 0]
+  let [allA, allB] = [0xdeadbeef, 0x41c6ce57]
   const add = (text) => {
     // The length first, so no two ways of cutting the same characters into messages are alike.
     for (const part of [`${text.length}:`, text]) {
@@ -69,22 +73,26 @@ export function fingerprint(messages) {
     }
   }
   for (const message of messages) {
+    a = 0xdeadbeef
+    b = 0x41c6ce57
     add(message.role)
     add(message.text)
     for (const use of message.toolUses ?? []) add(`use ${use.tool_use_id}`)
     for (const result of message.toolResults ?? []) add(`result ${result.tool_use_id}`)
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+    allA = (allA + a) | 0
+    allB = (allB + b) | 0
   }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
-  return `${messages.length}-${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`
+  return `${messages.length}-${(4294967296 * (2097151 & allB) + (allA >>> 0)).toString(36)}`
 }
 
-/** A rough token count of messages (4 characters a token), enough to tell a short tail from a long one. */
+/** A rough token count of messages (4 characters a token), enough to tell a short tail from a long one. A call's own `text` repeats its result. */
 export function estimateTokens(messages) {
   let characters = 0
   for (const message of messages) {
     characters += message.text.length
-    for (const use of message.toolUses ?? []) characters += JSON.stringify(use.input ?? {}).length + (use.text?.length ?? 0)
+    for (const use of message.toolUses ?? []) characters += JSON.stringify(use.input ?? {}).length
     for (const result of message.toolResults ?? []) characters += result.text?.length ?? 0
   }
   return Math.ceil(characters / 4)
@@ -151,6 +159,34 @@ async function drop($, mine) {
 const UP_TO_CANDIDATES = 3
 const REFUSED_ROW = /nothing to read/i
 
+/**
+ * Notes the newest row the conversation holds as a request is about to be sent. Tools run while the answer still streams, so by its
+ * end several results of its own may be in the conversation, none of them sent yet: a summary ends at or before this row instead.
+ */
+async function noteSent($) {
+  const { at } = await settings($)
+  if (!(at > 0)) return
+  sent = [(await $.session.messages({ last: 1 }))[0]?.uuid, sent[0]]
+}
+
+/**
+ * How many rows a summary read up to `rows[index]` stands for: whole steps only, so no result is kept without its call. When the row
+ * is not the last of its step, the step stays in the tail (the summary may hold it too).
+ */
+function wholeSteps(rows, index) {
+  for (const uuid of sent) {
+    const end = uuid ? rows.findLastIndex((row) => row.uuid === uuid) : -1
+    if (end >= 0 && end <= index) return end + 1
+  }
+  // Rows from before this process: a loaded conversation lists a step's calls, then its results.
+  let end = index
+  if (rows[end + 1]?.role === "user") {
+    while (end >= 0 && rows[end].role === "user") end--
+    while (end >= 0 && rows[end].role === "assistant") end--
+  }
+  return end + 1
+}
+
 async function maybeStart($, usage) {
   const { at, point, promptFile, languageFile } = await settings($)
   if (!(at > 0) || contextTokens(usage) < at) return
@@ -164,8 +200,10 @@ async function maybeStart($, usage) {
   // Rows with their ids (a read that names `last`); the summary covers the conversation up to one of them, exactly.
   const rows = await $.session.messages({ last: 4096 })
   const candidates = []
-  for (let index = rows.length - 1; index >= 0 && candidates.length < UP_TO_CANDIDATES; index--) {
-    if (rows[index].role === "user" && rows[index].uuid) candidates.push(index)
+  const newest = sent[0] ? rows.findLastIndex((row) => row.uuid === sent[0]) : -1
+  for (let index = newest >= 0 ? newest : rows.length - 1; index >= 0 && candidates.length < UP_TO_CANDIDATES; index--) {
+    const covered = rows[index].role === "user" && rows[index].uuid ? wholeSteps(rows, index) : 0
+    if (covered) candidates.push({ upTo: rows[index].uuid, covered })
   }
   if (!candidates.length) return
   const [prompt, language] = await Promise.all([readText($, promptFile), readText($, languageFile)])
@@ -177,23 +215,25 @@ async function maybeStart($, usage) {
   mine.done = (async () => {
     // The conversation as its last request sent it, read from the prompt cache, up to the newest row that request holds: the row
     // just sent may not be in it yet, and Claude Code refuses a row it does not hold.
-    for (const index of candidates) {
+    for (const { upTo, covered } of candidates) {
       let reply
       try {
-        reply = await $.model.complete({ from: { upTo: rows[index].uuid }, prompt: request })
+        reply = await $.model.complete({ from: { upTo }, prompt: request })
       } catch (error) {
         if (REFUSED_ROW.test(String(error?.message ?? error))) continue
         return drop($, mine)
       }
       const text = reply?.isAnswered ? reply.text.trim() : ""
       if (!text || TOOL_CALL_TEXT.test(text) || (text.length < MIN_PLAIN_SUMMARY && !/^#/m.test(text))) return drop($, mine)
-      mine.covered = index + 1
-      mine.prefix = fingerprint(rows.slice(0, index + 1))
+      mine.covered = covered
+      mine.prefix = fingerprint(rows.slice(0, covered))
       mine.text = text
       mine.state = "ready"
       if (entry === mine) await keep($, mine)
       return
     }
+    // Every row refused: no request was made, so the next step may try again.
+    if (entry === mine) starts--
     await drop($, mine)
   })()
 }
@@ -209,6 +249,9 @@ export function aheadMessages(mine, messages, point) {
 
 export function register(on) {
   on("turn.step", async function* ($, e, next) {
+    if (e.agentId === undefined) {
+      try { await noteSent($) } catch { /* the newest rows are tried instead */ }
+    }
     const result = yield* next(e)
     if (e.agentId === undefined) {
       try { await maybeStart($, result?.usage) } catch { /* the compaction stays Claude Code's own */ }
@@ -229,6 +272,7 @@ export function register(on) {
     // A resumed process loads its session first: nothing of an earlier one is in memory, and its kept summary stays in the file.
     entry = undefined
     starts = 0
+    sent = []
     return next(e)
   })
 

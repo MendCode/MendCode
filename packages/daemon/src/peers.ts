@@ -75,7 +75,7 @@ export function createPeers(input: {
    * Opens an empty session in `directory` for `from`: its mode is the folder's usual one, never above `from`'s own. `trusted` says
    * whether the folder is trusted for project tools. Absent: sessions cannot be started from a session.
    */
-  create?(input: { from: SessionId; directory: string; title?: string | undefined }): Promise<{ ok: true; sessionId: SessionId; permission: PermissionMode; trusted: boolean; directory: string } | { ok: false; message: string }>
+  create?(input: { from: SessionId; directory?: string | undefined; title?: string | undefined; model?: string | undefined; effort?: string | undefined }): Promise<{ ok: true; sessionId: SessionId; permission: PermissionMode; trusted: boolean; directory: string } | { ok: false; message: string }>
   /**
    * Sessions of the devices connected to this hub (session sync) and the way to write to one: it travels over the connection the
    * device already keeps, and the answer comes back as a notice. Absent on a machine with no devices.
@@ -303,7 +303,7 @@ export function createPeers(input: {
           // Both limits are checked before the session exists, so a refusal leaves no empty session behind.
           if (waiting(from) >= MAX_WAITING_PER_SESSION) return { ok: false, message: `${MAX_WAITING_PER_SESSION} messages are already waiting for answers; wait for a reply first` }
           if ((sent.get(from) ?? []).filter((at) => input.clock.now() - at < HOUR).length >= MAX_TELLS_PER_HOUR) return { ok: false, message: `at most ${MAX_TELLS_PER_HOUR} messages per hour` }
-          const created = await input.create({ from, directory: request.directory, title: request.title })
+          const created = await input.create({ from, directory: request.directory, title: request.title, model: request.model, effort: request.effort })
           if (!created.ok) return created
           request.onOpened?.(created.sessionId)
           const delivered = await sendTell(from, created.sessionId, request.text, undefined, true)

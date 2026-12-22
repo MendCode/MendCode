@@ -2,12 +2,9 @@
  * Looking a model up in a catalog by the id a person may give. Zod-free: thin clients import it through
  * "@mendcode/protocol/wire". Only the fields the lookup reads are required, so `ModelInfo` and lighter rows both fit.
  */
-import { modelRef } from "./model-context"
+import { modelRef, PINNED_CLAUDE } from "./model-context"
 
 type Row = { id: string; name: string; provider?: string | undefined; engine?: string | undefined; resolved?: string | undefined }
-
-/** After a family alias: a version (`-5`, `-5-5`) and optionally a release date (`-20251001`). */
-const PINNED_VERSION = /^-(\d{1,2})(?:-(\d{1,2}))?(?:-(\d{8}))?$/
 
 /**
  * The catalog entry for `id`: the entry with that id, else a pinned version of a Claude Code family alias. The catalog
@@ -20,16 +17,13 @@ const PINNED_VERSION = /^-(\d{1,2})(?:-(\d{1,2}))?(?:-(\d{8}))?$/
 export function findModel<T extends Row>(models: readonly T[], id: string): T | undefined {
   const exact = models.find((model) => model.id === id) ?? (id.includes("/") ? models.find((model) => modelRef(model) === id) : undefined)
   if (exact) return exact
-  for (const alias of models) {
-    if (alias.engine !== "claude" || !/^claude-[a-z]+$/.test(alias.id) || !id.startsWith(alias.id)) continue
-    const version = PINNED_VERSION.exec(id.slice(alias.id.length))
-    if (!version) continue
-    const [head = alias.name, ...tags] = alias.name.split(" · ")
-    const shown = `${head} ${version[1]}${version[2] ? `.${version[2]}` : ""}${version[3] ? ` (${version[3]})` : ""}`
-    const { resolved: _resolved, ...rest } = alias
-    return { ...rest, id, name: [shown, ...tags].join(" · ") } as T
-  }
-  return undefined
+  const pinned = PINNED_CLAUDE.exec(id)
+  const alias = pinned ? models.find((model) => model.engine === "claude" && model.id === pinned[1]) : undefined
+  if (!pinned || !alias) return undefined
+  const [head = alias.name, ...tags] = alias.name.split(" · ")
+  const shown = `${head} ${pinned[2]}${pinned[3] ? `.${pinned[3]}` : ""}${pinned[4] ? ` (${pinned[4]})` : ""}`
+  const { resolved: _resolved, ...rest } = alias
+  return { ...rest, id, name: [shown, ...tags].join(" · ") } as T
 }
 
 /**

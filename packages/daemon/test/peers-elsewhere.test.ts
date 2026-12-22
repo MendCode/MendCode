@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
-import type { SessionEvent, SessionId } from "@mendcode/protocol"
+import type { ModelsReport, SessionEvent, SessionId, SessionSummary } from "@mendcode/protocol"
 import type { PeerPort, ThreadPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
 import { sessionsTool, tellTool } from "../src/peer-tools"
@@ -26,7 +26,8 @@ async function boot() {
   mkdirSync(otherDir)
   let peerPort: ((sessionId: SessionId) => PeerPort) | undefined
   let threadPort: ((sessionId: SessionId) => ThreadPort) | undefined
-  const daemon = await startDaemon({ dir: path.join(dir, "data"), socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, peers, threads }) => ((peerPort = peers), (threadPort = threads), createFauxEngine({ clock, deltaMs: 1 })) })
+  const models = { selectable: true, defaults: { model: "plain" }, list: () => [{ id: "plain", name: "Plain", efforts: [] }, { id: "careful", name: "Careful", efforts: ["low" as const, "medium" as const] }] }
+  const daemon = await startDaemon({ dir: path.join(dir, "data"), models, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, peers, threads }) => ((peerPort = peers), (threadPort = threads), createFauxEngine({ clock, deltaMs: 1 })) })
   const events: SessionEvent[] = []
   const client = createClient({ socketPath: daemon.socketPath, name: "elsewhere", onEvent: (event) => void events.push(event) })
   await client.connect()
@@ -217,6 +218,40 @@ describe("sessions of other projects: approvals in the tools", () => {
     expect(refused.ok).toBe(false)
     expect(!refused.ok && refused.message).toContain("no session")
     expect(notices(h.of(c))).toEqual([])
+  })
+})
+
+describe("a new chat in the same project", () => {
+  const openedId = (output: string) => /Opened session (\S+) in/.exec(output)?.[1] as SessionId
+  const row = async (h: Awaited<ReturnType<typeof boot>>, id: SessionId) => {
+    const listed = await h.client.send({ type: "session.list" })
+    return listed.ok ? (listed.result?.sessions as SessionSummary[]).find((session) => session.sessionId === id) : undefined
+  }
+
+  test("start without a directory opens a chat of its own here, on the model it names, not a sub-agent", async () => {
+    const h = await boot()
+    const a = await h.create(h.appDir, "opener")
+    const run = await threadsTool.execute({ action: "start", text: "look at the toasts", title: "Toasts", model: "careful", effort: "medium" }, { threads: h.threads(a) } as never)
+    expect(run.isError).toBe(false)
+    const id = openedId(run.output)
+    const session = await row(h, id)
+    expect(session).toMatchObject({ title: "Toasts", directory: h.appDir })
+    expect(session?.parentId).toBeUndefined()
+    const models = await h.client.send({ type: "models.list", sessionId: id })
+    expect(models.ok && (models.result as unknown as ModelsReport).session).toMatchObject({ model: "careful", effort: "medium" })
+  })
+
+  test("a wrong model, an effort alone or a message that would be cut opens nothing", async () => {
+    const h = await boot()
+    const a = await h.create(h.appDir, "opener")
+    const count = async () => { const listed = await h.client.send({ type: "session.list" }); return listed.ok ? (listed.result?.sessions as SessionSummary[]).length : -1 }
+    const before = await count()
+    const run = (args: object) => threadsTool.execute({ action: "start", text: "hi", ...args } as never, { threads: h.threads(a) } as never)
+    expect((await run({ model: "missing" })).output).toContain("unknown model missing")
+    expect((await run({ model: "careful", effort: "xhigh" })).output).toContain("supports low, medium")
+    expect((await run({ effort: "low" })).output).toContain("effort needs model")
+    expect((await run({ text: "x".repeat(4_001) })).output).toContain("No chat was opened")
+    expect(await count()).toBe(before)
   })
 })
 

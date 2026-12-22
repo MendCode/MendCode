@@ -298,6 +298,7 @@ import { createInteractiveProcesses } from "./interactive-processes"
 import { createBackgroundTasks, type BackgroundPort, type InteractivePort, type LoopPort, type PeerPort, type ReviewPort, type WorkflowPort } from "@mendcode/tools"
 import { backgroundNotice, isBackgroundNotice, quietNotice, watchNotice } from "./background-notice"
 import { createQuietCommands, QUIET_LIMITS } from "./quiet-commands"
+import { findModel } from "@mendcode/protocol"
 import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, leastEffort, modelEngine, type ModelCatalog } from "./models"
 import type { ProviderService } from "./providers"
 import { createActivityThrottle } from "./session-activity"
@@ -1279,7 +1280,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     kept: (sessionId) => store.sessionAgent(sessionId),
     planExitAgent: () => store.settings.get().plan_exit_agent ?? store.settings.get().planExitAgent,
     settings: () => store.settings.get(),
-    modelExists: (id) => (options.models?.list() ?? []).some((model) => model.id === id),
+    modelExists: (id) => findModel(options.models?.list() ?? [], id) !== undefined,
     select: (sessionId, name) => {
       const next = name === "build" ? undefined : name
       const previous = store.sessionAgent(sessionId)
@@ -1322,7 +1323,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (!override && store.meta.get(pickedModelKey(sessionId))) return undefined
     // Only the model is read: the prompt a bot's turn builds (memory, digest, overview) is not, so asking never costs a chat opening that.
     const profile = agents.port().primary(sessionId, override, { prompt: false })
-    if (!profile?.model || !models.list().some((model) => model.id === profile.model)) return undefined
+    // Looked up as `foreignEngine` does: a full Claude Code id (`claude-opus-5-6`) counts through its alias. An exact match here sent the turn to the native engine, which then refused it.
+    if (!profile?.model || !findModel(models.list(), profile.model)) return undefined
     return { model: profile.model, ...(profile.effort ? { effort: profile.effort } : {}), ...(profile.variant ? { variant: profile.variant } : {}) }
   }
   /** Pre-change copies of the files a turn's write/edit/apply_patch calls touch, so `session.undo` can put them back. */
@@ -3963,6 +3965,19 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     safeMode: options.safeMode,
     id: () => ids("session"),
     permissionOf: (sessionId) => livePermission(sessionId),
+    chooseModel: async ({ from, model, effort }) => {
+      if (store.meta.get(`session.local-tools.restricted:${from}`) === "true") return { ok: false, message: "choosing a model for a new chat is local only" }
+      const known = options.models
+      if (!known) return { ok: false, message: "this engine chooses its own model" }
+      const choice: ModelChoice = { model, ...(effort ? { effort: effort as ModelChoice["effort"] } : {}) }
+      let problem = invalidChoice(choice, known)
+      if (problem?.startsWith("unknown model") && known.discover) { await known.discover(); problem = invalidChoice(choice, known) }
+      return problem ? { ok: false, message: problem } : { ok: true, choice: { ...choice, model: catalogModel(known, model)?.id ?? model } }
+    },
+    setModel: (sessionId, choice) => {
+      store.setSessionModel(sessionId, choice)
+      store.meta.set(pickedModelKey(sessionId), "1")
+    },
     agentFor: (directory) => {
       const settings = store.settings.get()
       const configured = settings.projectConfig?.[canonicalDir(directory)]?.defaultAgent ?? settings.defaultAgent

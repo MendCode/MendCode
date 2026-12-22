@@ -69,7 +69,7 @@ export async function aheadHarness(input: { at?: number; point?: number; maxTurn
         const upTo = request.from?.upTo
         const users = transcript.map((message, index) => (message.role === "user" ? `row-${index}` : undefined)).filter(Boolean)
         const newest = input.refuseNewest ?? 0
-        if (upTo && newest > 0 && users.slice(-newest).includes(upTo)) {
+        if (upTo && (Number(upTo.slice(4)) >= held || (newest > 0 && users.slice(-newest).includes(upTo)))) {
           refused.push(upTo)
           return Promise.reject(new Error("model.complete: nothing to read: no such row in its last request, or none to keep (host check)"))
         }
@@ -81,6 +81,22 @@ export async function aheadHarness(input: { at?: number; point?: number; maxTurn
   }
   let turn = 0
   let core = 0
+  /** Rows the last request sent; Claude Code refuses a `from.upTo` past them. */
+  let held = 0
+  /** Where each answer with several tools starts and ends: its rows are read as they arrived, and compacted calls first. */
+  const answers: Array<[number, number]> = []
+  /** One request over the rows there are, then the rows its answer adds while it streams. */
+  const request = async (tokens: number, answer: AheadMessage[], agentId?: string) => {
+    held = transcript.length
+    const generator = hooks.get("turn.step")!($, { turnId: "t", index: 0, model: "opus", messageCount: transcript.length, ...(agentId ? { agentId } : {}) }, async function* () {
+      transcript.push(...answer)
+      yield { text: "chunk" }
+      return { usage: { input_tokens: 10, cache_read_input_tokens: tokens - 20, cache_creation_input_tokens: 5, output_tokens: 5 } }
+    })
+    let next = await generator.next()
+    while (!next.done) next = await generator.next()
+    return next.value
+  }
   return {
     transcript,
     forks,
@@ -91,22 +107,32 @@ export async function aheadHarness(input: { at?: number; point?: number; maxTurn
     waitedAlone: () => slept.resolve(),
     /** One main-thread request (or a sub-agent's, with `agentId`): the user message it sent, then its answer, over `tokens`. */
     async step(tokens: number, agentId?: string) {
-      const id = `toolu_${transcript.length}`
       transcript.push(transcript.length === 0
         ? { role: "user", text: `request ${turn}`, toolUses: [] }
         : { role: "user", text: "", toolUses: [], toolResults: [{ tool_use_id: `toolu_${transcript.length - 1}`, text: "x".repeat(40), isError: false }] })
-      transcript.push({ role: "assistant", text: `step at ${tokens}`, toolUses: [{ tool_use_id: id, tool: "Read", input: { file_path: `src/file-${transcript.length}.ts` } }] })
-      const generator = hooks.get("turn.step")!($, { turnId: "t", index: 0, model: "opus", messageCount: transcript.length, ...(agentId ? { agentId } : {}) }, async function* () {
-        yield { text: "chunk" }
-        return { usage: { input_tokens: 10, cache_read_input_tokens: tokens - 20, cache_creation_input_tokens: 5, output_tokens: 5 } }
-      })
-      let next = await generator.next()
-      while (!next.done) next = await generator.next()
-      return next.value
+      return request(tokens, [{ role: "assistant", text: `step at ${tokens}`, toolUses: [{ tool_use_id: `toolu_${transcript.length}`, tool: "Read", input: { file_path: `src/file-${transcript.length}.ts` } }] }], agentId)
+    },
+    /** One main-thread request whose answer calls `count` tools that run, and leave their results, while it still streams. */
+    async toolsStep(tokens: number, count: number) {
+      if (transcript.length === 0) transcript.push({ role: "user", text: `request ${turn}`, toolUses: [] })
+      const start = transcript.length
+      const answer = Array.from({ length: count }, (_, index): AheadMessage[] => {
+        const id = `toolu_${start}_${index}`
+        return [
+          { role: "assistant", text: "", toolUses: [{ tool_use_id: id, tool: "Read", input: { file_path: `src/${id}.ts` } }] },
+          { role: "user", text: "", toolUses: [], toolResults: [{ tool_use_id: id, text: "x".repeat(40), isError: false }] },
+        ]
+      }).flat()
+      answers.push([start, start + answer.length])
+      return request(tokens, answer)
     },
     /** Claude Code compacting: what the hooks answer, or its own compaction (counted in `core`) when they pass it on. */
     async compact(trigger: "auto" | "manual" | "precompute" = "auto", extra: { instructions?: string; agentId?: string; /** Claude Code's own summary is done when this settles. */ own?: Promise<void> } = {}) {
       const messages = transcript.map((message, index) => ({ ...message, handle: `h${index}` }))
+      for (const [start, end] of answers) {
+        const rows = messages.slice(start, end)
+        messages.splice(start, rows.length, ...rows.filter((row) => row.role === "assistant"), ...rows.filter((row) => row.role === "user"))
+      }
       const { own, ...event } = extra
       return hooks.get("session.compact")!($, { trigger, messages, ...event }, async () => {
         core++

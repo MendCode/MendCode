@@ -581,6 +581,90 @@ describe("claude engine turns", () => {
     h.engine.stop()
   })
 
+  /** A policy with 40k over the point, or over what the conversation holds when that is more, never past `hard`. */
+  const roomy = (point: () => number, hard = 1_000_000) => (_id: SessionId, _model: unknown, _reported?: number, context?: number) => {
+    const from = (tokens: number) => tokens + 40_000 <= hard - 35_000 ? tokens + 40_000 : undefined
+    return { point: point(), window: (from(Math.max(point(), context ?? 0)) ?? from(point())!) + 33_000, auto: true }
+  }
+  const windowsOf = (h: ReturnType<typeof engineWith>) => h.spawned.map((start) => Number((start as { env?: Record<string, string> }).env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW))
+  const chat = (sent: string[], tokens: () => number, compact?: "fails") => fakeClaude({ onUser(api, content) {
+    const text = content.map((part: { text?: string }) => part.text ?? "").join("")
+    sent.push(text)
+    api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+    if (!text.startsWith("/compact")) modelCall(api, { id: `main-${sent.length}`, input: 2, cacheRead: tokens(), cacheWrite: 0, output: 5 })
+    else if (compact === "fails") return api.push(result({ subtype: "error_during_execution", is_error: true, errors: ["cannot compact"] }))
+    else api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", post_tokens: 9000 } })
+    api.push(result())
+  } })
+
+  for (const bridge of [false, true]) test(`a message over the point after a model change is answered first and compacted after${bridge ? ", bridged" : ""}`, async () => {
+    const sent: string[] = []
+    let point = 400_000
+    let model = "opus"
+    const fakes = Array.from({ length: 5 }, () => chat(sent, () => 300_000))
+    const h = engineWith(fakes, { modelFor: () => ({ model }), compactPolicy: roomy(() => point) })
+    const { input } = turnInput()
+    const turn = (id: SessionId) => {
+      const next = turnInput({ sessionId: id }).input
+      return bridge ? { ...next, externalMcp: { args: [], cwd: "/work/app", scrub: (text: string) => text } } : next
+    }
+    await h.engine.runTurn(turn(input.sessionId))
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(false)
+    point = 160_000
+    model = "sonnet"
+    const second = turn(input.sessionId)
+    expect(await h.engine.runTurn(second)).toEqual({ status: "ok" })
+    // The process has room for the 300k already there; the turn ran with no compaction before it.
+    expect(windowsOf(h)[1]).toBeGreaterThan(300_000 + 33_000)
+    expect(sent).toEqual(["hello", "hello"])
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    expect(await h.engine.compact(second)).toMatchObject({ status: "ok", compacted: true })
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(false)
+    h.engine.stop()
+  })
+
+  test("a live process about to compact starts again with room, and one with no safe room is left as it is", async () => {
+    for (const hard of [1_000_000, 480_000]) {
+      const sent: string[] = []
+      const h = engineWith([chat(sent, () => 436_000), chat(sent, () => 436_000)], { compactPolicy: roomy(() => 400_000, hard) })
+      const { input } = turnInput()
+      await h.engine.runTurn(input)
+      await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+      expect(windowsOf(h)).toEqual(hard === 1_000_000 ? [473_000, 509_007] : [473_000])
+      expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+      h.engine.stop()
+    }
+  })
+
+  test("after a restart the recorded context gives the process its room; a session that could not compact gets none", async () => {
+    const sent: string[] = []
+    const h = engineWith([chat(sent, () => 300_000, "fails"), chat(sent, () => 300_000)], { modelFor: () => ({ model: "opus" }), compactPolicy: roomy(() => 160_000), lastContext: () => 300_000 })
+    const { input } = turnInput()
+    await h.engine.runTurn(input)
+    expect(windowsOf(h)).toEqual([373_000])
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    await h.engine.compact(input)
+    h.engine.stop()
+    await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+    expect(windowsOf(h)).toEqual([373_000, 233_000])
+    h.engine.stop()
+  })
+
+  test("a turn that compacted and filled up again is compacted when it ends", async () => {
+    const fake = fakeClaude({ onUser(api) {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      modelCall(api, { id: "one", input: 2, cacheRead: 430_000, cacheWrite: 0, output: 5, tool: true })
+      api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", post_tokens: 9000 } })
+      modelCall(api, { id: "two", input: 2, cacheRead: 410_000, cacheWrite: 0, output: 5 })
+      api.push(result())
+    } })
+    const h = engineWith([fake], { compactPolicy: roomy(() => 400_000) })
+    const { input } = turnInput()
+    await h.engine.runTurn(input)
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    h.engine.stop()
+  })
+
   const longTurn = (windowTokens: number) => (api: FakeApi) => {
     api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
     modelCall(api, { id: "msg_1", input: 6, cacheRead: 40_000, cacheWrite: 2_000, output: 120, tool: true })

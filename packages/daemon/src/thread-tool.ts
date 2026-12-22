@@ -1,6 +1,8 @@
 import { defineTool, fail, type ToolPermission, type ToolResult } from "@mendcode/tools"
 import { z } from "zod"
 
+/** What a delivery between sessions keeps of its text (docs/peers.md, "Limits and recovery"). */
+const MAX_START_TEXT = 4_000
 const ACTIONS = ["list", "stats", "read", "search", "message", "wait", "interrupt", "merge_back", "start", "notes"] as const
 /** What a bot gets from this tool while `experimental.thread_tools` is off (its own recall, docs/agents.md). */
 const RECALL_ACTIONS = ["list", "stats", "read", "search", "notes"]
@@ -12,6 +14,9 @@ const RECALL_ACTIONS = ["list", "stats", "read", "search", "notes"]
  * Other projects: `list scope=all` (or `directory`) names their sessions, `message` writes to one by its full id and `start` opens a
  * session in another folder. Those two ask the user every time, in every permission mode, and the receiver is never above the sender.
  */
+/** The same request for the check, the card and the start, so the approved card always matches what opens. */
+const startOf = (args: { directory?: string | undefined; text?: string | undefined; title?: string | undefined; model?: string | undefined; effort?: string | undefined }) => ({ directory: args.directory, text: args.text ?? "", title: args.title, model: args.model, effort: args.effort })
+
 export const threadsTool = defineTool({
   name: "threads",
   tier: "balanced",
@@ -20,7 +25,7 @@ export const threadsTool = defineTool({
     "message queues a self-contained plain-text message (its answer returns as a notice); wait blocks up to timeoutSeconds until the session is idle and returns its last answer, without stopping it; interrupt cancels its running turn; what waits in its queue is then held until the user releases it there.",
     "merge_back brings what a fork of this session did since it branched into this session as context for its next message (a fork of this session only; no model call).",
     "list also names this project's chats in other programs (codex:…, claude:…, v1:…): read and search only, each asks the user.",
-    "start opens a session in another project's folder (absolute directory) with text as its first message; message and wait take another project's id from list scope=all. Those always ask the user, arrive marked as an agent's, and never reach a session above this one's permission.",
+    "start opens a new chat of its own in the user's list, with text as its first message: in this project, or in directory (another project's absolute folder), on model and effort when given. When the user asks for a new chat, session or thread, use start; a sub-agent (task, delegate_task) works inside this chat and is not one. message and wait take another project's id from list scope=all. start and messages to another project ask the user outside full access, arrive marked as an agent's, and never reach a session above this one's permission.",
     "Read, search, stats, interrupt, merge_back: this project only; use the id as printed. Exception: read of a session of another project you already sent a message to returns its last answer (even when another machine runs it) and nothing else of it. Reading another session needs approval unless the user attached it with @thread. Reasoning is never shown; secrets stay markers.",
     "A bot (an agent with a bot: block) sees every session of this daemon: list scope=all shows them, list mine=true only your own chats, newest first; read, search and wait work on any session, in any folder, without asking; notes finds your saved notes (query optional). message, interrupt and start keep their rules.",
   ].join(" "),
@@ -31,8 +36,10 @@ export const threadsTool = defineTool({
     text: z.string().min(1).max(8_000).optional().describe("message, start: text to send; search, notes: text to find"),
     mine: z.boolean().optional().describe("list: a bot's own chats in every folder"),
     scope: z.enum(["project", "all"]).optional().describe("list: project (default) or all"),
-    directory: z.string().min(1).max(1_024).optional().describe("start: the other project's absolute folder; list: only that folder"),
+    directory: z.string().min(1).max(1_024).optional().describe("start: another project's absolute folder (default: this project); list: only that folder"),
     title: z.string().min(1).max(120).optional().describe("start: its title"),
+    model: z.string().min(1).max(200).optional().describe("start: the chat's model, exact id (default: the user's)"),
+    effort: z.string().min(1).max(80).optional().describe("start, with model: its reasoning effort"),
     limit: z.number().min(1).optional().describe("list: default 10, max 100; read, search: max 10"),
     query: z.string().min(1).optional().describe("list: title contains"),
     state: z.enum(["busy", "idle"]).optional().describe("list: only busy or idle"),
@@ -52,7 +59,7 @@ export const threadsTool = defineTool({
   },
   // Full access can send a notice unattended, but never confirms an assignment.
   approvalFor(args, context) {
-    if (args.action === "start" && context?.threads?.canAssign?.({ directory: args.directory ?? "", text: args.text ?? "", title: args.title })) return true
+    if (args.action === "start" && context?.threads?.canAssign?.(startOf(args))) return true
     if (context?.mode === "full") return false
     if (args.action === "start") return true
     return args.action === "message" && args.sessionId !== undefined && context?.threads?.projectOf?.(args.sessionId) !== undefined
@@ -60,8 +67,8 @@ export const threadsTool = defineTool({
   refusalFor: (args, context) => (args.action === "message" && args.sessionId ? context?.threads?.refusal?.(args.sessionId) : undefined),
   async preview(args, context) {
     if (args.action === "start") {
-      const preview = context.threads?.assignmentPreview?.({ directory: args.directory ?? "", text: args.text ?? "", title: args.title, callId: context.callId }, context.signal)
-      return preview ?? `${context.threads?.startPlan?.(args.directory ?? "") ?? `Open a new session in ${args.directory ?? "?"}`}\nFirst message, sent as from an agent, not from you:\n${args.text ?? ""}`
+      const preview = context.threads?.assignmentPreview?.({ ...startOf(args), callId: context.callId }, context.signal)
+      return preview ?? `${context.threads?.startPlan?.(args.directory ?? "") ?? `Open a new session in ${args.directory ?? "this project"}`}${args.model ? `\nModel: ${args.model}${args.effort ? ` ${args.effort}` : ""}` : ""}\nFirst message, sent as from an agent, not from you:\n${args.text ?? ""}`
     }
     if (args.action === "message") {
       const project = args.sessionId ? context.threads?.projectOf?.(args.sessionId) : undefined
@@ -85,16 +92,18 @@ export const threadsTool = defineTool({
       if (!notes?.ok) return fail({ title, message: notes?.message ?? "notes are for a bot's own sessions" })
       return { output: notes.output, truncated: false, title, isError: false, meta: { action: "notes" } }
     }
-    const need = (field: "sessionId" | "text" | "directory") => fail({ title, message: `${args.action} needs ${field}` })
+    const need = (field: "sessionId" | "text") => fail({ title, message: `${args.action} needs ${field}` })
     if (args.action !== "list" && args.action !== "stats" && args.action !== "start" && !args.sessionId) return need("sessionId")
     if ((args.action === "message" || args.action === "search" || args.action === "start") && !args.text) return need("text")
-    if (args.action === "start" && !args.directory) return need("directory")
+    // Delivery keeps this much of a message: an assignment cut in half must not start work.
+    if (args.action === "start" && args.text!.length > MAX_START_TEXT) return fail({ title, message: `text has ${args.text!.length} characters and at most ${MAX_START_TEXT} arrive; shorten it, or put the details in a file and name its path. No chat was opened` })
+    if (args.action === "start" && args.effort && !args.model) return fail({ title, message: "effort needs model" })
     const sessionId = args.sessionId ?? ""
     const text = args.text ?? ""
     // Only a session of another project is addressed as such, which is exactly what `approvalFor` asked the user about.
     const elsewhere = sessionId && port.projectOf?.(sessionId) !== undefined ? { elsewhere: true } : {}
     const result = args.action === "list" ? port.list(args.limit, { mine: args.mine, scope: args.scope, directory: args.directory, query: args.query, state: args.state, project: args.project })
-      : args.action === "start" ? await (port.start?.({ directory: args.directory!, text, title: args.title, callId: context.callId }) ?? Promise.resolve({ ok: false as const, message: "starting sessions is not available here" }))
+      : args.action === "start" ? await (port.start?.({ ...startOf(args), text, callId: context.callId }) ?? Promise.resolve({ ok: false as const, message: "starting sessions is not available here" }))
       : args.action === "stats" ? port.stats({ sessionId: args.sessionId })
       : args.action === "read" ? await port.read({ sessionId, limit: args.limit, before: args.before, offset: args.offset })
       : args.action === "search" ? await port.search({ sessionId, query: text, limit: args.limit, before: args.before })

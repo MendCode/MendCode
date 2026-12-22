@@ -24,7 +24,7 @@ export function threadAssignments(deps: {
     if (!source || !target.ok || !target.trusted || !deps.trusted(source.directory)) return
     const origin = canonicalDir(source.directory), destination = canonicalDir(target.directory)
     if (origin === destination || !request.text.trim() || request.text.length > 4000 || /[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(request.text)) return
-    return `Open one new session and authorize only this task for its first turn. No extra permissions or further delegation.\nFrom: ${JSON.stringify(origin)} (${deps.mode(from)})\nTo: ${JSON.stringify(destination)} (${target.mode}, trusted)\nFolder: ${JSON.stringify(request.directory)}\nTitle: ${JSON.stringify(request.title ?? "")}\nTask: ${JSON.stringify(request.text)}`
+    return `Open one new session and authorize only this task for its first turn. No extra permissions or further delegation.\nFrom: ${JSON.stringify(origin)} (${deps.mode(from)})\nTo: ${JSON.stringify(destination)} (${target.mode}, trusted)\nFolder: ${JSON.stringify(request.directory)}\nTitle: ${JSON.stringify(request.title ?? "")}${request.model ? `\nModel: ${JSON.stringify(`${request.model}${request.effort ? ` ${request.effort}` : ""}`)}` : ""}\nTask: ${JSON.stringify(request.text)}`
   }
 
   function port(from: SessionId, base: ThreadPort): ThreadPort {

@@ -154,7 +154,11 @@ On a [sync hub](sync.md#sessions-of-connected-devices), `threads list` also name
 
 ### `threads start`
 
-Use `threads start directory=<absolute folder> text=<first message> [title=<name>]` to open a new session in the folder. It sends the text as the first message, a peer message under the rules above.
+Use `threads start text=<first message> [directory=<absolute folder>] [title=<name>] [model=<id> [effort=<level>]]` to open a new session. Without `directory` it opens in the calling session's own project. It sends the text as the first message, a peer message under the rules above.
+
+- The new session is a chat of its own in the user's list, not a sub-agent: it has no parent, keeps its own history and goes on when the opener ends. A sub-agent (`task`, `delegate_task`, `thread_create`) belongs to the chat that started it. The model is told to use `start` when the user asks for a new chat, session or thread.
+- `model` is an exact id from `mendcode models`; without it the chat runs on the user's default. An unknown model or effort is refused before anything is created.
+- A first message over 4,000 characters is refused instead of cut.
 
 - The folder must exist and be a directory; `~/…` is expanded.
 - A sub-agent session cannot start sessions.

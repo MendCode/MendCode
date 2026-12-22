@@ -1206,7 +1206,7 @@ One native tool for the main agent, `experimental.thread_tools` (feature `thread
 | `list` | lists sessions, as `sessions` |
 | `read` and `search` | pages of 10 messages with a `more: before=<id>` cursor; search scans 40 per call |
 | `message` | a `tell`: same 3 pending / 20 per hour limits; the answer returns as a notice |
-| `start` | opens a session in another project's folder with a first message; see [peers](peers.md#other-projects) |
+| `start` | opens a new chat in this project, or in another project's folder, with a first message and optionally a model; see [peers](peers.md#other-projects) |
 | `wait` | waits until idle, then returns the last answer; up to 120 s, default 60, and a timeout reports it is still running and never stops it |
 | `interrupt` | cancels only the running turn; queue and history untouched |
 | `merge_back` | for a fork of this session only, queues its turns since branching as context for this session's next message; see Merge-back |

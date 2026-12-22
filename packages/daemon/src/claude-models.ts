@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
-import { autoCompactionOn, CLAUDE_COMPACT_RESERVE, fileSignature, modelContextOf, REASONING_EFFORTS, stepCeiling, type ModelChoice, type ModelInfo, type ReasoningEffort, type Settings } from "@mendcode/protocol"
+import { autoCompactionOn, CLAUDE_COMPACT_RESERVE, fileSignature, findModel, modelContextOf, REASONING_EFFORTS, stepCeiling, type ModelChoice, type ModelInfo, type ReasoningEffort, type Settings } from "@mendcode/protocol"
 
 /** Claude Code's user settings, where `effortLevel` names the level its sessions run at when none is asked for. */
 export const CLAUDE_SETTINGS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"), "settings.json")
@@ -68,11 +68,14 @@ export const CLAUDE_COMPACT_WINDOW = 200_000
  * (`MENDCODE_COMPACT_AT_TOKENS`, the model's `modelContext.compactAt`, `compactAtTokens`, `compaction.token_limit`), else
  * `CLAUDE_COMPACT_WINDOW`. Claude Code compacts a summary's room before that window. Nothing with the feature off, or when the
  * daemon's own environment already sets the variable.
+ *
+ * `context` is what the conversation already holds when the process starts: past the point, the process gets room for it (never
+ * into the margin kept before the real window), so it answers first and the compaction follows the turn. The point stays the same.
  */
-export function claudeCompactPolicy(input: { model: string | undefined; settings: Pick<Settings, "compactAtTokens" | "compaction" | "modelContext">; on: boolean; environment?: NodeJS.ProcessEnv; sessionWindow?: number | undefined; reportedWindow?: number | undefined }) {
+export function claudeCompactPolicy(input: { model: string | undefined; settings: Pick<Settings, "compactAtTokens" | "compaction" | "modelContext">; on: boolean; environment?: NodeJS.ProcessEnv; sessionWindow?: number | undefined; reportedWindow?: number | undefined; context?: number | undefined }) {
   const environment = input.environment ?? process.env
   if (!input.on || environment.CLAUDE_CODE_AUTO_COMPACT_WINDOW) return undefined
-  const info = CLAUDE_MODELS.find((model) => model.id === input.model || model.id === `claude-${input.model}`)
+  const info = input.model ? findModel(CLAUDE_MODELS, input.model) ?? findModel(CLAUDE_MODELS, `claude-${input.model}`) : undefined
   const fromEnvironment = Number(environment.MENDCODE_COMPACT_AT_TOKENS)
   // A global point set for long-window models only lowers Claude Code's window; a per-model point or the environment can raise it.
   const global = input.settings.compactAtTokens ?? input.settings.compaction?.token_limit
@@ -81,8 +84,11 @@ export function claudeCompactPolicy(input: { model: string | undefined; settings
   const config = input.settings.compaction
   const point = window - CLAUDE_COMPACT_RESERVE
   if (!autoCompactionOn(config) || point <= 0) return { window, point: window, auto: false }
-  const hard = input.sessionWindow ?? setting?.window ?? input.reportedWindow ?? info?.contextWindow
-  const ceiling = stepCeiling(point, hard, Math.max(18_000, config?.reserved ?? 20_000), config?.max_summary_tokens)
+  // A family's window may be larger than what an older pinned version serves: what Claude Code reported wins when it is lower.
+  const configured = setting?.window && input.reportedWindow ? Math.min(setting.window, input.reportedWindow) : setting?.window ?? input.reportedWindow
+  const hard = input.sessionWindow ?? configured ?? info?.contextWindow
+  const ceilingFrom = (tokens: number) => stepCeiling(tokens, hard, Math.max(18_000, config?.reserved ?? 20_000), config?.max_summary_tokens)
+  const ceiling = ceilingFrom(Math.max(point, input.context ?? 0)) ?? ceilingFrom(point)
   return { window: ceiling ? ceiling + CLAUDE_COMPACT_RESERVE : window, point, auto: !!ceiling }
 }
 

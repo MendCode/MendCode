@@ -100,7 +100,7 @@ For `delegate_task`, `effort` is an alias for `variant`. Pass one, for example `
 `thread_read` and `thread_search` take 1 to 10 messages per page. For a long message, use `thread_read` with `limit: 1` to read up to 24,000 characters. Continue with the returned `before` and `offset` together to stay on that message.
 
 - `thread_list {limit?, query?, state?}`: other sessions in the same project, bounded metadata only, in the compact form of [`sessions`](peers.md#sessions): 10 by default, `limit` up to 100 (more returns 100 and says so), `query` filters titles, `state` is `busy` or `idle`. Its ids are the short ones; every thread tool takes them.
-- `thread_create {title}`: an idle child session, with the parent's model and permission ceiling. Send a message to start it.
+- `thread_create {title}`: an idle sub-agent session under this chat (for a new chat of the user's own, `threads start`), with the parent's model and permission ceiling. Send a message to start it.
 - `thread_message {sessionId, text}`: the existing bounded peer queue, with its pending-message and rate limits.
 - `thread_wait {sessionId, timeoutSeconds?}`: at most 120 seconds; timeout does not cancel the target.
 - `thread_read {sessionId, limit?, before?}` and `thread_search {sessionId, query, limit?, before?}`: bounded redacted history, no reasoning, no cross-project access. Secret values never resolve across threads.

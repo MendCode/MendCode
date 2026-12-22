@@ -249,7 +249,7 @@ export const PLAN_TOOL = {
 export const TASK_TOOL = {
   name: "task",
   description:
-    "Delegate a self-contained subtask to a sub-agent with the same tools, for research or changes that would flood your context. It cannot see this conversation: say everything, and what to return. task_id continues a saved child; background returns at once (see task_status).",
+    "Delegate a self-contained subtask to a sub-agent (not a new chat) with the same tools, for research or changes that would flood your context. It cannot see this conversation: say everything, and what to return. task_id continues a saved child; background returns at once (see task_status).",
   args: z.object({
     description: z.string().min(1).max(80).describe("3-8 words"),
     prompt: z.string().min(1).max(20_000),

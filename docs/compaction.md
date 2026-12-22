@@ -301,10 +301,19 @@ For a 400k **point**, the original per-model `compactAt` window is 433k. On a 50
 The meter, forecast and background summary start use the soft point, never the raised process window.
 
 The session window takes precedence over the per-model window, then the window Claude Code reported for this model in
-this session, then the catalog. Learning a larger window does not restart a process: the extra room applies at its next
-natural start. Claude Code still chooses its exact in-turn timing. When there is safe room, MendCode sends one `/compact`
-after a successful turn whose last main call reached the point, before advancing the queue. It skips a turn that already
-packed, background work, unsolicited replies and pending undo. Failure leaves the answer intact and suppresses more
+this session, then the catalog. When both a per-model window and a reported one are known, the lower one applies. A pinned
+version (`claude-opus-5-6`, with or without a date) follows its family's `modelContext` entry (`claude/claude-opus`) until it
+has one of its own, which is then taken whole. Learning a larger window does not restart a process: the extra room applies at
+its next natural start. Claude Code still chooses its exact in-turn timing. When there is safe room, MendCode sends one
+`/compact` after a successful turn whose last main call reached the point, before advancing the queue. It skips a turn whose
+context is back under the point, background work, unsolicited replies and pending undo.
+
+A message sent with the conversation already past the point (the model changed to one with a lower point, or a background task
+held the compaction) is answered first: its process starts with a window that has room for what the conversation holds, still
+inside the margin kept before the real window, and the compaction follows the turn. A process already about to compact is
+started again for that. With no safe room, or after a failed `/compact`, Claude Code compacts first, as before.
+
+A failed `/compact` leaves the answer intact and suppresses more
 end-of-turn requests until the context drops below the point or another compaction resets it. With automatic compaction
 off, `claude_compact` off or an inherited `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, the previous behavior applies.
 
@@ -316,13 +325,14 @@ with `--plugin-dir` from `claude-ahead/` in the data folder:
 
 1. When a main-thread request leaves the context at `ahead_start` percent of Claude Code's point (80 by default for Claude Code;
    the point uses the original window, before adding any extra room), the module asks for the summary with
-   `$.model.complete({ from: { upTo } })`: the conversation as its last request sent it, up to a known message, read from the
-   prompt cache, with the same compaction prompt as a native compaction (`COMPACTION.md` when present) and the session's language
+   `$.model.complete({ from: { upTo } })`: the conversation as its last request sent it, up to the end of a step whose tool
+   results that request already carried, read from the prompt cache, with the same compaction prompt as a native compaction (`COMPACTION.md` when present) and the session's language
    line. Same model, signed in as the session is; the turn goes on.
 2. When Claude Code compacts (at its point, or on a `/compact` MendCode sends with no instructions of the user's, idle compaction
    included), a ready summary answers at once: it replaces the messages it covers, and every later message stays verbatim. One still
    being written is awaited: it started earlier than a new one would.
-3. Claude Code compacts on its own, as before, when the conversation no longer starts as the summary read it, for a sub-agent's
+3. Claude Code compacts on its own, as before, when the conversation no longer starts with the messages the summary read (their
+   order may differ: Claude Code reorders the results of tools that ran together), for a sub-agent's
    compaction, a `/compact` with instructions, a tail longer than half the point, a summary older than `ahead_max_turns` turns, or a
    failed request. At most three summaries start between two compactions.
 

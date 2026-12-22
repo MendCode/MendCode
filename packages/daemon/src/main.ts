@@ -123,7 +123,7 @@ import { createProviderService } from "./providers"
 import { createProviderAuth } from "./provider-auth"
 import { createCacheTtl } from "./cache-ttl"
 import { readUsageProfile } from "./usage-profile"
-import { readContextWindow, windowOverride } from "./session-context-window"
+import { lastMeasuredContext, readContextWindow, windowOverride } from "./session-context-window"
 import { memoryExtractionPrompt } from "./memory-extract-prompt"
 import { wellFormed } from "./well-formed"
 import { createResumeSource } from "./memory-resume"
@@ -871,10 +871,11 @@ export const daemon = await startDaemon({
                 const background = claudeBackgroundEnv({ lifetimeMinutes: settings.processLimits?.lifetimeMinutes, inherited: process.env.BASH_MAX_TIMEOUT_MS })
                 return { ...cache, ...subagent, ...limited, ...leanEnv, ...background }
               },
-              compactPolicy: (sessionId, model, reportedWindow) => {
+              compactPolicy: (sessionId, model, reportedWindow, context) => {
                 const settings = store.settings.get()
-                return claudeCompactPolicy({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }), sessionWindow: readContextWindow(store.meta, sessionId), reportedWindow })
+                return claudeCompactPolicy({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }), sessionWindow: readContextWindow(store.meta, sessionId), reportedWindow, context })
               },
+              lastContext: (sessionId) => lastMeasuredContext(store, sessionId),
               environment: credentialsFor,
               // An `/env` save reaches a running Claude Code's next Bash command. Its private updates folder is in the user's temporary
               // folder, one per data directory (never in a copy of the data directory); the next daemon empties what a crash left there.

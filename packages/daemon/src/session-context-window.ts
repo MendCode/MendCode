@@ -1,4 +1,6 @@
 import { clampWindow, modelContextOf, MODEL_CONTEXT_RANGE, type ModelContextSettings, type ModelInfo, type SessionId } from "@mendcode/protocol"
+import { usageContext } from "@mendcode/protocol/wire"
+import type { Store } from "@mendcode/store"
 
 /** Where a session's context-window override (`session.context-window`) lives: the store's small-facts table. */
 export const contextWindowKey = (sessionId: SessionId) => `session.contextWindow:${sessionId}`
@@ -9,7 +11,15 @@ export function readContextWindow(meta: { get(key: string): string | undefined }
   return Number.isInteger(tokens) && tokens >= MODEL_CONTEXT_RANGE.min && tokens <= MODEL_CONTEXT_RANGE.max ? tokens : undefined
 }
 
-export type WindowOverride = { tokens: number; source: "session" | "model-setting" }
+/** The context the session's last recorded call left, or undefined when it says none or a compaction packed the history since. */
+export function lastMeasuredContext(store: Pick<Store, "recentUsage" | "readAfter">, sessionId: SessionId): number | undefined {
+  const last = store.recentUsage(sessionId, 1)[0]
+  const tokens = last ? usageContext(last) : undefined
+  if (!last || tokens === undefined) return undefined
+  return store.readAfter(sessionId, last.seq, 500).some((event) => event.type === "compaction.updated" && event.state === "packed") ? undefined : tokens
+}
+
+export type WindowOverride ={ tokens: number; source: "session" | "model-setting" }
 
 /**
  * The window the user chose for a session on `model`: the session's own `/context-window`, else the model's `modelContext`
