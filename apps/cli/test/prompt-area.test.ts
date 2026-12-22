@@ -217,7 +217,8 @@ describe("prompt area in the app", () => {
     const rules = rows.flatMap((row, index) => (row.trimEnd() === `  ${"─".repeat(96)}` && row.length === 100 ? [index] : []))
     expect(rules).toHaveLength(2)
     expect(rows[rules[0]! + 1]!.trimEnd()).toBe('  ❭ Ask anything... "Fix a TODO in the codebase"')
-    expect(rows.at(-1)!.trim()).toBe("Build")
+    // Nothing to say yet: the normal agent is not named, and the row keeps its place.
+    expect(rows.at(-1)!.trim()).toBe("")
     expect(rows.some((row) => row.includes("ctrl+v image"))).toBe(false)
   })
 
@@ -242,7 +243,7 @@ describe("prompt area in the app", () => {
     await Bun.sleep(5)
     app.render()
     // Balanced places the reasoning effort beside the model (its tier's `effort` segment); the loop follows behind the divider.
-    expect(text().at(-1)).toBe("   Build · GPT-6-Luna · high · codex │ ↻ 1 loop")
+    expect(text().at(-1)).toBe("   GPT-6-Luna · high · codex │ ↻ 1 loop")
   })
 
   test("minimal keeps bare rules and nothing below the prompt", () => {
@@ -254,6 +255,19 @@ describe("prompt area in the app", () => {
     expect(rows.at(-2)).toBe("─".repeat(100))
   })
 
+  test("minimal says plan mode on its blank last row, and nothing moves", () => {
+    const { app, text, ev } = harness({ mode: "minimal" })
+    app.render()
+    const before = text()
+    ev({ type: "session.permission", mode: "plan" })
+    app.render()
+    expect(text().at(-1)).toBe("Plan")
+    expect(text().findLastIndex((row) => /^─+$/.test(row))).toBe(before.findLastIndex((row) => /^─+$/.test(row)))
+    ev({ type: "session.permission", mode: "ask" })
+    app.render()
+    expect(text().at(-1)).toBe("")
+  })
+
   test("full keeps one footer row and the working state above the prompt", async () => {
     const { app, text, ev, turnId } = harness({ mode: "full" })
     app.applySettings({})
@@ -261,7 +275,7 @@ describe("prompt area in the app", () => {
     ev({ type: "foreground.state", state: "generating", turnId })
     app.render()
     const rows = text()
-    expect(rows.at(-1)!.trim()).toBe("Build")
+    expect(rows.at(-1)!.trim()).toBe("")
     expect(rows.at(-2)!.trim()).toMatch(/^─+$/)
   })
 
@@ -896,7 +910,7 @@ describe("script status line", () => {
     h.app.onGlobal(line({ left: [{ text: "main", fg: "#22c55e", bold: true }, { text: "3 changed" }], right: [{ text: "12:04", fg: "#38bdf8" }] }))
     const row = h.text().at(-1)!
     // Balanced adds the effort beside the model; the script's right segment still ends the row.
-    expect(row).toMatch(/^ {3}Build · GPT-6-Luna · high · codex · main · 3 changed +12:04$/)
+    expect(row).toMatch(/^ {3}GPT-6-Luna · high · codex · main · 3 changed +12:04$/)
     const spans = h.frame().at(-1)!
     expect(spans.find((span) => span.text === "main")).toMatchObject({ fgHex: "#22c55e", bold: true })
     expect(spans.find((span) => span.text === "3 changed")).toMatchObject({ fg: "muted" })

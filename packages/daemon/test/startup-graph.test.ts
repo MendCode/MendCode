@@ -95,6 +95,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["apps/cli/src/ui/app/sidebar-search.ts", "apps/cli/src/view/sidebar-search.ts"]) expect(inputs.has(file), file).toBe(false)
   // The "Go to" window loads with the first `ctrl+k`, `/new`, `+ New chat…` or bot `+`; a bot's activity page with the first one opened.
   for (const file of ["apps/cli/src/ui/app/go-to.ts", "apps/cli/src/view/go-to.ts", "apps/cli/src/view/folder-choices.ts", "apps/cli/src/view/folder-browse.ts", "apps/cli/src/ui/app/bot-activity.ts"]) expect(inputs.has(file), file).toBe(false)
+  // Tucking a chat away, leaving it for later and the choice of the next one load with the first chat that is moved.
+  for (const file of ["apps/cli/src/ui/app/chat-place.ts", "apps/cli/src/view/next-chat.ts", "apps/cli/src/view/snooze-time.ts"]) expect(inputs.has(file), file).toBe(false)
   // The bots listed on the home screen load with the first home frame that has the flag on.
   for (const file of ["apps/cli/src/ui/app/home-bots.ts", "apps/cli/src/view/home-bots.ts"]) expect(inputs.has(file), file).toBe(false)
   // The compaction panel, its arcade and every game load with the first compaction that shows them.
@@ -110,6 +112,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("apps/cli/src/view/sessions-page.ts")).toBe(false)
   // /whatsnew's highlights and preferences are evaluated only when the page opens.
   for (const file of ["apps/cli/src/ui/app/whats-new.ts", "apps/cli/src/view/whatsnew-page.ts", "apps/cli/src/whats-new-highlights.ts"]) expect(inputs.has(file), file).toBe(false)
+  // Where chats stand (Later, a family tucked away) loads with the first chat that is moved, or at start when one was left away.
+  expect(inputs.has("packages/daemon/src/session-places.ts")).toBe(false)
   // /today's controller loads with its first command; the daemon's brief, rules and file with the first `today.open` or Today turn.
   for (const file of ["apps/cli/src/ui/app/today.ts", "packages/daemon/src/today.ts"]) expect(inputs.has(file), file).toBe(false)
   // /marketplace's controller, keys and drawing load with the page; what a profile would take over loads with the first preview.

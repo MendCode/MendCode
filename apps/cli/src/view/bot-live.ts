@@ -47,7 +47,10 @@ function patchBot<T extends { projects?: BotListReport["bots"][number]["projects
   if (!bot.projects?.some(held)) return bot
   const projects = bot.projects.map((project) => {
     if (!held(project)) return project
-    const sessions = project.sessions.map((member) => (member.sessionId === event.sessionId ? { ...member, title: event.title, status, updatedAt: event.updatedAt } : member))
+    // Tucked away or left for later: it leaves its bot, as it does in the daemon's own list.
+    const sessions = event.archivedAt || event.later
+      ? project.sessions.filter((member) => member.sessionId !== event.sessionId)
+      : project.sessions.map((member) => (member.sessionId === event.sessionId ? { ...member, title: event.title, status, updatedAt: event.updatedAt } : member))
     return { ...project, sessions, state: stateOf(sessions, now) }
   })
   const own = stateOf(projects.flatMap((project) => project.sessions), now)

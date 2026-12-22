@@ -354,8 +354,11 @@ export function createClaudeEngine(options: {
    * when it runs them, so here they are allowed without a second question and get no second card.
    */
   ownTools?: string
-  /** An applied plan: the session moves to the plan's destination agent (the reviewer's choice, else the configured one), as the native engine does. */
-  planApplied?(sessionId: SessionId, destination: string | undefined): void
+  /**
+   * An applied plan: the session moves to the plan's destination agent (the reviewer's choice, else the configured one), as
+   * the native engine does. `false`: its agent is read-only, so nothing moved and the plan cannot be implemented here.
+   */
+  planApplied?(sessionId: SessionId, destination: string | undefined): boolean | void
   /** Text added after Claude Code's own system prompt for a project directory: what MendCode draws that Claude Code's terminal does not. */
   appendSystem?(cwd: string, sessionId: SessionId): string | undefined
   /**
@@ -608,8 +611,8 @@ export function createClaudeEngine(options: {
         if (reply.action === "accept" || reply.action === "close") return deny("The user did not approve the plan.")
         if (reply.action === "edit") return deny(`The user edited the plan; revise it from this Markdown and submit it again:\n\n${"markdown" in reply && reply.markdown ? reply.markdown : markdown}`)
         if (reply.action === "reject") return deny(reply.reason ? `The user wants changes to the plan: ${reply.reason}` : "The user did not approve the plan.")
+        if (options.planApplied?.(turn.input.sessionId, "destination" in reply ? reply.destination : undefined) === false) return deny("Plan approved, but this agent is read-only: it cannot implement. Give the user the approved plan as your answer.")
         turn.input.setPermissionMode("permission" in reply && reply.permission ? reply.permission : PLAN_APPLY_DEFAULT)
-        options.planApplied?.(turn.input.sessionId, "destination" in reply ? reply.destination : undefined)
         connection.permission = "default"
         return allow()
       }

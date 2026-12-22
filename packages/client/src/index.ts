@@ -466,6 +466,11 @@ export function createClient(options: {
       const reply = await request({ type: "session.archive", sessionId, ...(restore ? { restore: true } : {}), id: ids("command"), clientId }, true)
       return reply.ok ? { ok: true, session: reply.result?.session as SessionDetail } : reply
     },
+    /** Tucks chats away, leaves them for later or brings them back. `moved` sent back as `items`, without `family`, undoes it. */
+    async placeSessions(items: import("@mendcode/protocol").SessionPlaceItem[], options: { family?: boolean; reason?: string } = {}): Promise<({ ok: true } & import("@mendcode/protocol").SessionPlaceResult) | { ok: false; error: ErrorPayload }> {
+      const reply = await request({ type: "session.place", items, ...options, id: ids("command"), clientId }, true)
+      return reply.ok ? { ok: true, ...(reply.result as import("@mendcode/protocol").SessionPlaceResult) } : reply
+    },
     async sessionTree(sessionId: SessionId): Promise<{ ok: true; current: SessionId; nodes: SessionTreeNode[] } | { ok: false; error: ErrorPayload }> {
       const reply = await request({ type: "session.tree", sessionId, id: ids("command"), clientId }, true)
       return reply.ok ? { ok: true, current: reply.result?.current as SessionId, nodes: reply.result?.nodes as SessionTreeNode[] } : reply

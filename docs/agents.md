@@ -88,6 +88,7 @@ See [advanced configuration](advanced-config.md) for daemon-owned overrides, def
 1. Open `/agent`. The list shows trusted primary agents with names, short descriptions and `(current)`.
 2. Use ↑↓ to select, then Enter to apply. Esc returns to chat.
 3. Or use `/agent <name>` directly. Success shows `agent: <name>` in a toast; an unknown name shows `unknown agent: <name>`.
+4. The footer names the agent while it is on. `/agent build` goes back to the normal one, which is not named.
 
 `/agents` remains the running-activity page.
 
@@ -152,8 +153,8 @@ Set or clear Display name in `/bot new` or `/bot edit <name>`.
 Creating a bot with capitals or accents derives its identifier and keeps the
 original spelling as its display name.
 
-A bot's chats list in one place, under the bot in the Bots section, in Active
-too; Projects holds only chats without a bot. A chat made through an ACP agent
+A bot's chats list in one place, under the bot in the Bots section;
+Projects holds only chats without a bot. A chat made through an ACP agent
 you set up by hand (`acp-agents.json`) that runs `hermes -p <profile> acp`, here
 or over `ssh`, is a chat of that Hermes bot and lists under it. With the Bots
 section hidden the chats list in Projects as plain ones. A bot row's `+`, or `n` while selected, opens

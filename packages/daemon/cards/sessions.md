@@ -13,7 +13,7 @@ The user types these (the model cannot run slash commands: say which one):
   Export: /export [markdown|json|html] [path]; /copy; /import [claude-code|codex] [file] reads those tools' logs; {{program}} export [id] prints JSON. Secrets stay masked, long text is cut.
   Prompt in flight: /queue shows the queue and sets its policy (after-response, after-tools, immediate; [[setting:queue]] { mode }); /stash and ctrl+x p / ctrl+x o keep unsent prompts; /drafts restores earlier ones (kept per session).
   Earlier prompts: /prompt-history searches this project's prompts; /backtrack edits an earlier prompt and resends it (esc esc). Directory: /pwd shows the session's directory, /cd PATH moves an idle session and its children to an existing directory (refused while work runs, and for remote terminals). /quit (/exit) leaves; sessions are kept.
-  Tidy: /rename, /title, /pin, /settle (archives, history kept; ctrl+a in /sessions); /limit resumes a turn a usage limit paused ({{program}} docs usage).
+  Tidy: /rename, /title, /pin, /tuck (archives, history kept; ctrl+a in /sessions), /snooze; /limit resumes a turn a usage limit paused ({{program}} docs usage).
 
 Model tools: session_meta (own session: rename, title, link a PR, settle; tier balanced, /tier session_meta on) and session_search, session_read, session_notes, session_open (history, notes, open a found session; off until the user turns on experimental.session_recall in /experimental). Other sessions: {{program}} docs threads.
 

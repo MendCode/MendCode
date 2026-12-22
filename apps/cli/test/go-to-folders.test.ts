@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createGoTo, type GoToRequest } from "../src/ui/app/go-to"
+import { NO_VISITS } from "../src/view/visits"
 import type { AppContext } from "../src/ui/app/context"
 
 const dirs: string[] = []
@@ -74,7 +75,7 @@ function hubDisk(table: Record<string, string[]>) {
 }
 
 /** The whole window, so the devices have a tab; nothing but folders in it. */
-const everything = (): Pick<GoToRequest, "chats"> => ({ chats: { sessions: [], current: "", folderAt: new Map(), botOf: () => undefined, async open() {}, async chatWith() {} } })
+const everything = (): Pick<GoToRequest, "chats"> => ({ chats: { sessions: [], current: "", visits: NO_VISITS, folderAt: new Map(), botOf: () => undefined, async open() {}, async chatWith() {} } })
 const SHIFT_TAB = "\x1b[Z"
 /** Opens the hub's projects: the Devices tab, its second row, Enter. */
 async function toHub(goTo: ReturnType<typeof createGoTo>) {
@@ -140,6 +141,7 @@ test("a hub found after the window is up joins it; a window that only asks for a
   const found = setup([open], { findHub: async () => hub.hubStart, ...everything() })
   await found.goTo.show(found.request)
   await Bun.sleep(5)
+  await found.goTo.key(SHIFT_TAB)
   expect(found.goTo.rows().map((row) => row.name)).toContain("vps")
   const bot = setup([open])
   await bot.goTo.show(bot.request)

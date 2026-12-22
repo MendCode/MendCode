@@ -374,7 +374,13 @@ const ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(["session.created", "q
 
 const TERMINAL_TURN_EVENTS =new Set(["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"])
 
-type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null }
+type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
+
+/**
+ * Who started a session, read in the same statement as its row: the parent of a sub-agent, the session whose shell ran `run --bg`, or
+ * the one that opened it with the `threads` tool. A fork is not one (see `session_forks`).
+ */
+const LAUNCHED_BY = "COALESCE(parent_id, (SELECT l.launcher FROM session_launchers l WHERE l.id = sessions.id), (SELECT m.value FROM meta m WHERE m.key = 'session.started-by:' || sessions.id)) AS launched_by"
 
 /** The summary fields for who created a session and when a person last typed in it; none for a row that predates them. */
 const originFields = (row: Pick<SessionRow, "origin" | "last_human_at">) => ({
@@ -1803,10 +1809,27 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         AND NOT EXISTS (SELECT 1 FROM events r WHERE r.session_id = e.session_id AND r.seq > e.seq AND ((r.type IN ('turn.completed', 'turn.failed', 'turn.cancelled', 'turn.interrupted') AND COALESCE(json_extract(e.payload, '$.async'), 0) = 0) OR (r.type = 'server.request.resolved' AND json_extract(r.payload, '$.requestId') = json_extract(e.payload, '$.requestId')))) ORDER BY e.seq DESC LIMIT 100`).all(sessionId).map(ownEvent(sessionId)) as Array<Extract<SessionEvent, { type: "server.request" }>>
     },
     sessionSummary(sessionId: SessionId) {
-      const row = db.query<SessionRow, [string]>("SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at FROM sessions WHERE id = ?").get(sessionId)
-      return row ? { ...originFields(row), sessionId: row.id, title: row.title, directory: row.directory, createdAt: row.created_at, updatedAt: row.updated_at || row.created_at, lastSeq: row.last_seq, queued: q.queuedCount.get(row.id)?.n ?? 0, ...(row.parent_id ? { parentId: row.parent_id as SessionId } : {}), ...(row.archived_at !== null ? { archivedAt: row.archived_at } : {}) } : undefined
+      const row = db.query<SessionRow, [string]>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions WHERE id = ?`).get(sessionId)
+      return row ? { ...originFields(row), sessionId: row.id, title: row.title, directory: row.directory, createdAt: row.created_at, updatedAt: row.updated_at || row.created_at, lastSeq: row.last_seq, queued: q.queuedCount.get(row.id)?.n ?? 0, ...(row.parent_id ? { parentId: row.parent_id as SessionId } : {}), ...(row.launched_by ? { launchedBy: row.launched_by as SessionId } : {}), ...(row.archived_at !== null ? { archivedAt: row.archived_at } : {}) } : undefined
     },
-    listSessions(options: { limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
+    /** The session that started this one (see `LAUNCHED_BY`); undefined for one a person opened, and for a fork. */
+    sessionLauncher(sessionId: SessionId): SessionId | undefined {
+      return (db.query<{ launched_by: string | null }, [string]>(`SELECT ${LAUNCHED_BY} FROM sessions WHERE id = ?`).get(sessionId)?.launched_by ?? undefined) as SessionId | undefined
+    },
+    /** Every session another one started, from one read: for a walk over a whole family (`subagent`: it is a sub-agent, not a chat of its own). */
+    launchedSessions(): Array<{ id: SessionId; by: SessionId; subagent: boolean }> {
+      return db.query<{ id: SessionId; launched_by: SessionId; sub: number }, []>(`SELECT id, parent_id IS NOT NULL AS sub, ${LAUNCHED_BY} FROM sessions WHERE parent_id IS NOT NULL OR id IN (SELECT id FROM session_launchers) OR id IN (SELECT substr(key, 20) FROM meta WHERE key >= 'session.started-by:' AND key < 'session.started-by;')`).all()
+        .map((row) => ({ id: row.id, by: row.launched_by, subagent: row.sub === 1 }))
+    },
+    /** The sub-agents with activity since `since`, newest first: the ones a chat list draws under their parents. */
+    recentSubagents(since: number, limit: number): SessionId[] {
+      return db.query<{ id: SessionId }, [number, number]>("SELECT id FROM sessions WHERE parent_id IS NOT NULL AND archived_at IS NULL AND MAX(updated_at, created_at) >= ? ORDER BY updated_at DESC, id DESC LIMIT ?").all(since, limit).map((row) => row.id)
+    },
+    /** How many chats are archived, of one project or of all (sub-agents are not chats). */
+    archivedCount(directory?: string): number {
+      return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
+    },
+    listSessions(options: { limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
       const where: string[] = []
       const values: Array<string | number> = []
@@ -1815,7 +1838,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         where.push(`NOT (${empty.sql})`)
         values.push(...empty.params)
       }
-      if (!options.archived) where.push("archived_at IS NULL")
+      if (options.onlyArchived) where.push("archived_at IS NOT NULL")
+      else if (!options.archived) where.push("archived_at IS NULL")
       if (options.roots !== false) where.push("parent_id IS NULL")
       if (options.directory) { where.push("directory = ?"); values.push(options.directory) }
       if (options.since !== undefined) { where.push("MAX(updated_at, created_at) >= ?"); values.push(options.since) }
@@ -1823,7 +1847,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       if (options.find) { where.push("(instr(lower(title), lower(?)) > 0 OR instr(lower(directory), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)"); values.push(options.find, options.find, options.find) }
       if (options.agent !== undefined) { where.push("COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) = ?"); values.push(options.agent) }
       if (options.model !== undefined) { where.push("substr(model, 1, length(?)) = ?"); values.push(options.model, options.model) }
-      const rows = db.query<SessionRow, Array<string | number>>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at FROM sessions${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)
+      const rows = db.query<SessionRow, Array<string | number>>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)
       return rows.map((row) => ({
         sessionId: row.id,
         title: row.title,
@@ -1833,6 +1857,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         lastSeq: row.last_seq,
         queued: q.queuedCount.get(row.id)?.n ?? 0,
         ...(row.parent_id ? { parentId: row.parent_id as SessionId } : {}),
+        ...(row.launched_by ? { launchedBy: row.launched_by as SessionId } : {}),
         ...(row.archived_at !== null ? { archivedAt: row.archived_at } : {}),
         ...originFields(row),
       }))
@@ -2162,7 +2187,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         transcript.release(sessionId)
         const shared = eventObjects.referencedBy(sessionId)
         const removed = db.query("DELETE FROM sessions WHERE id = ?").run(sessionId).changes > 0
-        db.query("DELETE FROM meta WHERE key = ?").run(`${EXPLICIT_SESSION_KEY}${sessionId}`)
+        db.query("DELETE FROM meta WHERE key IN (?, ?, ?)").run(`${EXPLICIT_SESSION_KEY}${sessionId}`, `session.started-by:${sessionId}`, `session.later:${sessionId}`)
         eventObjects.drop(shared)
         return removed
       })()

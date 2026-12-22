@@ -152,6 +152,8 @@ export function createInput(ctx: AppContext, actions: {
     // The person is back at the keyboard: the restart into the new build has been seen.
     if (raw && state.updated) state.updated = false
     for (const token of pasteBurst(realKeys(tokenize(raw)))) {
+      // Text came in: the key that undoes is the text's again.
+      if (token.type === "paste") void state.chatPlace?.claim("")
       if (token.type === "key") await onKey(token.seq)
       // An extension modal gets a paste as typed text (one key per character); it never reaches the prompt behind it.
       else if (state.extModalId) await onKey(token.text.replace(/\s+/g, " "))
@@ -162,6 +164,7 @@ export function createInput(ctx: AppContext, actions: {
         // The left list's search takes a paste as it takes keys (keys.ts): into its query, never the prompt behind it.
         if (state.sidebarSearch?.paste(token.text)) continue
         if (state.goTo?.paste(token.text)) continue
+        if (state.chatPlace?.paste(token.text)) continue
         if (state.promptSearch && actions.composer.searchPaste(token.text)) continue
         if (state.find && !state.palette && actions.findPaste(token.text)) continue
         if (state.palette) {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
 import { createGoTo, type GoToRequest } from "../src/ui/app/go-to"
+import { NO_VISITS } from "../src/view/visits"
 import type { AppContext } from "../src/ui/app/context"
 
 const DOWN = "\x1b[B"
@@ -34,7 +35,7 @@ function setup(over: Partial<GoToRequest> = {}, given = { sessions, bots }) {
     async start(directory) { did.push(`start ${directory}`) },
     hubStart: { name: "vps", folders: ["/srv/data"], list: async (directory) => ({ directory, names: [] }), async start(directory) { did.push(`hub ${directory}`) } },
     chats: {
-      ...given, current: "ses_open", folderAt: new Map([["/work/app", 900], ["/work/site", 800]]),
+      ...given, current: "ses_open", visits: NO_VISITS, folderAt: new Map([["/work/app", 900], ["/work/site", 800]]),
       botOf: (session) => session.sessionId === "ses_bot" ? { id: "bot:calm", name: "calm" } : undefined,
       async open(id) { did.push(`open ${id}`) },
       async chatWith(id, directory) { did.push(`chat ${id}${directory ? ` in ${directory}` : ""}`) },
@@ -43,16 +44,20 @@ function setup(over: Partial<GoToRequest> = {}, given = { sessions, bots }) {
   }
   const names = () => goTo.rows().map((row) => row.name)
   const type = async (text: string) => { for (const letter of text) await goTo.key(letter) }
-  /** Moves the pick to the row with that name. */
-  const pick = async (name: string) => { for (let step = 0; step < 40 && goTo.selected()?.name !== name; step++) await goTo.key(DOWN); expect(goTo.selected()?.name).toBe(name) }
+  /** Moves the pick to the row with that name, in the tab that lists it. */
+  const pick = async (name: string) => {
+    for (let step = 0; step < 5 && !names().includes(name); step++) await goTo.key(TAB)
+    for (let step = 0; step < 40 && goTo.selected()?.name !== name; step++) await goTo.key(DOWN)
+    expect(goTo.selected()?.name).toBe(name)
+  }
   const draw = (width = 120, height = 40) => goTo.overlay({ width, height, ascii: false })!.rows.map((row) => row.map((span) => span.text).join(""))
   return { goTo, request, did, said, names, type, pick, draw }
 }
 
-test("All lists chats, bots, projects and devices in one go, without sub-agent chats; Tab and Shift+Tab walk the sections, wrapping", async () => {
+test("with nothing typed All is one list of chats, without sub-agent chats and with the open one after the first; Tab and Shift+Tab walk the sections, wrapping", async () => {
   const { goTo, request, names } = setup()
   await goTo.show(request)
-  expect(names()).toEqual(["Parser cleanup", "Landing page copy", "Weekly report", "Nightly import", "Old one", "Calm", "fresh", "app", "site", "data", "This computer", "vps"])
+  expect(names()).toEqual(["Landing page copy", "Parser cleanup", "Weekly report", "Nightly import", "Old one"])
   const seen: string[][] = []
   for (let step = 0; step < 4; step++) { await goTo.key(TAB); seen.push([...new Set(goTo.rows().map((row) => row.kind))]) }
   expect(seen).toEqual([["chat"], ["bot"], ["project", "folder"], ["device"]])
@@ -62,10 +67,20 @@ test("All lists chats, bots, projects and devices in one go, without sub-agent c
   expect(goTo.tab()).toBe(4)
 })
 
-test("it opens on the chat before the open one, so the key and Enter go back to it", async () => {
+test("a chat that works or waits on the person is marked in the list", async () => {
+  const marked = setup({}, { sessions: [chat("ses_open", "Open", "/work/app", 900), chat("ses_busy", "Busy", "/work/app", 800, { state: "generating" } as never), chat("ses_ask", "Asking", "/work/app", 700, { state: "waiting_approval", pendingKind: "approval" } as never)], bots })
+  await marked.goTo.show(marked.request)
+  expect(marked.draw().find((row) => row.includes("Busy"))).toContain("working")
+  expect(marked.draw().find((row) => row.includes("Asking"))).toContain("needs you")
+})
+
+test("it opens on the chat before the open one, so the key and Enter go back to it; the key again goes one down", async () => {
   const { goTo, request, did } = setup()
   await goTo.show(request)
   expect(goTo.selected()?.id).toBe("ses_site")
+  await goTo.key("\x0b")
+  expect(goTo.selected()?.id).toBe("ses_open")
+  await goTo.key("\x1b[A")
   await goTo.key("\r")
   expect(did).toEqual(["open ses_site"])
   expect(goTo.isOpen()).toBe(false)
@@ -128,7 +143,7 @@ test("the daemon's answer joins the rows without moving the pick, and one that a
   await pick("Weekly report")
   answer(more)
   await Bun.sleep(5)
-  expect(names()[0]).toBe("Just now")
+  expect(names()).toContain("Just now")
   expect(goTo.selected()?.name).toBe("Weekly report")
   await goTo.show(request, new Promise((resolve) => { answer = resolve }))
   await goTo.key("\x1b")

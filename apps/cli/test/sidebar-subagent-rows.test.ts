@@ -61,7 +61,7 @@ async function until(h: App, needle: string) {
   throw new Error(`never drew ${needle}:\n${sidebarText(h)}`)
 }
 
-describe("sub-agents never stand as rows of the left list", () => {
+describe("sub-agents never stand at the top level of the left list", () => {
   for (const bots of [false, true]) {
     test(`${bots ? "projects and bots list" : "one-folder list"}: pushes of working, waiting and resting children leave the rows where they were`, async () => {
       const h = delegatingApp({ bots })
@@ -74,8 +74,10 @@ describe("sub-agents never stand as rows of the left list", () => {
         h.app.render()
         await Bun.sleep(1)
         h.app.render()
-        expect(sidebarText(h)).not.toContain("child")
-        expect(titles(h)).toEqual(before)
+        // With families they hang from the chat that started them; the one-folder list has none. Either way no other row moves.
+        if (!bots) expect(sidebarText(h)).not.toContain("child")
+        for (const row of side(h).filter((line) => line.includes("child"))) expect(row).toMatch(/[├└]/)
+        expect(titles(h).filter((title) => !title.includes("child"))).toEqual(before)
       }
     })
   }

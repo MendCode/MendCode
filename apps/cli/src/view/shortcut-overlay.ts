@@ -1,5 +1,5 @@
 import type { Line } from "../ui/theme"
-import { keyName, ACTION_LABEL, type Bindings, type KeyAction } from "../ui/keymap"
+import { keyName, keptByTerminal, quietChord, ACTION_LABEL, type Bindings, type KeyAction } from "../ui/keymap"
 import { goToKey, keyText, preferChord } from "../ui/key-labels"
 import { panelGrid } from "./deck"
 import { truncateEnd } from "./session-list"
@@ -11,8 +11,8 @@ export function keysOf(bindings: Bindings, action: KeyAction): string[] {
   const names: string[] = []
   const name = (seq: string) => (keyName(seq) ?? JSON.stringify(seq).slice(1, -1)).replace(/^alt\+([A-Z])$/, (_, letter: string) => `alt+shift+${letter.toLowerCase()}`)
   for (const [seq, bound] of bindings.inline) if (bound === action) names.push(name(seq))
-  for (const [seq, bound] of bindings.direct) if ("action" in bound && bound.action === action) names.push(name(seq))
-  for (const [key, bound] of bindings.leader) if ("action" in bound && bound.action === action) names.push(`${name(bindings.leaderKey)} ${key}`)
+  for (const [seq, bound] of bindings.direct) if ("action" in bound && bound.action === action && !keptByTerminal(seq, bound)) names.push(name(seq))
+  for (const [key, bound] of bindings.leader) if ("action" in bound && bound.action === action && !quietChord(bindings, key)) names.push(`${name(bindings.leaderKey)} ${keyName(key) ?? key}`)
   return [...new Set(names)]
 }
 
@@ -43,6 +43,8 @@ export function shortcutEntries(bindings: Bindings, options: { multiline: boolea
   add("queue.flip", "send once the other way (steer or queue)")
   add("edit.undo", "undo")
   add("edit.redo", "redo")
+  add("session.tuck", "tuck the chat away")
+  add("session.snooze", "leave it for later")
   add("edit.yank", "yank the last kill")
   add("edit.yank-pop", "yank an older kill")
   add("edit.jump-forward", "jump to a character")

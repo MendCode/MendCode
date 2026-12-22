@@ -1,4 +1,5 @@
 import type { TurnInput } from "@mendcode/kernel"
+import type { PermissionMode } from "@mendcode/protocol"
 import { capPermission, type AgentProfile } from "@mendcode/engine-native"
 
 /**
@@ -9,14 +10,30 @@ import { capPermission, type AgentProfile } from "@mendcode/engine-native"
  *
  * The ceiling is read live (`current`, the agent the session has now): applying a plan changes the session's mode and
  * agent in the middle of the turn, and a ceiling captured at its start would keep the turn read-only after the approval.
+ *
+ * `planApproved`: the message named the plan agent for this turn only. An engine changes the mode when the user approves its
+ * plan, and from then on that agent no longer counts. Until the session has the mode they chose, the turn gets no more than it.
  */
-export function withExternalAgent(turn: TurnInput, profile: Pick<AgentProfile, "name" | "prompt" | "permission"> | undefined, current?: () => Pick<AgentProfile, "permission"> | undefined): TurnInput {
+export function withExternalAgent(turn: TurnInput, profile: Pick<AgentProfile, "name" | "prompt" | "permission"> | undefined, current?: () => Pick<AgentProfile, "permission"> | undefined, planApproved?: () => void): TurnInput {
   if (!profile) return turn
   const instructions = profile.prompt.trim()
   const text = instructions ? `[Instructions of agent "${profile.name}" for this message]\n${instructions}\n[End of agent instructions]\n\n${turn.text}` : turn.text
   const cap = profile.permission
   if (!cap && !current) return { ...turn, text }
-  return { ...turn, text, permissionMode: () => capPermission(turn.permissionMode(), current ? current()?.permission : cap) }
+  let chosen: PermissionMode | undefined
+  return {
+    ...turn, text,
+    permissionMode: () => {
+      const mode = turn.permissionMode()
+      if (mode === chosen) chosen = undefined
+      return capPermission(capPermission(mode, chosen), current ? current()?.permission : cap)
+    },
+    ...(planApproved ? { setPermissionMode: (mode: PermissionMode) => {
+      chosen = mode
+      turn.setPermissionMode(mode)
+      if (mode !== "plan") planApproved()
+    } } : {}),
+  }
 }
 
 /**

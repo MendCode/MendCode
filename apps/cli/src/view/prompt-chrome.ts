@@ -165,6 +165,7 @@ export type StatusRowInput = {
   rightItems?: Line
   separator?: string
   width: number
+  /** Who answers; `Build`, the normal state, is not named. */
   agent?: string
   agentColor?: Pick<Span, "fg" | "fgHex">
   model?: string
@@ -214,8 +215,11 @@ export type StatusRowInput = {
  */
 export type FooterRowPart = { id: string; spans: Line; rank: number; compact?: Line }
 
-/** Never dropped: the row always says which agent answers. */
+/** Never dropped: a row with plan mode or an agent on always says so. */
 const KEEP = Number.POSITIVE_INFINITY
+
+/** The agent of a chat in its normal state; no footer names it. */
+export const NORMAL_AGENT = "build"
 
 /** Rows an extension slot adds above or below the prompt: each cut to `width`, at most `maxRows` of them. */
 export function slotRows(lines: readonly Line[], width: number, maxRows: number): Line[] {
@@ -239,7 +243,8 @@ function identityParts(input: StatusRowInput): FooterRowPart[] {
   for (const segment of input.scriptLeft ?? []) if (segment.text && segment.prepend) parts.push({ id: "script", spans: [segmentSpan(segment)], rank: 2 })
   if (input.area) parts.push({ id: "area", spans: [{ text: `${input.plainMarks ? "" : "◆ "}${input.area}`, fg: "heading", bold: true }], rank: 3 })
   if (input.pr) parts.push({ id: "pr", spans: [{ text: `#${input.pr.number} ${input.pr.state.toLowerCase()}`, fg: "link", bold: true }], rank: 3 })
-  if (input.agent) parts.push({ id: "agent", spans: [{ text: input.agent, fg: "primary", ...input.agentColor, bold: true }], rank: KEEP })
+  // Normal is never named: the row speaks of who answers only in plan mode, with an agent or with a bot.
+  if (input.agent && input.agent.toLowerCase() !== NORMAL_AGENT) parts.push({ id: "agent", spans: [{ text: input.agent, fg: "primary", ...input.agentColor, bold: true }], rank: KEEP })
   // A permission that lets the agent act without asking never gives way: at worst it is cut with `…`.
   // Plan mode is named once: the agent label already says `Plan`, so the permission does not repeat it.
   const sayPermission = input.permission !== "plan" || input.agent?.toLowerCase() !== "plan"
@@ -474,7 +479,7 @@ function cutSpans(spans: Span[], width: number): Span[] {
   return out
 }
 
-function fitSpans(spans: Span[], width: number): Span[] {
+export function fitSpans(spans: Span[], width: number): Span[] {
   const out: Span[] = []
   let used = 0
   for (const span of spans) {

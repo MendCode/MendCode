@@ -2620,8 +2620,8 @@ export function createNativeEngine(options: {
       if (planPhase(markdown, input.text, review.phase) === "plan") return { output: "This packet permits planning only. Acceptance does not authorize implementation; stay read-only.", truncated: false, title: "plan only", isError: true }
       const requested = "destination" in reply && reply.destination ? reply.destination : destination
       const target = options.agents?.planExit?.(input.sessionId, requested) ?? { name: "build" }
-      if (target.name !== requested) return { output: "The destination is no longer available or trusted. Ask the user to select a destination again.", truncated: false, title: "plan destination", isError: true }
-      if (toolset.agent?.permission === "plan" && toolset.agent.name !== "plan") return { output: "Plan approved, but this agent is read-only: it cannot implement. Give the user the approved plan as your answer.", truncated: false, title: "plan approved", isError: false }
+      if (target.name !== requested && !target.capped) return { output: "The destination is no longer available or trusted. Ask the user to select a destination again.", truncated: false, title: "plan destination", isError: true }
+      if ((target.capped && target.profile?.permission === "plan") || (toolset.agent?.permission === "plan" && toolset.agent.name !== "plan")) return { output: "Plan approved, but this agent is read-only: it cannot implement. Give the user the approved plan as your answer.", truncated: false, title: "plan approved", isError: false }
       options.agents?.select?.(input.sessionId, target.name)
       Object.assign(toolset, withAgent(withSubagents(withProjectTools(mainToolset, toolset.extras ?? []), [...(toolset.subagents?.values() ?? [])]), target.profile), { agent: target.profile })
       lastAgent.set(input.sessionId, target.profile)

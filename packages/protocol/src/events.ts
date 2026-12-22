@@ -21,6 +21,7 @@ import { ReviewSnapshot } from "./review"
 import { TuiRequest } from "./tui-actions"
 import { lazySchema } from "./lazy"
 import { SessionDraft, SessionLifecycle } from "./session-lifecycle"
+import { SessionLater } from "./session-place"
 
 const InlineText = z.string().max(MAX_INLINE_TEXT)
 
@@ -520,6 +521,12 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   sharing: z.boolean().optional(),
   /** Null explicitly clears the archive timestamp; omitted by older daemons. */
   archivedAt: z.number().int().nonnegative().nullable().optional(),
+  /** The session that started this one, as `session.list` carries it. */
+  launchedBy: SessionId.optional(),
+  /** The chat's snooze while it waits in Later; null says it has none; omitted by older daemons. */
+  later: SessionLater.nullable().optional(),
+  /** When it came back by itself, as `session.list` carries it; null clears it. */
+  backAt: z.number().int().nonnegative().nullable().optional(),
   /** The session's unsent draft, so other terminals can label an untitled session; null says it was cleared; omitted by older daemons and for peers. */
   draft: SessionDraft.nullable().optional(),
   /** Set on a copy of a chat the sync hub owns and runs: the hub's name and its folder of the chat, as `session.list` carries them, so a terminal that was open before the copy appeared labels it. */

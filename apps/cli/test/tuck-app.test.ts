@@ -1,0 +1,346 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import type { CommandInput, CommandReply, SessionId, SessionPlaceItem, SessionSummary } from "@mendcode/protocol"
+import { writeFileSync } from "node:fs"
+import path from "node:path"
+import { appHarness, cleanTemps, ids, NOW, tempDir, type HarnessOptions } from "./session-ui-harness"
+
+afterEach(cleanTemps)
+const F6 = "\x1b[17~"
+const LEFT = "\x1b[D"
+const reply = (result: unknown) => ({ ok: true, result }) as unknown as CommandReply
+type Chat = SessionSummary & { title: string }
+
+/** A terminal on a service that keeps where each chat stands, and tells every move back as a push. */
+async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) => Partial<Record<"open" | "recent" | "older", Partial<SessionSummary>>> = () => ({}), options: HarnessOptions & { hold?: Promise<void>; bare?: boolean; working?: number; waiting?: number } = {}) {
+  const id = { open: ids("session"), recent: ids("session"), older: ids("session") }
+  const extra = make(id)
+  const chat = (name: keyof typeof id, title: string, age: number) => ({ sessionId: id[name], title, directory: "/work/app", createdAt: NOW - 90_000_000, updatedAt: NOW - age, lastHumanAt: NOW - age, lastSeq: 4, state: "idle", queued: 0, ...extra[name] }) as Chat
+  const chats = [chat("open", "Open one", 1000), chat("recent", "Landing page", 2000), chat("older", "Old notes", 9000)]
+  const created = ids("session")
+  const drafts = new Map<string, string>()
+  let push = (_chat: Chat) => {}
+  const placeOf = (chat: Chat): SessionPlaceItem => ({ sessionId: chat.sessionId, place: chat.archivedAt ? "tucked" : chat.later ? "later" : "list", ...(chat.later ? { until: chat.later.until } : {}) })
+  const h = appHarness({
+    width: 120, height: 40, mode: "balanced", sessionId: id.open, directory: "/work/app", ...options,
+    profile: { sidebar: "shown", sidebarProjects: "folder", ...options.profile } as never,
+    reply: (command: CommandInput) => {
+      if (command.type === "session.list") return reply({ sessions: chats })
+      if (command.type === "draft.set") { drafts.set(command.sessionId, command.text); return reply({}) }
+      if (command.type === "draft.get") return reply({ draft: { text: drafts.get(command.sessionId) ?? "", attachments: [] } })
+      if (command.type === "session.create") return reply({ sessionId: created })
+      if (command.type !== "session.place") return undefined
+      const run = () => {
+        const moved: SessionPlaceItem[] = []
+        for (const item of command.items) for (const chat of chats.filter((chat) => chat.sessionId === item.sessionId || command.family && chat.launchedBy === item.sessionId)) {
+          moved.push(placeOf(chat))
+          delete chat.archivedAt
+          delete chat.later
+          if (item.place === "tucked") chat.archivedAt = NOW
+          if (item.place === "later") chat.later = { until: item.until ?? null }
+          push(chat)
+        }
+        return reply({ moved, working: options.working ?? 0, waiting: options.waiting ?? 0 })
+      }
+      return options.hold ? options.hold.then(run) : run()
+    },
+  })
+  push = (chat) => void h.app.onEvent({ type: "session.activity", gseq: 1, at: NOW, sessionId: chat.sessionId, directory: chat.directory, title: chat.title, state: chat.state, updatedAt: chat.updatedAt, archivedAt: chat.archivedAt ?? null, later: chat.later ?? null, backAt: null } as never)
+  if (!options.bare) {
+    await h.type("/sessions\r")
+    await h.app.onKey("\x1b")
+  }
+  const screen = () => { h.app.render(); return h.text().join("\n") }
+  const places = () => h.sentOf("session.place") as Array<{ items: SessionPlaceItem[]; family?: boolean; reason?: string }>
+  return { ...h, id, created, chats, screen, places }
+}
+
+describe("tucking the open chat away", () => {
+  for (const line of ["/tuck", "/archive", "/settle"]) test(`${line} puts it away with its family and opens the chat used last`, async () => {
+    const h = await app()
+    await h.type(`${line}\r`)
+    expect(h.places()).toEqual([expect.objectContaining({ items: [{ sessionId: h.id.open, place: "tucked" }], family: true })])
+    expect(h.app.sessionId).toBe(h.id.recent)
+    expect(h.screen()).toContain("Tucked away")
+  })
+
+  test("a chat that waits for an answer opens first; with none left a new chat does", async () => {
+    const waiting = await app(() => ({ older: { state: "waiting_approval", pendingKind: "question" } }))
+    await waiting.type("/tuck\r")
+    expect(waiting.app.sessionId).toBe(waiting.id.older)
+    const alone = await app(() => ({ older: { state: "generating" }, recent: { archivedAt: 5 } }))
+    await alone.type("/tuck\r")
+    expect(alone.app.sessionId).toBe(alone.created)
+  })
+
+  test("F6 puts it back where it was and opens it again, once", async () => {
+    const h = await app()
+    await h.type("/tuck done with it\r")
+    expect(h.places()[0]!.reason).toBe("done with it")
+    await h.app.onKey(F6)
+    await Bun.sleep(5)
+    expect(h.places()[1]).toEqual(expect.objectContaining({ items: [{ sessionId: h.id.open, place: "list" }] }))
+    expect(h.places()[1]!.family).toBeUndefined()
+    expect(h.app.sessionId).toBe(h.id.open)
+    await h.app.onKey(F6)
+    await Bun.sleep(5)
+    expect(h.places()).toHaveLength(2)
+  })
+
+  test("the notice says how many went with it and how many still work", async () => {
+    const h = await app((id) => ({ older: { launchedBy: id.open } }), { working: 1 })
+    await h.type("/tuck\r")
+    expect((await h.details()).join("\n")).toContain("Tucked away · with 1 more · 1 still working")
+    expect(h.app.sessionId).toBe(h.id.recent)
+    const asked = await app((id) => ({ older: { launchedBy: id.open } }), { waiting: 1 })
+    await asked.type("/tuck\r")
+    expect((await asked.details()).join("\n")).toContain("Tucked away · with 1 more · a question is still open")
+  })
+
+  test("whoever moved to another chat meanwhile is left there", async () => {
+    let go = () => {}
+    const h = await app(() => ({}), { hold: new Promise<void>((done) => { go = done }) })
+    const tucked = h.type("/tuck\r")
+    await Bun.sleep(5)
+    for (const key of [LEFT, "\x1b[B", "\x1b[B", "\r"]) await h.app.onKey(key)
+    expect(h.app.sessionId).toBe(h.id.older)
+    go()
+    await tucked
+    await Bun.sleep(5)
+    expect(h.app.sessionId).toBe(h.id.older)
+  })
+
+  test("a terminal that holds no list asks for it before it makes a new chat", async () => {
+    const h = await app(() => ({}), { bare: true, profile: { sidebar: "hidden" } })
+    await h.type("/tuck\r")
+    expect(h.app.sessionId).toBe(h.id.recent)
+  })
+
+  test("with the setting off it stays open", async () => {
+    const h = await app(() => ({}), { profile: { sidebarNextChat: false } })
+    await h.type("/tuck\r")
+    expect(h.places()).toHaveLength(1)
+    expect(h.app.sessionId).toBe(h.id.open)
+  })
+
+  test("ctrl+x A does it from the chat and keeps what was being written", async () => {
+    const h = await app()
+    await h.type("half a thought")
+    await h.app.onKey("\x18")
+    await h.app.onKey("A")
+    await Bun.sleep(5)
+    expect(h.places()).toHaveLength(1)
+    expect(h.app.sessionId).toBe(h.id.recent)
+    expect(h.app.editor.text).toBe("")
+    await h.app.onKey(F6)
+    await Bun.sleep(5)
+    expect(h.app.sessionId).toBe(h.id.open)
+    expect(h.app.editor.text).toBe("half a thought")
+  })
+})
+
+describe("leaving a chat for later", () => {
+  test("/snooze reads the time, /snooze off brings it back", async () => {
+    const h = await app(() => ({}), { profile: { sidebarNextChat: false } })
+    await h.type("/snooze 2h\r")
+    expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "later", until: NOW + 7_200_000 }])
+    await h.type("/snooze off\r")
+    expect(h.places()[1]!.items).toEqual([{ sessionId: h.id.open, place: "list" }])
+  })
+
+  test("alone it asks until when: a choice, or a time typed", async () => {
+    const h = await app()
+    await h.type("/snooze\r")
+    expect(h.screen()).toMatch(/Tomorrow +tomorrow 9:00 AM/)
+    expect(h.places()).toHaveLength(0)
+    // The last row is the one to write a time on; from then on a digit is part of it.
+    await h.app.onKey("6")
+    await h.type("45m")
+    expect(h.screen()).toMatch(/45m +12:45 PM/)
+    await h.app.onKey("\r")
+    expect(h.places()[0]!.items[0]).toMatchObject({ place: "later", until: NOW + 2_700_000 })
+    await h.type("/snooze\r")
+    await h.app.onKey("\x1b")
+    expect(h.screen()).not.toContain("esc close")
+    expect(h.places()).toHaveLength(1)
+  })
+})
+
+describe("the keys that put away and take back", () => {
+  const CTRL_Z = "\x1a"
+  const CMD_SHIFT_S = "\x1b[115;10u"
+  const CMD_SHIFT_L = "\x1b[108;10u"
+  /** The app, with what ctrl+z does to the terminal counted. */
+  const keys = async (make: Parameters<typeof app>[0] = undefined, options: Parameters<typeof app>[1] = {}) => {
+    const count = { suspended: 0 }
+    const h = await app(make, { terminal: { suspend() {}, resume() {}, suspendProcess: async () => { count.suspended++ } }, ...options })
+    return { ...h, count }
+  }
+
+  for (const [name, seqs] of [["⌘⇧S", [CMD_SHIFT_S]], ["ctrl+x ctrl+x", ["\x18", "\x18"]]] as const) test(`${name} tucks away, ctrl+z takes it back while the notice is new`, async () => {
+    const h = await keys()
+    await h.type("half a thought")
+    for (const seq of seqs) await h.app.onKey(seq)
+    expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "tucked" }])
+    expect(h.app.sessionId).toBe(h.id.recent)
+    expect(h.screen()).toContain("ctrl+z Undo")
+    await h.app.onKey(CTRL_Z)
+    expect(h.places()[1]!.items).toEqual([{ sessionId: h.id.open, place: "list" }])
+    expect([h.app.sessionId, h.app.editor.text, h.count.suspended]).toEqual([h.id.open, "half a thought", 0])
+    // Once it is taken back the key is the terminal's again.
+    await h.app.onKey(CTRL_Z)
+    expect([h.places().length, h.count.suspended]).toEqual([2, 1])
+  })
+
+  for (const [name, seqs] of [["⌘⇧L", [CMD_SHIFT_L]], ["ctrl+x ctrl+l", ["\x18", "\x0c"]]] as const) test(`${name} then Enter leaves it for later`, async () => {
+    const h = await keys()
+    for (const seq of [...seqs, "\r"]) await h.app.onKey(seq)
+    expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "later", until: NOW + 3_600_000 }])
+  })
+
+  test("a number takes its row at once; the one without an hour is the fifth", async () => {
+    const h = await keys()
+    await h.app.onKey(CMD_SHIFT_L)
+    await h.app.onKey("5")
+    expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "later", until: null }])
+    expect(h.app.editor.text).toBe("")
+  })
+
+  test("after another key, or a paste, ctrl+z suspends again and the notice names no key that fails", async () => {
+    const h = await keys()
+    await h.app.onKey(CMD_SHIFT_S)
+    await h.app.onKey("a")
+    expect(h.screen()).toContain("Tucked away")
+    expect(h.screen()).not.toContain("Undo")
+    await h.app.onKey(CTRL_Z)
+    expect([h.places().length, h.count.suspended]).toEqual([1, 1])
+    const pasted = await keys()
+    await pasted.app.onKey(CMD_SHIFT_S)
+    await pasted.app.onInput("\x1b[200~some text\x1b[201~")
+    await pasted.app.onKey(CTRL_Z)
+    expect([pasted.places().length, pasted.count.suspended]).toEqual([1, 1])
+  })
+
+  test("several put away in a row are one undo, back at the chat it began from", async () => {
+    const h = await keys()
+    await h.app.onKey(CMD_SHIFT_S)
+    await h.app.onKey(CMD_SHIFT_S)
+    expect(h.app.sessionId).toBe(h.id.older)
+    expect(h.screen()).toContain("Tucked away · 2 chats")
+    await h.app.onKey(CTRL_Z)
+    expect(h.places()[2]!.items).toEqual([{ sessionId: h.id.open, place: "list" }, { sessionId: h.id.recent, place: "list" }])
+    expect(h.app.sessionId).toBe(h.id.open)
+  })
+
+  test("one tucked away and one left for later are two undos", async () => {
+    const h = await keys()
+    for (const seq of [CMD_SHIFT_S, CMD_SHIFT_L, "\r", CTRL_Z]) await h.app.onKey(seq)
+    expect(h.places()[2]!.items).toEqual([{ sessionId: h.id.recent, place: "list" }])
+  })
+
+  test("ctrl+z pressed before the service answered undoes it, and does not suspend", async () => {
+    let go = () => {}
+    const h = await keys(undefined, { hold: new Promise<void>((done) => { go = done }) })
+    const tucked = h.app.onKey(CMD_SHIFT_S)
+    await Bun.sleep(5)
+    const undone = h.app.onKey(CTRL_Z)
+    await Bun.sleep(5)
+    go()
+    await Promise.all([tucked, undone])
+    expect(h.places().map((command) => command.items[0]!.place)).toEqual(["tucked", "list"])
+    expect([h.app.sessionId, h.count.suspended]).toEqual([h.id.open, 0])
+  })
+
+  test("a key the person gave another job keeps it", async () => {
+    const dataDir = tempDir()
+    writeFileSync(path.join(dataDir, "keybindings.json"), JSON.stringify({ "ctrl+z": "help", "f7": "session.tuck-undo" }))
+    const h = await keys(undefined, { dataDir })
+    await h.app.onKey(CMD_SHIFT_S)
+    expect(h.screen()).toContain("f7 Undo")
+    await h.app.onKey("\x1b[18~")
+    expect(h.places()).toHaveLength(2)
+  })
+
+  test("the command menu names the key this terminal hands over", async () => {
+    const h = await keys()
+    await h.type("/tuck")
+    expect(h.screen()).toContain("ctrl+x ctrl+x")
+    await h.app.onKey("\x15")
+    await h.app.onKey(CMD_SHIFT_S)
+    await h.app.onKey(CTRL_Z)
+    await h.type("/tuck")
+    expect(h.screen()).toContain("⌘⇧S")
+  })
+})
+
+for (const sidebarProjects of ["folder", "all"] as const) describe(`in the list (${sidebarProjects})`, () => {
+  const open = async () => {
+    const h = await app(() => ({}), { profile: { sidebarProjects } })
+    for (let turn = 0; turn < 40 && !(sidebarProjects === "all" ? /[▾▸] .*app/ : /Old notes/).test(h.screen()); turn++) await Bun.sleep(5)
+    await h.app.onKey(LEFT)
+    return h
+  }
+  test("x tucks the row away, the row goes and the open chat stays; u brings it back", async () => {
+    const h = await open()
+    await h.app.onKey("\x1b[B")
+    expect(h.screen()).toMatch(/x tuck/)
+    await h.app.onKey("x")
+    expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.recent, place: "tucked" }])
+    expect(h.app.sessionId).toBe(h.id.open)
+    expect(h.screen()).not.toContain("Landing page")
+    // Enter acts on the row now picked, not on the notice's Undo.
+    await h.app.onKey("u")
+    expect(h.places()[1]!.items).toEqual([{ sessionId: h.id.recent, place: "list" }])
+    expect(h.screen()).toContain("Landing page")
+  })
+
+  test("after x, Enter opens the row that took its place", async () => {
+    const h = await open()
+    await h.app.onKey("\x1b[B")
+    await h.app.onKey("x")
+    await h.app.onKey("\r")
+    expect(h.places()).toHaveLength(1)
+    expect(h.app.sessionId).toBe(h.id.older)
+  })
+
+  test("x x goes down the list without leaving it, and ctrl+z takes both back", async () => {
+    const h = await open()
+    await h.app.onKey("\x1b[B")
+    await Promise.all([h.app.onKey("x"), h.app.onKey("x")])
+    expect(h.places().map((command) => command.items[0]!.sessionId)).toEqual([h.id.recent, h.id.older])
+    expect(h.screen()).toMatch(/x tuck l later u undo/)
+    await h.app.onKey("\x1b[A")
+    await h.app.onKey("\x1a")
+    expect(h.places()[2]!.items.map((item) => item.sessionId)).toEqual([h.id.recent, h.id.older])
+    expect(h.screen()).toContain("Landing page")
+  })
+
+  if (sidebarProjects === "all") test("x past the last chat of a project goes to the next project's chat and hides no project", async () => {
+    const h = await open()
+    h.chats[2]!.directory = "/work/site"
+    await h.app.onEvent({ type: "session.activity", gseq: 1, at: NOW, sessionId: h.id.older, directory: "/work/site", title: "Old notes", state: "idle", updatedAt: NOW - 9000 } as never)
+    h.screen()
+    await h.app.onKey("\x1b[B")
+    for (let press = 0; press < 4; press++) await h.app.onKey("x")
+    expect(h.places().slice(0, 2).map((command) => command.items[0]!.sessionId)).toEqual([h.id.recent, h.id.older])
+    expect(h.places().every((command) => command.items[0]!.place === "tucked")).toBe(true)
+    expect(h.screen()).not.toContain("hid ")
+  })
+
+  test("the open chat tucked from its row leaves the keyboard in the list", async () => {
+    const h = await open()
+    await h.app.onKey("x")
+    expect(h.app.sessionId).toBe(h.id.recent)
+    await h.app.onKey("x")
+    expect(h.places().map((command) => command.items[0]!.sessionId)).toEqual([h.id.open, h.id.recent])
+    expect(h.app.sessionId).toBe(h.id.older)
+  })
+
+  test("l asks until when", async () => {
+    const h = await open()
+    await h.app.onKey("l")
+    expect(h.screen()).toContain("In 3 hours")
+    await h.app.onKey("\r")
+    expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "later", until: NOW + 3_600_000 }])
+    expect(h.app.sessionId).toBe(h.id.recent)
+  })
+})

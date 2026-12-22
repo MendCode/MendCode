@@ -12,7 +12,7 @@ import { lineWidth, onColor } from "./panel-box"
 import { popupWindowStart, POPUP_ROWS } from "./popup"
 import { textWidth, truncateEnd } from "./wrap"
 import { fuzzyScore } from "./fuzzy"
-import { DEFAULT_BINDINGS, hintKey, keyName, type Bindings } from "../ui/keymap"
+import { DEFAULT_BINDINGS, hintKey, keptByTerminal, keyName, type Bindings } from "../ui/keymap"
 import { keyText } from "../ui/key-labels"
 
 const commandActions: Record<string, string> = {
@@ -24,11 +24,12 @@ const commandActions: Record<string, string> = {
   agent: "agent.picker", stash: "stash.list", drafts: "drafts.restore", scrollbar: "scrollbar.toggle",
   username: "username.toggle", "terminal-title": "terminal-title.toggle", tips: "tips.toggle",
   thinking: "thinking.toggle", "sticky-prompt": "sticky-prompt.toggle",
+  tuck: "session.tuck", snooze: "session.snooze",
 }
 
 function commandShortcut(command: SlashCommand, bindings: Bindings): string | undefined {
   const actions = new Set([command.name, commandActions[command.name], ...[command.name, ...command.aliases].map((name) => `command:${name}`)])
-  for (const [seq, bound] of bindings.direct) if ("action" in bound && actions.has(bound.action) && keyName(seq)) return hintKey(bindings, bound.action, keyName(seq))
+  for (const [seq, bound] of bindings.direct) if ("action" in bound && actions.has(bound.action) && keyName(seq) && !keptByTerminal(seq, bound)) return hintKey(bindings, bound.action, keyName(seq))
   for (const [key, bound] of bindings.leader) if ("action" in bound && actions.has(bound.action)) return `${keyName(bindings.leaderKey) ?? bindings.leaderKey} ${keyName(key) ?? key}`
   for (const [seq, action] of bindings.inline) if (!bindings.direct.has(seq) && actions.has(action)) return keyName(seq)
   return undefined

@@ -1249,6 +1249,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     directoryOf: (sessionId) => workflowContext(sessionId)?.workflow.sourceDirectory ?? store.sessionDirectory((store.meta.get(`session.fanout.owner:${sessionId}`) || (worktreeParent(store.tasks.get(sessionId)) ?? sessionId)) as SessionId),
     // A report-only loop session is in plan mode; a bot's own schedule keeps the bot as its agent (the session's mode still caps it to reading).
     selected: (sessionId) => livePermission(sessionId) === "plan" && !loops.forSession(sessionId)?.agent ? "plan" : store.sessionAgent(sessionId),
+    kept: (sessionId) => store.sessionAgent(sessionId),
     planExitAgent: () => store.settings.get().plan_exit_agent ?? store.settings.get().planExitAgent,
     settings: () => store.settings.get(),
     modelExists: (id) => (options.models?.list() ?? []).some((model) => model.id === id),
@@ -1961,7 +1962,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const profile = agents.port().primary(turn.sessionId, turn.selection?.agent)
       // After a compaction (whichever engine did it) the first turn is told where the plan file is, not given the plan.
       const planNote = planFiles.afterCompaction(turn.sessionId)
-      const routed = withHandoff(external ? withExternalAgent(turn, profile, () => agents.port().primary(turn.sessionId, turn.selection?.agent, { prompt: false })) : turn, planNote ? [...carried.blocks, planNote.text] : carried.blocks)
+      // A message sent to the plan agent stops naming it once its plan is approved; from there the session's own agent counts.
+      let messageAgent = turn.selection?.agent
+      const currentProfile = () => agents.port().primary(turn.sessionId, messageAgent, { prompt: false })
+      const planApproved = messageAgent === "plan" ? () => { messageAgent = undefined } : undefined
+      const routed = withHandoff(external ? withExternalAgent(turn, profile, currentProfile, planApproved) : turn, planNote ? [...carried.blocks, planNote.text] : carried.blocks)
       const key = model.model.startsWith("acp:") ? acpAgentKey(model.model) as `acp:${string}` : modelEngine(model, catalog) ?? options.info?.engine
       let lease: ReturnType<NonNullable<typeof threadBridge>["open"]> | undefined
       try {
@@ -1978,7 +1983,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             engine: bridgeKey, turn: routed, allowed, threads: threads.port(turn.sessionId),
             receipts: { project: directory, run: createOrchestrationReceipts(store.meta).run },
             models: catalog.list(true).map((info) => ({ id: info.id, engine: info.engine ?? (info.id.startsWith("acp:") ? acpAgentKey(info.id) : "native") })),
-            authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: () => agents.port().primary(turn.sessionId, turn.selection?.agent, { prompt: false }), sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
+            authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: currentProfile, sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
             create: async (title) => {
               const id = ids("session")
               const safe = captured(turn.sessionId, title)
@@ -2558,6 +2563,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const askingChildren = new Set<SessionId>()
   /** Sub-agents whose activity was pushed because they share their checkout with another running call (overlap notes). */
   const sharingChildren = new Set<SessionId>()
+  /** Sub-agents announced as working: a list that draws them under their parent hears when one starts and when it ends, not each step between. */
+  const workingChildren = new Set<SessionId>()
+  /** Where chats stand when one was tucked away with another or left for later (session-places.ts); loaded by the first one that is. */
+  let places: import("./session-places").SessionPlaces | undefined
   /** `draft` is given only when the session's unsent draft changed (null: it was cleared); other pushes leave a terminal's idea of it alone. */
   /** Whoever wants to hear that a session's listing changed (session sync: a renamed copy, a chat's busy state). */
   const activityListeners: Array<(sessionId: SessionId) => void> = []
@@ -2570,8 +2579,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // Also heard of while it shares its checkout with another running call, and once more when that ends (the strip's marker goes).
       const sharing = overlapTracker?.sharing(sessionId) === true
       const shared = sharing ? !sharingChildren.has(sessionId) && Boolean(sharingChildren.add(sessionId)) : sharingChildren.delete(sessionId)
+      const working = BUSY.has(state)
+      const turned = working ? !workingChildren.has(sessionId) && Boolean(workingChildren.add(sessionId)) : workingChildren.delete(sessionId)
       if (state === "waiting_approval") askingChildren.add(sessionId)
-      else if (!askingChildren.has(sessionId) && !shared) return
+      else if (!askingChildren.has(sessionId) && !shared && !turned) return
       if (state === "idle" || state === "error") askingChildren.delete(sessionId)
     }
     if (quietEmpties.has(sessionId)) {
@@ -2581,7 +2592,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const queued = actors.get(sessionId)?.snapshot().queue.length
     // A chat the hub runs has no actor here: whoever asks, its state is what its copied events say.
     if (syncHubOf?.(sessionId)) state = mirrorForeground(sessionId)
-    activity.push({ sessionId, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId) }, { force })
+    const launchedBy = info.parentId ? info.parentId as SessionId : store.sessionLauncher(sessionId)
+    const { later = null, backAt = null } = places?.fields(sessionId) ?? {}
+    activity.push({ sessionId, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), ...(launchedBy ? { launchedBy } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, later, backAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId) }, { force })
   }
   const scheduler = createJobScheduler({ clock, scope: root.child("jobs"), sink: globalSink, ids })
 
@@ -3405,6 +3418,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     agentGate.started(origin, id)
     if (origin.sessionId) toolInheritance.restrict(id, toolInheritance.carried(origin.sessionId as SessionId))
   }
+  /** A chat another one opens is put where that one stands, before anyone hears of it: one tucked away does not fill the list with what it starts. */
+  const openedFrom = async (launcher: string | undefined, id: SessionId) => {
+    if (launcher && isAway(launcher as SessionId)) (await loadPlaces()).inherit(id, launcher as SessionId)
+  }
 
   async function createLoop(input: CreateLoopInput, added?: ToolLimits, by?: string): Promise<{ ok: true; loop: ReturnType<typeof loops.create> } | { ok: false; message: string }> {
     const problem = await loopProblem(input)
@@ -3753,8 +3770,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const configured = settings.projectConfig?.[canonicalDir(directory)]?.defaultAgent ?? settings.defaultAgent
       try { return configured && !agents.selectable(directory, configured) ? configured : agents.defaultName(directory) } catch { return undefined }
     },
-    opened: async ({ sessionId, directory, mode }) => {
+    opened: async ({ sessionId, directory, mode, from }) => {
       sessionSharing.created(sessionId)
+      await openedFrom(from, sessionId)
       announceSession(sessionId, directory)
       publishActivity(sessionId, "idle", true)
       const actor = actorFor(sessionId)
@@ -3857,7 +3875,43 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     regenerate: metadata.regenerate,
     busy: (id) => !!actors.get(id)?.snapshot().turnId || store.sessionSummary(id)?.queued !== 0 || store.pendingRequestsOf(id).length > 0,
     changed: (id) => publishActivity(id, actors.get(id)?.snapshot().foreground ?? "idle", true),
-    settled: (id) => { void usageLimit.handle({ type: "usage.limit", id: ids("command"), clientId: taskClientId, sessionId: id, action: "dismiss" }) },
+    place: (id) => places?.fields(id) ?? {},
+    settled: (id) => { places?.forget(id); void usageLimit.handle({ type: "usage.limit", id: ids("command"), clientId: taskClientId, sessionId: id, action: "dismiss" }) },
+  })
+
+  let placesLoad: Promise<import("./session-places").SessionPlaces> | undefined
+  const loadPlaces = () => placesLoad ??= import("./session-places").then(({ createSessionPlaces }) => {
+    const made = createSessionPlaces({
+      store, clock,
+      working: (id) => { const state = foregroundOf(id) ?? "idle"; return BUSY.has(state) && state !== "waiting_approval" },
+      asking: (id) => foregroundOf(id) === "waiting_approval",
+      ruled: (id) => lifecycleOf(store, id).rules !== undefined,
+      reason: lifecycle.reason,
+      // The service is in place before anyone is told: what came due while the daemon was off is announced with its new place.
+      changed: (id) => queueMicrotask(() => publishActivity(id, foregroundOf(id) ?? "idle", true)),
+      ended: (id) => {
+        const cwd = store.sessionDirectory(id)
+        if (cwd) void shellHooks.sessionEnd({ sessionId: id, cwd, reason: "archived" }).catch(() => {})
+      },
+    })
+    root.onDispose(made.dispose)
+    return places = made
+  })
+  /** This chat or one above it was tucked away or waits in Later. */
+  const isAway = (id: SessionId) => {
+    const seen = new Set<SessionId>()
+    for (let up: SessionId | undefined = id; up && !seen.has(up) && seen.size < 32; up = store.sessionLauncher(up)) {
+      if ((store.sessionInfo(up)?.archivedAt ?? null) !== null || places?.fields(up).later) return true
+      seen.add(up)
+    }
+    return false
+  }
+  sessionObservers.push((event) => {
+    places?.sweep()
+    // A message the person typed brings the chat back; so does one of its family that waits for an answer.
+    const wrote = event.type === "queue.added" && event.origin === "tui" && !event.compact && !event.notice
+    if (!wrote && event.type !== "server.request" || !isAway(event.sessionId)) return
+    void loadPlaces().then((service) => wrote ? service.wrote(event.sessionId) : service.needs(event.sessionId))
   })
 
   const fanout = createFanout({
@@ -4297,6 +4351,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     overlapTracker?.forget(sessionId)
     options.onSessionRemoved?.(sessionId)
     store.deleteSession(sessionId)
+    workingChildren.delete(sessionId)
+    places?.removed(sessionId)
     // What this chat's prompts copied to this machine (a hub) goes with it.
     if (existsSync(path.join(options.dir, "uploads", sessionId))) void import("./sync/uploads").then(({ dropUploads }) => dropUploads(options.dir, sessionId))
     // The summary written ahead for its next Claude Code compaction, if one was waiting.
@@ -4714,7 +4770,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     }
   }
 
-  const sessionAutomation = createSessionAutomation({ store, foreground: foregroundOf, held: (id) => { const snapshot = actors.get(id)?.snapshot(); /* No actor yet: a stored queue is restored held (createSessionActor), so it waits for the user. */ return snapshot === undefined || snapshot.held && !snapshot.paused && snapshot.turnId === undefined }, loops: () => loops.list(), tasks: (id) => tasks.list(id) })
+  // Chats left for later before this start: their hours run again, and the first list already has them in place.
+  if (store.meta.list("session.later:", 1).length) await loadPlaces()
+  const sessionAutomation = createSessionAutomation({ store, foreground: foregroundOf, place: (id) => places?.fields(id) ?? {}, held: (id) => { const snapshot = actors.get(id)?.snapshot(); /* No actor yet: a stored queue is restored held (createSessionActor), so it waits for the user. */ return snapshot === undefined || snapshot.held && !snapshot.paused && snapshot.turnId === undefined }, loops: () => loops.list(), tasks: (id) => tasks.list(id) })
   const loopControl = async (command: Parameters<ReturnType<typeof import("./loop-control").createLoopControl>>[0], added?: ToolLimits, by?: string) => {
     const { createLoopControl } = await import("./loop-control")
     return createLoopControl({ service: await lazyLoops.load(), create: (input) => createLoop(input, added, by), now: clock.now, children: (id) => tasks.list(id).map((task) => ({ sessionId: task.taskId, title: task.description, state: task.state })) })(command)
@@ -5056,6 +5114,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (command.title) store.meta.set(`session.title.manual:${id}`, "true")
         if (command.choice) store.setSessionModel(id, command.choice)
         if (selectedAgent && selectedAgent !== "plan" && selectedAgent !== "build") store.setSessionAgent(id, selectedAgent)
+        // Noted before the list hears of the chat, so its first row already stands under the one that started it.
+        if (connection.agent) startedByAgent(connection.agent, id)
+        if (!command.parentId) await openedFrom(connection.agent?.sessionId, id)
         announceSession(id, command.directory, command.parentId)
         const actor = actorFor(id)
         publishActivity(id, "idle", true)
@@ -5063,7 +5124,6 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const usual = connection.peer?.scope === "sync-run" ? (store.settings.get().syncRunPermission ?? "edits") : selectedAgent === "plan" ? "plan" : defaultPermissionFor(store.settings.get(), command.directory)
         // A session started from a session's shell never begins with more authority than the session that started it.
         const mode = connection.agent ? agentGate.cap(connection.agent, usual ?? "ask") : usual
-        if (connection.agent) startedByAgent(connection.agent, id)
         if (actor && mode && mode !== "ask") await actor.handle({ id: command.id, clientId: command.clientId, type: "session.permission.set", sessionId: id, mode })
         return reply(connection, command.id, { ok: true, result: { sessionId: id } })
       }
@@ -5125,13 +5185,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         // Claude Code and ACP agents keep their conversation themselves and it is not forked: the fork's first turn on one hands over the copied transcript, within the handoff cap.
         portable.inherit({ parent: command.sessionId, fork: id })
+        if (connection.agent) startedByAgent(connection.agent, id)
+        await openedFrom(connection.agent?.sessionId, id)
         announceSession(id, source.directory)
         const actor = actorFor(id)
         publishActivity(id, "idle", true)
         // A side chat reads and answers only; a plain fork keeps the source's permission mode.
         const kept = command.readOnly ? "plan" : store.permissionModeOf(command.sessionId)
         const mode = connection.agent ? agentGate.cap(connection.agent, kept) : kept
-        if (connection.agent) startedByAgent(connection.agent, id)
         if (actor && mode !== "ask") await actor.handle({ id: command.id, clientId: command.clientId, type: "session.permission.set", sessionId: id, mode })
         return reply(connection, command.id, { ok: true, result: { sessionId: id, copied, ...(branch ? { events: branch.events } : {}) } })
       }
@@ -7211,11 +7272,19 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (!connection.remoteAddress && !connection.peer && featureOn(store.settings.get(), "session_meta", { safeMode: options.safeMode })) {
           for (const session of store.listSessions({ directory: command.directory, limit: 500 })) lifecycle.evaluate(session.sessionId)
         }
-        const listed = sessionAutomation.list(command)
+        places?.sweep()
+        const away = places?.later() ?? []
+        const listed = sessionAutomation.list(command, {
+          away,
+          // The sub-agents a list draws under their parents. The side chat of a session is not one.
+          children: () => [...askingChildren, ...workingChildren, ...store.recentSubagents(clock.now() - 86_400_000, 200)].filter((id) => !asideSessions.isAside(id)),
+        })
+        const ofProject = (id: SessionId) => !command.directory || store.sessionDirectory(id) === command.directory
+        const counts = command.counts ? { counts: { later: away.filter(ofProject).length, tucked: store.archivedCount(command.directory) } } : {}
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
         const heads = connection.peer?.readOnly ? new Map() : store.drafts.heads(listed.map((summary) => summary.sessionId))
         const sessions = listed.map((summary) => ({ ...summary, ...todayMark(summary.sessionId, summary.directory), ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
-        return reply(connection, command.id, { ok: true, result: { sessions } })
+        return reply(connection, command.id, { ok: true, result: { sessions, ...counts } })
       }
       case "session.get":
       case "session.inspect": {
@@ -7380,10 +7449,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "session.archive": {
         if (!store.setSessionArchived(command.sessionId, !command.restore)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        places?.forget(command.sessionId)
         const archivedIn = store.sessionDirectory(command.sessionId)
         if (!command.restore && archivedIn) void shellHooks.sessionEnd({ sessionId: command.sessionId, cwd: archivedIn, reason: "archived" }).catch(() => {})
         publishActivity(command.sessionId, actors.get(command.sessionId)?.snapshot().foreground ?? "idle", true)
         return reply(connection, command.id, { ok: true, result: { session: sessionAutomation.detail(command.sessionId) } })
+      }
+      case "session.place": {
+        const result = (await loadPlaces()).place(command.items, { family: command.family, reason: command.reason })
+        return reply(connection, command.id, { ok: true, result })
       }
       case "session.search": {
         if (connection.remoteAddress) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: searching message text is local only" })

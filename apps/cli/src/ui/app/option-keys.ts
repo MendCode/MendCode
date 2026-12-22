@@ -1,9 +1,12 @@
 import { detectTerminal, optionNotice, preload } from "../lazy-pages"
-import { configureKeyLabels, isMac, keyLabelState } from "../key-labels"
+import { configureKeyLabels, isMac, keyLabelState, noteCmdKeys } from "../key-labels"
+import { CMD_SHIFT_L, CMD_SHIFT_S } from "../keyboard-protocol"
 import { keyName } from "../keymap"
 import { OPTION_BINDINGS, showsAltWorks, optionBindingFor, type OptionBindingKey } from "../../view/option-keys"
 import { liveAttachments } from "../../view/attachments"
 import type { AppContext } from "./context"
+
+const GHOSTTY = /ghostty/i
 
 /**
  * On a Mac whose terminal types the character Option makes (`œ` for Option+Q), a lone character that is Option+key of a default alt
@@ -32,8 +35,13 @@ export function createOptionKeys(ctx: AppContext) {
     configureKeyLabels({ altWorks: true })
     ctx.requestFrame()
   }
-  input.screen.keyboard?.subscribe((active) => active && altSeen())
-  if (input.screen.keyboard?.active) altSeen()
+  /** The terminal reports keys for real: Option is Alt, and Ghostty, which keeps neither of these two as shipped, hands them over. Another terminal's ⌘ keys are named once one arrives. */
+  function keysReported() {
+    altSeen()
+    if (GHOSTTY.test(`${ctx.env.TERM_PROGRAM ?? ""} ${ctx.env.TERM ?? ""}`) && !ctx.env.TMUX) noteCmdKeys(CMD_SHIFT_S, CMD_SHIFT_L)
+  }
+  input.screen.keyboard?.subscribe((active) => active && keysReported())
+  if (input.screen.keyboard?.active) keysReported()
 
   const afterSelection = () => state.selection?.moved === true || ctx.comments.offering()
   const emptyPrompt = () => editor.isEmpty() && liveAttachments(state.attachments, editor.text).length === 0 && !state.shellMode

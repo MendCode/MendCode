@@ -254,7 +254,7 @@ export function customizePageKey(state: CustomizePageState, key: string, profile
       if (row === "toastSeconds" && (!/^\d+$/.test(state.typing) || tuiProblems({ toastSeconds: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 0..60 (0 keeps notices until dismissed)" }, action: NONE }
       if (row === "wheelLines" && (!/^\d+$/.test(state.typing) || tuiProblems({ wheelLines: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 1..20" }, action: NONE }
       if (row === "sidebarSections" && tuiProblems({ sidebarSections: state.typing.trim() }).length) return { state: { ...state, error: "Use projects, bots, sessions or sidebar:<id> in order, none, or leave empty" }, action: NONE }
-      if (row === "sidebarButtons" && tuiProblems({ sidebarButtons: state.typing.trim() }).length) return { state: { ...state, error: "Use newChat, active, ext:<id> or a key action (usage, command:<name>, action:<id>), then optionally |icon|label; none hides the row" }, action: NONE }
+      if (row === "sidebarButtons" && tuiProblems({ sidebarButtons: state.typing.trim() }).length) return { state: { ...state, error: "Use newChat, ext:<id> or a key action (usage, command:<name>, action:<id>), then optionally |icon|label; none hides the row" }, action: NONE }
       if (row === "sidebarPreviewCount" && (!/^\d+$/.test(state.typing) || tuiProblems({ sidebarPreviewCount: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 1..50" }, action: NONE }
       if (row === "sidebarProjectCount" && (!/^\d+$/.test(state.typing) || tuiProblems({ sidebarProjectCount: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 0..30 (0 fills the height)" }, action: NONE }
       if (row === "sidebarRecentDays" && (!/^\d+$/.test(state.typing) || tuiProblems({ sidebarRecentDays: Number(state.typing) }).length)) return { state: { ...state, error: "Use an integer 0..365 (0 lists every age)" }, action: NONE }
@@ -669,7 +669,7 @@ function rowNotes(field: CustomizeRow, profile: TuiProfile, input: CustomizeInpu
     }
     case "commentSentLayout": return [muted(profile.commentSentLayout === "stack" ? "Your message, a blank row, each quote over its comment" : profile.commentSentLayout === "inline" ? "1 “quote” → comment on one row when it fits, else two" : "Your message, a count line, the numbered pairs on a rail")]
     case "quotaRefresh": return [[{ text: `Off until set: codex:15, claude:30 (minutes, at least ${QUOTA_REFRESH_MIN_MINUTES}). The daemon asks while a terminal is open; ${QUOTA_REFRESH_COST}.`, fg: "warning" }], muted(`${QUOTA_REFRESH_CLAUDE}; the Codex engine's probe only reads rate limits.`)]
-    case "sidebarButtons": return [muted("In order: newChat, active, ext:<id>, or a key action (usage, command:<name>, action:<id>). Add |icon|label to a button; none hides the row")]
+    case "sidebarButtons": return [muted("In order: newChat, ext:<id>, or a key action (usage, command:<name>, action:<id>). Add |icon|label to a button; none hides the row")]
     case "toolLayout": return [muted("Sets the three rows below: quiet, default, detailed, everything")]
     case "tableStyle": return [muted("auto is box; box, rules, grid, minimal in the full view")]
     case "headingStyle": return [muted("auto underlines in full, bold in balanced; or banner, bold, underline, uppercase")]

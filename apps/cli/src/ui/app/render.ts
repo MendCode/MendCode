@@ -180,7 +180,7 @@ export function createRender(ctx: AppContext, actions: {
       : built
     const paint = overlay?.rows.length ? overlay : undefined
     // An extension modal (`api.modal`) is a card over the chat or the page, through the `overlay` slot like the other cards; it hides the caret.
-    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : !paint ? state.goTo?.overlay({ width, height, ascii: state.tuiProfile.accessible || asciiChrome(state) }) : undefined
+    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : !paint ? [state.goTo, state.chatPlace].find((window) => window?.isOpen())?.overlay({ width, height, ascii: state.tuiProfile.accessible || asciiChrome(state) }) : undefined
     const modal = modalBuilt?.rows.length ? card(modalBuilt.title ?? "", modalBuilt) : undefined
     const layered = (rows: Line[]) => (paint ? composeOverlay(rows, paint, width) : modal ? overlayLines(rows, modal.rows, { row: modal.top, col: modal.left }, width) : rows)
     // A toast floats over everything, the palette included (v1: z 4000 over the dialogs' 3000).
@@ -285,7 +285,9 @@ export function createRender(ctx: AppContext, actions: {
    */
   function noticeHint(toast: Toast, cols: number, margin: number): string {
     const more = !!state.commandOutput && !state.commandOutputReturn && (!!toast.detail || !(toast.oneLine && toast.hint) && toastCut(toast, cols, margin))
-    return [toast.action ? `enter ${toast.action}` : "", toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
+    // The undo of a chat put away names the key that works at this moment (ui/app/chat-place.ts); every other action is Enter's.
+    const key = toast.action ? state.chatPlace?.undoKey(toast) ?? "enter" : ""
+    return [key ? `${key} ${toast.action}` : "", toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
   }
 
   /** Inline mode: the blocks that became final go above the region once; the region is the live blocks, the prompt and the footer. */

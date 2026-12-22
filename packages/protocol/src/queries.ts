@@ -23,6 +23,7 @@ import { ImageGenerationSettings } from "./image-generation"
 import { VoiceSettings } from "./voice"
 import { lazySchema, lazyValue } from "./lazy"
 import { SessionDraft, SessionLifecycle } from "./session-lifecycle"
+import { SessionLater } from "./session-place"
 
 /**
  * A whole number from `min` to `max`, as one schema with both bounds: `z.number().int().min().max()` builds three more schemas, each with
@@ -62,6 +63,12 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
   parentId: SessionId.optional(),
+  /** The session that started this one: the parent of a sub-agent, or the chat that opened it from its shell or with a tool. Absent for a chat a person opened and for a fork. */
+  launchedBy: SessionId.optional(),
+  /** Present while the chat waits in Later. */
+  later: SessionLater.optional(),
+  /** When the chat came back by itself (its hour came, or it needed an answer), so lists put it where it is seen: they order it by the later of this and its own activity. Kept for a week. */
+  backAt: z.number().int().nonnegative().optional(),
   agent: z.string().max(100).optional(),
   model: z.lazy(() => ModelChoice).optional(),
   permission: z.enum(["plan", "ask", "smart", "edits", "full"]).optional(),

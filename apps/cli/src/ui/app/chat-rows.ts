@@ -89,6 +89,7 @@ export function createChatRows(ctx: AppContext, actions: {
   searchBar: (width: number) => { row: Line; cursor: number } | undefined
   statusRow: (width: number) => Line
   statusRows: (width: number) => Line[]
+  modeTag: (width: number) => Line
   suggestionPool: ReturnType<typeof createPrompt>["suggestionPool"]
   /** True while a question waits behind what the person is typing; the prompt's rule says so. */
   questionHeld: () => boolean
@@ -296,11 +297,12 @@ export function createChatRows(ctx: AppContext, actions: {
     // Pending comments on the answer (docs/editor.md): the reply bar and the chips above the prompt, or the chips under it.
     const commentRows = inlineView ? { above: [] as Line[], below: [] as Line[], chip: undefined } : comments.rows({ width, height })
     // The minimal view has no footer of its own; rows the user (or a profile's look) set in `footerRows` are asked for, so they show,
-    // and so is the footer an extension draws in or beside (`footer.*` slots).
+    // and so is the footer an extension draws in or beside (`footer.*` slots). Otherwise its last row is blank, and only plan mode or an
+    // agent writes there.
     const extFooter = !!state.ext && extOn() && (["footer.replace", "footer.left", "footer.right"] as const).some((slot) => state.ext!.hasSlot(slot))
     const minimalRows = minimal && state.tuiProfile.showStatus && (state.tuiProfile.footerRows.length > 0 || extFooter) ? actions.statusRows(width) : []
     // A question card takes the prompt's place and the footer's: the screen bottom is the card, then one empty row.
-    const below: Line[] = asking ? [[]] : minimal ?[...commentRows.below, ...minimalRows, ...extBelow, ...(minimalRows.length ? [] : [[]])] :[...(preset === "minimal" ? [[]] : []), ...commentRows.below, ...(state.tuiProfile.showStatus ? actions.statusRows(width) : []), ...extBelow]
+    const below: Line[] = asking ? [[]] : minimal ?[...commentRows.below, ...minimalRows, ...extBelow, ...(minimalRows.length ? [] : [actions.modeTag(width)])] :[...(preset === "minimal" ? [[]] : []), ...commentRows.below, ...(state.tuiProfile.showStatus ? actions.statusRows(width) : []), ...extBelow]
     const ide = state.ideState
     const ideSelection = ide?.directory === input.directory && ide?.sessionId === state.sessionId ? ide?.report?.selection : undefined
     const ideKey = ideSelectionKey(ideSelection)

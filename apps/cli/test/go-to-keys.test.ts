@@ -39,7 +39,23 @@ describe("the key that opens Go to", () => {
     expect(h.app.sessionId).toBe(h.other)
   })
 
-  test("with text in the prompt ctrl+k keeps cutting to the end of the line; cmd+k opens over it, keeps the text and closes it again", async () => {
+  test("the key and Enter, again and again, go on through the chats instead of bouncing between two", async () => {
+    const chats = [ids("session"), ids("session"), ids("session")]
+    const h = appHarness({
+      width: 120, height: 36, mode: "balanced", sessionId: chats[0]!, directory: "/work/app",
+      reply: (command: CommandInput) => command.type === "session.list" ? reply({ sessions: chats.map((sessionId, at) => ({ sessionId, title: `Chat ${at}`, directory: "/work/app", createdAt: NOW - 9000, updatedAt: NOW - at * 1000, lastHumanAt: NOW - 8000 - at, lastSeq: 1, state: "idle", queued: 0 })) }) : undefined,
+    })
+    const visited: string[] = []
+    for (let step = 0; step < 3; step++) {
+      await h.app.onKey(CMD_K)
+      for (let turn = 0; turn < 40 && !(h.app.render(), h.text().join("\n")).includes("Chat 2"); turn++) await Bun.sleep(3)
+      await h.app.onKey("\r")
+      visited.push(h.app.sessionId)
+    }
+    expect(visited).toEqual([chats[1]!, chats[2]!, chats[0]!])
+  })
+
+  test("with text in the prompt ctrl+k keeps cutting to the end of the line; cmd+k opens over it, again goes one row down, and Esc gives the text back", async () => {
     const h = await app()
     await h.type("keep me")
     await h.app.onKey("\x01")
@@ -50,7 +66,11 @@ describe("the key that opens Go to", () => {
     await h.app.onKey(CMD_K)
     await h.settle()
     expect(h.screen()).toContain("Go to")
+    const picked = () => h.screen().split("\n").find((row) => /[❯›>▸] .{0,4}(Landing page|Open one)/.test(row))
+    expect(picked()).toContain("Landing page")
     await h.app.onKey(CMD_K)
+    expect(picked()).toContain("Open one")
+    await h.app.onKey("\x1b")
     expect(h.screen()).not.toContain("Go to")
     expect(h.screen()).toContain("draft")
   })
@@ -74,6 +94,9 @@ describe("the key that opens Go to", () => {
 test("a terminal's report of cmd+k is one key in any layout, with Caps Lock or not; with another modifier it is not", () => {
   for (const seq of ["\x1b[107;9u", "\x1b[107;73u", "\x1b[1083::107;9u"]) expect(translateKey(seq)).toBe(CMD_K)
   expect(translateKey("\x1b[107;11u")).toBe("\x1b[107;11u")
+  // Every ⌘ letter is read the same way: with the shifted character named, Caps Lock on or another layout.
+  for (const seq of ["\x1b[115;10u", "\x1b[115:83;10u", "\x1b[115;74u", "\x1b[1099::115;10u"]) expect(translateKey(seq)).toBe("\x1b[115;10u")
+  expect(translateKey("\x1b[122;9u")).toBe("\x1b[122;9u")
 })
 
 test("the help names cmd+k only once this terminal has sent it", async () => {

@@ -100,7 +100,7 @@ function withChats(bot: ExternalBotInfo, context: BotContext, now: number): Exte
   // The store matches a model by its start, so `acp:app-ana` would also bring the chats of `acp:app-anabel`.
   const of = (list: ((model: string) => SessionDetail[]) | undefined) => models.flatMap((model) => (list?.(model) ?? []).filter((session) => !session.model || session.model.model === model || session.model.model.startsWith(`${model}/`)))
   // A chat nobody used (no title, idle, nothing queued, a log that stops at its first events) is not listed: the sidebar draws the rest by title, and these would all read `Untitled session`.
-  const chats = of(context.sessionsOfModel).filter((session) => context.unusedChat ? !context.unusedChat(session.sessionId) : session.title.trim() !== "" || session.queued > 0 || session.state !== "idle" || session.lastSeq > UNUSED_CHAT_EVENTS)
+  const chats = of(context.sessionsOfModel).filter((session) => !session.later).filter((session) => context.unusedChat ? !context.unusedChat(session.sessionId) : session.title.trim() !== "" || session.queued > 0 || session.state !== "idle" || session.lastSeq > UNUSED_CHAT_EVENTS)
   // A session another chat started on the bot's model (asking it over ACP) is listed while it is busy: the bot works then, and the
   // terminal follows that session's pushes to see it stop.
   const listed = new Set(chats.map((session) => session.sessionId))
@@ -126,7 +126,8 @@ export async function listBots(context: BotContext, asked: { fresh?: boolean | u
   const report = context.agents()
   const now = (context.now ?? Date.now)()
   const bots: BotInfo[] = report.agents.filter(isBot).map((agent) => {
-    const sessions = context.sessions(agent.name)
+    // A chat left for later is in Later, not under its bot.
+    const sessions = context.sessions(agent.name).filter((session) => !session.later)
     const byProject = new Map<string, SessionDetail[]>()
     for (const session of sessions) byProject.set(session.directory, [...(byProject.get(session.directory) ?? []), session])
     return {

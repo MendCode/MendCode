@@ -2,8 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from "node:path"
 import { KEYBINDINGS_FILE } from "@mendcode/extension-api"
 import type { TuiActions } from "@mendcode/extension-api"
-import { CMD_K } from "../ui/keyboard-protocol"
-import { actionLabel, createBindings, KEY_ACTIONS, KEY_CONTEXTS, LEADER_KEY, MOUSE_GESTURES, type Bindings, type ContextEntry, type MouseGesture, type Bound, type BindingAction, type KeyAction, type KeyOverride } from "../ui/keymap"
+import { actionLabel, createBindings, KEY_ACTIONS, RETIRED_ACTION, KEY_CONTEXTS, LEADER_KEY, MOUSE_GESTURES, type Bindings, type ContextEntry, type MouseGesture, type Bound, type BindingAction, type KeyAction, type KeyOverride } from "../ui/keymap"
 
 /**
  * `<dataDir>/keybindings.json`: `{ "<key>": "<action>" | null }`. Keys are `ctrl+g`, `alt+x`, `f2`, `pgup`…,
@@ -51,10 +50,18 @@ export function parseKeySpec(spec: string): KeySpec {
   const name = text.toLowerCase()
   const leader = /^leader\+(shift\+)?(.)$/iu.exec(text)
   if (leader) return { ok: true, target: { kind: "leader", key: leader[1] ? leader[2]!.toUpperCase() : leader[2]!.toLowerCase(), label: `ctrl+x ${leader[1] ? "shift+" : ""}${leader[2]!.toLowerCase()}` } }
+  // `leader+ctrl+x`: the chord with ctrl still held. Not the control keys that are another key (ctrl+i is tab) or that cancel.
+  const held = /^leader\+ctrl\+([a-z])$/.exec(name)
+  if (held) {
+    const key = String.fromCharCode(held[1]!.charCodeAt(0) - 96)
+    return key !== LEADER_KEY && RESERVED.has(key) ? { ok: false, error: `ctrl+${held[1]} is reserved` } : { ok: true, target: { kind: "leader", key, label: `ctrl+x ctrl+${held[1]}` } }
+  }
   if (["enter", "return", "esc", "escape", "tab", "backspace"].includes(name)) return { ok: false, error: `${name} is reserved` }
   const fn = FUNCTION_KEYS[name]
   if (fn) return { ok: true, target: { kind: "direct", seqs: fn, label: name } }
-  if (name === "cmd+k") return { ok: true, target: { kind: "direct", seqs: [CMD_K], label: name } }
+  // ⌘V is the paste, whatever the file says: it never arrives as a key of its own.
+  const cmd = /^cmd\+(shift\+)?([a-z])$/.exec(name)
+  if (cmd && name !== "cmd+v") return { ok: true, target: { kind: "direct", seqs: [`\x1b[${cmd[2]!.charCodeAt(0)};${cmd[1] ? 10 : 9}u`], label: name } }
   const named = NAMED[name]
   if (named) return { ok: true, target: { kind: "direct", seqs: named, label: name } }
   const modified = /^(ctrl\+shift|alt\+shift|shift|ctrl|alt)\+(.+)$/.exec(name)
@@ -83,7 +90,7 @@ const PAGE_ID = /^[\w.:-]+$/
 
 /** An action name of `keybindings.json`: a built-in action, `command:<name>`, `page:<id>`, `modal:<id>` or `action:<id>`; undefined when it is none. */
 export function parseAction(value: string): BindingAction | undefined {
-  if ((KEY_ACTIONS as readonly string[]).includes(value)) return value as KeyAction
+  if ((KEY_ACTIONS as readonly string[]).includes(value) || value === RETIRED_ACTION) return value as KeyAction
   if (value.startsWith("command:") && COMMAND_NAME.test(value.slice(8))) return value as BindingAction
   for (const prefix of ["page:", "modal:", "action:"]) if (value.startsWith(prefix) && PAGE_ID.test(value.slice(prefix.length))) return value as BindingAction
   return undefined

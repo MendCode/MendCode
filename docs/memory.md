@@ -11,8 +11,8 @@ Use Memory to review what the agent remembers, approve proposals and control wha
 | 1 Pending | proposals from the agent and Dream, waiting for you |
 | 2 Saved | what the agent remembers |
 | 3 Archived | memories set aside; they can be restored |
-| 4 Dream | when Dream runs next, its budget, its recent runs and each run's safety report |
-| 5 Graph | saved memories and the links between them |
+| 4 Dream | when Dream runs next, its budget, and its runs as a journal: what each one read, saved and left for you |
+| 5 Graph | what MendCode knows, drawn in groups, with the links between memories |
 | 6 Policies | what becomes of a proposal, per category |
 | 7 Evolution | the Evolution mode and the skill and instruction suggestions it made |
 | 8 Extraction | memory switches, caps, maintenance policy and durable post-turn jobs |
@@ -22,7 +22,9 @@ On narrow terminals (under 64 cells) the tab row shows only the numbers.
 
 ## Pending, Saved and Archived
 
-Each row shows the memory's scope (`user`, `project` or `session`), `pinned` when it is, its category and who proposed it. The wide layout (120 cells and up) adds a detail panel.
+**Pending opens one proposal at a time**, as the question it asks: *Remember this?* (`new`), *Change this memory?* (`update`, with the text it replaces and the new one) or *Stop using this memory?* (`archive`). Under it are the reason, the words it rests on, where it would apply and who proposed it. The rest of the list stays at one line per proposal. From 120 cells the open proposal has its own panel beside the list (`Proposal 2 of 5`); on a narrower page it opens inside the list, with long texts cut.
+
+On Saved and Archived each row shows the memory's scope (`user`, `project` or `session`), `pinned` when it is, its category and whether an agent proposed it. From 120 cells a panel adds the whole text, where it came from, when the agent gets it and its evidence.
 
 Use `/` to filter by text, category, scope, or the word `pinned`. The list includes the session-scope memories of the project (`memory.list` with `session: "all"`).
 
@@ -46,11 +48,13 @@ A key that does not apply (pinning a pending memory, say) says why in a notice i
 
 Dream reads recent sessions and proposes memories. Its proposals follow their category's [policy](#categories-and-policies): by default they land in Pending.
 
-- The first row shows the daily time (set in `/setup`), the token budget (`dreamMaxTokens`, "default" when unset) and how many proposals wait.
-- Runs are listed newest first with their result and duration; a run made after a missed window is marked `recovered`.
+- The first row shows the daily time (set in `/setup`), the token budget (`dreamMaxTokens`, "default" when unset), how long until the next run where it fits, and how many proposals wait.
+- Runs are listed by day, newest first, with their result and duration; a run made after a missed window is marked `recovered`.
+- Under the list, the selected run says in a sentence what it read and what came of it, then its notes (or error), then each thing it noticed under **To review**, **Saved** or **Not kept**. The last row counts what it refused, the secrets it hid and the tokens it used.
+
 ### Read the safety report
 
-Under the list, you see the selected run's notes (or error) and its **safety report**: the trigger, what it read (sessions, reused digests, memories shown, characters sent), what it proposed and what became of each proposal, what it refused and why, secrets redacted in the evidence and in proposals, the model calls with input and output tokens (`estimated` when the provider reported none), the budget used and whether it stopped the run, what Evolution did, and any failure.
+`v` opens the selected run's **safety report**: the trigger, what it read (sessions, reused digests, memories shown, characters sent), what it proposed and what became of each proposal, what it refused and why, secrets redacted in the evidence and in proposals, the model calls with input and output tokens (`estimated` when the provider reported none), the budget used and whether it stopped the run, what Evolution did, and any failure.
 
 `dream.list` carries the report of the newest five runs only; moving to an older run asks for its report once (`dream.list` with `runId`), and a run recorded before reports existed says so.
 
@@ -363,17 +367,21 @@ The row also counts isolated memories and conflicts. A conflict turns it red.
 
 | key | does |
 |---|---|
-| arrows, `hjkl` | move to the nearest memory in that direction |
-| `enter`, `f` | switch between the view around the selected memory and the whole graph |
+| arrows, `hjkl` | move to the nearest memory in that direction; in the text form, `↑↓` walk the list and `←→` the groups |
+| `enter`, `f` | switch between the whole graph and the view around the selected memory |
 | `m` | mark the selected memory |
 | `c` | link the marked memory to the selected one (`related`) |
 | `x` | unlink the marked memory from the selected one |
 | `1`–`4`, `tab` | other tabs |
 | `esc` | back to the chat |
 
-The page has the same header as `/changes` (`Memory · dir …`, the keys on the right, the counts under it) and two titled boxes: **Graph** (the health row, the canvas and a legend) and **Memory** (the selected memory's text, scope, category, area, project and origin, then its links). On a narrow terminal the Memory box goes under the graph, and on a small one it shrinks to a line under it.
+The page has the same header as `/changes` (`Memory · dir …`, the keys on the right, the counts under it) and two titled boxes: **Graph** (the health row, the canvas and a legend) and **Memory** (the selected memory's text, when the agent gets it, where it came from, its scope, category, area and project, then its links and its evidence). Links read as sentences from that memory: `supported by`, `conflicts with`, `superseded by`. On a narrow terminal the Memory box goes under the graph, and on a small one it shrinks to a line under it.
 
-The canvas draws each link as a braille line: dotted for `related`, solid with an arrow for `supports` and `supersedes`, dashed for `conflicts`. A memory's dot takes the color of its category (the legend under the canvas names them), and the selected one is `◉`. In the whole graph, memories of the same category that no link joins are tied by a dotted line in that category's color, so each category reads as one group; these lines are only drawn, never saved. With `MENDCODE_GLYPHS=ascii` the canvas is plain characters.
+The tab opens on the whole graph. Each category is a group: its name with the number of memories, and the memories around it, joined to the name by dotted lines that are only drawn, never saved. Memories about you (`user` scope) have their own group, **About you**, when the project has memories too. The memories linked to the selected one stand out and the rest step back. `enter` puts the selected memory in the middle with only its links, each named on its line; a memory without links shows its group.
+
+The canvas draws each link as a braille line: dotted for `related`, solid with an arrow for `supports` and `supersedes`, dashed for `conflicts`. A memory's dot takes the color of its category (the legend under the canvas names them), and the selected one is `◉`. With `MENDCODE_GLYPHS=ascii` the canvas is plain characters.
+
+Where the canvas would be under 46 cells wide or 8 rows tall, the tab shows the same graph as text: the memories listed under their groups, the selected one open with its links. `enter` shows that memory alone, with its use and origin.
 
 The view shows up to 200 memories, the most linked first.
 

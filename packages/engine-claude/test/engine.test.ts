@@ -1243,6 +1243,13 @@ describe("claude engine permissions", () => {
     expect(moves).toEqual(["review", undefined])
   })
 
+  test("a plan approved on a read-only agent leaves the access as it was and is answered, not implemented", async () => {
+    const turn = await permissionTurn({ tool_name: "ExitPlanMode", input: { plan: "1. do it" } }, { mode: "plan", answer: () => ({ kind: "approve", scope: "once" }), engine: { planApplied: () => false } })
+    expect(turn.decision.behavior).toBe("deny")
+    expect((turn.decision as { message: string }).message).toContain("read-only")
+    expect(turn.modes).toEqual([])
+  })
+
   test("a plan review that ends without a decision tells the model it was interrupted, not that the user rejected it", async () => {
     const abandoned = await permissionTurn({ tool_name: "ExitPlanMode", input: { plan: "1. do it" } }, { mode: "plan", answer: () => ({ kind: "abandoned" }) })
     expect(abandoned.decision.behavior).toBe("deny")

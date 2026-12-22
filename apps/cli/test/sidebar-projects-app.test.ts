@@ -515,15 +515,14 @@ describe("sections are jumpable from the keyboard", () => {
     expect(picked(h)).toMatch(/calm/)
   })
 
-  test("the header says Tab changes section while the list has focus, and Tab does nothing to the list otherwise", async () => {
+  test("on a chat the header names the keys that move it and the way back, and Tab does nothing to the list without the focus", async () => {
     const h = chatApp({ profile: { sidebarProjectCount: 3, sidebarPreviewCount: 1 } })
     await until(h, "more projects")
-    expect(sidebarText(h)).not.toContain("tab section")
+    expect(sidebarText(h)).not.toContain("x tuck")
     await h.type("\t")
     expect(sidebarText(h)).not.toContain("→ prompt")
     await h.type(LEFT)
-    expect(sidebarText(h)).toContain("tab section")
-    expect(sidebarText(h)).toContain("→ prompt")
+    expect(sidebarText(h)).toContain("x tuck l later u undo → prompt")
   })
 })
 
