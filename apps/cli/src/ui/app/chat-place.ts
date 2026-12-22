@@ -2,7 +2,7 @@ import type { SessionId, SessionPlaceItem, SessionPlaceResult, SessionSummary } 
 import { marksFor, type Line } from "../theme"
 import { fit, spread } from "../../view/deck"
 import { modalCard, modalLayout, type CardOverlay } from "../../view/modal-card"
-import { nextChat, nextInList } from "../../view/next-chat"
+import { externalModel, nextChat, nextInList } from "../../view/next-chat"
 import { parseSnooze, snoozeChoices, snoozeLabel, type SnoozeChoice } from "../../view/snooze-time"
 import { isAway, projectSessions, sidebarStops } from "../../view/sidebar"
 import { autoSettled } from "../../view/sidebar-marks"
@@ -88,19 +88,22 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     const beside = tucked && nextInList({ rows, from: tucked.sessionId, gone: moved, find })
     if (beside) return deps.switchSession(beside)
     const seen = state.sidebarSeen
+    const hostOf = tucked && await state.sidebarBots?.hosts()
+    if (state.sessionId !== from) return
+    const owned = tucked && (hostOf?.(tucked) ?? externalModel(tucked)) !== undefined
     const pick = (sessions: readonly SessionSummary[]) => nextChat({
-      sessions, tucked, gone: moved, visits: { ...(state.visits ?? NO_VISITS), walk: [] },
+      sessions, tucked, hostOf, gone: moved, visits: { ...(state.visits ?? NO_VISITS), walk: [] },
       unread: (session) => session.updatedAt > (seen?.get(session.sessionId) ?? Number.POSITIVE_INFINITY),
     })
     let next = pick(known())
     if (!next) {
       // A terminal whose list is hidden may hold none of them: the daemon is asked once before a new chat is made.
-      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, limit: 100, ...(!tucked?.agent && input.directory ? { directory: tucked?.directory ?? input.directory } : {}) })
+      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, limit: 100, ...(!owned && input.directory ? { directory: tucked?.directory ?? input.directory } : {}) })
       if (state.sessionId !== from) return
       if (reply.ok) next = pick((reply.result?.sessions as SessionSummary[] | undefined) ?? [])
     }
     if (next) return deps.switchSession(next.sessionId)
-    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", directory: tucked?.directory ?? input.directory ?? "", title: "", ...(tucked?.agent ? { agent: tucked.agent } : {}), ...(reuseEmpty ? { reuseEmpty: true } : {}) })
+    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", directory: tucked?.directory ?? input.directory ?? "", title: "", ...(tucked?.agent ? { agent: tucked.agent } : {}), ...(tucked?.model && externalModel(tucked) ? { choice: tucked.model } : {}), ...(reuseEmpty ? { reuseEmpty: true } : {}) })
     let reply = await create(true)
     // The blank chat it would reuse may be one that was just put away.
     if (reply.ok && moved.has(String(reply.result?.sessionId))) reply = await create(false)

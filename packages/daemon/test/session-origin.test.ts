@@ -98,6 +98,15 @@ describe("what the daemon records", () => {
     expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
     expect(daemon.store.userMessages(sessionId).map((message) => message.text)).toEqual(["/hang", "always answer in Spanish"])
     expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang"])
+    // Taken back, no turn ever has it; rewritten, a turn has only the new words.
+    const queued = () => daemon.store.queueOf(sessionId).at(-1)!.queueId
+    expect((await person.send({ type: "queue.remove", sessionId, queueId: queued() })).ok).toBe(true)
+    await person.send({ type: "user.submit", sessionId, text: "always answer in French", attachments: [] })
+    expect((await person.send({ type: "queue.edit", sessionId, queueId: queued(), text: "say hello" })).ok).toBe(true)
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang"])
+    expect((await person.send({ type: "queue.promote", sessionId, queueId: queued() })).ok).toBe(true)
+    for (let tries = 0; tries < 200 && daemon.store.queueOf(sessionId).length; tries++) await Bun.sleep(5)
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang", "say hello"])
   })
 
   test("session.list exposes origin and lastHumanAt, and a session made without a person has no lastHumanAt", async () => {

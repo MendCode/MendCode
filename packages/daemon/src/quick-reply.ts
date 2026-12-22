@@ -154,6 +154,9 @@ export function createQuickReplies(input: QuickReplyInput) {
       const text = quickReplyText((await input.ask({ sessionId, question, attachments, lastModelAt: lastModelAt(events), signal: AbortSignal.any([call.signal, AbortSignal.timeout(QUICK_REPLY.timeoutMs)]) })) ?? "")
       // The agent was faster: its own words are the answer.
       if (!text || stopped || state(entry.event) === "settled") return
+      // One of the others was taken back or rewritten meanwhile: this answer holds its words, so what is left is asked again.
+      const still = messages.filter((message) => state(message) !== "settled")
+      if (still.length < messages.length) return await settle(sessionId, { event, messages: still }, second)
       const shown = entry.event.displayText ?? entry.event.text
       input.publish({ sessionId, queueId: entry.event.queueId, message: shown.slice(0, 200), sentAt: entry.event.at, text }, messages.map((message) => message.displayText ?? message.text).join("\n\n"), messages.map((message) => message.queueId))
     } catch {

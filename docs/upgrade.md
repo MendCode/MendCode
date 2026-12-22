@@ -191,7 +191,7 @@ A terminal-only edit therefore does not make a daemon look old. `scripts/build.t
 - Older and in use: nothing is stopped and nothing is said; it keeps working and is replaced the next time a terminal finds it idle. `/daemon` says `(older than this terminal)`.
 - `/daemon` shows the build and work. `/daemon restart` schedules a restart when running work ends. In the shell, `mendcode daemon restart` refuses a busy daemon unless you pass `--force`.
 
-`mendcode daemon restart --force` waits up to 120 seconds for commands, background tasks and agents before stopping them. Set `--grace SECONDS` from 0 to 3,600 to change this wait. It does not wait for approval answers. Interrupted turns resume after the restart.
+`mendcode daemon restart --force` waits up to 120 seconds for commands, background tasks and agents before stopping them. Set `--grace SECONDS` from 0 to 3,600 to change this wait. It does not wait for approval answers. An interrupted turn can get a follow-up turn after the restart, unless `resumeAfterRestart` is off or it is over a limit; your own `!` commands are never run again. See [resuming after a restart](automation.md#resume-after-a-daemon-restart).
 
 ### Restart this terminal
 

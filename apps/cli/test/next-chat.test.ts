@@ -32,6 +32,28 @@ describe("the chat that opens next", () => {
   })
 })
 
+describe("the chat before a tucked one, when its row is not drawn", () => {
+  const before = (tucked: SessionSummary, sessions: SessionSummary[], hostOf?: (session: SessionSummary) => string | undefined) => nextChat({ sessions, gone: new Set([tucked.sessionId]), unread: () => false, tucked, hostOf })?.sessionId as string | undefined
+  const at = (id: string, lastHumanAt: number, extra: Partial<SessionSummary> = {}) => chat(id, { lastHumanAt, ...extra })
+
+  test("a chat of an agent that is no bot stays in its folder, beside chats of other agents", () => {
+    const open = at("open", 9, { agent: "careful" })
+    const all = [open, at("elsewhere", 8, { agent: "careful", directory: "/other" }), at("same", 7, { agent: "build" })]
+    expect(before(open, all, () => undefined)).toBe("same")
+    expect(before(open, all)).toBe("same")
+  })
+  test("a bot's chat goes to the bot's earlier one, in any folder", () => {
+    const open = at("open", 9, { agent: "helper" })
+    const all = [open, at("plain", 8), at("bots", 7, { agent: "helper", directory: "/other" })]
+    expect(before(open, all, (session) => session.agent)).toBe("bots")
+  })
+  test("so does a chat of an external agent, whichever model it runs", () => {
+    const open = at("open", 9, { model: { model: "acp:ana/one" } })
+    const all = [open, at("plain", 8), at("anas", 7, { model: { model: "acp:ana/two" }, directory: "/other" })]
+    expect(before(open, all)).toBe("anas")
+  })
+})
+
 describe("the chat under it in the list", () => {
   const chats = [chat("a"), chat("b", { state: "generating" }), chat("c", { directory: "/other" }), chat("child", { parentId: "c" as never }), chat("away", { archivedAt: 5 })]
   const next = (rows: string[], from: string, gone: string[] = [from]) => nextInList({ rows, from, gone: new Set(gone), find: (id) => chats.find((one) => one.sessionId === id) }) as string | undefined

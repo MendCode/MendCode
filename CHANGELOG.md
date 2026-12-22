@@ -92,6 +92,16 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ### Fixed
 
+- **Needs you** lists what a sub-agent asks, and a notice you open can still be read whole, with its link.
+- Tucking away the last chat of an external agent opens a new one with that agent, and a chat that merely uses one of your agents stays in its folder.
+- After a lost connection, a chat that got a message meanwhile moves to its place in the list, and **Go to** never starts on the chat already open.
+- With DeepSeek, a sub-agent no longer makes its parent lose its earlier reasoning, and setup calls no external agent official by its name alone.
+- An instruction you took back or rewrote before it was read never lets the agent save a memory for every project.
+- A plain "yes" in another chat brings its short result back to the chat that asked.
+- A program tied to one folder can no longer bring back chats of another one by tying its own to them.
+- A quick answer that was being written when you took one of the messages back no longer carries it to the agent.
+- In a remote terminal, clicking the first folder of **Go to** opens that folder, not the path typed so far.
+- With Codex, a task you approved and cancelled before it was sent leaves nothing approved for the next message.
 - A chat opened with an effort that does not exist is refused, instead of opening on the default model.
 - When Claude Code cannot compact, its running process goes back to its normal compaction point, and a compaction long after the last call is no longer missed when the chat resumes.
 - Making the window taller while reading near the end no longer hides the last row without the button to jump to it.

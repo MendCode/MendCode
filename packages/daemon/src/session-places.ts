@@ -144,7 +144,7 @@ export function createSessionPlaces(input: {
       } else if (item.place === "tucked") {
         if (before.place === "tucked") continue
         store.setSessionArchived(id, true)
-        const by = chosen ? tiedTo(item) : root
+        const by = chosen ? tiedTo(item, options.within) : root
         write(id, by ? { by } : undefined)
         if (chosen && options.reason) input.reason(id, redactSecrets(options.reason).text.slice(0, 400))
         if (!input.working(id) && !input.asking(id)) input.ended(id)
@@ -152,7 +152,7 @@ export function createSessionPlaces(input: {
         const until = item.until ?? null
         if (before.place === "later" && before.until === until) continue
         if (before.place === "tucked") { store.setSessionArchived(id, false); input.reason(id, undefined) }
-        const by = chosen ? tiedTo(item) : root
+        const by = chosen ? tiedTo(item, options.within) : root
         write(id, { until, ...(by ? { by } : {}) })
       }
       moved.push(before)
@@ -162,7 +162,8 @@ export function createSessionPlaces(input: {
     return { moved, working: members.filter((member) => input.working(member.id)).length, waiting: members.filter((member) => input.asking(member.id)).length }
   }
   /** Only what the undo says ties a chat named on its own: two put away together by hand come back each at its own hour. */
-  const tiedTo = ({ sessionId, by }: SessionPlaceItem) => by && by !== sessionId && store.hasSession(by) ? by : undefined
+  // A tie brings the other chat back too, so it holds only to one this chat was started from, that whoever asks may move.
+  const tiedTo = ({ sessionId, by }: SessionPlaceItem, within?: (id: SessionId) => boolean) => by && launchers(sessionId).includes(by) && within?.(by) !== false ? by : undefined
   function launchers(id: SessionId) {
     const line: SessionId[] = []
     for (let up = store.sessionLauncher(id); up && up !== id && !line.includes(up) && line.length < MAX_DEPTH; up = store.sessionLauncher(up)) line.push(up)

@@ -358,7 +358,7 @@ export function createSlash(ctx: AppContext, actions: {
       case "needs-you": {
         if (input.screen.inline) { say("Open the full terminal to use Needs you", "info"); break }
         const [waiting, notices] = await Promise.all([
-          input.send({ type: "session.list", state: "waiting", archived: true, limit: 500 }),
+          input.send({ type: "session.list", state: "waiting", archived: true, roots: false, limit: 500 }),
           input.remote ? undefined : input.send({ type: "needs-you.list" }),
         ])
         if (!waiting.ok) { fail(waiting.error.message); break }
@@ -367,18 +367,22 @@ export function createSlash(ctx: AppContext, actions: {
           rows.push({ id: chat.sessionId, kind: "chat", name: chat.pending || chat.title || "Untitled chat", where: chat.pendingKind ?? "approval", mark: chat.pendingKind ?? "approval" })
         }
         // Two notices of one chat are two rows, so a notice's row carries its own id. Opening it is having read it.
-        const noticeOf = new Map<string, SessionId>()
+        const noticeOf = new Map<string, { sessionId: SessionId; full: string }>()
         if (notices?.ok) {
-          for (const item of (notices.result?.items ?? []) as Array<{ id: string; sessionId: SessionId; text: string; createdAt: number }>) {
-            noticeOf.set(item.id, item.sessionId)
-            rows.push({ id: item.id, kind: "chat", name: item.text, where: state.sessions.find((s) => s.sessionId === item.sessionId)?.title || "Agent notice", at: item.createdAt })
+          for (const item of (notices.result?.items ?? []) as Array<{ id: string; sessionId: SessionId; text: string; createdAt: number; link?: string }>) {
+            const full = item.link ? `${item.text}\n${item.link}` : item.text
+            noticeOf.set(item.id, { sessionId: item.sessionId, full })
+            rows.push({ id: item.id, kind: "chat", name: item.text, where: state.sessions.find((s) => s.sessionId === item.sessionId)?.title || "Agent notice", at: item.createdAt, detail: { fields: [], message: full, whole: true } })
           }
         } else if (notices) say("Agent notices unavailable on this daemon", "warning")
         const picker = state.goTo ??= (await import("./go-to")).createGoTo(ctx)
         await picker.show({ title: "Needs you", folders: [], base: "", home: "", remote: false, start: async () => {}, attention: { rows, open: async (id) => {
-          const owner = noticeOf.get(id)
-          await switchSession(owner ?? id as SessionId)
-          if (owner) await input.send({ type: "needs-you.dismiss", noticeId: id })
+          const notice = noticeOf.get(id)
+          await switchSession(notice?.sessionId ?? id as SessionId)
+          if (!notice) return
+          // It leaves the inbox now and the chat does not hold it: it is said whole here, and F4 still opens it once this goes.
+          say(notice.full, "info", { title: "Agent notice" })
+          await input.send({ type: "needs-you.dismiss", noticeId: id })
         } } })
         break
       }

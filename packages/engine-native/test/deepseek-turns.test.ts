@@ -67,6 +67,22 @@ test("DeepSeek conserva todas las respuestas solo en la sesión activa", async (
   expect(bodies).toHaveLength(6)
 })
 
+test("un sub-agente dentro del turno no borra el razonamiento de quien lo lanzó", async () => {
+  const bodies: any[] = []
+  const provider = createChatCompletionsProvider({ id: "deepseek", model, baseUrl, fetch: async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    if (bodies.length > 1) return response(`estado${bodies.length}`)
+    const chunk = (delta: object, finish_reason?: string) => `data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`
+    const call = { index: 0, id: "t", function: { name: "task", arguments: JSON.stringify({ description: "busca", prompt: "Busca" }) } }
+    return new Response(`${chunk({ reasoning_content: "estado1" })}${chunk({ tool_calls: [call] }, "tool_calls")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
+  } })
+  const engine = createNativeEngine({ provider, history: memoryHistory(), tools: [tool], subagents: true, cwdFor: () => "/srv/app", system: () => "", compactionPrompt: "Resume", retries: 0 })
+  await engine.runTurn(turn({ text: "Lanza uno" }).input)
+  expect(bodies).toHaveLength(3)
+  expect(bodies[1].messages.some((m: any) => m.role === "assistant")).toBe(false)
+  expect(bodies[2].messages.filter((m: any) => m.role === "assistant").map((m: any) => m.reasoning_content)).toEqual(["estado1"])
+})
+
 test("un saludo que DeepSeek responde sin razonar no corta el siguiente mensaje", async () => {
   const bodies: any[] = []
   const provider = createChatCompletionsProvider({ id: "deepseek", model: "deepseek-flash", baseUrl, fetch: async (_, init) => {

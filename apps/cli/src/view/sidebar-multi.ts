@@ -344,14 +344,17 @@ function rankedChats(input: MultiInput): MultiInput {
   for (const bot of [...(input.bots?.bots ?? []), ...(input.bots?.external ?? [])]) {
     for (const project of bot.projects ?? []) for (const member of project.sessions) {
       present.add(member.sessionId)
-      if (!ranks.has(member.sessionId) && member.orderAt !== undefined) ranks.set(member.sessionId, member.orderAt)
+      if (member.orderAt === undefined) continue
+      const rank = ranks.get(member.sessionId)
+      // At rest, a newer message than the kept place is of a turn whose start was never told here (a lost connection).
+      if (rank === undefined || (member.status === "idle" && member.orderAt > rank)) ranks.set(member.sessionId, member.orderAt)
     }
   }
   const sessions = input.sessions.map(session => {
     if (session.parentId) return session
     const id = session.sessionId
     present.add(id)
-    const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0)
+    const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0, session.state === "idle" && !session.queued ? session.lastHumanAt ?? 0 : 0)
     ranks.set(id, rank)
     return rank === sessionOrderAt(session) ? session : { ...session, orderAt: rank }
   })

@@ -1786,7 +1786,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
      * Later edits to a queued text are not applied: the text is what was submitted. `origin` `cli` reads the prompts of a
      * headless run instead.
      */
-    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined; origin?: "tui" | "cli"; /** Only what a turn already took: not what still waits in the queue. */ read?: boolean } = {}): Array<{ id: string; text: string; at: number }> {
+    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined; origin?: "tui" | "cli"; /** Only what a turn took, in the words it took: not what still waits, nor what was taken back. */ read?: boolean } = {}): Array<{ id: string; text: string; at: number }> {
       const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)))
       const sinceAt = typeof options.since === "number" ? options.since : undefined
       const rows = db.query<OwnEventRow, [string, number]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND type = 'queue.added' AND at > ? ORDER BY seq").all(sessionId, sinceAt ?? -1)
@@ -1794,14 +1794,35 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         ? sealedTurns.all(sessionId).filter((row) => row.type === "queue.added" && (sinceAt === undefined || row.at > sinceAt))
         : []
       const decode = ownEvent(sessionId)
-      const waiting = new Set(options.read ? this.queueOf(sessionId).map((entry) => entry.queueId) : [])
+      const read = options.read ? this.readMessages(sessionId, sinceAt) : undefined
       const typed = older.concat(rows).flatMap((row) => {
         const event = decode(row)
-        if (event.type !== "queue.added" || waiting.has(event.queueId) || event.origin !== (options.origin ?? "tui") || event.notice || event.compact || event.shell) return []
-        return [{ id: event.messageId ?? event.queueId, text: event.displayText ?? event.authorityText ?? event.text, at: event.at }]
+        if (event.type !== "queue.added" || event.origin !== (options.origin ?? "tui") || event.notice || event.compact || event.shell) return []
+        const edited = read?.edited.get(event.queueId)
+        // A turn began with it, or a running one showed it as read: under its own item id, or in its words when it had none.
+        if (read && !read.taken.has(event.queueId) && !(event.messageId ? read.taken.has(event.messageId) : read.texts.has(edited ?? event.text))) return []
+        return [{ id: event.messageId ?? event.queueId, text: edited ?? event.displayText ?? event.authorityText ?? event.text, at: event.at }]
       })
       const after = typeof options.since === "string" ? typed.findIndex((entry) => entry.id === options.since) : -1
       return (after >= 0 ? typed.slice(after + 1) : typed).slice(-limit)
+    },
+    /** What the turns of a session took: the queue and item ids of the messages, their words, and the last wording of the edited ones. */
+    readMessages(sessionId: SessionId, sinceAt = -1) {
+      const rows = db.query<OwnEventRow, [string, number]>(`SELECT e.seq, e.type, e.at, e.payload FROM events e WHERE e.session_id = ?1 AND e.at > ?2 AND (e.type IN ('turn.started', 'queue.edited')
+        OR (e.type = 'item.started' AND json_extract(e.payload, '$.kind') = 'user_message')
+        OR (e.type = 'item.completed' AND json_extract(e.payload, '$.itemId') IN (SELECT json_extract(s.payload, '$.itemId') FROM events s WHERE s.session_id = ?1 AND s.type = 'item.started' AND json_extract(s.payload, '$.kind') = 'user_message'))) ORDER BY e.seq`).all(sessionId, sinceAt)
+      const older = sealedTurns.sealedThrough(sessionId) > 0 ? sealedTurns.all(sessionId).filter((row) => row.at > sinceAt) : []
+      const decode = ownEvent(sessionId)
+      const [taken, texts, edited, items] = [new Set<string>(), new Set<string>(), new Map<string, string>(), new Set<string>()]
+      for (const row of older.concat(rows)) {
+        if (!["turn.started", "queue.edited", "item.started", "item.completed"].includes(row.type)) continue
+        const event = decode(row)
+        if (event.type === "turn.started") for (const id of [event.queueId, ...(event.joinedQueueIds ?? [])]) taken.add(id)
+        else if (event.type === "queue.edited") edited.set(event.queueId, event.text)
+        else if (event.type === "item.started" && event.kind === "user_message") { taken.add(event.itemId); items.add(event.itemId) }
+        else if (event.type === "item.completed" && items.has(event.itemId) && event.text !== undefined) texts.add(event.text)
+      }
+      return { taken, texts, edited }
     },
     lastTurnStatus(sessionId: SessionId) {
       return db.query<{ status: string }, [string]>("SELECT status FROM turns_read WHERE session_id = ? AND reverted = 0 ORDER BY seq DESC LIMIT 1").get(sessionId)?.status

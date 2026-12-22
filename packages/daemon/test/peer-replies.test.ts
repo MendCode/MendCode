@@ -34,7 +34,7 @@ function boot() {
   const start = (queueId: QueueId = ids("queue"), extra: Record<string, unknown> = {}) => { const turnId = ids("turn"); emit({ type: "turn.started", turnId, queueId, ...extra }); return turnId }
   const end = (turnId: TurnId, type = "turn.completed") => emit({ type, turnId })
   /** A whole turn the user starts in the worker's chat. */
-  const userTurn = (answer: string) => { const turnId = start(); reads(turnId, "go on", false); say(turnId, answer); end(turnId) }
+  const userTurn = (answer: string, said = "and what about the other thing?") => { const turnId = start(); reads(turnId, said, false); say(turnId, answer); end(turnId) }
   const ask = async (text: string) => { const record = await commands.create(asker, worker, { kind: "peer_message", text }); return { record, notice: sent.at(-1)! } }
   const answers = () => sent.filter((each) => each.to === asker).map((each) => each.text)
   return { store, commands: () => commands, restart: () => { commands = open(); commands.recover() }, emit, say, reads, start, end, userTurn, ask, answers, worker, asker }
@@ -123,6 +123,24 @@ describe("every message between chats gets its answer", () => {
     h.userTurn("The login guard is fixed.")
     expect(h.answers()).toHaveLength(2)
     expect(h.answers()[1]).toEndWith("The login guard is fixed.")
+  })
+
+  test("a bare yes to the question brings its short result back; after another matter, a yes is about that one", async () => {
+    const h = boot()
+    const first = h.start((await h.ask("fix the guard")).notice.queueId)
+    h.say(first, "Do you allow me to fix it?")
+    h.end(first)
+    h.userTurn("Fixed: 79 tests pass.", "Sí, dale")
+    expect(h.answers()).toHaveLength(2)
+    expect(h.answers()[1]).toEndWith("Fixed: 79 tests pass.")
+    const second = h.start((await h.ask("fix the guard")).notice.queueId)
+    h.say(second, "Do you allow me to fix it?")
+    h.end(second)
+    h.userTurn("Your salary spreadsheet is ready. Shall I mail it?", "make my salary spreadsheet")
+    h.userTurn("Mailed.", "yes")
+    expect(h.answers()).toHaveLength(3)
+    h.userTurn("Done: 79 pass.", "you can fix that guard now")
+    expect(h.answers()).toHaveLength(4)
   })
 
   test("a message still in the queue is not taken as read because one that holds its words was", async () => {

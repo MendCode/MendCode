@@ -1025,9 +1025,12 @@ export function createNativeEngine(options: {
   /** The latest call of a turn in plan mode, for a question about it (`answerAside`): `lastMain` never holds one. */
   const lastPlan = new Map<SessionId, SharedPrefix>()
   // DeepSeek needs even the final answers of earlier turns. Never attach this state to stored history.
-  const deepseekTurns = new Map<SessionId, Map<number, { digest: string; state: ReasoningState }>>()
+  type DeepseekTurns = Map<number, { digest: string; state: ReasoningState }>
+  const deepseekTurns = new Map<SessionId, DeepseekTurns>()
+  /** The same for a sub-agent that runs inside its parent's turn: it has the parent's session id but a conversation of its own. */
+  const childDeepseekTurns = new WeakMap<ModelMessage[], DeepseekTurns>()
   function restoreDeepseek(sessionId: SessionId, model: string, history: ModelMessage[], request: ModelMessage[], background: boolean) {
-    const turns = deepseekTurns.get(sessionId)
+    const turns = childDeepseekTurns.get(history) ?? deepseekTurns.get(sessionId)
     const hash = createHash("sha256")
     const direct = model.replace(/^deepseek:/, "")
     if (!background && turns) for (const index of turns.keys()) if (index >= history.length) turns.delete(index)
@@ -2597,9 +2600,10 @@ export function createNativeEngine(options: {
       const state = reply.reasoning
       messages.push({ role: "assistant", content: reply.text, toolCalls: reply.toolCalls, ...(state && state.provider !== "deepseek" ? { reasoning: state } : {}) })
       if (state?.provider === "deepseek" && !input.signal.aborted) {
-        const turns = deepseekTurns.get(input.sessionId) ?? new Map()
+        const own = childDeepseekTurns.get(messages)
+        const turns = own ?? deepseekTurns.get(input.sessionId) ?? new Map()
         turns.set(boundary, { digest: historyDigest(messages), state })
-        deepseekTurns.set(input.sessionId, turns)
+        if (!own) deepseekTurns.set(input.sessionId, turns)
       }
       await loop.persist?.()
       // A generated image is a file the model can use: without its path the model sees the picture and cannot save it anywhere.
@@ -2861,6 +2865,7 @@ export function createNativeEngine(options: {
       },
     }
     const messages: ModelMessage[] = fork ? [...fork.messages, { role: "user", content: forkPrompt(args.prompt, profile) }] : [{ role: "user", content: args.prompt }]
+    childDeepseekTurns.set(messages, new Map())
     // The sub-agent gets the same project (MCP) tools the parent had this turn.
     // An in-process child (no daemon registry) holds the limits of the turn that launched it as well.
     const sessionLimits = options.runLimits?.(input.sessionId), turnExcluded = input.turnOptions?.excludeTools ?? []

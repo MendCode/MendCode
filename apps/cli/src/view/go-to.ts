@@ -36,6 +36,8 @@ export type GoRow = {
   icon?: Span
   state?: Span
   at?: number
+  /** What the side of a wide card says of it, when the row brings its own. */
+  detail?: GoDetail
 }
 export type GoLine = { head: string; total: number } | { row: GoRow; at: number }
 export type GoList = { lines: GoLine[]; rows: GoRow[]; total: number }
@@ -158,7 +160,7 @@ export function folderRow(choice: FolderChoice, ascii: boolean | undefined): GoR
   }
 }
 
-export type GoDetail = { fields: ReadonlyArray<readonly [label: string, value: string]>; message?: string | undefined }
+export type GoDetail = { fields: ReadonlyArray<readonly [label: string, value: string]>; message?: string | undefined; /** Every line of the message, not its start. */ whole?: boolean }
 export type GoDraw = {
   query: string
   /** The picked tab; undefined hides them (the window that only asks for a folder). */
@@ -240,7 +242,7 @@ function detailRows(input: GoDraw, width: number): Line[] {
   const state: Line = [...(row.state ? [row.state] : []), ...(age ? [{ text: row.state ? ` · ${age}` : age, fg: "muted" as const }] : [])]
   const rows: Line[] = [...wrap(row.name, width).slice(0, 2).map((text): Line => [{ text, fg: "text", bold: true }]), ...(row.tag ? [[{ text: row.tag.text, fg: row.tag.fg }]] : []), ...(state.length ? [state] : []), []]
   for (const [label, value] of input.detail?.fields ?? []) rows.push([{ text: label.padEnd(9), fg: "muted" }, { text: truncateEnd(value, width - 9), fg: "text" }])
-  if (input.detail?.message) rows.push([], [{ text: "About", fg: "muted" }], ...wrap(input.detail.message, width).slice(0, 4).map((text): Line => [{ text, fg: "text" }]))
+  if (input.detail?.message) rows.push([], [{ text: input.detail.whole ? "In full" : "About", fg: "muted" }], ...wrap(input.detail.message, width).slice(0, input.detail.whole ? undefined : 4).map((text): Line => [{ text, fg: "text" }]))
   return rows
 }
 

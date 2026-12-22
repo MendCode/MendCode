@@ -676,6 +676,13 @@ export function createSidebarBots(ctx: AppContext) {
     return external ? externalBotId(external) : undefined
   }
 
+  /** Tells the bot of any chat, once the bots are known: asked for here when the list was never drawn. Undefined without bots. */
+  async function hosts(): Promise<((session: SessionSummary) => string | undefined) | undefined> {
+    if (!botsOn()) return undefined
+    if (!report) await loadBots().catch(() => undefined)
+    return (session) => hostOfRow(session.sessionId, session)
+  }
+
   /**
    * `n` on a row, or a click on the `+` that ends it: a new chat where the row says. A project (or one of its sessions) starts it in
    * that folder at once; a bot (or one of its chats) asks for the folder first, the open one on top, so Enter twice is a chat with
@@ -1100,5 +1107,5 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

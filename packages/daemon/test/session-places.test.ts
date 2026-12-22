@@ -271,6 +271,17 @@ test("two chats left for later by name, without their family, each come back at 
   expect(await idsOf({ place: "later" })).toEqual([child])
 })
 
+test("a chat cannot be tied to one it was not started from, which its question would bring back", async () => {
+  h = await boot()
+  const [mine, other] = [await openSession(h), await openSession(h)]
+  const child = await opened(mine)
+  await placed([{ sessionId: other, place: "tucked" }])
+  await placed([{ sessionId: mine, place: "later", by: other }, { sessionId: child, place: "later", by: mine }])
+  const back = (await placed([{ sessionId: mine, place: "list" }, { sessionId: child, place: "list" }])).moved
+  expect(back.find((item) => item.sessionId === mine)).not.toHaveProperty("by")
+  expect(back.find((item) => item.sessionId === child)).toMatchObject({ by: mine })
+})
+
 test("every kept place is read at the start, however many there are", async () => {
   const dir = keptDir()
   h = await boot({ dir })

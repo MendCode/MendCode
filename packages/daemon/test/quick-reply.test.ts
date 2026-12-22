@@ -116,6 +116,19 @@ describe("when it answers", () => {
     expect(replies).toMatchObject([{ queueId: "q1" }])
   })
 
+  test("one taken back while the answer is written is in no answer: what is left is asked again", async () => {
+    let calls = 0
+    const { log, prompts, replies, send } = setup(async () => {
+      if (++calls === 1) { log.push(queue("q2")); return "about both" }
+      return "about the second"
+    })
+    send("q1", "delete it all"); send("q2", "second")
+    await pause(60)
+    expect(prompts[0]).toContain("delete it all")
+    expect(prompts[1]).not.toContain("delete it all")
+    expect(replies).toMatchObject([{ queueId: "q2", text: "about the second" }])
+  })
+
   test("no call when the agent answers within the wait, read or not", async () => {
     const { log, prompts, send } = setup()
     send("q1", "hello")

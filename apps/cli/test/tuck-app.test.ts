@@ -84,6 +84,15 @@ describe("tucking the open chat away", () => {
     expect(alone.app.sessionId).toBe(alone.created)
   })
 
+  test("with no chat left of an external agent, the new one runs on that agent, and the search was not for one folder", async () => {
+    const h = await app(() => ({ open: { model: { model: "acp:ana/one" } }, older: { archivedAt: 5 }, recent: { archivedAt: 5 } }))
+    const asked = h.sentOf("session.list").length
+    await h.type("/tuck\r")
+    expect(h.app.sessionId).toBe(h.created)
+    expect(h.sentOf("session.list").slice(asked).find((command) => "hideEmpty" in command)).not.toHaveProperty("directory")
+    expect(h.sentOf("session.create").at(-1)).toMatchObject({ choice: { model: "acp:ana/one" } })
+  })
+
   test("in the list of every project it goes down row by row, into the next folder too", async () => {
     const h = await app(() => ({ older: { directory: "/work/other" } }), { inspectProject: async () => ({ git: true }), profile: { sidebarProjects: "all", sidebarStyle: "classic" } as never })
     h.screen()

@@ -208,6 +208,35 @@ describe("codex engine (fake app-server)", () => {
     } finally { engine.stop() }
   })
 
+  test("a confirmed assignment cancelled before it is sent leaves its yes on no later turn", async () => {
+    const aborter = new AbortController()
+    const bound = new Map<string, string>()
+    let started = 0
+    const fake = fakeCodex(({ method }, api) => {
+      if (method === "thread/start") {
+        if (++started === 1) aborter.abort()
+        return { thread: { id: `thr${started}` } }
+      }
+      if (method !== "turn/start") return {}
+      queueMicrotask(() => api.notify("turn/completed", { threadId: `thr${started}`, turn: { id: "turn1", status: "completed" } }))
+      return { turn: { id: "turn1" } }
+    })
+    const engine = createCodexEngine({ cwd: "/repo", transportFactory: () => fake.transport, bindings: { get: (id) => bound.get(id), set: (id, thread) => void bound.set(id, thread) } })
+    const ids = createIdFactory()
+    const input: TurnInput = { sessionId: ids("session"), turnId: ids("turn"), text: "peer task", attachments: [], signal: aborter.signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {}, confirmedAssignment: true }
+    try {
+      expect(await engine.runTurn(input)).toEqual({ status: "ok" })
+      expect(bound.size).toBe(0)
+      const { confirmedAssignment: _confirmed, ...plain } = input
+      expect(await engine.runTurn({ ...plain, turnId: ids("turn"), text: "another peer's task", signal: new AbortController().signal })).toEqual({ status: "ok" })
+      const starts = fake.requests.filter((request) => request.method === "thread/start")
+      expect(starts).toHaveLength(2)
+      expect(String(starts[1]!.params.developerInstructions)).not.toContain("separately approved")
+      expect(fake.requests.filter((request) => request.method === "turn/start").map((request) => request.params.threadId)).toEqual(["thr2"])
+      expect([...bound.values()]).toEqual(["thr2"])
+    } finally { engine.stop() }
+  })
+
   test("no appended text and no credentials send no developer instructions", async () => {
     const fake = fakeCodex(standardScript((_params, api) => api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } })))
     const engine = createCodexEngine({ cwd: "/repo", appendSystem: () => undefined, transportFactory: () => fake.transport })

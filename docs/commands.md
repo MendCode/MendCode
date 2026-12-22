@@ -19,7 +19,7 @@ This is the full list, not just the commands your [tier](tiers.md) shows. To pin
 | Reuse a message | `/messages` selects one to copy, revert or fork. `/copy` copies an answer or transcript. `/backtrack` edits and resends an earlier prompt. |
 | Undo or redo | `/undo` reverts the last message and its file edits. `/redo` restores them. For unsent text, use [editor undo](editor.md#undo-and-redo). |
 | Recover unsent text | `/drafts` restores drafts, `/stash` manages parked prompts, `/prompt-history` searches earlier prompts in the project. |
-| Manage a turn | `/queue` manages waiting prompts. `/pause` pauses after this turn, `/unpause` resumes, `/limit` resumes after a usage limit, `/stop` stops the turn and sub-agents. |
+| Manage a turn | `/queue` manages waiting prompts. `/pause` pauses after this turn, `/unpause` resumes, `/limit` shows where the usage limit stands (`/limit resume` continues when it resets, `/limit now` tries at once), `/stop` stops the turn and sub-agents. |
 | Transfer or leave | `/export` saves a transcript. `/import` brings in a Claude Code or Codex session. `/quit` exits. |
 
 ### Work in a project

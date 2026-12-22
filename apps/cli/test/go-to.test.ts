@@ -78,6 +78,15 @@ test("an older visit cannot outrank new activity in either chat list", async () 
   expect(names()).toEqual(order)
 })
 
+test("when the last visit is past the rows shown, the pick is the best visited of these, not the open chat", async () => {
+  const many = [chat("ses_now", "Open now", "/work/app", 5000), ...Array.from({ length: 12 }, (_, i) => chat(`ses_${i}`, `Chat ${i}`, "/work/app", 900 - i))]
+  const { goTo, request } = setup({}, { sessions: many, bots })
+  await goTo.show({ ...request, chats: { ...request.chats!, current: "ses_now", visits: { ...NO_VISITS, at: new Map([["ses_11", 9000], ["ses_3", 8000]]) } } })
+  expect(goTo.rows()[0]?.name).toBe("Open now")
+  expect(goTo.rows().some((row) => row.name === "Chat 11")).toBe(false)
+  expect(goTo.selected()?.name).toBe("Chat 3")
+})
+
 test("All leaves space for other destinations and separates the bot icon from the title", async () => {
   const { goTo, request, draw } = setup({}, { sessions: [...sessions, ...Array.from({ length: 25 }, (_, i) => chat(`ses_${i}`, `Older ${i}`, "/work/app", i))], bots })
   await goTo.show(request)

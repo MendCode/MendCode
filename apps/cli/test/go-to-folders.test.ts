@@ -182,6 +182,16 @@ test("a remote terminal starts in the path typed, not in a longer one it is the 
   expect(goTo.rows().length).toBeGreaterThan(1)
   await goTo.key("\x1b[B")
   await goTo.key("\r")
+  // Also the first one, once the person went to it.
+  await goTo.show(request)
+  goTo.paste("/srv/app")
+  await Bun.sleep(5)
+  const first = goTo.rows()[0]!.name
+  await goTo.key("\x1b[B")
+  await goTo.key("\x1b[A")
+  await goTo.key("\r")
+  expect(started[2]).toStartWith("/srv/app-old")
+  expect(started[2]).toContain(first.split("/").at(-1)!)
   // A row picked by hand is the one meant.
   expect(started[0]).toBe("/srv/app")
   expect(started[1]).toStartWith("/srv/app-old")
