@@ -12,6 +12,12 @@ const at = (hoursAgo: number, patch: Partial<DreamRun> = {}) => fixture({ starte
 const entry = (patch: Partial<DreamRun> = {}, width = 100) => plain(journalEntry(at(1, patch), width))
 
 describe("the days of the journal", () => {
+  test("a live entry explains a foreground pause and retry without claiming completion", () => {
+    const phase = (phase: "foreground" | "retry") => plain(journalEntry(at(1, { status: "running", progress: { phase, since: NOW - 120000, ...(phase === "retry" ? { attempt: 2, retryAt: NOW + 30000 } : {}) } }), 40, NOW)).join(" ")
+    expect(phase("foreground")).toContain("foreground work")
+    expect(phase("retry")).toContain("attempt 2")
+    expect(phase("retry")).toContain("12:00:30")
+  })
   test("today, yesterday, then the date, by the calendar and not by 24 hours", () => {
     expect(dayLabel(NOW, NOW - 11 * HOUR)).toBe("Today")
     expect(dayLabel(NOW, NOW - 13 * HOUR)).toBe("Yesterday")

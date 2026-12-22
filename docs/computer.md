@@ -168,6 +168,7 @@ one, each with its number of windows on screen. Apps that live in the menu bar (
 An installed application that is not running may be launched **in the background** (like `open -g`); a running one is only identified. Neither is brought to the front, so you keep working in your own app.
 
 This happens only after the current real user request and, in the modes that ask, a dedicated target/mode approval.
+An automatic notice does not authorize starting control. To go on, ask in that same chat to try the specific app; taking the screenshot again gives no access.
 
 Full access is your standing answer: the session binds without a card, so an unattended full-access chat is never held by a prompt.
 

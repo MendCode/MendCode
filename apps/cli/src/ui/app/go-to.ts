@@ -264,7 +264,7 @@ export function createGoTo(ctx: AppContext) {
       folders.forEach((choice, at) => choices.set(found.rows[at]!.id, choice))
     } else {
       runSearch(index!, typed)
-      found = goSections({ index: index!, tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, rank, ascii: ascii() })
+      found = goSections({ index: index!, tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, ascii: ascii() })
       if (tab === TAB_PROJECTS && !typed && browseRoot) {
         // Right under the open folder: the way to a folder no chat was in yet.
         const choice = browseRow(browseRoot)
@@ -278,6 +278,11 @@ export function createGoTo(ctx: AppContext) {
     const named = focus !== undefined ? list.rows.findIndex((row) => { const choice = choices.get(row.id); return choice?.typed !== undefined && lastSegment(choice.directory) === focus })
       : before !== undefined ? list.rows.findIndex((row) => row.id === before) : -1
     selected = named >= 0 ? named : before !== undefined ? Math.max(0, Math.min(selected, list.rows.length - 1)) : 0
+    // Keep the keyboard walk independent of the chronological list.
+    if (!typed && tab === TAB_ALL && before === undefined && focus === undefined && from.chats && (list.rows[0]?.id === from.chats.current || from.chats.visits.walk.length)) {
+      const next = list.rows.findIndex(row => rank.get(row.id) === 0)
+      if (next >= 0) selected = next
+    }
     requestFrame()
   }
 

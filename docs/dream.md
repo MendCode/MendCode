@@ -1,5 +1,7 @@
 # Dream
 
+In `/memory` → Dream, the selected run shows its current stage and when it changed. A foreground pause gives active chats priority. A model retry shows the next attempt and local retry time. These are stage changes, not a percentage or a heartbeat. `mendcode memory status --json` reports the latest run for this project without the report contents. Older services may not provide progress.
+
 Dream reads recent conversations and proposes [memories](memory.md). It never edits files or runs commands.
 
 Run `/dream` to ask for a pass, or let it run daily: by itself at 03:00 in the full tier, at the time you set in `dreamAt` in any other.

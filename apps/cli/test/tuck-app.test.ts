@@ -63,10 +63,16 @@ describe("tucking the open chat away", () => {
     expect(h.screen()).toContain("Tucked away")
   })
 
-  test("a chat that waits for an answer opens first; with none left a new chat does", async () => {
+  test("Tuck abre el anterior aunque otro espere respuesta y no vuelve al más reciente", async () => {
     const waiting = await app(() => ({ older: { state: "waiting_approval", pendingKind: "question" } }))
     await waiting.type("/tuck\r")
-    expect(waiting.app.sessionId).toBe(waiting.id.older)
+    expect(waiting.app.sessionId).toBe(waiting.id.recent)
+    const bot = await app(() => ({ open: { agent: "helper" }, recent: { agent: "other" }, older: { agent: "helper", directory: "/work/other" } }))
+    await bot.type("/tuck\r")
+    expect(bot.app.sessionId).toBe(bot.id.older)
+    const folder = await app(() => ({ recent: { lastHumanAt: NOW }, older: { directory: "/work/other" } }))
+    await folder.type("/tuck\r")
+    expect(folder.app.sessionId).toBe(folder.created)
     const alone = await app(() => ({ older: { state: "generating" }, recent: { archivedAt: 5 } }))
     await alone.type("/tuck\r")
     expect(alone.app.sessionId).toBe(alone.created)

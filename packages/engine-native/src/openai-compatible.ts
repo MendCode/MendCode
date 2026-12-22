@@ -56,7 +56,7 @@ function deepseekBody(body: WireMessage, model: string, messages: ModelMessage[]
   const thinking = (body.thinking as { type?: string } | undefined)?.type
   const enabled = thinking === "enabled" || (thinking === undefined && (model === "deepseek-flash" || model.startsWith("deepseek-v4-") || model === "deepseek-reasoner"))
   if (!enabled || !Array.isArray(body.tools) || !body.tools.length) return body
-  const missing = () => new Error("[PROVIDER]: Falta el razonamiento anterior; inicia una sesión nueva")
+  const missing = () => new Error("[PROVIDER]: The earlier reasoning is missing; start a new session")
   if (body.model !== model || JSON.stringify(body.messages) !== original) throw missing()
   const assistants = messages.filter((message) => message.role === "assistant").filter((message) => message.content || message.toolCalls.length)
   let index = 0

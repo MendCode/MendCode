@@ -64,12 +64,24 @@ function story(report: DreamReport): string {
 }
 
 /** What the selected run did. Short enough to sit under the list; the caller cuts it to its room. */
-export function journalEntry(run: DreamRun, width: number): Line[] {
+export function journalEntry(run: DreamRun, width: number, now = Date.now()): Line[] {
   const rows: Line[] = []
   const paragraph = (text: string, fg: ColorName, max = NOTE_LINES) => {
     for (const line of wrap(oneLine(text), Math.max(1, width)).slice(0, max)) rows.push([{ text: line, fg }])
   }
   const { report } = run
+  if (run.status === "running" && run.progress) {
+    const { phase, since, attempt, retryAt } = run.progress
+    const label = {
+      queued: "Queued for background work", reading: "Reading recent chats and saved memories",
+      foreground: "Paused while foreground work takes priority", budget: "Checking the model budget",
+      model: `Waiting for the model · attempt ${attempt ?? 1}`, retry: `Waiting to retry · attempt ${attempt}`,
+      review: "Checking proposed changes", consolidate: "Consolidating related memories", finish: "Saving the report",
+    }[phase]
+    paragraph(label, phase === "retry" ? "warning" : "text")
+    paragraph(`Last stage change: ${relativeTime(now, since)}${retryAt ? ` · retry at ${new Date(retryAt).toTimeString().slice(0, 8)}` : ""}`, "muted")
+    return rows
+  }
   if (report) paragraph(story(report), "text")
   if (run.error) paragraph(run.error, "error")
   else if (run.notes) paragraph(run.notes, "muted")
@@ -129,7 +141,7 @@ function runRows(input: { runs: DreamRun[]; selected: number; width: number; now
 /** The journal in `height` rows: the runs by day, then the selected one. The list keeps at least three rows while the entry can be cut. */
 export function renderJournal(input: { runs: DreamRun[]; selected: number; width: number; height: number; now: number }): Line[] {
   const { height, width } = input
-  const entry = journalEntry(input.runs[input.selected]!, width)
+  const entry = journalEntry(input.runs[input.selected]!, width, input.now)
   const { rows: list, at } = runRows(input)
   const listRoom = Math.min(list.length, Math.max(1, height), Math.max(MIN_LIST_ROWS, height - entry.length - 1))
   const start = Math.max(0, Math.min(at - listRoom + 1, list.length - listRoom))

@@ -2,13 +2,13 @@
 
 The first time you start MendCode, one screen finds the logins and models you already have and lets you pick a model, a tier, a permission mode, a look and what to import. Enter starts chatting. `/setup` opens the same screen again later.
 
-## Conectar desde la configuración
+## Connect from the setup
 
-En `/setup` o en la lista de modelos (Espacio sobre Model), pulsa `c` para buscar cualquier proveedor de `/connect` o añadir un endpoint personalizado, aunque ya tengas una cuenta. **DeepSeek API** usa el motor de MendCode y cobra por token.
+In `/setup` or in the model list (Space on Model), press `c` to search any provider of `/connect` or add a custom endpoint, also when you already have an account. **DeepSeek API** uses MendCode's engine and is charged per token.
 
-Pulsa `a` o elige Registro ACP al final de la lista para ver los agentes externos. **DeepSeek Harness oficial (ACP)** solo aparece si el registro incluye `deepseek-harness`; usa su propia sesión y ejecuta herramientas fuera de MendCode. Intro añade la configuración del agente, sin instalarlo, iniciarlo ni abrir sesión. Si el registro está desactivado, consulta el aviso del daemon.
+Press `a` or choose ACP registry at the end of the list to see the external agents. **DeepSeek Harness (official, ACP)** appears only if the registry includes `deepseek-harness`; it uses its own session and runs tools outside MendCode. Enter adds the agent's configuration without installing it, starting it or opening a session. If the registry is off, see the daemon's notice.
 
-Esc vuelve desde la lista de proveedores; en el registro también sirve `q`. Al volver se actualizan los modelos y se conservan tus elecciones. Cancelar no guarda la configuración ni aplica importaciones. Las conexiones que confirmes por separado sí se guardan. Estos accesos requieren una sesión local con selección de modelos.
+Esc goes back from the provider list; in the registry `q` does too. Going back refreshes the models and keeps your choices. Cancelling saves no setup and applies no imports. Connections you confirm on their own are saved. These shortcuts need a local session with model selection.
 
 ## Install
 

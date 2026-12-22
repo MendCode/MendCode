@@ -81,7 +81,7 @@ export function createPaging(ctx: AppContext, actions: {
     if (input.events && paging) {
       requestFrame()
       try {
-        const ahead = preloaded?.sessionId === sessionId ? preloaded.reply : undefined
+        const ahead = preloaded && preloaded.sessionId === sessionId ? preloaded.reply : undefined
         preloaded = undefined
         const reply = await (ahead ?? input.events.loadWindow(sessionId))
         if (state.transcript !== transcript) return

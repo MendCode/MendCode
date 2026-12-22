@@ -92,6 +92,7 @@ export function createSidebarBots(ctx: AppContext) {
   const revealed = new Map<string, number>()
   /** Each project's rank time, so a streaming turn or an opened chat does not reshuffle the project list (see `rankProjects`). */
   const rankStamps = new Map<string, number>()
+  const chatRanks = new Map<string, number>()
   /** Which bot each listed session belongs to, from the last `bot.list`. */
   let botOfSession = new Map<string, string>()
   const classified = new Set<string>()
@@ -383,6 +384,7 @@ export function createSidebarBots(ctx: AppContext) {
    */
   function onActivity(event: ActivityEvent) {
     if (!live()) return
+    if (event.since !== undefined && !event.parentId) chatRanks.set(event.sessionId, Math.max(chatRanks.get(event.sessionId) ?? 0, event.since))
     // A chat this terminal moved left its place: the list takes that at once, whatever holds it.
     if (followed.size && (event.archivedAt !== undefined || event.later !== undefined) && followed.delete(event.sessionId)) release()
     if (!shown()) { stale = true; stopTimer(); return }
@@ -541,6 +543,7 @@ export function createSidebarBots(ctx: AppContext) {
       previewCount: state.tuiProfile.sidebarPreviewCount,
       recentDays: state.tuiProfile.sidebarRecentDays,
       rankStamps,
+      chatRanks,
       revealed,
       // Remembered ownership only places chats under a Bots section; without the flag there is none, so the chats stay under Projects.
       ...(botsOn() ? { chatBots: chatHosts } : {}),
@@ -556,6 +559,7 @@ export function createSidebarBots(ctx: AppContext) {
     iconsNow = options.icons
     lastFrame = { height: options.height, header: options.header }
     lastButton = options.button
+    lastUnread = options.unread
     const shape = [state.tuiProfile, botsOn(), options.icons, options.height, options.header, options.ascii]
     if (shape.some((part, at) => part !== heldFor[at])) { heldFor = shape; release() }
     // First show, a show after pushes came while hidden, a flag turned on after this was made, the slow safety refresh: whatever is due.
@@ -572,7 +576,8 @@ export function createSidebarBots(ctx: AppContext) {
   let lastFrame: { height: number; header: boolean } | undefined
   /** The extension buttons of the last frame: the keyboard's stops include the ones that frame drew. */
   let lastButton: MultiInput["button"]
-  const drawnModel = () => model({ height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}) })
+  let lastUnread: readonly string[] = []
+  const drawnModel = () => model({ unread: lastUnread, height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}) })
   /** The ids the keyboard stops on, as the last frame drew them. */
   const stops = () => multiStops(drawnModel())
   /** The first row of every section drawn, for Tab and Shift+Tab. */

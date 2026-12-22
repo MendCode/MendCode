@@ -1,5 +1,5 @@
 import type { SessionSummary } from "@mendcode/protocol"
-import { workflowOf } from "./session-label"
+import { sessionOrderAt, workflowOf } from "./session-label"
 import { isDraftOnly } from "./session-query"
 import { isAway, sessionMark, waitsOnYou } from "./sidebar"
 import { NO_VISITS, visitOrder, type Visits } from "./visits"
@@ -9,7 +9,8 @@ import { NO_VISITS, visitOrder, type Visits } from "./visits"
  * finished and was not read, else the last one visited. Never one that works on its own, a sub-agent, a workflow's run or one that is
  * away; undefined when none is left.
  */
-export function nextChat({ sessions, gone, unread, visits = NO_VISITS }: {
+export function nextChat({ sessions, gone, unread, visits = NO_VISITS, tucked }: {
+  tucked?: SessionSummary | undefined
   sessions: readonly SessionSummary[]
   /** The chats that just went away. */
   gone: ReadonlySet<string>
@@ -17,6 +18,20 @@ export function nextChat({ sessions, gone, unread, visits = NO_VISITS }: {
   visits?: Visits | undefined
 }): SessionSummary | undefined {
   const able = sessions.filter((session) => !gone.has(session.sessionId) && !session.parentId && !isAway(session) && !isDraftOnly(session) && workflowOf(session) === undefined)
+  if (tucked) {
+    const group = (s: SessionSummary) => s.agent ?? (s.model?.model.startsWith("acp:") ? s.model.model.split("/")[0] : undefined)
+    const owner = group(tucked)
+    const before = sessionOrderAt(tucked)
+    let older: SessionSummary | undefined
+    for (const chat of able) {
+      if (group(chat) !== owner || (!owner && chat.directory !== tucked.directory)) continue
+      const at = sessionOrderAt(chat)
+      if (at >= before || (older && at <= sessionOrderAt(older))) continue
+      const mark = sessionMark(chat, unread(chat))
+      if (waitsOnYou(mark) || mark === "idle" || mark === "error" || mark === "unread") older = chat
+    }
+    return older
+  }
   const of = new Map(able.map((session) => [session.sessionId as string, session]))
   const order = visitOrder(able.map((session) => ({ id: session.sessionId, lastHumanAt: session.lastHumanAt, activityAt: session.updatedAt })), visits, "").map((id) => of.get(id)!)
   const marks = new Map(order.map((session) => [session, sessionMark(session, unread(session))]))

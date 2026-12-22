@@ -85,7 +85,7 @@ export const sessionActivityAt = (session: { updatedAt: number }): number => ses
  * a scheduled run never moves a row, so the list holds still while agents work; the age shown stays `sessionActivityAt`. A chat that
  * came back by itself (its hour came, or it needed an answer) stands where it is seen: by when it came back.
  */
-export const sessionOrderAt = (session: { updatedAt: number; createdAt?: number | undefined; lastHumanAt?: number | undefined; orderAt?: number | undefined; backAt?: number | undefined }): number => Math.max(session.lastHumanAt ?? session.orderAt ?? session.createdAt ?? session.updatedAt, session.backAt ?? 0)
+export const sessionOrderAt = (session: { updatedAt: number; createdAt?: number | undefined; lastHumanAt?: number | undefined; orderAt?: number | undefined; backAt?: number | undefined }): number => Math.max(session.orderAt ?? session.lastHumanAt ?? session.createdAt ?? session.updatedAt, session.backAt ?? 0)
 
 /** A `session.activity` push says the draft appeared or changed (an object) or went (null); a push without the field leaves it as it was. */
 export function withPushedDraft(session: SessionSummary, pushed: SessionDraft | null | undefined): SessionSummary {

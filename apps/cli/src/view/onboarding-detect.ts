@@ -158,7 +158,7 @@ function groupInfo(key: string, source: ModelSource, model: DetectModel, catalog
   }
   if (source === "acp") {
     const agent = acpAgentOf(model)
-    if (agent === "deepseek-harness") return { key, source, title: "DeepSeek Harness oficial (ACP)", short: "DeepSeek ACP", native: false, line: "El agente externo ejecuta herramientas con su propia sesión" }
+    if (agent === "deepseek-harness") return { key, source, title: "DeepSeek Harness (official, ACP)", short: "DeepSeek ACP", native: false, line: "The external agent runs tools in its own session" }
     const entry = catalog.find((candidate) => candidate.id === `${ACP_PREFIX}${agent}`)
     const harness = (entry?.name ?? model.name.split(" · ").pop() ?? agent).trim()
     const short = harness.replace(/ harness$/, "")

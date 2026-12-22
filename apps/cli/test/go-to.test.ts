@@ -54,10 +54,11 @@ function setup(over: Partial<GoToRequest> = {}, given = { sessions, bots }) {
   return { goTo, request, did, said, names, type, pick, draw }
 }
 
-test("with nothing typed All is one list of chats, without sub-agent chats and with the open one after the first; Tab and Shift+Tab walk the sections, wrapping", async () => {
+test("All and Chats show newest activity first without sub-agents; Tab and Shift+Tab wrap", async () => {
   const { goTo, request, names } = setup()
   await goTo.show(request)
-  expect(names()).toEqual(["Landing page copy", "Parser cleanup", "Weekly report", "Nightly import", "Old one"])
+  expect(names()).toEqual(["Parser cleanup", "Landing page copy", "Weekly report", "Nightly import", "Old one"])
+  expect(goTo.selected()?.name).toBe("Landing page copy")
   const seen: string[][] = []
   for (let step = 0; step < 4; step++) { await goTo.key(TAB); seen.push([...new Set(goTo.rows().map((row) => row.kind))]) }
   expect(seen).toEqual([["chat"], ["bot"], ["project", "folder"], ["device"]])
@@ -65,6 +66,15 @@ test("with nothing typed All is one list of chats, without sub-agent chats and w
   expect(goTo.tab()).toBe(0)
   await goTo.key(SHIFT_TAB)
   expect(goTo.tab()).toBe(4)
+})
+
+test("an older visit cannot outrank new activity in either chat list", async () => {
+  const { goTo, request, names } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, current: "ses_bot", visits: { ...NO_VISITS, at: new Map([["ses_hub", 999]]) } } })
+  const order = ["Parser cleanup", "Landing page copy", "Weekly report", "Nightly import", "Old one"]
+  expect(names()).toEqual(order)
+  await goTo.key(TAB)
+  expect(names()).toEqual(order)
 })
 
 test("a chat that works or waits on the person is marked in the list", async () => {
@@ -79,7 +89,7 @@ test("it opens on the chat before the open one, so the key and Enter go back to 
   await goTo.show(request)
   expect(goTo.selected()?.id).toBe("ses_site")
   await goTo.key("\x0b")
-  expect(goTo.selected()?.id).toBe("ses_open")
+  expect(goTo.selected()?.id).toBe("ses_bot")
   await goTo.key("\x1b[A")
   await goTo.key("\r")
   expect(did).toEqual(["open ses_site"])

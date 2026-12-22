@@ -10,7 +10,7 @@ import { cleanTemps, plain } from "./session-ui-harness"
 
 afterEach(cleanTemps)
 
-const agent = { id: "deepseek-harness", name: "DeepSeek Harness oficial (ACP)", command: "acme", args: [], website: "https://example.com", install: "acme", installed: false, configured: false }
+const agent = { id: "deepseek-harness", name: "DeepSeek Harness (official, ACP)", command: "acme", args: [], website: "https://example.com", install: "acme", installed: false, configured: false }
 const api = { id: "deepseek:default", name: "DeepSeek", provider: "deepseek" }
 const external = { id: "acp:deepseek-harness/main", name: "Acme" }
 const providers = [{ id: "deepseek", enabled: true, hasKey: true }]
@@ -45,8 +45,8 @@ for (const [width, height] of [[40, 18], [120, 40]] as const) {
       expect(onboardingKey(state, "a", ctx)).toEqual({ state, action: { type: "acp-registry" } })
       expect(focusAfterCheck(state, detected, detected)).toEqual(state)
     }
-    expect(renderOnboardingPage({ ...ctx, state: last }).map(plain).join("\n")).toContain("Registro ACP")
-    expect(onboardingText({ ...ctx, state: last }).join("\n")).toContain("Focused. Registro ACP")
+    expect(renderOnboardingPage({ ...ctx, state: last }).map(plain).join("\n")).toContain("ACP registry")
+    expect(onboardingText({ ...ctx, state: last }).join("\n")).toContain("Focused. ACP registry")
     expect(onboardingKey(last, "\r", ctx).action.type).toBe("acp-registry")
     const changed = detectReady({ selectable: true, models: [external], providers: [] })
     const refreshed = focusAfterCheck(picker, changed, detected)
@@ -84,7 +84,7 @@ for (const [width, height] of [[40, 18], [120, 40]] as const) {
         expect(h.app.page).toBe("setup")
         h.app.render()
         expect(h.text().join("\n")).toContain(agent.name)
-        expect(h.text().join("\n")).toContain("Registro ACP")
+        expect(h.text().join("\n")).toContain("ACP registry")
       }
       expect(h.sets()).toEqual([])
       expect(h.sentOf("setup.import").every((command) => !("apply" in command && command.apply))).toBe(true)
@@ -136,11 +136,11 @@ test("un fallo al volver conserva los modelos y permite reintentar sin guardar",
   await h.app.onKey(esc)
   h.app.render()
   expect(h.text().join("\n")).toContain("DeepSeek API")
-  expect(h.text().join("\n")).toContain("r reintentar")
+  expect(h.text().join("\n")).toContain("r try again")
   fail = false
   await h.app.onKey("r")
   h.app.render()
-  expect(h.text().join("\n")).not.toContain("r reintentar")
+  expect(h.text().join("\n")).not.toContain("r try again")
   expect(h.sets()).toEqual([])
 })
 

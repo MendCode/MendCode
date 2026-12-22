@@ -147,8 +147,8 @@ export function createSetup(ctx: AppContext, actions: {
       if (!answer.answered) {
         onboarding.state.refreshFailed = true
         ctx.say("timedOut" in answer && answer.timedOut
-          ? "El catálogo no respondió a tiempo · r para reintentar"
-          : "No se pudo actualizar el catálogo · r para reintentar", "warning")
+          ? "The catalog did not answer in time · r to try again"
+          : "The catalog could not be refreshed · r to try again", "warning")
         return
       }
       delete onboarding.state.refreshFailed

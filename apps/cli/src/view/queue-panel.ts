@@ -1,26 +1,22 @@
 import type { Settings } from "@mendcode/protocol"
 import type { Line } from "../ui/theme"
 import { keyText, preferChord } from "../ui/key-labels"
-import { fit, lineWidth, panelGrid, spread } from "./deck"
+import { fit, lineWidth } from "./deck"
 import { onColor } from "./panel-box"
 import { readableText } from "./reply-comments"
 import { truncateEnd } from "./session-list"
-import { wrapSpans } from "./markdown-wrap"
 import { queuedNotice } from "./pr-notice"
 import { HUB_AWAY_QUEUE } from "./hub-away"
 
 export const QUEUE_SHOWN = 3
-/** Rows a short answer takes under its message; the whole text stays under it once it is in the chat. */
-const REPLY_ROWS = 3
-const QUEUED = " QUEUED "
 const STEER = " STEERING "
 const DELIVERED = " DELIVERED "
-const SEND = " ↗ SEND "
+const SEND = " ↗ Send now  ctrl+s "
 const HELD_INDENT = "  "
 /** Cells of another session's title in the held label, so the panel's title still fits a narrow terminal. */
 const HELD_AUTHOR_WIDTH = 32
 
-/** v1's queued previews and send chip, inside the shared panel grid. Chip coordinates are local to these rows. */
+/** The top rule carries the delivery state and action, the bottom rule the shortcuts. */
 export function renderQueuePanel(input: { width: number; /** Short answers given while the turn runs, by position, and the glyph that leads them. */ replies?: ReadonlyMap<number, string>; lead?: string; /** The chat's hub is out of reach: what waits is sent once it is back. */ away?: boolean; previews: readonly string[]; /** Per-message delivery (steer, wait, next), by position. */ delivery?: ReadonlyArray<"queue" | "steer" | "restart" | undefined>; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** The title of the session whose interrupt was the cancel; absent when the user cancelled. */ heldBySession?: string; paused?: boolean; mode?: NonNullable<Settings["queue"]>["mode"]; shell?: ReadonlySet<number>; /** Positions that are system notices (a background task ended). */ notices?: ReadonlySet<number>; /** Positions that are the daemon's internal notes for the agent (a child waits for approval): never listed or counted. */ internal?: ReadonlySet<number>; /** Positions the engine already holds (it reads them when its running tool ends): they can no longer be dropped or edited. */ handed?: ReadonlySet<number> }): { rows: Line[]; sendChip?: { row: number; from: number; to: number } } {
   const { width } = input
   if (input.previews.length === 0) return { rows: [] }
@@ -43,26 +39,25 @@ export function renderQueuePanel(input: { width: number; /** Short answers given
     return { rows: [fit([{ text: forms.find((form) => lineWidth([{ text: form }]) <= width) ?? forms.at(-1)!, fg: "muted" }], width)] }
   }
   const body: Line[] = []
+  const pad = width >= 64 ? "  " : " "
+  const inner = Math.max(1, width - 2 - 2 * pad.length)
+  const framed = (line: Line): Line => fit([{ text: `│${pad}`, fg: "border" }, ...fit(line, inner), { text: `${pad}│`, fg: "border" }], width)
   let sendChip: { row: number; from: number; to: number } | undefined
-  const padded = width >= 70
-  const room = Math.max(1, width - 4)
   shown.slice(0, QUEUE_SHOWN).forEach(({ preview, index: at }, index) => {
-    const chips: Line = [
-      ...(index === 0 ? [{ text: SEND, bold: true, ...onColor("primary") }, { text: " " }] : []),
-      { text: input.handed?.has(at) ? DELIVERED : input.delivery?.[at] === "steer" ? STEER : QUEUED, bold: true, ...onColor("accent") },
-    ]
-    const text = truncateEnd(`${input.shell?.has(at) ? "$ " : ""}${queuedNotice(readableText(preview, { quotes: false }).replace(/\s+/g, " "))}`, Math.max(1, room - lineWidth(chips) - 4))
-    const left: Line = [{ text: "… ", fg: "muted" }, { text, fg: "body" }]
-    const gap = Math.max(1, room - lineWidth(left) - lineWidth(chips))
-    if (index === 0) {
-      const from = 2 + lineWidth(left) + gap
-      sendChip = { row: 2 + (padded ? 1 : 0), from, to: from + SEND.length }
+    const status = input.handed?.has(at) ? DELIVERED : input.delivery?.[at] === "steer" ? STEER : undefined
+    const chips: Line = []
+    if (status) chips.push({ text: status, bold: true, ...onColor("accent") })
+    const prefix = shown.length === 1 ? "› " : `${index + 1}. `
+    const room = Math.max(1, inner - prefix.length - lineWidth(chips))
+    const answer = input.replies?.get(at)?.replace(/\s+/g, " ").trim()
+    const text = truncateEnd(`${input.shell?.has(at) ? "$ " : ""}${queuedNotice(readableText(preview, { quotes: false }).replace(/\s+/g, " "))}`, Math.min(86, room))
+    body.push(framed([{ text: prefix, fg: "primary" }, { text, fg: "body" }, ...chips]))
+    if (answer) {
+      const lead = `  ${input.lead ?? "↳"} `
+      body.push(framed([{ text: lead, fg: "accent" }, { text: truncateEnd(answer, Math.max(1, Math.min(76, inner - lineWidth([{ text: lead }])))), fg: "muted" }]))
     }
-    body.push([...left, { text: " ".repeat(gap) }, ...chips])
-    const answer = input.replies?.get(at)
-    if (answer) body.push(...wrapSpans([{ text: answer, fg: "body" }], room, [{ text: `  ${input.lead ?? "↳"} `, fg: "accent" }]).slice(0, REPLY_ROWS))
   })
-  if (previews.length > QUEUE_SHOWN) body.push([{ text: `+${previews.length - QUEUE_SHOWN} more`, fg: "muted" }])
+  if (previews.length > QUEUE_SHOWN) body.push(framed([{ text: `+${previews.length - QUEUE_SHOWN} more`, fg: "muted" }]))
   const mode = input.mode ?? "after-response"
   // Held says why: a cancel stops the queue too, so a message of another session or a task does not restart what the user stopped;
   // a restart or an interruption holds what waited behind the turn it stopped.
@@ -73,8 +68,21 @@ export function renderQueuePanel(input: { width: number; /** Short answers given
   const label = `${input.paused ? "Paused" : input.held ? held : mode === "after-tools" ? "After tools" : mode === "immediate" ? "Sending" : "After response"}${input.away ? ` · ${HUB_AWAY_QUEUE}` : ""}`
   // Only messages the engine already holds: there is nothing left to drop or edit, so the hints say what happens instead.
   const delivered = shown.every((entry) => input.handed?.has(entry.index))
-  const hints = keyText(delivered ? padded ? "delivered · the model reads it when the tool ends · ctrl+s send now" : "delivered · ctrl+s send now" : input.paused ? padded ? "/unpause to continue · ctrl+k drop last" : "/unpause · ctrl+k drop" : padded ? `ctrl+s ${input.held ? "sends them" : "send now"} · ctrl+k drop last · ${preferChord() ? "ctrl+x ^" : "alt+↑"} edit` : "ctrl+s send · ctrl+k drop")
-  const header = fit(spread([{ text: "Queue", fg: "primary" }], [{ text: hints, fg: "muted" }], width), width)
-  const rows = [header, ...panelGrid({ rows: [[{ title: `${previews.length} queued · ${label}`, body }]], width, compact: false, maxColumns: 1, padding: padded })]
+  const hints = keyText(input.paused ? "/unpause" : delivered ? "the model reads it when the tool ends" : `ctrl+k drop last · ${preferChord() ? "ctrl+x ^" : "alt+↑"} edit`)
+  const header: Line = [{ text: "╭─ ", fg: "border" }, { text: `${previews.length} queued`, fg: "accent", bold: true }, { text: ` · ${label} `, fg: "body" }]
+  const space = width - lineWidth(header) - 3
+  const send = space >= SEND.length + 3 ? SEND : " ↗ Send "
+  const to = width - 3
+  const from = to - lineWidth([{ text: send }])
+  if (!input.paused && from >= lineWidth(header) + 2) {
+    header.push({ text: "─".repeat(from - lineWidth(header) - 1) + " ", fg: "border" }, { text: send, fg: "accent", bold: true, bg: "element" }, { text: " ─╮", fg: "border" })
+    sendChip = { row: 0, from, to }
+  } else {
+    header.push({ text: "─".repeat(Math.max(0, width - lineWidth(header) - 1)) + "╮", fg: "border" })
+  }
+  const footer: Line = [{ text: "╰─", fg: "border" }]
+  if (lineWidth([{ text: hints }]) + 6 <= width) footer.push({ text: ` ${hints} `, fg: "muted" })
+  footer.push({ text: "─".repeat(Math.max(0, width - lineWidth(footer) - 1)) + "╯", fg: "border" })
+  const rows = [fit(header, width), ...body, fit(footer, width)]
   return { rows, ...(sendChip ? { sendChip } : {}) }
 }

@@ -148,12 +148,13 @@ export function createAgentRegistry(options: {
       return override || options.isChild?.(sessionId) ? BUILTIN_SUBAGENTS.find((agent) => agent.name === name && !disabled(directory, name)) : undefined
     },
     planExit(sessionId, requested) {
-      const name = requested?.trim() || options.planExitAgent?.()?.trim() || "build"
       const directory = options.directoryOf(sessionId)
-      const agent = directory ? usable(directory).find((agent) => agent.name === name && name !== "plan" && agent.mode !== "subagent" && !agent.hidden) : undefined
-      // Approving a plan never gives more than the session had: an agent with a tighter limit than the destination keeps the session.
       const keptName = options.kept?.(sessionId)
       const kept = directory && keptName && keptName !== "plan" ? usable(directory).find((agent) => agent.name === keptName) : undefined
+      const bot = kept?.bot && kept.source === "user" && !kept.hidden && kept.mode !== "subagent" ? kept.name : undefined
+      const name = requested?.trim() || options.planExitAgent?.()?.trim() || bot || "build"
+      const agent = directory ? usable(directory).find((agent) => agent.name === name && name !== "plan" && agent.mode !== "subagent" && !agent.hidden) : undefined
+      // A tighter permission cap still takes precedence over an explicit destination.
       const reach = agent?.permission ?? "full"
       if (kept && capPermission(reach, kept.permission) !== reach) return { name: kept.name, profile: toProfile(kept), capped: true }
       if (agent) return { name, profile: toProfile(agent) }

@@ -75,21 +75,21 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     if (focused) [state.sidebarFocus, state.sidebarSelected] = [true, row]
   }
 
-  async function openNext(moved: ReadonlySet<string>, from: SessionId) {
+  async function openNext(moved: ReadonlySet<string>, from: SessionId, tucked?: SessionSummary) {
     const seen = state.sidebarSeen
     const pick = (sessions: readonly SessionSummary[]) => nextChat({
-      sessions, gone: moved, visits: { ...(state.visits ?? NO_VISITS), walk: [] },
+      sessions, tucked, gone: moved, visits: { ...(state.visits ?? NO_VISITS), walk: [] },
       unread: (session) => session.updatedAt > (seen?.get(session.sessionId) ?? Number.POSITIVE_INFINITY),
     })
     let next = pick(known())
     if (!next) {
       // A terminal whose list is hidden may hold none of them: the daemon is asked once before a new chat is made.
-      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, limit: 100, ...(input.directory ? { directory: input.directory } : {}) })
+      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, limit: 100, ...(!tucked?.agent && input.directory ? { directory: tucked?.directory ?? input.directory } : {}) })
       if (state.sessionId !== from) return
       if (reply.ok) next = pick((reply.result?.sessions as SessionSummary[] | undefined) ?? [])
     }
     if (next) return deps.switchSession(next.sessionId)
-    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", directory: input.directory ?? "", title: "", ...(reuseEmpty ? { reuseEmpty: true } : {}) })
+    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", directory: tucked?.directory ?? input.directory ?? "", title: "", ...(tucked?.agent ? { agent: tucked.agent } : {}), ...(reuseEmpty ? { reuseEmpty: true } : {}) })
     let reply = await create(true)
     // The blank chat it would reuse may be one that was just put away.
     if (reply.ok && moved.has(String(reply.result?.sessionId))) reply = await create(false)
@@ -128,6 +128,11 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
   }
 
   async function moveNow({ id, target, place, from, openChat, stops, stay, reason }: From & { id: SessionId; target: SessionId; place: Place; from: SessionId; openChat: SessionId; reason?: string | undefined }) {
+    let source = find(id)
+    if (!source && place.place === "tucked" && id === openChat && !stay && state.tuiProfile.sidebarNextChat) {
+      const list = await input.send({ type: "session.list", place: "list", limit: 100, ...(input.directory ? { directory: input.directory } : {}) })
+      if (list.ok) source = (list.result?.sessions as SessionSummary[] | undefined)?.find(chat => chat.sessionId === id)
+    }
     const result = await send([{ sessionId: id, ...place }], { family: true, ...(reason ? { reason: reason.slice(0, 400) } : {}) })
     const failed = !result?.moved.length
     if (failed && stops && state.sidebarFocus) state.sidebarSelected = target
@@ -140,7 +145,7 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     if (stops && state.sidebarSelected && gone.has(state.sidebarSelected)) select(gone, target, stops)
     // Only whoever is still in the chat that went away is taken to the next one.
     const leaves = !stay && state.tuiProfile.sidebarNextChat && (gone.has(openChat) || gone.has(from)) && state.sessionId === from
-    if (leaves) await keepingList(() => openNext(gone, from))
+    if (leaves && (!tucked || source)) await keepingList(() => openNext(gone, from, tucked ? source : undefined))
     const had = new Set(before?.moved.map((item) => item.sessionId))
     const moved = [...before?.moved ?? [], ...result.moved.filter((item) => !had.has(item.sessionId))]
     const [working, waiting] = [(before?.working ?? 0) + result.working, (before?.waiting ?? 0) + result.waiting]

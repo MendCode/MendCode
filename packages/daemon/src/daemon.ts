@@ -2714,6 +2714,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       memoriesUpdatedAt: store.memories.list({ directory, profile: areaOf(store.settings.get(), directory) }).filter((memory) => memory.status !== "archived" && !memory.details?.action).map((memory) => memory.updatedAt),
     })
   }
+  type JournalRun = import("@mendcode/protocol").DreamRun
+  type DreamProgress = NonNullable<JournalRun["progress"]>
+  const dreamProgress = new Map<number, DreamProgress>()
+  const liveDream = (run: JournalRun) => {
+    const progress = run.status === "running" && dreamProgress.get(run.runId)
+    return progress ? { ...run, progress } : run
+  }
   function startDream(directory: string, trigger: DreamTrigger = "manual", policy?: "disabled" | "preview" | "auto-consolidate", deterministic = false): { runId: number; completion: Promise<import("@mendcode/protocol").DreamRun> } | { error: string; code: ErrorCode } {
     const dream = options.dream
     if (!dream) return { error: "[DAEMON]: Dream needs the native engine", code: "invalid_command" }
@@ -2721,7 +2728,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const run = store.dreamRuns.start(directory, trigger)
     let finish!: (run: import("@mendcode/protocol").DreamRun) => void
     const completion = new Promise<import("@mendcode/protocol").DreamRun>((resolve) => { finish = resolve })
-    globalSink.append({ type: "dream.changed", run })
+    const announce = (phase: DreamProgress["phase"], attempt?: number, wait?: number) => {
+      const since = clock.now()
+      dreamProgress.set(run.runId, { phase, since, ...(attempt ? { attempt } : {}), ...(wait !== undefined ? { retryAt: since + wait } : {}) })
+      globalSink.append({ type: "dream.changed", run: liveDream(run) })
+    }
+    const onAttempt = (attempt: number, wait?: number) => announce(wait === undefined ? "model" : "retry", attempt, wait)
+    announce("queued")
     scheduler.schedule({
       jobType: "dream",
       priority: "P5",
@@ -2732,6 +2745,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const mergesApply = consolidationPolicy === "auto-consolidate" || consolidationPolicy === "disabled" && settings.memoryRequireApproval === false
         /** Memories whose merged text was not applied: the ones folded into them must not go before it is. */
         const heldKeepers = new Set<string>()
+        announce("reading")
         let closing: Parameters<typeof store.dreamRuns.finish>[1]
         try {
           const { runDream, profileDue, profileMemories } = await import("@mendcode/dream")
@@ -2755,11 +2769,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             memories: (dir) => similarFirst(store.memories.list({ directory: dir, profile: areaOf(store.settings.get(), dir) })),
             complete: async (prompt, signal) => {
               const model = resolveModel({ role: "dream", roles: rolesFor(store.settings.get(), directory), catalog })
+              announce("budget")
               await budgets.guard({ model: model.model, signal })
               let used: BudgetUsage | undefined
               let failedCall = false
               try {
-                const completion = await retryDreamCall({ call: () => dream.complete(prompt, signal, model), signal })
+                const completion = await retryDreamCall({ call: () => dream.complete(prompt, signal, model), signal, onAttempt })
+                announce("review")
                 const usage = typeof completion === "string" ? undefined : completion.usage
                 used = usage ? { provider: model.model.split(":")[0]!, ...usage, model: model.model } : undefined
                 budgets.record(used)
@@ -2786,7 +2802,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             },
             link: (link) => consolidationPolicy !== "preview" && linkMemories({ from: link.from as MemoryId, to: link.to as MemoryId, kind: link.kind }) !== undefined,
             signal: job.signal,
-            checkpoint: job.checkpoint,
+            checkpoint: async () => {
+              const previous = dreamProgress.get(run.runId)?.phase ?? "reading"
+              const timer = clock.setTimer(500, () => announce("foreground"))
+              try { await job.checkpoint() } finally {
+                timer.cancel()
+                if (dreamProgress.get(run.runId)?.phase === "foreground") announce(previous)
+              }
+            },
             maxTokens: settings.dreamMaxTokens ?? DREAM_DEFAULT_MAX_TOKENS,
             digests: { get: (sessionId, input) => store.digests.get(sessionId as SessionId, input), put: (sessionId, input) => store.digests.put(sessionId as SessionId, input) },
             ...(settings.evolution && settings.evolution !== "off" ? { evolution: { mode: settings.evolution, workflows: settings.evolutionWorkflows === true, port: {
@@ -2802,16 +2825,19 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
                 ? { status: "skipped", notes: result.reason, report: result.report }
                 : { status: "failed", error: result.error, report: result.report }
           if (result.status !== "failed" && consolidationPolicy !== "disabled") {
+            announce("consolidate")
             // Semantic consolidation only when the user configured a `memoryConsolidator` role this daemon can call; otherwise the host gates alone decide.
             const configured = deterministic || !options.models?.selectable ? undefined : rolesFor(store.settings.get(), directory).memoryConsolidator
             const consolidator = configured ? resolveModel({ role: "memoryConsolidator", roles: rolesFor(store.settings.get(), directory), catalog }) : undefined
             const usable = consolidator && consolidator.model === configured?.model ? consolidator : undefined
             const meter = usable ? (await import("@mendcode/dream")).createMeter({ limit: Math.max(0, (settings.dreamMaxTokens ?? DREAM_DEFAULT_MAX_TOKENS) - result.report.budget.used), signal: job.signal, complete: async (prompt, signal) => {
+              announce("budget")
               await budgets.guard({ model: usable.model, signal })
               let used: BudgetUsage | undefined
               let failedCall = false
               try {
-                const completion = await retryDreamCall({ call: () => dream.complete(prompt, signal, usable), signal })
+                const completion = await retryDreamCall({ call: () => dream.complete(prompt, signal, usable), signal, onAttempt })
+                announce("consolidate")
                 const usage = typeof completion === "string" ? undefined : completion.usage
                 used = usage ? { provider: usable.model.split(":")[0]!, ...usage, model: usable.model } : undefined
                 budgets.record(used)
@@ -2838,6 +2864,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (job.signal.aborted && closing!.status === "failed") closing = { ...closing!, error: `${DREAM_INTERRUPTED}: the daemon stopped` }
         // Nightly compaction: exact duplicates among generated memories are archived with the pass (policy memoryMaintenance).
         else if (closing!.status !== "failed") { maintainMemory(directory); if (closing!.status === "done") linkCloseMemories() }
+        announce("finish")
+        dreamProgress.delete(run.runId)
         const finished = store.dreamRuns.finish(run.runId, closing!)
         if (finished) { globalSink.append({ type: "dream.changed", run: finished }); finish(finished) }
       },
@@ -6124,9 +6152,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "dream.list": {
         if (command.runId !== undefined) {
           const run = store.dreamRuns.get(command.runId)
-          return reply(connection, command.id, { ok: true, result: { runs: run && (!command.directory || run.directory === command.directory) ? [run] : [] } })
+          return reply(connection, command.id, { ok: true, result: { runs: run && (!command.directory || run.directory === command.directory) ? [liveDream(run)] : [] } })
         }
-        return reply(connection, command.id, { ok: true, result: { runs: store.dreamRuns.list(command.directory) } })
+        return reply(connection, command.id, { ok: true, result: { runs: store.dreamRuns.list(command.directory).map(liveDream) } })
       }
       case "dream.run": {
         const started = startDream(command.directory)
@@ -6142,7 +6170,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const refused = inspectRefusal(own, command.directory)
         if (refused) return reply(connection, command.id, { ok: false, code: "forbidden", message: refused })
         const { operation, query, mode, provider, model } = command.input
-        try { return reply(connection, command.id, { ok: true, result: await cliMemory.run(command.directory, { operation, ...(query !== undefined ? { query } : {}), ...(mode ? { mode } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) }) }) }
+        try {
+          const result = await cliMemory.run(command.directory, { operation, ...(query !== undefined ? { query } : {}), ...(mode ? { mode } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) })
+          const latest = operation === "status" && command.directory ? store.dreamRuns.list(command.directory)[0] : undefined
+          if (!latest) return reply(connection, command.id, { ok: true, result })
+          const { status, startedAt, endedAt, proposed, progress } = liveDream(latest)
+          return reply(connection, command.id, { ok: true, result: { ...result, dream: { status, startedAt, endedAt, proposed, progress } } })
+        }
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: redactSecrets(error instanceof Error ? error.message : String(error)).text.slice(0, 500) }) }
       }
       case "memory.recall": {

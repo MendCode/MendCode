@@ -25,6 +25,29 @@ test("old work, all kinds of requests and the current chat survive the preview; 
   expect(multiStops({ ...base, sessions: [chat("idle")] })).toEqual(buttons)
 })
 
+test("la barra tranquila muestra el estado sin punto suelto y pliega bots inactivos", () => {
+  const bot: BotInfo = { name: "mendoverlord", state: "idle", identity: { origin: "mendcode" }, file: `${directory}/bot.md`, description: "", projects: [] }
+  const input: MultiInput = { ...base, style: "quiet", activeOnly: false, sessions: [chat("old", { agent: bot.name })], bots: { bots: [bot], external: [], problems: [] } }
+  expect(multiStops(input)).not.toContain("old")
+  expect(multiStops({ ...input, unread: ["old"] })).toContain("old")
+  expect(text({ ...input, bots: { bots: [{ ...bot, state: "working" }], external: [], problems: [] } })).toMatch(/mendoverlord +working/)
+})
+
+test("Active cuenta desde la respuesta aunque la última visita fuera anterior", () => {
+  const session = chat("done", { lastHumanAt: now - 900_000, updatedAt: now - 120_000 })
+  const input = { ...base, sessions: [session] }
+  expect(multiStops(input)).toContain("done")
+  expect(multiStops({ ...input, now: now + 480_000 })).not.toContain("done")
+  expect(multiStops({ ...input, now: now + 480_000, unread: ["done"] })).toContain("done")
+})
+
+test("Active conserva la visita diez minutos y no caduca una respuesta sin abrir", () => {
+  const input = { ...base, sessions: [chat("read")], visits: new Map([["read", { at: now - 599_999, updatedAt: now }]]) }
+  expect(multiStops(input)).toContain("read")
+  expect(multiStops({ ...input, now: now + 1 })).not.toContain("read")
+  expect(multiStops({ ...input, now: now + 1, unread: ["read"] })).toContain("read")
+})
+
 test("Active conserva las respuestas sin leer sin contarlas como trabajo", () => {
   const bot: BotInfo = { name: "helper", state: "idle", identity: { origin: "mendcode" }, file: `${directory}/helper.md`, description: "", projects: [] }
   const sessions = [chat("work", { state: "generating" }), chat("reply"), chat("botreply", { agent: bot.name }), chat("read")]

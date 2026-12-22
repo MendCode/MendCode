@@ -63,6 +63,7 @@ export type MultiInput = {
   recentDays?: number
   /** Each project's rank time, kept between frames (see `rankProjects`); absent, every frame ranks from scratch. */
   rankStamps?: Map<string, number>
+  chatRanks?: Map<string, number>
   /** Sessions this terminal opened, by id: when, and the activity time the session had then. */
   visits?: ReadonlyMap<string, { at: number; updatedAt: number }>
   /** The `+ N more projects` row was opened: the whole ranked list shows, ending in `show fewer`. */
@@ -331,8 +332,32 @@ function build(raw: MultiInput): Built {
 }
 
 /** `only`: the sessions a held list draws; every group lists those instead of its own preview. */
+// A bot-only row can become a full summary (or a partial activity push) on click.
+// Keep its original position across those sources until a real turn starts.
+function rankedChats(input: MultiInput): MultiInput {
+  const ranks = input.chatRanks
+  if (!ranks) return input
+  const present = new Set<string>()
+  for (const bot of [...(input.bots?.bots ?? []), ...(input.bots?.external ?? [])]) {
+    for (const project of bot.projects ?? []) for (const member of project.sessions) {
+      present.add(member.sessionId)
+      if (!ranks.has(member.sessionId) && member.orderAt !== undefined) ranks.set(member.sessionId, member.orderAt)
+    }
+  }
+  const sessions = input.sessions.map(session => {
+    if (session.parentId) return session
+    const id = session.sessionId
+    present.add(id)
+    const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0)
+    ranks.set(id, rank)
+    return rank === sessionOrderAt(session) ? session : { ...session, orderAt: rank }
+  })
+  if (ranks.size > 2000) for (const id of ranks.keys()) if (!present.has(id)) ranks.delete(id)
+  return { ...input, sessions }
+}
+
 function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
-  const whole = canonicalized(raw)
+  const whole = rankedChats(canonicalized(raw))
   // What is tucked away or waits in Later stands in its group at the end, nowhere else.
   const input: MultiInput = whole.sessions.some(isAway) ? { ...whole, sessions: whole.sessions.filter((session) => !isAway(session)) } : whole
   const g = input.glyphs ?? glyphs()
@@ -392,7 +417,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const holds = (session: MultiSession) => session.sessionId === input.current || families.under(session.sessionId).some((member) => member.sessionId === input.current)
   const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
     const state = mark(member)
-    return state === "unread" || busyMark(state)
+    const visit = input.visits?.get(member.sessionId)
+    const conversation = member.lastHumanAt !== undefined && !member.parentId ? sessionActivityAt(member) : 0
+    const recent = Math.max(visit?.at ?? 0, conversation)
+    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < 10 * 60_000)
   })
   const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
   const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
@@ -517,6 +545,11 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const found = new Map<string, MultiSession>()
     for (const project of projects) for (const member of project.sessions) found.set(member.sessionId, known.get(member.sessionId) ?? { sessionId: member.sessionId, title: member.title, state: (member.status === "running" ? "generating" : member.status.startsWith("waiting_") ? "waiting_approval" : "idle") as MultiSession["state"], queued: 0, updatedAt: member.updatedAt, ...(member.orderAt !== undefined ? { orderAt: member.orderAt } : {}), directory: input.projects?.canonical?.(project.directory) ?? project.directory })
     for (const session of byHost.get(host) ?? []) if (!found.has(session.sessionId)) found.set(session.sessionId, session)
+    if (input.chatRanks) for (const [id, row] of found) {
+      const rank = input.chatRanks.get(id) ?? sessionOrderAt(row)
+      input.chatRanks.set(id, rank)
+      if (rank !== sessionOrderAt(row)) found.set(id, { ...row, orderAt: rank })
+    }
     return [...found.values()].filter((session) => !isAway(session) && !families.attached.has(session.sessionId) && (session.sessionId === input.current || !hiddenEmpty(session, input)) && keep(session)).sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
   }
   /**
@@ -529,7 +562,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const ends = pickable ? plusFor(id) : { line: [], on: false }
     const rightOf = (word: boolean): Line => [{ text: `${botStateMark(state, mk)}${word ? ` ${STATE_WORD[state]}` : ""}`, fg: STATE_FG[state] }, ...(total ? [{ text: `  ${total}`, fg: "muted" as const }] : []), ...ends.line]
     const roomOf = (right: Line) => inner - lineWidth([fold, iconCells]) - lineWidth(right) - 2
-    const right = textWidth(name) <= roomOf(rightOf(true)) ? rightOf(true) : rightOf(false)
+    const compact: Line = [...(state === "idle" ? [] : [{ text: STATE_WORD[state], fg: STATE_FG[state] }]), ...ends.line]
+    const right = quiet ? compact : textWidth(name) <= roomOf(rightOf(true)) ? rightOf(true) : rightOf(false)
     const room = roomOf(right)
     const from = origin && textWidth(name) + textWidth(origin) + 2 <= room ? [{ text: `  ${origin}`, fg: "muted" as const }] : []
     push(spread([fold, iconCells, { text: wholeParts(name, Math.max(3, room)), fg: pickable ? "text" : "muted", bold: pickable && (quiet || open === true || id === picked) }, ...from], right, inner), pickable ? id : undefined, made.image ? { col: 2, at: made.image } : undefined, open === undefined ? undefined : { col: 0, open }, { holds: holds === true, plus: ends.on })
@@ -687,8 +721,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         const made = icon(bot, id)
         if (input.icons) { push([{ text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }, { text: botStateMark(bot.state, mk), fg: STATE_FG[bot.state] }], id, made.image ? { col: 0, at: made.image } : undefined); continue }
         const chats = chatsOf(bot.name, bot.projects)
-        // Only a fold by hand closes it: which chat is open never does.
-        const open = chats.length ? input.open.get(hostKey(bot.name)) ?? true : undefined
+        const autoOpen = !quiet || input.activeOnly || busyState(bot) || holdsOpen(chats) || chats.some(chat => isBusy(chat) || mark(chat) === "unread")
+        const open = chats.length ? input.open.get(hostKey(bot.name)) ?? autoOpen : undefined
         botRow({ id, name, made, state: bot.state, origin: bot.identity.origin, total: chats.length, open, holds: open === false && holdsOpen(chats), pickable: true })
         if (open) botChats(bot.name, chats)
       }
@@ -715,7 +749,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         const bar = { holds: !open && members.some((external) => !recent.includes(external) && holdsOpen(chatsOfBot(external))) }
         const activeNow: Line = !open && busyBots.length ? [{ text: `${busyBots.length} active `, fg: "warning" }] : []
         push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(origin, inner - 14), fg: "muted", bold: groupId === picked }], [...activeNow, { text: String(members.length), fg: "muted" }], inner), groupId, undefined, { col: 0, open }, bar)
-        for (const external of open ? members : recent) externalBot(external, input.activeOnly || lately(external))
+        for (const external of open ? members : recent) {
+          const chats = chatsOfBot(external)
+          externalBot(external, !!input.activeOnly || (quiet ? liveExternal(external) || holdsOpen(chats) || chats.some(chat => isBusy(chat) || mark(chat) === "unread") : lately(external)))
+        }
       }
     } else if (section === "projects") {
       const ranked = rankedNow()

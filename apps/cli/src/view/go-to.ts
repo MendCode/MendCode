@@ -69,13 +69,11 @@ export type GoSources = {
   botOf(session: SessionSummary): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   /** How many chats a bot has, by row id. */
   botChats: ReadonlyMap<string, number>
-  /** Where each chat stands with nothing typed: the order of the visits (view/visits.ts). */
-  rank: ReadonlyMap<string, number>
   ascii?: boolean | undefined
 }
 
 /**
- * The rows of the index's last query (`runSearch`). With nothing typed All is one list, the chats by visit; with something typed it holds
+ * The rows of the index's last query (`runSearch`). With nothing typed All lists chats by latest activity; with something typed it holds
  * every section, the one of the best match first.
  */
 export function goSections(input: GoSources): GoList {
@@ -88,8 +86,6 @@ export function goSections(input: GoSources): GoList {
   }
   const typed = Boolean(index.query)
   for (const items of byKind.values()) items.sort((a, b) => (typed ? index.score[b]! - index.score[a]! : 0) || index.recency[b]! - index.recency[a]! || a - b)
-  const rankOf = (item: number) => input.rank.get(index.id[item]!) ?? Number.MAX_SAFE_INTEGER
-  if (!typed) byKind.get(KIND_SESSION)!.sort((a, b) => rankOf(a) - rankOf(b))
   const own = KIND_OF_TAB[!typed && tab === TAB_ALL ? TAB_CHATS : tab]
   const shown = (own === undefined ? ORDER : [own]).filter((kind) => byKind.get(kind)!.length)
   if (typed && own === undefined) shown.sort((a, b) => index.score[byKind.get(b)![0]!]! - index.score[byKind.get(a)![0]!]!)

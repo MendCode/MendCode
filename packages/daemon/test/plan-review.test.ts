@@ -55,6 +55,18 @@ test("applying with a chosen access keeps it, and the durable reply records it",
   expect(readPlanReviews(h.store, sessionId)[0]).toMatchObject({ reply: { action: "apply", permission: "edits" } })
 })
 
+test("al aplicar un plan sin cambiar de destino el chat sigue en su bot", async () => {
+  const h = await start({ steps: [callTool("plan_review", { markdown: "# Plan\n\n1. Fix reconnect" }), stop("done")] })
+  put(path.join(h.dir, "agents", "helper.md"), file("permission: full\nbot:\n  shape: circle\n  color: success"))
+  const sessionId = await openSession(h)
+  expect((await h.client.send({ type: "session.agent.set", sessionId, agent: "helper" })).ok).toBe(true)
+  const request = await pending(h, sessionId)
+  expect(request.planReview?.destination).toBe("helper")
+  expect((await h.client.reviewPlan(sessionId, request.requestId, { action: "apply" })).ok).toBe(true)
+  await settled(h, sessionId)
+  expect(h.store.sessionAgent(sessionId)).toBe("helper")
+})
+
 for (const cap of ["plan", "ask"] as const) test(`a plan approved in a session kept on an agent limited to ${cap} leaves it on that agent`, async () => {
   const h = await start({ steps: [callTool("plan_review", { markdown: "# Plan\n\n1. Fix reconnect" }), callTool("write", { path: "new.txt", content: "x" }), stop("done")] })
   put(path.join(h.dir, "agents", "limited.md"), file(`permission: ${cap}`))

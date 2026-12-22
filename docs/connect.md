@@ -12,7 +12,7 @@ To search, press `/` and type part of a name or id, such as `free` or `router`. 
 
 Use an id or name to open a form directly, for example `/connect anthropic`.
 
-`/connect deepseek` configura el proveedor de API con su clave. Para usar DeepSeek Harness como agente independiente, abre `/acp` y añade **DeepSeek Harness**: usa `dsh --profile acp`. Instala el programa por separado y pon `dsh` en PATH; MendCode no lo instala ni lo inicia al detectarlo. Se puede añadir aunque aún no esté instalado.
+`/connect deepseek` sets up the API provider with its key. To use DeepSeek Harness as an agent of its own, open `/acp` and add **DeepSeek Harness**: it runs `dsh --profile acp`. Install the program separately and put `dsh` on your PATH; MendCode neither installs it nor starts it when it finds it. You can add it before it is installed.
 
 | Choice | Asks for |
 |---|---|

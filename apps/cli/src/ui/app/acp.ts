@@ -63,8 +63,8 @@ export function createAcp(ctx: AppContext) {
         error: {
           code: "registry-unavailable",
           message: error instanceof Error && error.name === "TimeoutError"
-            ? "El registro no respondió a tiempo · r para reintentar"
-            : "No se pudo consultar el registro · r para reintentar",
+            ? "The registry did not answer in time · r to try again"
+            : "The registry could not be read · r to try again",
         },
       }))
     if (request !== generation || state.page !== "acp" || (back && origin !== state.onboarding)) return
@@ -75,7 +75,7 @@ export function createAcp(ctx: AppContext) {
         && typeof agent.name === "string" && typeof agent.command === "string" && Array.isArray(agent.args) && agent.args.every((arg) => typeof arg === "string")
         && typeof agent.install === "string" && typeof agent.website === "string" && typeof agent.installed === "boolean" && typeof agent.configured === "boolean")) {
         state.acpState.registry = { agents: [], selected: 0 }
-        state.acpState.error = "Catálogo no válido · r para reintentar"
+        state.acpState.error = "The registry's list is not valid · r to try again"
         requestFrame()
         return
       }

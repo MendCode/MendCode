@@ -28,7 +28,7 @@ const SECTIONS = [
 ] as const
 
 const connectKey = (target: string) => `connect:${target}`
-const registryLabel = "Registro ACP · agente externo"
+const registryLabel = "ACP registry · external agent"
 const rowKey = (row: ListRow) => row.kind === "model" ? row.option.id : row.kind === "connect" ? connectKey(row.connect.target) : row.kind === "registry" ? "action:acp-registry" : undefined
 
 /** The sign-in rows for what MendCode's engine still lacks: the ChatGPT login when it is missing, and always a way to add a key. */
@@ -167,7 +167,7 @@ export function modelPickerText(input: { picker: ModelPicker; detected: Detected
     ...rows.map((row) => {
       const focused = rowKey(row) === focus ? "Focused. " : ""
       if (row.kind === "section") return `${row.text}.`
-      if (row.kind === "registry") return `${focused}${registryLabel}. Enter abre el registro. El agente ejecuta herramientas con su propia sesión.`
+      if (row.kind === "registry") return `${focused}${registryLabel}. Enter opens the registry. The agent runs tools in its own session.`
       if (row.kind === "group") return `${row.group.title}, ${row.count} ${row.count === 1 ? "model" : "models"}: ${row.group.line}.`
       if (row.kind === "missing") return `Not available: ${row.missing.title}, ${row.missing.reason}.`
       if (row.kind === "connect") return `${focused}${row.connect.label}${row.reason ? `, ${row.reason}` : ""}.`

@@ -28,6 +28,20 @@ const bots: BotListReport = {
 }
 const base: MultiInput = { sessions: sessions as never, current: "s1", directory: "/work/app", focused: false, height: 30, now: NOW, bots, sections: ["projects", "bots", "sessions"], scope: "all", icons: false, open: new Map(), glyphs: glyphSet("unicode") }
 const draw = (over: Partial<MultiInput> = {}) => renderMultiSidebar({ ...base, ...over })
+
+test("abrir y encolar conservan la posición del chat; solo el inicio del turno lo sube", () => {
+  const chatRanks = new Map<string, number>()
+  const bot = bots.bots[0]!
+  const project = bot.projects[0]!
+  const member = { ...project.sessions[0]!, orderAt: NOW - 4 * MINUTE }
+  const report = { ...bots, bots: [{ ...bot, projects: [{ ...project, sessions: [member] }] }] }
+  const order = (current: string, detail?: Record<string, unknown>) => multiStops({ ...base, bots: report, chatRanks, current, sessions: [session("s2", "Newer", "/work/app", { agent: "calm" }), ...(detail ? [session("s1", "Chrome", "/work/app", { createdAt: NOW, updatedAt: NOW, ...detail })] : [])] as never }).filter(id => id === "s1" || id === "s2")
+  expect(order("s2")).toEqual(["s2", "s1"])
+  expect(order("s1", {})).toEqual(["s2", "s1"])
+  expect(order("s1", { queued: 1, lastHumanAt: NOW })).toEqual(["s2", "s1"])
+  expect(order("s1", { state: "generating", since: NOW })).toEqual(["s1", "s2"])
+  expect(order("s2")).toEqual(["s1", "s2"])
+})
 const text = (over: Partial<MultiInput> = {}) => draw(over).rows.map(plain)
 
 describe("the sidebar's size", () => {

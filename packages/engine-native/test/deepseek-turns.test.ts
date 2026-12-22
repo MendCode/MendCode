@@ -56,9 +56,9 @@ test("DeepSeek conserva todas las respuestas solo en la sesión activa", async (
   expect(JSON.stringify([stored, events])).not.toContain("opaco")
   const copy = turn({ text: "Otra" }).input
   await history.save(copy.sessionId, stored!)
-  for (const result of [await engine.runTurn(copy), await create().runTurn(next())]) expect(JSON.stringify(result)).toContain("Falta el razonamiento anterior")
+  for (const result of [await engine.runTurn(copy), await create().runTurn(next())]) expect(JSON.stringify(result)).toContain("The earlier reasoning is missing")
   engine.forget?.(sessionId)
-  expect(JSON.stringify(await engine.runTurn(next()))).toContain("inicia una sesión nueva")
+  expect(JSON.stringify(await engine.runTurn(next()))).toContain("start a new session")
   expect(bodies).toHaveLength(3)
 })
 
@@ -110,7 +110,7 @@ test("DeepSeek separa intentos, modelos, caché y el modo sin razonamiento", asy
   const reasoning = { provider: "deepseek", model, blocks: ["opaco ñ\n"] }
   expect(events).toContainEqual({ type: "reasoning_state", state: reasoning })
   const prior: ModelRequest = { ...request(), messages: [{ role: "assistant", content: "listo", toolCalls: [], reasoning }] }
-  await expect(collectAll(provider.stream({ ...prior, model: "deepseek-v4-pro" }))).rejects.toThrow("Falta el razonamiento")
+  await expect(collectAll(provider.stream({ ...prior, model: "deepseek-v4-pro" }))).rejects.toThrow("The earlier reasoning is missing")
   await collectAll(provider.stream({ ...prior, effort: "none" }))
   expect(bodies[2].thinking.type).toBe("disabled")
   expect(bodies[2].messages[0]).not.toHaveProperty("reasoning_content")

@@ -103,7 +103,7 @@ Claude Code's `ExitPlanMode` opens the same page. Codex sessions have no plan to
 
 ### Choose the implementation agent
 
-`settings.set { patch: { planExitAgent: "executor" } }` chooses the default destination: `build` when unset.
+`settings.set { patch: { planExitAgent: "executor" } }` sets the default destination. With no destination chosen or configured, the chat stays on its bot if that is still available; otherwise it uses `build`.
 
 - An unknown, hidden, subagent-only or untrusted configured destination falls back to `build`, as in v1.
 - An explicit invalid destination is refused without consuming the request.

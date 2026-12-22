@@ -30,7 +30,7 @@ test("registry detects dsh without running it and adds only the exact configurat
   const checked: string[] = []
   const saved: unknown[] = []
   const registry = createAcpRegistry({ settings: () => ({ acpAgents: bridge.get() }), save: (patch) => { saved.push(patch); bridge.prepare(patch.acpAgents)(); return { acpAgents: bridge.get() } }, which: (command) => { checked.push(command); return Bun.which(command, { PATH: dir }) } })
-  expect(registry.list().agents.find((agent) => agent.id === "deepseek-harness")).toMatchObject({ name: "DeepSeek Harness oficial (ACP)", command: "dsh", args: ["--profile", "acp"], installed: true, configured: false })
+  expect(registry.list().agents.find((agent) => agent.id === "deepseek-harness")).toMatchObject({ name: "DeepSeek Harness (official, ACP)", command: "dsh", args: ["--profile", "acp"], installed: true, configured: false })
   expect(checked.filter((command) => command === "dsh")).toHaveLength(1)
   expect(existsSync(marker)).toBe(false)
   rmSync(binary)

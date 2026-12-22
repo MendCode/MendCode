@@ -658,7 +658,7 @@ export function renderOnboardingPage(input: OnboardingInput): Line[] {
 
 /** Plain linear text for screen-reader mode: one line per fact, no panels. */
 function connectionHints(detected: Detected | undefined, state: OnboardingState) {
-  return [state.refreshFailed && "r reintentar", detected?.canConnect && "c API", detected?.canRegister && "a ACP"].filter(Boolean).join(" · ")
+  return [state.refreshFailed && "r try again", detected?.canConnect && "c API", detected?.canRegister && "a ACP"].filter(Boolean).join(" · ")
 }
 
 export function onboardingText(input: OnboardingInput): string[] {
