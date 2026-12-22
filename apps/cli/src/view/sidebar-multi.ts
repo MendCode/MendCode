@@ -390,7 +390,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const familyOf = (session: MultiSession): MultiSession[] => [session, ...families.under(session.sessionId)]
   /** The session is the open one, or the open one is under it. */
   const holds = (session: MultiSession) => session.sessionId === input.current || families.under(session.sessionId).some((member) => member.sessionId === input.current)
-  const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some(isBusy)
+  const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
+    const state = mark(member)
+    return state === "unread" || busyMark(state)
+  })
   const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
   const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
   const symbol = (value: SessionMark): Span => markSymbol(value, { g, spinner: input.spinner, blink: input.blink, ascii: input.ascii })

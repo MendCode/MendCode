@@ -710,7 +710,7 @@ export function createApp(input: AppInput) {
     recoverMissingSession: () => recoverMissingSession(),
   })
   const { loadStorage, storageAction } = createStorage(ctx)
-  const { openAcp, acpKey } = createAcp(ctx)
+  const { openAcp, openAcpRegistry, acpKey } = createAcp(ctx)
   const { ideCommand, ideKey, syncIde, prepareIdeContext } = createIde(ctx)
   const peerCommands = createPeerCommands(ctx)
   const { openMarketplace, openAssets, catalogKey, catalogRows } = createPackageCatalogPages(ctx, { loadPackages: () => loadPackages() })
@@ -856,7 +856,7 @@ export function createApp(input: AppInput) {
     requestFrame()
   }, (patch, panel) => changeProfile(patch, { session: true, panel }), (action) => sideAct(action))
   const { askAside, openFetch, scrollAside, asideKey, asideCard, typedAside, loadAside, sideAct } = createAside(ctx, { commandName: () => slashMenu.command()?.command.name, questionHeld: () => questionHeld() })
-  const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
+  const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, openAcpRegistry, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
   const { openConnect, connectAction, loadProviders, providersAction } = createProviders(ctx, { takeModels, loadPage: (...args) => loadPage(...args), runSlash: (...args) => runSlash(...args), returnFromConnect })
   /** Effective keys: the defaults, `keybindings.json`, then `api.key` of extensions. */
   appState.bindings = input.bindings ?? (keybindingFile.entries.length > 0 || keybindingFile.contexts || keybindingFile.mouse ? buildBindings({ file: keybindingFile.entries, ...(keybindingFile.contexts ? { contexts: keybindingFile.contexts } : {}), ...(keybindingFile.mouse ? { mouse: keybindingFile.mouse } : {}) }).bindings : DEFAULT_BINDINGS)

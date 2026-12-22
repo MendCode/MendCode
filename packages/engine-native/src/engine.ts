@@ -1011,6 +1011,24 @@ export function createNativeEngine(options: {
    * start with the same bytes (the provider's cached prefix). A portable compaction is built from it when it can be (`compact`).
    */
   const lastMain = new Map<SessionId, SharedPrefix>()
+  // DeepSeek needs even the final answers of earlier turns. Never attach this state to stored history.
+  const deepseekTurns = new Map<SessionId, Map<number, { digest: string; state: ReasoningState }>>()
+  function restoreDeepseek(sessionId: SessionId, model: string, history: ModelMessage[], request: ModelMessage[], background: boolean) {
+    const turns = deepseekTurns.get(sessionId)
+    const hash = createHash("sha256")
+    const direct = model.replace(/^deepseek:/, "")
+    if (!background && turns) for (const index of turns.keys()) if (index >= history.length) turns.delete(index)
+    return request.map((message, index): ModelMessage => {
+      const source = history[index]
+      if (source) hash.update(JSON.stringify(source)).update("\n")
+      const saved = turns?.get(index)
+      const matches = saved && source && saved.digest === hash.copy().digest("hex")
+      if (saved && !matches && !background) turns?.delete(index)
+      if (message.role !== "assistant") return message
+      const { reasoning: _ignored, ...clean } = message
+      return matches && saved.state.model === direct && JSON.stringify(clean) === JSON.stringify(source) ? { ...clean, reasoning: saved.state } : clean
+    })
+  }
   /** The main model each running turn sends, kept for the turn when the session's model or default moves to another engine (`foreignModel`). */
   const turnModels = new Map<SessionId, { choice: ModelChoice | undefined }>()
   /** `options.modelFor`, except that a running turn's main calls keep its model rather than take one this engine cannot send. */
@@ -1494,6 +1512,7 @@ export function createNativeEngine(options: {
         else if (role === "plan" && textKind === "agent_message") lastMain.delete(input.sessionId)
         modelRequest.turnSignal = providerTurnSignals.get(input.signal) ?? input.signal
         modelRequest.conversationId = input.sessionId
+        if (provider === "deepseek") modelRequest.messages = restoreDeepseek(input.sessionId, model, messages, request, textKind === "compaction")
         if (options.messageThreads?.()) modelRequest.messageThreads = true
         const stream = compound ? compound.budget.stream(options.provider, modelRequest, compound) : options.provider.stream(modelRequest)
         for await (const event of stream) {
@@ -1574,12 +1593,14 @@ export function createNativeEngine(options: {
         for (const emitUsage of recordedUsage.splice(0)) emitUsage()
         const failure = woke && !input.signal.aborted && !(error instanceof RetryableProviderError) ? new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network") : error
         if (!(failure instanceof RetryableProviderError) || input.signal.aborted || (options.retries !== undefined && attempt >= options.retries)) throw failure
-        // A tool call that arrived whole runs; the rest of the lost stream is not needed for it.
+        // DeepSeek sends the state needed to return tool results only at the end of the stream.
         if (step.toolCalls.length) {
-          handedOver = true
-          return step
-        }
-        if (step.text) {
+          if (step.reasoning || (options.provider.idFor?.(choice?.model) ?? options.provider.id) !== "deepseek") {
+            handedOver = true
+            return step
+          }
+          step.toolCalls.length = 0
+        } else if (step.text) {
           // Without a continuation prompt a half-streamed answer is surfaced, not duplicated.
           if (!options.continuationPrompt) throw failure
           if (continuation) showText(continuation.flush())
@@ -2493,7 +2514,13 @@ export function createNativeEngine(options: {
       boundary = messages.length
       // Usage includes the answer but not the tool results that follow it.
       counted = boundary + 1
-      messages.push({ role: "assistant", content: reply.text, toolCalls: reply.toolCalls, ...(reply.reasoning ? { reasoning: reply.reasoning } : {}) })
+      const state = reply.reasoning
+      messages.push({ role: "assistant", content: reply.text, toolCalls: reply.toolCalls, ...(state && state.provider !== "deepseek" ? { reasoning: state } : {}) })
+      if (state?.provider === "deepseek" && !input.signal.aborted) {
+        const turns = deepseekTurns.get(input.sessionId) ?? new Map()
+        turns.set(boundary, { digest: historyDigest(messages), state })
+        deepseekTurns.set(input.sessionId, turns)
+      }
       await loop.persist?.()
       // A generated image is a file the model can use: without its path the model sees the picture and cannot save it anywhere.
       const toolImageNote = (tool: string, refs: BlobRef[]) => {
@@ -2785,6 +2812,7 @@ export function createNativeEngine(options: {
 
   const engine = {
     forget(sessionId) {
+      deepseekTurns.delete(sessionId)
       // A deleted session's prompts, schemas and profiles go with it; a fork of it keeps its own copy (`forkPrefixes` of the fork).
       for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
       for (const key of [...earlyCards.keys()]) if (key.startsWith(`${sessionId}\n`)) earlyCards.delete(key)
@@ -3279,6 +3307,7 @@ export function createNativeEngine(options: {
         const replacement: ModelMessage[] = [{ role: "user", content: `${SUMMARY_PREFIX}\n\n${content}`, compaction: checkpoint, ...(resumeImages.length ? { attachments: resumeImages } : {}) }, ...selected.tail]
         if (pending) replacement.push(...pending.messages.slice(pending.boundary))
         await options.history.replace(input.sessionId, replacement)
+        deepseekTurns.delete(input.sessionId)
         if (pending) {
           pending.messages.length = 0
           for (const message of replacement) pending.messages.push(message)

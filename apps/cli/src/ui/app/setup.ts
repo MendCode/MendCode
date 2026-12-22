@@ -20,6 +20,7 @@ export function createSetup(ctx: AppContext, actions: {
   applySettings(settings: Settings): void
   changeProfile(patch: Partial<TuiProfile>, options?: { layer?: boolean }): void
   openConnect(target: string): Promise<void>
+  openAcpRegistry(back: () => Promise<void>): Promise<void>
 }) {
   const { input, state, quotas, requestFrame, report } = ctx
   const { loadRecipes, loadPage, applySettings, changeProfile, openConnect } = actions
@@ -115,8 +116,9 @@ export function createSetup(ctx: AppContext, actions: {
     const loginReport = infoReport?.login
     const login = loginReport ? { ok: loginReport.ok, ...(loginReport.message ? { message: loginReport.message } : {}) } : undefined
     return {
-      answered: models.ok,
+      answered: Array.isArray(report?.models) && typeof report.selectable === "boolean" && providers.ok && Array.isArray(providers.result?.providers) && info.ok,
       detected: detectReady({
+        remote: Boolean(input.remote),
         selectable: report?.selectable ?? true,
         models: report?.models ?? [],
         providers: list,
@@ -129,17 +131,35 @@ export function createSetup(ctx: AppContext, actions: {
     }
   }
 
+  let check = 0
   async function detect() {
     const onboarding = state.onboarding
     if (!onboarding) return
+    const generation = ++check
     onboarding.loading = true
-    const { detected } = await detectAnswers({ imports: true })
-    if (state.onboarding !== onboarding) return
-    // Every choice made so far stays; only the focus moves: to the first way to run while nothing can, to the Model row once something can.
-    onboarding.state = focusAfterCheck(onboarding.state, detected, onboarding.detected)
-    onboarding.detected = detected
-    onboarding.loading = false
-    requestFrame()
+    const current = () => state.page === "setup" && state.onboarding === onboarding && generation === check
+    try {
+      const answer = await detectAnswers({ imports: true }).catch((error: unknown) => ({
+        answered: false as const,
+        timedOut: error instanceof Error && error.name === "TimeoutError",
+      }))
+      if (!current()) return
+      if (!answer.answered) {
+        onboarding.state.refreshFailed = true
+        ctx.say("timedOut" in answer && answer.timedOut
+          ? "El catálogo no respondió a tiempo · r para reintentar"
+          : "No se pudo actualizar el catálogo · r para reintentar", "warning")
+        return
+      }
+      delete onboarding.state.refreshFailed
+      onboarding.state = focusAfterCheck(onboarding.state, answer.detected, onboarding.detected)
+      onboarding.detected = answer.detected
+    } finally {
+      if (current()) {
+        onboarding.loading = false
+        requestFrame()
+      }
+    }
   }
 
   /**
@@ -332,9 +352,25 @@ export function createSetup(ctx: AppContext, actions: {
   async function onboardingAction(action: OnboardingAction) {
     const onboarding = state.onboarding
     if (!onboarding || action.type === "none") return
+    if (state.page !== "setup" || onboarding.connecting || (onboarding.loading && action.type !== "defaults" && action.type !== "look" && action.type !== "style")) return
     if (action.type === "recheck") { await detect(); return }
+    if (action.type === "acp-registry") {
+      if (input.remote || !onboarding.detected?.canRegister) return
+      await actions.openAcpRegistry(async () => {
+        if (state.onboarding !== onboarding || state.page !== "acp") return
+        state.page = "setup"
+        requestFrame()
+        await detect()
+      })
+      return
+    }
     // The `/connect` flow saves what it saves itself; this page keeps its choices in memory until it is back.
-    if (action.type === "connect") { onboarding.connecting = true; await openConnect(action.target); return }
+    if (action.type === "connect") {
+      if (input.remote || !onboarding.detected?.canConnect) return
+      onboarding.connecting = true
+      await openConnect(action.target)
+      return
+    }
     if (action.type === "harness") { await useCodexHarness(); return }
     if (action.type === "look") { applyLook(action.theme); return }
     // In memory only while the row moves; the final Enter saves it, esc puts the opening value back.

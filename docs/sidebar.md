@@ -146,7 +146,7 @@ The top row is a list of buttons, `sidebarButtons` (`/customize` › Top & side 
 | Token | Button |
 |---|---|
 | `newChat` | New chat: opens the folder picker |
-| `active` | Active: show only the current chat, chats working or waiting for you, and bots with matching chats or live activity |
+| `active` | Active: conserva el chat actual, los que trabajan, esperan una respuesta o tienen mensajes sin leer y los bots correspondientes. El punto verde no aumenta el contador de trabajo. |
 | `ext:<id>` | A button an extension registered with `api.sidebarButton` (see [extensions](extensions-tui.md#add-a-sidebar-button)); left out while that extension is not loaded |
 | any key action | `usage`, `sessions`, `sidebar.search`, `command:<name>`, `page:<id>`, `modal:<id>`, `action:<id>`: a press runs what the key would (the names `keybindings.json` takes, see [extensions](extensions-tui.md#keys)) |
 

@@ -2,6 +2,14 @@
 
 The first time you start MendCode, one screen finds the logins and models you already have and lets you pick a model, a tier, a permission mode, a look and what to import. Enter starts chatting. `/setup` opens the same screen again later.
 
+## Conectar desde la configuración
+
+En `/setup` o en la lista de modelos (Espacio sobre Model), pulsa `c` para buscar cualquier proveedor de `/connect` o añadir un endpoint personalizado, aunque ya tengas una cuenta. **DeepSeek API** usa el motor de MendCode y cobra por token.
+
+Pulsa `a` o elige Registro ACP al final de la lista para ver los agentes externos. **DeepSeek Harness oficial (ACP)** solo aparece si el registro incluye `deepseek-harness`; usa su propia sesión y ejecuta herramientas fuera de MendCode. Intro añade la configuración del agente, sin instalarlo, iniciarlo ni abrir sesión. Si el registro está desactivado, consulta el aviso del daemon.
+
+Esc vuelve desde la lista de proveedores; en el registro también sirve `q`. Al volver se actualizan los modelos y se conservan tus elecciones. Cancelar no guarda la configuración ni aplica importaciones. Las conexiones que confirmes por separado sí se guardan. Estos accesos requieren una sesión local con selección de modelos.
+
 ## Install
 
 macOS and Linux:

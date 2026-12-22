@@ -4,9 +4,34 @@ import { acpPageKey, createAcpPageState, preload } from "../lazy-pages"
 
 export function createAcp(ctx: AppContext) {
   const { state, input, requestFrame } = ctx
+  let back: (() => Promise<void>) | undefined
+  let generation = 0
+
+  async function leaveRegistry() {
+    generation++
+    const resume = back
+    back = undefined
+    if (resume) await resume()
+    else state.page = "chat"
+    requestFrame()
+  }
+
+  async function openAcpRegistry(resume: () => Promise<void>) {
+    const origin = state.onboarding
+    if (input.remote || !origin?.detected?.canRegister || back) return
+    const request = ++generation
+    await preload("acp")
+    if (generation !== request || state.page !== "setup" || state.onboarding !== origin) return
+    back = resume
+    state.acpState = { ...createAcpPageState(), registry: { agents: [], selected: 0 } }
+    state.page = "acp"
+    await loadRegistry()
+  }
 
   async function loadAcp() {
+    const request = ++generation
     const reply = await input.send({ type: "settings.get" })
+    if (request !== generation || state.page !== "acp") return
     state.acpState.loading = false
     if (reply.ok) {
       state.settingsNow = (reply.result?.settings as Settings | undefined) ?? state.settingsNow
@@ -16,7 +41,10 @@ export function createAcp(ctx: AppContext) {
   }
 
   async function openAcp() {
+    back = undefined
+    const request = ++generation
     await preload("acp")
+    if (request !== generation) return
     state.acpState = { ...createAcpPageState(), loading: true }
     state.page = "acp"
     requestFrame()
@@ -24,23 +52,50 @@ export function createAcp(ctx: AppContext) {
   }
 
   async function loadRegistry(agentId?: string) {
+    if (input.remote || state.acpState.loading || (agentId && state.settingsNow.acpAgents?.[agentId])) return
+    const request = ++generation
+    const origin = state.onboarding
     state.acpState.loading = true
     requestFrame()
     const reply = await input.send({ type: "acp.registry", operation: agentId ? "add" : "list", ...(agentId ? { agentId } : {}) })
+      .catch((error: unknown) => ({
+        ok: false as const,
+        error: {
+          code: "registry-unavailable",
+          message: error instanceof Error && error.name === "TimeoutError"
+            ? "El registro no respondió a tiempo · r para reintentar"
+            : "No se pudo consultar el registro · r para reintentar",
+        },
+      }))
+    if (request !== generation || state.page !== "acp" || (back && origin !== state.onboarding)) return
     state.acpState.loading = false
     if (reply.ok) {
-      const report = reply.result as AcpRegistryReport & { settings?: Settings }
-      state.acpState.registry = { agents: report.agents, selected: state.acpState.registry?.selected ?? 0 }
+      const report = reply.result as (AcpRegistryReport & { settings?: Settings }) | undefined
+      if (!Array.isArray(report?.agents) || !report.agents.every((agent) => agent && typeof agent.id === "string" && /^[\w.-]+$/.test(agent.id)
+        && typeof agent.name === "string" && typeof agent.command === "string" && Array.isArray(agent.args) && agent.args.every((arg) => typeof arg === "string")
+        && typeof agent.install === "string" && typeof agent.website === "string" && typeof agent.installed === "boolean" && typeof agent.configured === "boolean")) {
+        state.acpState.registry = { agents: [], selected: 0 }
+        state.acpState.error = "Catálogo no válido · r para reintentar"
+        requestFrame()
+        return
+      }
+      const previous = state.acpState.registry
+      const id = previous?.agents[previous.selected]?.id
+      const selected = Math.max(0, report.agents.findIndex((agent) => agent.id === id))
+      state.acpState.registry = { agents: report.agents, selected }
       if (report.settings) state.settingsNow = report.settings
       delete state.acpState.error
+      if (agentId && back) return leaveRegistry()
       if (agentId) ctx.say("agent added · pick it in /model", "success")
     } else state.acpState.error = reply.error.message
     requestFrame()
   }
 
   async function acpKey(key: string) {
+    if (state.page !== "acp") return
+    if (back && (key === "\x1b" || key === "q")) return leaveRegistry()
     if (state.acpState.loading) {
-      if (key === "\x1b" || key === "q") state.page = "chat"
+      if (key === "\x1b" || key === "q") await leaveRegistry()
       return
     }
     const result = acpPageKey(state.acpState, key, state.settingsNow.acpAgents ?? {})
@@ -62,5 +117,5 @@ export function createAcp(ctx: AppContext) {
     requestFrame()
   }
 
-  return { openAcp, acpKey }
+  return { openAcp, openAcpRegistry, acpKey }
 }

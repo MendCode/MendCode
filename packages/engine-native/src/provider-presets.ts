@@ -84,8 +84,11 @@ export const PROVIDER_PRESETS: Record<string, ProviderPreset> = {
     keyEnv: "DEEPSEEK_API_KEY",
     reasoningStyle: "deepseek",
     models: [
+      { id: "deepseek-flash", name: "DeepSeek Flash", context: 1_000_000, images: false, reasoning: true, reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["none", "low", "high", "max"] }] },
       { id: "deepseek-chat", name: "DeepSeek Chat", images: false },
       { id: "deepseek-reasoner", name: "DeepSeek Reasoner", images: false },
+      { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", context: 1_000_000, images: false, reasoning: true, reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["none", "low", "high", "max"] }] },
+      { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", context: 1_000_000, images: false, reasoning: true, reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["none", "low", "high", "max"] }] },
     ],
   },
   ollama: { type: "openai-compatible", name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", keyless: true, models: [] },

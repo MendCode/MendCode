@@ -25,6 +25,15 @@ test("old work, all kinds of requests and the current chat survive the preview; 
   expect(multiStops({ ...base, sessions: [chat("idle")] })).toEqual(buttons)
 })
 
+test("Active conserva las respuestas sin leer sin contarlas como trabajo", () => {
+  const bot: BotInfo = { name: "helper", state: "idle", identity: { origin: "mendcode" }, file: `${directory}/helper.md`, description: "", projects: [] }
+  const sessions = [chat("work", { state: "generating" }), chat("reply"), chat("botreply", { agent: bot.name }), chat("read")]
+  const input: MultiInput = { ...base, sessions, unread: ["reply", "botreply"], bots: { bots: [bot], external: [], problems: [] } }
+  expect(multiStops(input).sort()).toEqual([...buttons, `group:${directory}`, "work", "reply", "bot:helper", "botreply"].sort())
+  expect(text(input)).toContain("Active 1")
+  expect(multiStops({ ...input, unread: [] })).toEqual([...buttons, `group:${directory}`, "work"])
+})
+
 test("only the active branch keeps a family visible; a folded parent still indicates its child's work", () => {
   const root = chat("root")
   const child = chat("child", { launchedBy: root.sessionId })

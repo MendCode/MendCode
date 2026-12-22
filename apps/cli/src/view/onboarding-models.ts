@@ -15,6 +15,7 @@ export type ModelPicker = { /** The focused row: a model id, or `connect:<target
 export type ModelConnect = { target: string; label: string; source: "chatgpt" | "api" }
 
 type ListRow =
+  | { kind: "registry" }
   | { kind: "section"; text: string }
   | { kind: "group"; group: ModelGroupInfo; count: number }
   | { kind: "model"; option: ModelOption }
@@ -27,7 +28,8 @@ const SECTIONS = [
 ] as const
 
 const connectKey = (target: string) => `connect:${target}`
-const rowKey = (row: ListRow) => row.kind === "model" ? row.option.id : row.kind === "connect" ? connectKey(row.connect.target) : undefined
+const registryLabel = "Registro ACP · agente externo"
+const rowKey = (row: ListRow) => row.kind === "model" ? row.option.id : row.kind === "connect" ? connectKey(row.connect.target) : row.kind === "registry" ? "action:acp-registry" : undefined
 
 /** The sign-in rows for what MendCode's engine still lacks: the ChatGPT login when it is missing, and always a way to add a key. */
 export function modelConnects(detected: Detected | undefined, signIn: ReadonlyArray<{ id: string; target: string }>): ModelConnect[] {
@@ -44,7 +46,8 @@ function listRows(detected: Detected | undefined, connects: readonly ModelConnec
     const groups = (detected?.groups ?? []).filter((group) => group.native === section.native)
     const missing = (detected?.unavailable ?? []).filter((entry) => entry.native === section.native)
     const signIn = section.native ? connects : []
-    if (!groups.length && !missing.length && !signIn.length) continue
+    const registry = !section.native && detected?.canRegister
+    if (!groups.length && !missing.length && !signIn.length && !registry) continue
     rows.push({ kind: "section", text: section.text })
     for (const group of groups) {
       const options = (detected?.options ?? []).filter((option) => option.group === group.key)
@@ -57,6 +60,7 @@ function listRows(detected: Detected | undefined, connects: readonly ModelConnec
       const reason = missing.find((entry) => entry.source === connect.source)?.reason.split(" · ")[0]
       rows.push({ kind: "connect", connect, ...(reason ? { reason } : {}) })
     }
+    if (registry) rows.push({ kind: "registry" })
   }
   return rows
 }
@@ -78,7 +82,7 @@ export type ModelPickerResult =
   | { picker: ModelPicker; action?: undefined }
   /** Closed: `model` is the pick (Enter on a model), absent when Esc left it unchanged. */
   | { picker: undefined; model?: string }
-  | { picker: ModelPicker; action: { type: "connect"; target: string } | { type: "recheck" } }
+  | { picker: ModelPicker; action: { type: "connect"; target: string } | { type: "acp-registry" } | { type: "recheck" } }
 
 /** One key in the list. Nothing here writes: a pick only changes the page's Model value. */
 export function modelPickerKey(input: { picker: ModelPicker; key: string; detected: Detected | undefined; connects: readonly ModelConnect[]; chosen: string | undefined }): ModelPickerResult {
@@ -97,17 +101,18 @@ export function modelPickerKey(input: { picker: ModelPicker; key: string; detect
   if (key === "\r" || key === " ") {
     const row = rows.find((entry) => rowKey(entry) === focus)
     if (row?.kind === "model") return { picker: undefined, model: row.option.id }
+    if (row?.kind === "registry" && key === "\r") return { picker: { focus: focus! }, action: { type: "acp-registry" } }
     if (row?.kind === "connect" && key === "\r") return { picker: { focus: focus! }, action: { type: "connect", target: row.connect.target } }
   }
   return { picker }
 }
 
 /** The focused row of the list, for the page's key hints. */
-export function modelPickerFocus(input: { picker: ModelPicker; detected: Detected | undefined; connects: readonly ModelConnect[]; chosen: string | undefined }): "model" | "connect" | undefined {
+export function modelPickerFocus(input: { picker: ModelPicker; detected: Detected | undefined; connects: readonly ModelConnect[]; chosen: string | undefined }): "model" | "connect" | "registry" | undefined {
   const rows = listRows(input.detected, input.connects)
   const focus = focusOf(rows, input.picker, input.chosen)
   const row = rows.find((entry) => rowKey(entry) === focus)
-  return row?.kind === "model" || row?.kind === "connect" ? row.kind : undefined
+  return row?.kind === "model" || row?.kind === "connect" || row?.kind === "registry" ? row.kind : undefined
 }
 
 /** `recommended`, `current` or nothing, beside a model's name. */
@@ -124,6 +129,7 @@ function rowLines(row: ListRow, input: { width: number; focus: string | undefine
   if (row.kind === "missing") return [[{ text: "  · ", fg: "muted" }, { text: row.missing.title, fg: "muted" }, { text: `  ${row.missing.reason}`, fg: "muted" }]]
   const on = rowKey(row) === input.focus
   const mark = { text: on ? `  ${glyphs.user} ` : "    ", fg: "primary" as ColorName }
+  if (row.kind === "registry") return [[mark, { text: registryLabel, fg: on ? "text" : "muted", bold: on }]]
   if (row.kind === "connect") return [[mark, { text: "+ ", fg: on ? "primary" : "muted" }, { text: row.connect.label, fg: on ? "text" : "muted", bold: on }, ...(row.reason ? [{ text: `  ${row.reason}`, fg: "muted" as ColorName }] : [])]]
   const picked = row.option.id === input.chosen
   const name = row.option.name.length > input.nameWidth ? `${row.option.name.slice(0, input.nameWidth - 1)}…` : row.option.name.padEnd(input.nameWidth)
@@ -161,6 +167,7 @@ export function modelPickerText(input: { picker: ModelPicker; detected: Detected
     ...rows.map((row) => {
       const focused = rowKey(row) === focus ? "Focused. " : ""
       if (row.kind === "section") return `${row.text}.`
+      if (row.kind === "registry") return `${focused}${registryLabel}. Enter abre el registro. El agente ejecuta herramientas con su propia sesión.`
       if (row.kind === "group") return `${row.group.title}, ${row.count} ${row.count === 1 ? "model" : "models"}: ${row.group.line}.`
       if (row.kind === "missing") return `Not available: ${row.missing.title}, ${row.missing.reason}.`
       if (row.kind === "connect") return `${focused}${row.connect.label}${row.reason ? `, ${row.reason}` : ""}.`

@@ -379,6 +379,8 @@ export const PROVIDERS_HELP = text([
   "  list",
   "  logout",
   "  login [url]             --provider ID --method LABEL --api-key-env VAR",
+  "                          /connect deepseek: API; /acp: DeepSeek Harness",
+  "                          (dsh --profile acp, instalado por separado)",
   "                          --provider-type TYPE --base-url URL",
   "  login --provider azure  --azure-resource NAME | --base-url URL",
   "                          --deployments IDS --entra-token-env VAR",

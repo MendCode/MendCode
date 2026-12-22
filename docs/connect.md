@@ -12,6 +12,8 @@ To search, press `/` and type part of a name or id, such as `free` or `router`. 
 
 Use an id or name to open a form directly, for example `/connect anthropic`.
 
+`/connect deepseek` configura el proveedor de API con su clave. Para usar DeepSeek Harness como agente independiente, abre `/acp` y añade **DeepSeek Harness**: usa `dsh --profile acp`. Instala el programa por separado y pon `dsh` en PATH; MendCode no lo instala ni lo inicia al detectarlo. Se puede añadir aunque aún no esté instalado.
+
 | Choice | Asks for |
 |---|---|
 | Claude Code | No key here. Run `claude auth login` on the daemon host, then choose a [Claude Code model](claude-code.md). |

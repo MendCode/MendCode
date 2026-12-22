@@ -12,6 +12,7 @@ const CATALOG: readonly Preset[] = [
   { id: "codex-acp", name: "codex-acp", command: "codex-acp", args: [], install: "pnpm add -g @agentclientprotocol/codex-acp", website: "https://github.com/agentclientprotocol/codex-acp" },
   { id: "opencode", name: "OpenCode", command: "opencode", args: ["acp"], install: "pnpm add -g opencode-ai", website: "https://opencode.ai" },
   { id: "claude-code-acp", name: "Claude Agent", command: "claude-agent-acp", args: [], install: "pnpm add -g @agentclientprotocol/claude-agent-acp", website: "https://github.com/agentclientprotocol/claude-agent-acp" },
+  { id: "deepseek-harness", name: "DeepSeek Harness oficial (ACP)", command: "dsh", args: ["--profile", "acp"], install: "Instala DeepSeek Harness por separado y pon dsh en PATH", website: "https://www.deepseek.com/en/harness/" },
 ]
 
 /** A registry agent's own name ("OpenCode" for `opencode`); undefined for an agent the registry does not list. */
