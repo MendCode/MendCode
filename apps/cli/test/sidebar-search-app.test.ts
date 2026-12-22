@@ -104,11 +104,35 @@ describe("opening and closing", () => {
     expect(h.text().join("\n")).not.toContain("docs")
   })
 
+  test("Recent, All and Search take clicks and keep the draft", async () => {
+    const h = searchApp({ working: ["Client reconnect"] })
+    await until(h, "scout")
+    await h.type("draft")
+    const click = async (word: string) => {
+      h.clock.at += 300 // Let the initial list settle past the 250 ms click guard.
+      const row = h.text().findIndex(line => line.includes("Recent") && line.includes("Search"))
+      const col = h.text()[row]!.indexOf(word)
+      await h.type(`\x1b[<0;${col + 1};${row + 1}M`)
+    }
+    await click("Recent")
+    expect(sidebarText(h)).toContain("Projects")
+    expect(sidebarText(h)).not.toContain("scout")
+    expect(sidebarText(h)).toContain("Client reconnect")
+    expect(sidebarText(h)).not.toContain("Docs pass")
+    await click("All")
+    expect(sidebarText(h)).toContain("scout")
+    expect(sidebarText(h)).toContain("Projects")
+    await click("Search")
+    expect(side(h)[0]).toMatch(/^ {3}\/ /)
+    await h.type("\x1b")
+    expect(h.text().join("\n")).toContain("draft")
+  })
+
   test("Esc after opening from the chat (ctrl+x <) gives the keyboard back to the prompt", async () => {
     const h = searchApp()
     await until(h, "scout")
     const unfocused = side(h)
-    expect(unfocused.join("\n")).toContain("+ New chat")
+    expect(unfocused.join("\n")).toMatch(/All.*Recent.*Search/)
     await h.type("\x18")
     await h.type("<")
     expect(side(h)[0]).toMatch(/^ {3}\/ /)

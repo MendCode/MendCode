@@ -124,7 +124,7 @@ import { clearRepeats, expiredPending, memoryMaintenance } from "./memory-mainte
 import { closestLinks } from "./memory-links"
 import { closestMemories, coveredBy, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
-import { createChildTasks } from "./child-tasks"
+import { createChildTasks, visibleTasks } from "./child-tasks"
 import { createTaskOwnerWake } from "./task-owner-wake"
 import { createRestartResume } from "./restart-resume"
 import { createSessionBackground } from "./session-background"
@@ -272,6 +272,7 @@ import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, personAnswers, type AgentOrigin } from "./agent-origin"
 import { createSessionStarter } from "./session-start"
+import { threadAssignments } from "./thread-assignment"
 import { markDeviceChat } from "./chat-place"
 import { continuationTurnOptions, crossEngineRemoteRefusal, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
@@ -592,7 +593,7 @@ export type DaemonOptions = RemoteListenerOptions & {
   /** Tests serve the native-tools bridge without a socket. */
   hostMcpListener?: Parameters<typeof createHostMcp>[0]["listen"]
   /** One tool-less completion on the user's Claude login (headless `claude -p`), for the cheap helper calls of a Claude Code session. */
-  claudeComplete?: (input: { system: string; prompt: string; signal: AbortSignal; model: ModelChoice }) => Promise<{ text: string; usage?: BudgetUsage | undefined }>
+  claudeComplete?: (input: { system: string; prompt: string; images?: import("@mendcode/engine-native").RequestImage[]; signal: AbortSignal; model: ModelChoice }) => Promise<{ text: string; usage?: BudgetUsage | undefined }>
   threadMcpListener?: Parameters<typeof import("./thread-mcp")["createThreadMcp"]>[0]["listen"]
   /** Injectable for tests; defaults to the real OS clipboard reader (osascript/sips, wl-paste/xclip). */
   clipboard?: ClipboardReader
@@ -608,7 +609,7 @@ export type DaemonOptions = RemoteListenerOptions & {
   /** Whether the schedule and the recovery may run Dream for a folder; the default skips temporary folders, missing folders, linked worktrees and the data directory. */
   dreamEligible?(directory: string): boolean
   /** One tool-less model call (`/btw` side questions); without it they are refused. */
-  complete?(input: { system: string; prompt: string; signal: AbortSignal; model?: ModelChoice; onText?(text: string): void }): Promise<string>
+  complete?(input: { system: string; prompt: string; images?: import("@mendcode/engine-native").RequestImage[]; signal: AbortSignal; model?: ModelChoice; onText?(text: string): void }): Promise<string>
   /** Setup helper completion with observed usage when the adapter exposes it. */
   setupTimeoutMs?: number
   setupComplete?(input: { system: string; prompt: string; signal: AbortSignal; model?: ModelChoice; onText?(text: string): void }): Promise<{ text: string; usage?: BudgetUsage | undefined }>
@@ -1473,10 +1474,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * Claude Haiku/Sonnet on the user's Claude login for a Claude Code session with neither set. Undefined without a helper model.
    * `quick` takes the least effort the model has.
    */
-  async function askCheaply({ sessionId, role, system, prompt, signal, quick }: { sessionId: SessionId; role: "summary" | "quickReply"; system: string; prompt: string; signal: AbortSignal; quick?: boolean }): Promise<string | undefined> {
+  async function askCheaply({ sessionId, role, system, prompt, signal, quick, attachments }: { sessionId: SessionId; role: "summary" | "quickReply"; system: string; prompt: string; signal: AbortSignal; quick?: boolean; attachments?: BlobRef[] }): Promise<string | undefined> {
     const roles = rolesFor(store.settings.get(), store.sessionDirectory(sessionId))
     const session = store.sessionModel(sessionId)
     const auxiliary = { role, sessionId }
+    const media: { images?: import("@mendcode/engine-native").RequestImage[] } = {}
+    if (attachments?.length) {
+      if (attachments.reduce((sum, ref) => sum + ref.bytes, 0) > 5 * 1024 * 1024) return undefined
+      media.images = attachments.map(ref => ({ mime: ref.mime, base64: Buffer.from(store.readBlob(ref.sha256)).toString("base64") }))
+    }
     const claudeTier = session && !roles.summary && !roles.small && options.claudeComplete && modelEngine(session, catalog) === "claude"
       ? catalog.list().filter((info) => info.engine === "claude" && catalog.allows?.(info.id) !== false)
       : []
@@ -1486,7 +1492,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       await budgets.guard({ model: model.model, signal })
       let usage: BudgetUsage | undefined
       try {
-        const answer = await options.claudeComplete!({ system, prompt, signal, model })
+        const answer = await options.claudeComplete!({ system, prompt, signal, model, ...media })
         usage = answer.usage
         budgets.record(answer.usage)
         return answer.text
@@ -1496,7 +1502,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (!completeBudgeted) return undefined
     const chosen = options.models?.selectable ? resolveModel({ role: "summary", session, roles, catalog: options.models }) : undefined
     const model = chosen && quick ? { ...chosen, ...leastEffort(chosen.model, catalog) } : chosen
-    return completeBudgeted({ system, prompt, signal, ...(model ? { model } : {}), auxiliary })
+    if (media.images && imageRefusal(model ?? catalog.defaults, catalog)) return undefined
+    return completeBudgeted({ system, prompt, signal, ...media, ...(model ? { model } : {}), auxiliary })
   }
   /**
    * `task_status` action `progress` and the bridge's `task_progress`: asked by the main agent when the user asks how far along a
@@ -1760,7 +1767,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // The host is built below; tools only call this during turns, after startup.
     workflows: (sessionId) => workflows.port(sessionId, store.sessionInfo(sessionId)?.directory ?? process.cwd()),
     peers: (sessionId) => peers.port(sessionId),
-    threads: (sessionId) => threads.port(sessionId),
+    threads: (sessionId) => assignments.port(sessionId, threads.port(sessionId)),
     packages: selfPackages,
     sessionMeta: (sessionId) => async (request) => {
       if (!featureOn(store.settings.get(), "session_meta", { safeMode: options.safeMode }) || store.meta.get(`session.local-tools.restricted:${sessionId}`) === "true") throw new Error("Session metadata is disabled or local only")
@@ -1913,6 +1920,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const engine: typeof rawEngine = {
     ...rawEngine,
     async runTurn(turn) {
+      if (assignments.take(turn.sessionId, turn.deliveryId, turn.text, turn.authority?.synthetic === true)) turn = { ...turn, confirmedAssignment: true }
       // Bots: the memory reader loads at the first turn of a bot's session, never for any other turn.
       if (botsOn() && isBotSession(turn.sessionId)) {
         botMemoryModule ??= await import("./bot-memory")
@@ -2581,6 +2589,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       events: { tail: (id, limit) => store.readBefore(id, undefined, limit), after: (id, seq, limit) => store.readAfter(id, seq, limit) },
       title: (id) => store.sessionInfo(id)?.title,
       afterStep: (id) => queueModeOf(id) === "after-tools",
+      queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
       ask: (request) => askCheaply({ ...request, role: "quickReply", quick: true }),
       publish: (reply) => {
         const body: GlobalEvent = { type: "quick.reply", gseq: 0, at: clock.now(), ...reply }
@@ -3908,7 +3917,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if ("ok" in safe) throw new Error(safe.message)
       return safe.text
     },
-    notify: (sessionId, text, delivery) => noticeToOwner(sessionId, text, delivery),
+    notify: noticeToOwner,
     submit: async (sessionId, text) => {
       const remote = await submitToOwner(sessionId, text)
       if (remote.held) return remote.queueId
@@ -3934,10 +3943,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * A notice (a session's message, or the answer to one) for a session here, or for a chat another machine owns: there it is queued as a
    * notice too, so it neither ends a cancel the user made nor interrupts a running turn, as `notify` does here.
    */
-  async function noticeToOwner(sessionId: SessionId, text: string, delivery?: "queue" | "steer"): Promise<QueueId | undefined> {
+  async function noticeToOwner(sessionId: SessionId, text: string, delivery?: "queue" | "steer", oneWay?: true, queueId?: QueueId): Promise<QueueId | undefined> {
     const refusal = syncGuard?.(sessionId, "queue.added")
-    if (!refusal) return actorFor(sessionId)?.notify(text, undefined, false, delivery)
-    const sent = syncNotice?.(sessionId, text, delivery)
+    if (!refusal) return oneWay ? actorFor(sessionId)?.peerReply(text) : actorFor(sessionId)?.notify(text, queueId, false, delivery ?? "queue")
+    const sent = syncNotice?.(sessionId, text, delivery ?? "queue")
     if (!sent) throw new Error(refusal)
     try { return await sent } catch (error) { throw new Error(`${refusal} (${(error instanceof Error ? error.message : String(error)).replace(/^\[SYNC\]: /, "")})`) }
   }
@@ -3969,6 +3978,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
   })
 
+  const assignments = threadAssignments({
+    starter: sessionStarter, info: (id) => store.sessionInfo(id), mode: livePermission, now: () => clock.now(), queueId: () => ids("queue"),
+    trusted: (directory) => (store.settings.get().trustedToolDirs ?? []).includes(canonicalDir(directory)),
+  })
+  sessionObservers.push((event) => {
+    if (["turn.completed", "turn.failed", "turn.cancelled", "turn.interrupted", "session.permission"].includes(event.type)) assignments.end(event.sessionId)
+  })
   /** Messages between the sessions of one project (`sessions`, `tell`); answers return to the sender as notices. */
   const peers = createPeers({
     clock,
@@ -3995,7 +4011,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     deliver: async (from, to, text, mode, elsewhere) => {
       const waiting = actors.get(to)?.snapshot().foreground !== undefined && actors.get(to)?.snapshot().foreground !== "idle"
       try {
-        const command = await agentCommands.create(from, to, { kind: "peer_message", text: text.slice(0, 4000), ...(mode ? { mode } : {}) }, undefined, { elsewhere: elsewhere === true })
+        const command = await agentCommands.create(from, to, { kind: "peer_message", text: text.slice(0, 4000), ...(mode ? { mode } : {}) }, undefined, { elsewhere: elsewhere === true, deliveryId: assignments.delivery(to) })
         return command.queueId ? { ok: true, waiting } : { ok: false, message: command.error ?? "Target could not take the message" }
       } catch (error) { return { ok: false, message: String(error) } }
     },
@@ -4017,7 +4033,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     create: (request) => sessionStarter.start(request),
     info: (sessionId) => store.sessionInfo(sessionId),
     state: (sessionId) => foregroundOf(sessionId) ?? "idle",
-    notify: (sessionId, text, delivery) => noticeToOwner(sessionId, text, delivery),
+    notify: noticeToOwner,
   })
   sessionObservers.push(peers.observe)
   sessionObservers.push(mflowHooks.observe)
@@ -4793,7 +4809,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     remoteReply: ({ from, session, title, device, answer, ended }) => {
       threads.noteAnswer(from, session, answer)
       const text = redactSecrets(peerReply({ to: session as SessionId, title, answer, ended, machine: device })).text
-      void noticeToOwner(from, text).catch(() => undefined)
+      void noticeToOwner(from, text, undefined, true).catch(() => undefined)
     },
     followMs: options.sync?.followMs ?? 10 * 60_000,
     // A hub never forwards its own MendCode listeners: a device reaches those with its token, not through a chat's link.
@@ -5467,8 +5483,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (depth > TREE_TASK_DEPTH) return
           const children = childrenOf(parent)
           if (!children.length) return
-          // The same 40 newest tasks of the parent `tasks.list(parent)` gives.
-          const childTasks = new Map(tasksOf(parent).slice(-40).map((task) => [task.taskId, task]))
+          const childTasks = new Map(visibleTasks(tasksOf(parent)).map((task) => [task.taskId, task]))
           for (const id of children.slice(0, TREE_NODES)) {
             if (nodes.length >= TREE_NODES) break
             if (!known.has(id)) {
@@ -5726,6 +5741,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         let safe: typeof command = command
         // A command that runs as admin is approved only in the user's own terminal on this machine: never remote, a peer, a bot channel or a script.
         if (command.type === "request.resolve" && command.decision.kind !== "deny" && interactions.get(command.requestId)?.tool === ADMIN_SHELL_TOOL && !atOwnTerminal(connection)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: a command that runs as admin is approved only in a terminal on the machine that runs MendCode" })
+        if (command.type === "request.resolve" && command.decision.kind !== "deny") {
+          const card = interactions.get(command.requestId)
+          if (card?.tool === "threads" && card.itemId && assignments.awaiting(card.sessionId, card.itemId) &&
+            (command.decision.kind !== "approve" || command.decision.scope !== "once" || command.decision.remember || !atOwnTerminal(connection))) {
+            return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: confirm this assignment once in your local terminal" })
+          }
+        }
         if (command.type === "request.resolve" && command.decision.kind === "approve" && (command.decision.memoryText !== undefined || command.decision.memoryAlways !== undefined)) {
           const pending = interactions.get(command.requestId)
           if (connection.remoteAddress || connection.peer || pending?.sessionId !== command.sessionId || pending.title !== "Save to memory?" || !["memory", "memory_graph", "remember"].includes(pending.tool ?? "")) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: memory decisions require a local memory approval" })
@@ -5917,7 +5939,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           return reply(connection, command.id, answer)
         }
         // `attended`: typed in the user's own local terminal; only such a turn may ask to run a command as admin (shell_admin).
-        const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), safe.type === "user.submit" && atOwnTerminal(connection))
+        const local = safe.type === "user.submit" || (safe.type === "request.resolve" && interactions.get(safe.requestId)?.tool === "threads")
+        const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), local && atOwnTerminal(connection))
         if (requestKey && result.ok) rememberRequest(requestKey, result)
         if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (connection.remoteAddress !== "http" && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
         if (result.ok && remembered) {
@@ -5947,6 +5970,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "usage.limit":
         if ((connection.remoteAddress || connection.peer) && (command.action === "resume" || command.action === "schedule")) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: usage-limit resumes are armed on the machine that runs the turn" })
         return reply(connection, command.id, await usageLimit.handle(command))
+      case "needs-you.list":
+      case "needs-you.dismiss": {
+        if (connection.remoteAddress || connection.peer || connection.agent) return reply(connection, command.id, { ok: false, code: "forbidden", message: "The attention inbox is local only" })
+        const { inbox } = await import("./needs-you")
+        const notices = inbox(store.meta, (sessionId) => { globalSink.append({ type: "session.background.changed", sessionId }) })
+        const result = command.type === "needs-you.list" ? { items: notices.list().filter((item) => store.hasSession(item.sessionId)) } : { dismissed: notices.dismiss(command.noticeId) }
+        return reply(connection, command.id, { ok: true, result })
+      }
       case "pr.watch": {
         // Runs gh here and reads this machine's checkout: never for a remote or peer client.
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: PR watch runs gh on this machine and is local only" })
@@ -6751,6 +6782,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const current = store.settings.get().trustedToolDirs ?? []
           const next = command.trusted ? [...new Set([...current, directory])].slice(-200) : current.filter((dir) => dir !== directory)
           const settings = store.settings.set({ trustedToolDirs: next.length ? next : null })
+          if (!command.trusted) assignments.clear()
           globalSink.append({ type: "settings.changed", settings })
           // Project extensions follow the same trust: they load (or stop applying) for the next use. So do project MCP servers.
           extensions.invalidateProject()
@@ -7482,6 +7514,25 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const counts = command.counts ? { counts: { later: away.filter(ofProject).length, tucked: store.archivedCount(command.directory) } } : {}
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
         const heads = connection.peer?.readOnly ? new Map() : store.drafts.heads(listed.map((summary) => summary.sessionId))
+        if (command.includePr && !connection.peer && !connection.remoteAddress && !connection.agent) {
+          const reviewer = prReview && prReviewOn() ? prReview : undefined
+          let badgeBytes = 8_000 // Keep half of sessionAutomation's frame reserve for existing live fields.
+          for (const summary of listed) {
+            const link = summary.lifecycle?.pr
+            const watched = prWatch.latest(summary.sessionId)
+            const pr = link && (link.url !== watched?.url || link.checkedAt > watched.checkedAt)
+              ? { number: link.number, state: link.state.toLowerCase() as "open" | "merged" | "closed", url: link.url, checkedAt: link.checkedAt }
+              : watched
+            if (!pr) continue
+            const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+$/.exec(pr.url)?.[1]
+            if (!repo) continue
+            const newer = reviewer?.sessionPr(repo, summary.directory, pr.number)
+            const badge = newer && newer.checkedAt > pr.checkedAt ? { ...pr, ...newer } : pr
+            badgeBytes -= Buffer.byteLength(JSON.stringify(badge)) + 6
+            if (badgeBytes < 0) break
+            summary.pr = badge
+          }
+        }
         const sessions = listed.map((summary) => ({ ...summary, ...todayMark(summary.sessionId, summary.directory), ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(summary.state === "waiting_approval" && syncHubOf?.(summary.sessionId) ? mirrorPending(summary.sessionId) : {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
         return reply(connection, command.id, { ok: true, result: { sessions, ...counts } })
       }
@@ -7509,8 +7560,21 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         try { return reply(connection, command.id, { ok: true, result: await controlSession(command.sessionId, command.action) }) }
         catch (error) { return reply(connection, command.id, { ok: false, code: "target_mismatch", message: String(error).slice(0, 500) }) }
       }
-      case "task.list":
-        return reply(connection, command.id, { ok: true, result: { tasks: tasks.list(command.sessionId).map(withContext) } })
+      case "task.list": {
+        const listed = tasks.list(command.sessionId).map(withContext)
+        // Large answers can together exceed one frame. Keep all statuses and point to the full results, never change the stored task.
+        const room = MAX_FRAME_BYTES - 8192
+        if (listed.reduce((n, task) => n + task.result.length, 0) > room / 6 && Buffer.byteLength(JSON.stringify(listed)) > room) {
+          const metadata = Buffer.byteLength(JSON.stringify(listed.map(task => ({ ...task, result: "" }))))
+          const marker = "… [open task for full result]"
+          const preview = Math.max(0, Math.floor(((room - metadata) / listed.length - Buffer.byteLength(marker)) / 6))
+          for (const [i, task] of listed.entries()) if (task.result.length > preview) {
+            const prefix = task.result.slice(0, preview).replace(/[\uD800-\uDBFF]$/, "")
+            listed[i] = { ...task, result: prefix + marker }
+          }
+        }
+        return reply(connection, command.id, { ok: true, result: { tasks: listed } })
+      }
       case "task.run":
       case "task.status": {
         try {
@@ -8243,7 +8307,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (command.input.op.startsWith("port-") && connection.peer.scope !== "sync-run") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: forwarding a port needs a token made with `remote token create --sync --run`" })
         // Cloning and checking out a project here runs git with this machine's access: the same run or full token.
         if (command.input.op === "code" && connection.peer.scope === "sync") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: getting a project's code ready on this machine needs a token made with `remote token create --sync --run`" })
-        try { return reply(connection, command.id, { ok: true, result: await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run") }) }
+        try {
+          const result = await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run")
+          if (command.input.op === "hello") Object.assign(result, {
+            version: options.runtimeInfo?.version ?? DEV_VERSION, protocolVersion: PROTOCOL_VERSION,
+            features: connection.peer.scope === "sync" ? [] : ["chat", "prompt", "notice", "code"],
+          })
+          return reply(connection, command.id, { ok: true, result })
+        }
         catch (error) { return reply(connection, command.id, syncFailure(error)) }
       }
       case "sync.control": {

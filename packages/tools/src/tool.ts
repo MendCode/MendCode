@@ -237,7 +237,7 @@ export type RemoteSession = { sessionId: string; title: string; state: string; u
 export type PeerScope = { scope?: "project" | "all" | undefined; directory?: string | undefined; /** Only sessions whose title contains this text. */ query?: string | undefined; /** Only sessions that are working (`busy`) or not (`idle`). */ state?: "busy" | "idle" | undefined; /** Only sessions whose folder contains this text; it searches every project. */ project?: string | undefined; /** A bot's own chats in every folder (the `threads` tool's `mine`; ignored for a session that is not a bot's). */ mine?: boolean | undefined }
 
 /** A session started in another project's folder with a first message; the message and its answer follow the `tell` rules. */
-export type PeerStart = { directory: string; text: string; title?: string | undefined }
+export type PeerStart = { directory: string; text: string; title?: string | undefined; callId?: string | undefined; onOpened?: (id: string) => void }
 export type PeerStartResult = { ok: true; sessionId: string; directory: string; permission: string; trusted: boolean } | { ok: false; message: string }
 
 /**
@@ -292,6 +292,10 @@ export type ThreadPort = {
   start?(input: PeerStart): Promise<ThreadResult>
   /** What a `start` into `directory` would do, for the approval: its folder, the permission mode the session would get and whether the folder is trusted. */
   startPlan?(directory: string): string
+  assignmentPreview?(request: PeerStart, signal: AbortSignal): string | undefined
+  canAssign?(request: PeerStart): boolean
+  proposedAssignment?(id: string, preview: string): boolean
+  confirmAssignment?(callId: string, preview: string): void
   read(input: { sessionId: string; limit?: number | undefined; before?: string | undefined; offset?: number | undefined }):ThreadResult | Promise<ThreadResult>
   search(input: { sessionId: string; query: string; limit?: number | undefined; before?: string | undefined }): ThreadResult | Promise<ThreadResult>
   /** `elsewhere` lets `sessionId` name a session of another project (its full id); only the `threads` tool sets it, and it always asks first. */

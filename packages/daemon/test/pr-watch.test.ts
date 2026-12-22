@@ -42,6 +42,21 @@ function setup(options: { enabled?: () => boolean; notify?: (sessionId: string, 
   return { dir, fake, watch, woken, clock, gh, make, off: () => { enabled = false } }
 }
 
+test("the session badge keeps its draft and observation time after rate limiting", async () => {
+  const h = setup()
+  try {
+    h.fake.pr = pull({ isDraft: true })
+    await h.watch.control({ action: "watch", sessionId: "chat", pr: URL })
+    const expected = { number: 7, state: "draft" as const, url: URL, checkedAt: h.clock.now }
+    expect(h.watch.latest("chat")).toEqual(expected)
+    h.clock.now += 60_000
+    h.fake.fail = true
+    h.fake.error = "API rate limit exceeded"
+    await h.watch.tick()
+    expect(h.watch.latest("chat")).toEqual(expected)
+  } finally { h.watch.stop() }
+})
+
 test("a PR reference is a number, a github.com pull URL or a plain branch, never an option", () => {
   expect(parseRef("#12")).toMatchObject({ ok: true, arg: "12", number: 12 })
   expect(parseRef(`${URL}/files?x=1`)).toMatchObject({ ok: true, arg: URL, url: URL, number: 7 })

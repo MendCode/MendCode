@@ -357,7 +357,7 @@ export function createKeys(ctx: AppContext, actions: {
     if (state.page === "chat" && state.sidebarSearch?.isOpen() && await state.sidebarSearch.key(key, actions)) return requestFrame()
     noteCmdKeys(key)
     // The "Go to" window does the same (ui/app/go-to.ts); its own key goes one row down.
-    if (state.page === "chat" && state.goTo?.isOpen() && globalKey && "action" in globalKey && globalKey.action === "goto.open") return void await state.goTo.key("\x1b[B")
+    if (state.page === "chat" && state.goTo?.isOpen() && globalKey && "action" in globalKey && globalKey.action === "goto.open") return void await state.goTo.key("\x0b")
     if (state.page === "chat" && state.goTo?.isOpen() && await state.goTo.key(key)) return requestFrame()
     // So does the one that asks until when (ui/app/chat-place.ts).
     if (state.page === "chat" && state.chatPlace?.isOpen() && await state.chatPlace.key(key)) return requestFrame()
@@ -929,6 +929,12 @@ export function createKeys(ctx: AppContext, actions: {
    */
   async function runButton(id: string) {
     const token = buttonToken(id)
+    if (token === "sidebar.all" || token === "sidebar.recent") {
+      state.sidebarRecent = token === "sidebar.recent"
+      state.sidebarScroll = undefined
+      if (state.sidebarFocus) state.sidebarSelected = id
+      return requestFrame()
+    }
     if (token === "active") return runKeyAction("sidebar.active")
     const extension = sidebarButtonExtension(token)
     const action = extension !== undefined ? state.ext?.button(extension)?.action : token
@@ -947,6 +953,7 @@ export function createKeys(ctx: AppContext, actions: {
     }
     if (action === "session.tuck-undo") return (await actions.chatPlace()).undo()
     if (action === "sidebar.active") {
+      state.sidebarRecent = false
       actions.changeProfile({ sidebarActiveOnly: !state.tuiProfile.sidebarActiveOnly })
       return requestFrame()
     }
@@ -1037,6 +1044,7 @@ export function createKeys(ctx: AppContext, actions: {
     else if (action === "queue.send") await promoteQueued()
     else if (action === "queue.drop") await dropLastQueued()
     else if (action === "goto.open") { if (state.page === "chat" && !pendingPanelRequest()) await openGoTo() }
+    else if (action === "attention.open") { if (state.page === "chat" && !pendingPanelRequest()) await actions.runSlash("/needs-you") }
     else if (action === "queue.flip") await sendFlipped()
     else if (action === "image.paste") await pasteClipboardImage()
     else if (action === "edit.undo") undoEdit("undo")

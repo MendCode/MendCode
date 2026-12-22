@@ -46,6 +46,8 @@ Stable, beta and nightly versions are ordered numerically. Development hashes ar
 
 ## Channels
 
+When a full GitHub release page has no matching channel or requested nightly build, the updater checks up to five pages in total. An exact non-nightly tag still uses the tag endpoint.
+
 | Channel | Tags | GitHub flag | Newest is decided by |
 |---|---|---|---|
 | `stable` | `vX.Y.Z` | release | semver |

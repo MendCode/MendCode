@@ -34,6 +34,7 @@ const intIn = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max)
 /** Read-only queries answered in the command ack. They read projections; they never scan history. */
 
 export const SessionSummary = lazySchema(() => z.strictObject({
+  pr: z.strictObject({ number: z.number().int().positive(), state: z.enum(["open", "draft", "merged", "closed"]), url: z.string().max(2048), checkedAt: z.number().int().nonnegative() }).optional(),
   lifecycle: SessionLifecycle.optional(),
   summary: z.string().max(500).optional(),
   sessionId: SessionId,

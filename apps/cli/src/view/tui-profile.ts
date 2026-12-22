@@ -42,6 +42,7 @@ export const SIDEBAR_PROJECTS = ["auto", "folder", "all"] as const
 export type SidebarProjects = (typeof SIDEBAR_PROJECTS)[number]
 /** Whose projects the all-projects list shows: the ones you typed in, or every one. */
 export const SIDEBAR_PROJECTS_FROM = ["you", "all"] as const
+export const SIDEBAR_TAB_STYLES = ["lines", "slashes", "segments", "open", "powerline", "brackets"] as const
 export const SIDEBAR_NEW_CHATS = ["button", "row"] as const
 export type SidebarNewChat = (typeof SIDEBAR_NEW_CHATS)[number]
 /**
@@ -429,6 +430,7 @@ export type TuiProfile = {
   placeholderText: string
   /** The left session list's first row ("Sessions" and the focus key); off gives the row to the sessions. */
   sidebarHeader: boolean
+  sidebarTabStyle: (typeof SIDEBAR_TAB_STYLES)[number]
   /** Whether an extension's own top row (view `sidebar.top`) is told how many sessions work and wait; off tells it zero. */
   sidebarWorking: boolean
   /** The buttons on the left list's top row, in order (`newChat`; each `token|icon|label`; `none` hides the row): see docs/sidebar.md "The button row". */
@@ -720,6 +722,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   showPlaceholder: true,
   placeholderText: "",
   sidebarHeader: true,
+  sidebarTabStyle: "lines",
   sidebarWorking: true,
   sidebarButtons: SIDEBAR_BUTTONS_DEFAULT,
   sidebarActiveOnly: false,
@@ -1120,6 +1123,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     showPlaceholder: bool("showPlaceholder"),
     placeholderText: oneLine(source.placeholderText, 120),
     sidebarHeader: bool("sidebarHeader"),
+    sidebarTabStyle: oneOf(SIDEBAR_TAB_STYLES, source.sidebarTabStyle) ?? DEFAULT_TUI_PROFILE.sidebarTabStyle,
     sidebarWorking: bool("sidebarWorking"),
     sidebarButtons: normalizeSidebarButtons(source.sidebarButtons),
     sidebarActiveOnly: bool("sidebarActiveOnly"),

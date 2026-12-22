@@ -63,13 +63,14 @@ describe("when it answers", () => {
     const replies: Array<{ queueId: string; text: string }> = []
     const quick = createQuickReplies({
       now: () => 0, enabled: () => true, title: () => "t", afterStep: () => true, wait: { first: 15, second: 30 },
+      queued: (_, id) => messageState(log, id) === "waiting",
       events: { tail: () => log, after: (_, from) => log.filter((entry) => entry.seq > from) },
       ask: async ({ prompt }) => { prompts.push(prompt); return answer() },
       publish: (reply) => void replies.push(reply),
     })
     cleanups.push(() => quick.stop())
-    const send = (queueId: string, text: string) => {
-      const added = event({ type: "queue.added", queueId, text, attachments: [], origin: "tui" })
+    const send = (queueId: string, text: string, attachments: object[] = []) => {
+      const added = event({ type: "queue.added", queueId, text, attachments, origin: "tui" })
       log.push(added, queue(queueId))
       quick.added(added as never)
     }
@@ -90,6 +91,14 @@ describe("when it answers", () => {
     send("q1", "hello")
     log.push(queue(), ...said("a", "agent_message", "hi"))
     await pause(70)
+    expect(prompts).toEqual([])
+  })
+
+  test("a screenshot removed before the quick reply is never sent", async () => {
+    const { log, prompts, send } = setup()
+    send("q1", "look", [{ mime: "image/png", bytes: 4, sha256: "a".repeat(64) }])
+    log.push(queue())
+    await pause(90)
     expect(prompts).toEqual([])
   })
 
@@ -118,7 +127,8 @@ async function boot(tier: "minimalist" | "balanced") {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-quick-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const calls: string[] = []
-  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }), complete: async ({ system }) => { if (system.includes("in the middle of a task")) calls.push(system); return "Going well." } })
+  const images: unknown[] = []
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }), complete: async ({ system, images: media }) => { if (system.includes("in the middle of a task")) { calls.push(system); images.push(...(media ?? [])) } return "Going well." } })
   const events: SessionEvent[] = []
   const globals: GlobalEvent[] = []
   const client = createClient({ socketPath: daemon.socketPath, name: "owner", capabilities: ["extension-dialogs"], onEvent: (entry) => void events.push(entry), onGlobal: (entry) => void globals.push(entry) })
@@ -128,11 +138,23 @@ async function boot(tier: "minimalist" | "balanced") {
   const created = await client.send({ type: "session.create", directory: dir, title: "t" })
   const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
   await client.subscribe(sessionId, 0)
-  return { client, sessionId, events, globals, calls, daemon }
+  return { client, sessionId, events, globals, calls, daemon, images }
 }
 const until = async (check: () => boolean, ms = 6_000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error("timed out"); await pause(10) } }
 
 describe("in the daemon", () => {
+  test("a queued screenshot reaches the quick model, not the public reply event", async () => {
+    const { client, sessionId, events, globals, daemon, images } = await boot("balanced")
+    await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => events.some(entry => entry.type === "turn.started"))
+    const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    const image = daemon.store.putBlob(Buffer.from(base64, "base64"), "image/png")
+    const sent = await client.send({ type: "user.submit", sessionId, text: "What is this?", attachments: [image] })
+    expect(sent.ok).toBe(true)
+    await until(() => globals.some(entry => entry.type === "quick.reply"))
+    expect(images).toEqual([{ mime: "image/png", base64 }])
+    expect(JSON.stringify(globals)).not.toContain(base64)
+  }, 15000)
   test("a message typed while a turn runs is answered, stored nowhere and counted as an auxiliary call", async () => {
     const { client, sessionId, events, globals, calls, daemon } = await boot("balanced")
     // An idle chat answers by itself: its first message gets no short answer.

@@ -36,6 +36,7 @@ export type SlashCommand = {
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "new", group: "session", aliases: [], summary: "Start a session" },
   { name: "sessions", group: "session", aliases: ["resume"], summary: "Switch session" },
+  { name: "needs-you", group: "session", aliases: [], summary: "Open pending requests and agent notices" },
   { name: "today", group: "session", aliases: [], summary: "Open today's brief and talk to it" },
   { name: "usage", group: "session", aliases: ["stats"], summary: "Show usage and quota" },
   { name: "view", group: "look", setting: "presentation", aliases: [], summary: "Change view" },

@@ -91,7 +91,7 @@ export function doing(task: StripTask, activity: AgentActivity | undefined, sep:
   if (task.state === "queued") return { text: "queued", fg: "muted" }
   if (activity?.state === "tool" && activity.tool) return { text: activity.tool, fg: "body" }
   if (activity?.state === "compacting") return { text: "compacting", fg: "muted" }
-  return { text: "thinking", fg: "muted" }
+  return { text: !activity && task.taskId.startsWith("engine:") ? "running" : "thinking", fg: "muted" }
 }
 
 /** `ctx 42%` against a known limit (amber from 60 %, red from 85 %, as the footer's), else the tokens alone: `ctx 42K`. */

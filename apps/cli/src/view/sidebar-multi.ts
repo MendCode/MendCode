@@ -1,5 +1,5 @@
 import type { BotListReport, BotState, ExternalBotInfo, SessionId, SessionSummary } from "@mendcode/protocol"
-import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
+import { glyphModeOf, glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import type { ImagePlacement } from "../ui/image-layer"
 import type { SidebarTopModel } from "@mendcode/extension-api/views"
 import type { SidebarButtonModel } from "@mendcode/extension-api"
@@ -18,6 +18,7 @@ import { FRESH_MS, projectListsSession, rankProjects, type SidebarProjectsFrom }
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
 import { QUIET_FOLDED_PROJECTS, truncateName, truncateWords, wholeParts, type SidebarStyle } from "./sidebar-quiet"
 import type { SidebarSection } from "./tui-profile"
+import { sidebarTabs } from "./sidebar-tabs"
 import { lineWidth, textWidth, wrap } from "./wrap"
 
 /**
@@ -89,6 +90,8 @@ export type MultiInput = {
   working?: boolean
   /** Keep the current chat and families that work or wait for you. */
   activeOnly?: boolean
+  tabStyle?: Parameters<typeof sidebarTabs>[1]
+  recent?: boolean
   /** The buttons on the top row, as the profile's `sidebarButtons` text; absent, `newChat,active`. */
   buttons?: string
   /** The chats out of the list, by place: how many there are, and the ones asked for so far (none while the group is closed). */
@@ -357,7 +360,8 @@ function rankedChats(input: MultiInput): MultiInput {
 }
 
 function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
-  const whole = rankedChats(canonicalized(raw))
+  const recentView = !!(raw.recent && raw.tabStyle && !raw.icons && !raw.activeOnly && !raw.newChatLabel && raw.newChat !== "row" && (raw.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT)
+  const whole = rankedChats(canonicalized(recentView ? { ...raw, activeOnly: true } : raw))
   // What is tucked away or waits in Later stands in its group at the end, nowhere else.
   const input: MultiInput = whole.sessions.some(isAway) ? { ...whole, sessions: whole.sessions.filter((session) => !isAway(session)) } : whole
   const g = input.glyphs ?? glyphs()
@@ -418,9 +422,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
     const state = mark(member)
     const visit = input.visits?.get(member.sessionId)
-    const conversation = member.lastHumanAt !== undefined && !member.parentId ? sessionActivityAt(member) : 0
+    const conversation = !recentView && member.lastHumanAt !== undefined && !member.parentId ? sessionActivityAt(member) : 0
     const recent = Math.max(visit?.at ?? 0, conversation)
-    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < 10 * 60_000)
+    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < 60 * 60_000)
   })
   const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
   const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
@@ -441,8 +445,12 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const plus: Line = [{ text: " +", fg: "muted" }]
   /** Quiet: a bot's or external bot's `+` shows (and takes clicks) only while the keyboard is on it, a project's always; classic: on every row that can start a chat. */
   const plusFor = (_id: string): { line: Line; on: boolean } => ({ line: plus, on: true })
-  const blankBetween = () => { if (entries.length) entries.push({ line: [] }) }
-  const heading = (title: string, count: number, stale = false) => { push(spread([{ text: title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
+  let tabRule: Line | undefined
+  const blankBetween = () => { if (entries.length && entries.at(-1)?.line !== tabRule) entries.push({ line: [] }) }
+  const nerd = !input.ascii && glyphModeOf(g) === "nerd"
+  const heading = (title: string, count: number, stale = false) => {
+    const prefix = !nerd ? "" : title === "Bots" ? "\u{f06a9} " : title === "Projects" ? "\uf07b " : ""
+    push(spread([{ text: prefix + title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
     entries.at(-1)!.heading = title
   }
   /** `slot` names the picture for the image layer when the terminal draws images: one per row. */
@@ -464,8 +472,17 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const { session, depth, fold } = row
       const own = mark(session)
       // A folded family is told on its chat's row: its mark moves while one of them works.
-      const told = input.icons ? [session, ...row.under].map(mark).find(waitsOnYou) ?? ([session, ...row.under].some(isBusy) ? "running" : own) : fold === "folded" && !waitsOnYou(own) && row.under.some((member) => mark(member) === "running") ? "running" : own
-      const value: SessionMark = told
+      let value = own
+      let count = 0
+      if (input.icons || fold === "folded") {
+        const priority = (m: SessionMark) => waitsOnYou(m) ? 4 : m === "error" ? 3 : m === "running" ? 2 : m === "unread" ? 1 : 0
+        if (priority(own)) count++
+        for (const member of row.under) {
+          const next = mark(member)
+          if (priority(next) > priority(value)) { value = next; count = 1 }
+          else if (priority(next) && priority(next) === priority(value)) count++
+        }
+      }
       names.set(session.sessionId, session.title || "Untitled session")
       if (input.icons) {
         push([{ ...symbol(value), text: `${symbol(value).text} ` }], session.sessionId)
@@ -477,13 +494,19 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // A running row counts up from its turn's start (the tick that moves its spinner redraws it); the others show their age.
       // One in Later shows when it comes back.
       const age = session.later ? untilLabel(input.now, session.later.until) : own === "running" && session.since !== undefined && input.now >= session.since ? elapsedLabel(input.now - session.since) : relativeTime(input.now, sessionActivityAt(session))
-      const pr = session.lifecycle?.pr
+      const linked = (chat: MultiSession) => (chat as SessionSummary).pr ?? chat.lifecycle?.pr
+      let pr = linked(session)
+      if (!pr && fold === "folded") for (const child of row.under) {
+        pr = linked(child)
+        if (pr) break
+      }
       // Compacting takes the time's place, and the sub-agents at work follow it (`↳2`), as in the one-folder list.
       const clock: Span = isCompacting(session) ? { text: "compacting", fg: "info" } : { text: age, fg: "muted" }
       // Quiet: a remote chat is one `@` before its age; its hub's name is in the top bar once it is open.
       const remote: Line = !quiet ? hubBadge(session) : session.hub ? [hubSign(input.ascii)] : []
       // Folded, the row counts the chats under it, in the color of the most urgent; open, they are right there. With no row of theirs, the count of its sub-agents at work stands.
       const kids: Line = fold === "folded" ? [{ text: ` ${mk.child}${row.under.length}`, fg: row.under.some((member) => waitsOnYou(mark(member))) ? "warning" : row.under.some(isBusy) ? "primary" : "muted" }] : fold === "open" ? [] : agentsSpans(session, input.ascii)
+      if (count > 1) kids.unshift({ text: ` ${count}`, fg: symbol(value).fg ?? "muted" })
       const metaOf = (withNumber: boolean): Line => quiet ? [...remote, clock, ...kids, ...(pr ? prSpans(pr, withNumber) : [])] : [clock, ...remote, ...kids, ...(pr ? prSpans(pr, withNumber) : [])]
       const used = textWidth(branch) + 2
       // The PR state word keeps its place; when the title would be left with under ten cells the number goes first.
@@ -655,6 +678,15 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     if (custom) {
       push(custom.line, NEW_CHAT_ID)
       if (custom.work) entries.at(-1)!.work = { col: custom.work.from, width: custom.work.to - custom.work.from }
+    } else if (input.tabStyle && !raw.activeOnly && !input.newChatLabel && input.newChat !== "row" && (input.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT) {
+      const tabs = sidebarTabs(inner, input.tabStyle, !!input.recent, picked, input.ascii)
+      push(tabs.line, tabs.spans[0]!.id)
+      const row = entries.at(-1)!
+      row.buttons = tabs.spans
+      delete row.fill
+      if (picked && tabs.spans.some(span => span.id === picked)) row.lead = lead(picked)
+      tabRule = tabs.rule
+      push(tabRule)
     } else {
       const views: ButtonView[] = []
       for (const spec of buttonSpecs(input.buttons ?? SIDEBAR_BUTTONS_DEFAULT)) {
@@ -688,7 +720,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       }
     }
   }
-  const groups = input.icons ? [] : PLACES.flatMap(({ place, title }) => {
+  const groups = input.icons || (tabRule && input.recent) ? [] : PLACES.flatMap(({ place, title }) => {
     const group = input.places?.[place]
     return group?.count ? [{ place, title, count: group.count, rows: group.rows }] : []
   })
@@ -861,11 +893,12 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const openedIn = opened && awayIn(opened)
   for (const [at, { place, title, count, rows }] of groups.entries()) {
     inSection = PLACE
-    if (at === 0) blankBetween()
+    if (at === 0 || place === "tucked") blankBetween()
     const id = placeId(place)
     const open = input.open.get(id) ?? false
     names.set(id, title)
-    push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: title, fg: "muted", bold: id === picked }], [{ text: String(count), fg: "muted" }], inner), id, undefined, { col: 0, open }, { holds: !open && openedIn === place })
+    const label = nerd && place === "tucked" ? `\uf187 ${title}` : title
+    push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: label, fg: "muted", bold: id === picked }], [{ text: String(count), fg: "muted" }], inner), id, undefined, { col: 0, open }, { holds: !open && openedIn === place })
     if (!open) continue
     const held = only ? rows.filter((session) => only.has(session.sessionId)) : rows
     const ids = new Set(held.map((session) => session.sessionId as string))

@@ -42,9 +42,9 @@ const PR_WORD: Record<string, string> = { OPEN: "open", MERGED: "merged", CLOSED
 const PR_FG: Record<string, ColorName> = { OPEN: "success", MERGED: "accent", CLOSED: "error" }
 
 /** The PR on a row's right side: `#812 merged` (number and state word, the state coloured), or just the word when the title needs the room. */
-export function prSpans(pr: Pr, withNumber = true): Array<{ text: string; fg: ColorName }> {
-  const fg = PR_FG[pr.state] ?? "muted"
-  const word = PR_WORD[pr.state] ?? ""
+export function prSpans(pr: Pr | NonNullable<SessionSummary["pr"]>, withNumber = true): Array<{ text: string; fg: ColorName }> {
+  const fg = PR_FG[pr.state.toUpperCase()] ?? "muted"
+  const word = pr.state === "draft" ? "draft" : PR_WORD[pr.state.toUpperCase()] ?? ""
   return [...(withNumber ? [{ text: ` #${pr.number}`, fg }] : []), ...(word ? [{ text: ` ${word}`, fg }] : [])]
 }
 

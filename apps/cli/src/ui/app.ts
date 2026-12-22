@@ -1610,6 +1610,12 @@ export function createApp(input: AppInput) {
       if (back) appState.homeBots?.resync()
       if (back) void reconcileDaemon()
       if (back) void verifySession().catch(() => undefined)
+      // The old connection may never answer, and task changes are not replayed on reconnect.
+      if (back) {
+        appState.liveTasksAsk = undefined
+        void refreshLiveTasks(ctx)
+        if (appState.page === "tasks") void subagents.loadTasks()
+      }
       // A new daemon has none of the old one's background work (an engine's agents ended with its process): the list is asked again.
       if (back && appState.statusLoaded) void loadAgentShells()
       if (back) { void rightBar.loadSpec(); const chat = appState.sideChats.get(appState.sessionId); if (chat?.open) void loadAside(chat) }

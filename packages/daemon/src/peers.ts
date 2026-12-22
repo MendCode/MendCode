@@ -90,7 +90,7 @@ export function createPeers(input: {
   }
   info(sessionId: SessionId): { title: string; directory: string; parentId?: string | null | undefined } | undefined
   state(sessionId: SessionId): string
-  notify(sessionId: SessionId, text: string, delivery?: "queue" | "steer"): Promise<QueueId | undefined>
+  notify(sessionId: SessionId, text: string, delivery?: "queue" | "steer", oneWay?: true): Promise<QueueId | undefined>
   /** A session's figures as text (`session stats`), or undefined when it is gone. */
   stats?(sessionId: SessionId): string | undefined
   /** A page of a session's conversation (`sessions read`) for `from`, which the daemon may refuse (a turn a remote client started). */
@@ -147,7 +147,7 @@ export function createPeers(input: {
       return
     }
     const project = target && target.directory !== input.info(delivery.from)?.directory ? target.directory : undefined
-    void input.notify(delivery.from, peerReply({ to: delivery.to, title: target?.title ?? "", answer: answer.slice(-MAX_REPLY), ended, ...(project === undefined ? {} : { project }) }))
+    void input.notify(delivery.from, peerReply({ to: delivery.to, title: target?.title ?? "", answer: answer.slice(-MAX_REPLY), ended, ...(project === undefined ? {} : { project }) }), undefined, true)
   }
 
   const ENDINGS: Partial<Record<SessionEvent["type"], Ending>> = { "turn.completed": "completed", "turn.failed": "failed", "turn.cancelled": "cancelled", "turn.interrupted": "interrupted" }
@@ -305,6 +305,7 @@ export function createPeers(input: {
           if ((sent.get(from) ?? []).filter((at) => input.clock.now() - at < HOUR).length >= MAX_TELLS_PER_HOUR) return { ok: false, message: `at most ${MAX_TELLS_PER_HOUR} messages per hour` }
           const created = await input.create({ from, directory: request.directory, title: request.title })
           if (!created.ok) return created
+          request.onOpened?.(created.sessionId)
           const delivered = await sendTell(from, created.sessionId, request.text, undefined, true)
           if (!delivered.ok) return { ok: false, message: `the session ${created.sessionId} was opened in ${created.directory} but could not take the first message: ${delivered.message}` }
           return { ok: true, sessionId: created.sessionId, directory: created.directory, permission: created.permission, trusted: created.trusted }

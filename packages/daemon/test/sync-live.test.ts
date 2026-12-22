@@ -402,6 +402,9 @@ test("a hub that is only briefly out of reach is not marked away", async () => {
 
 test("a prompt whose answer was lost with the link is not queued twice when it is sent again", async () => {
   const { hub, device, link, seed } = await pair()
+  // Finish the connection's capability handshake before dropping replies, not the handshake itself.
+  expect(await submit(device, seed, "warm up")).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub, seed) === 2, "the first prompt completed")
   const before = turnsDone(hub, seed)
   link.swallowDown(true)
   const sending = submit(device, seed, "only once")

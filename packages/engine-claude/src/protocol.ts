@@ -941,7 +941,8 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
         const events = usage(message)
         if (events.length) reported = true
         for (const event of events) input.emit(event)
-        if (silent && resultOutcome(message).status === "ok" && message.terminal_reason !== "aborted_streaming" && message.terminal_reason !== "aborted_tools") {
+        // A dedicated /compact turn produces a compaction card, not a chat answer.
+        if (silent && input.measuresContext?.() !== false && resultOutcome(message).status === "ok" && message.terminal_reason !== "aborted_streaming" && message.terminal_reason !== "aborted_tools") {
           const reason = (typeof message.result === "string" ? message.result.trim() : "") || (typeof message.terminal_reason === "string" ? message.terminal_reason : "")
           say(`Claude Code ended the turn without an answer${reason ? `: ${reason}` : "."}`)
         }

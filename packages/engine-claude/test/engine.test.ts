@@ -3061,6 +3061,7 @@ describe("claude engine background tasks", () => {
     const outcome = await h.engine.compact({ sessionId: first.input.sessionId, turnId: ids("turn"), signal: new AbortController().signal, newItemId: () => ids("item"), emit: (event) => void events.push(event), instructions: "keep the filter rules" })
     expect(outcome).toEqual({ status: "ok", compacted: true })
     expect(sent.at(-1)).toBe("/compact keep the filter rules")
+    expect(events.some(event => event.type === "item.started" && event.kind === "agent_message")).toBe(false)
     expect(h.spawned).toHaveLength(1)
     const card = events.find((event) => event.type === "item.started" && event.kind === "compaction")
     expect(card).toMatchObject({ meta: { compactionMethod: "Claude Code" } })

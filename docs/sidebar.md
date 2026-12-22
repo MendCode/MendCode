@@ -34,7 +34,7 @@ The list starts from the last message you sent in each session (`lastHumanAt`, o
 
 Nothing starts a chat by accident: a header only folds. A chat starts from a `+`.
 
-- The list's first row is one row of buttons (see [The button row](#the-button-row)): New chat on the left, any you add on the right. New chat is a filled label in the theme's element color that turns primary while it has the keyboard (`sidebarNewChat`: `button`, or `row` for the plain `+ New chat…` text; `sidebarNewChatLabel` changes the words; an extension can draw the whole row with the `sidebar.top` [view](views.md#sidebartop)). Enter or a click on it, or `N` anywhere in the list, opens [Go to](#go-to).
+- The default row has **All** (grouped chats), **Recent** (the open chat, working or waiting chats, unread replies and chats visited less than an hour ago across projects and bots) and **Search**. Click a tab or use the arrow keys and Enter. Escape closes search. Use `+` beside a project or bot to start a chat, or `N` anywhere in the list to open [Go to](#go-to). Custom [buttons](#the-button-row), an explicit New chat label or row, the Active filter and extension views retain their own controls. Press `w` in the list to toggle Active.
 - While the list has the keyboard its key hint (`→ prompt`, `x tuck l later u undo → prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
 - A project's row ends in `+`. A click on it, or `n` on the row or on any of its sessions, starts a new chat in that folder at once (a blank chat is reused) and the folder becomes this terminal's.
 - A bot's row ends in `+` too. A click on it, or `n` on the bot or one of its chats, opens the window as `Chat with <bot>`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
@@ -71,7 +71,7 @@ One window over everything: the chats of every project, the bots (MendCode's and
  ↵ open   ctrl+n new chat here   tab section   ↑↓ ctrl+k move
 ```
 
-- With nothing typed, All and Chats list chats by most recent activity, including the open chat. The keyboard selection can skip the open chat without moving its row. Type to rank matches by relevance. A chat that works or waits for you says so on its row.
+- With nothing typed, All previews recent chats across bots, local projects and connected hubs, then bots, projects and devices. Chats keeps the longer list by activity. The keyboard selection can skip the open chat without moving its row. Type to rank matches by relevance. A chat that works or waits for you says so on its row.
 - `Tab` and `Shift+Tab` change the section, the key that opened it, `↑` `↓`, `PgUp` `PgDn` and the wheel move, Enter or a click opens, `Esc` closes. Typing filters every section at once; under All the section with the best match comes first.
 - Enter opens a chat; on a bot its last chat (a new one when it has none); on a project a new chat in that folder; on a device its projects. `Ctrl+N` starts a **new** chat where the row is: a chat's folder (with the same bot, or on the hub that owns it), a bot, a project or a device.
 - `/new`, `+ New chat…` and `N` open it on Projects with the open folder first, so `/new` and Enter is the blank chat right here. Then `Browse folders…` (the folder most of your projects share, such as `~/Code/`) and every folder with a session, the one you wrote in last first. Folders that are gone from this machine are not offered. A bot's `+` opens it as `Chat with <bot>`, with folders only.
@@ -134,6 +134,7 @@ Choose the layout in `/customize` › Top & side:
 | `sidebarSections` | the sections shown and their order, a comma list of `projects`, `bots`, `sessions` (the opened folder's sessions with no bot, shown when `projects` is not) and `sidebar:<id>` (a section an extension draws, see [views](views.md#sidebarid)); `none` hides all; empty takes the layout's own, followed by the sections extensions added. Choosing a layout clears it |
 | `sidebarButtons` | the buttons on the top row, in order: `newChat`, `active`, `ext:<id>` (an extension's) or any key action; `none` hides the row; default `newChat,active` (see [The button row](#the-button-row)) |
 | `sidebarActiveOnly` | remember the Active filter between runs (off by default) |
+| `sidebarTabStyle` | `/customize` → Sidebar & panel → Sidebar tabs: `lines` (default), `slashes`, `segments`, `open`, `powerline` or `brackets`. Nerd Fonts add icons; other fonts keep the labels. |
 | `sidebarNewChatLabel` | the words on the New chat button or row; empty keeps `New chat` (at most 24 characters) |
 | `sidebarStyle` | `quiet` (the default) or `classic`: see [The look](#the-look-quiet-or-classic) |
 | `sidebarNextChat` | whether tucking the open chat away, or leaving it for later, opens the next one (on by default): see [Tuck away and Later](#tuck-away-and-later) |
@@ -146,7 +147,7 @@ The top row is a list of buttons, `sidebarButtons` (`/customize` › Top & side 
 | Token | Button |
 |---|---|
 | `newChat` | New chat: opens the folder picker |
-| `active` | Active keeps the current chat, the chats that work, wait for an answer or have unread messages, and their bots. It also keeps a chat you wrote in for ten minutes after its last visit or activity. Its number counts only work and waits. |
+| `active` | Active keeps the current chat, the chats that work, wait for an answer or have unread messages, and their bots. It also keeps a chat you wrote in for one hour after its last visit or activity. Its number counts only work and waits. |
 | `ext:<id>` | A button an extension registered with `api.sidebarButton` (see [extensions](extensions-tui.md#add-a-sidebar-button)); left out while that extension is not loaded |
 | any key action | `usage`, `sessions`, `sidebar.search`, `command:<name>`, `page:<id>`, `modal:<id>`, `action:<id>`: a press runs what the key would (the names `keybindings.json` takes, see [extensions](extensions-tui.md#keys)) |
 
@@ -163,11 +164,16 @@ Each button is a stop of the keyboard (up and down walk them like rows; Enter ru
 
 ### Families
 
+The all-project list asks for `session.list` with `includePr: true`. A linked PR or saved watch supplies the number and state. A folded family without its own link uses the first linked descendant. A missing badge means unknown. `checkedAt` is the last successful read, not the list time. Active repository reviews may refresh their shared cache on demand; no list refresh timer runs.
+
+Siblings stay in creation order, newest first. When a launched chat has no human message, its completion does not ring or notify while its launcher works or waits. Failures, questions and approvals keep the usual notification settings.
+
 A chat that another chat started (with `mendcode run` or `mendcode bot send` from its shell, or through a bot) has one row, under the chat that started it and indented, and none in its project. What that one started stands one step further in, and the steps stop there.
 
 - The child's folder shows muted when it is not its parent's. A fork is a chat of its own and stays in its project, and so does a chat whose parent the list does not draw.
 - Under a chat its first three children show, then `+ N more` (Enter or a click opens the rest, `show less` folds them). `←` on the parent folds the family and `→` opens it.
-- A child that waits for you always shows, in a folded family too. A folded family says on its row how many of its chats wait and how many work.
+- A waiting child keeps its row. A folded family shows its most urgent mark, and how many share it when it is more than one: waiting, failed, working, then unread. The child count still shows the family size.
+- `Alt+I` (`attention.open` in `/keymap`) or `/needs-you` opens pending approvals, questions, plans and local agent notices. Type to filter and press Enter to open the chat. Opening a request does not answer it; opening an agent notice dismisses it. Reopen to refresh.
 - A bot with its own key cannot say which chat started one, so its chats list as any other.
 
 ### Tuck away and Later

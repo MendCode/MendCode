@@ -365,6 +365,7 @@ describe("the docs pointer: one line in every mode but custom", () => {
     expect(line.length).toBeLessThanOrEqual(PROMPT_BUDGETS.selfKnowledge)
     expect(line).toContain(`${PROGRAM_NAME} docs --search <words>`)
     expect(line).toContain("You run inside MendCode")
+    expect(line).toContain("Edit/write files, not shell heredocs")
     expect(line).toMatch(/screen \(start screen, logo, sidebars, bars, prompt, footer, labels\), keys, slash commands, Galaxy panel, pet, agents, models, settings and your own tools, hooks and system prompt are MendCode's, not the project's/)
     expect(line).not.toMatch(/\n|\{\{/)
   })

@@ -73,7 +73,7 @@ export type GoSources = {
 }
 
 /**
- * The rows of the index's last query (`runSearch`). With nothing typed All lists chats by latest activity; with something typed it holds
+ * The rows of the index's last query (`runSearch`). With nothing typed All previews each section; with something typed it holds
  * every section, the one of the best match first.
  */
 export function goSections(input: GoSources): GoList {
@@ -86,15 +86,17 @@ export function goSections(input: GoSources): GoList {
   }
   const typed = Boolean(index.query)
   for (const items of byKind.values()) items.sort((a, b) => (typed ? index.score[b]! - index.score[a]! : 0) || index.recency[b]! - index.recency[a]! || a - b)
-  const own = KIND_OF_TAB[!typed && tab === TAB_ALL ? TAB_CHATS : tab]
+  const own = KIND_OF_TAB[tab]
   const shown = (own === undefined ? ORDER : [own]).filter((kind) => byKind.get(kind)!.length)
   if (typed && own === undefined) shown.sort((a, b) => index.score[byKind.get(b)![0]!]! - index.score[byKind.get(a)![0]!]!)
   const list: GoList = { lines: [], rows: [], total: 0 }
   for (const kind of shown) {
     const items = byKind.get(kind)!
     list.total += items.length
-    if (own === undefined) list.lines.push({ head: HEAD[kind]!, total: items.length })
-    for (const item of items.slice(0, own !== undefined ? OWN : TYPED)) pushRow(list, rowOf(input, item))
+    const recent = !typed && kind === KIND_SESSION
+    if (own === undefined) list.lines.push({ head: recent ? "RECENT CHATS" : HEAD[kind]!, total: items.length })
+    const limit = own !== undefined ? OWN : typed ? TYPED : recent ? 7 : kind === KIND_BOT ? 3 : 2
+    for (const item of items.slice(0, limit)) pushRow(list, rowOf(input, item))
   }
   return list
 }
@@ -115,11 +117,12 @@ function rowOf(input: GoSources, item: number): GoRow {
     const session = index.session[item]! as SessionSummary
     const mark = sessionMark(session as never, false)
     const bot = input.botOf(session)
+    const icon = bot && botIcon({ ...bot, ascii })
     const folder = session.today ? "Today" : baseName(session.hubDirectory ?? session.directory)
     const state = chatState(mark) ?? (id === input.current ? { text: "open", fg: "success" as const } : undefined)
     return {
-      id, kind: "chat", name, mark, where: session.hub ? `${folder} · ${session.hub}` : folder, at: sessionActivityAt(session),
-      ...(bot ? { tag: { text: bot.name, fg: botIcon({ ...bot, ascii }).fg } } : {}),
+      id, kind: "chat", name, mark, where: session.hub ? `${session.hub} · ${folder}` : folder, at: sessionActivityAt(session),
+      ...(bot && icon ? { tag: { text: bot.name, fg: icon.fg }, icon: { text: icon.text, fg: icon.fg } } : {}),
       ...(state ? { state } : {}),
     }
   }
@@ -217,13 +220,15 @@ function listRow(input: GoDraw, row: GoRow, width: number, picked: boolean): Lin
   const age = row.at ? relativeTime(input.now, row.at).padStart(4) : "    "
   const right: Line = [...(narrow ? [] : fit(row.state ? [row.state] : [], STATE_WIDTH)), { text: age, fg: "muted" }]
   const room = Math.max(4, width - lineWidth(before) - lineWidth(right) - 1)
-  const nameRoom = narrow ? room : Math.min(Math.floor(room * 0.6), 46)
-  const tag: Line = row.tag ? [{ text: ` ${truncateEnd(row.tag.text, Math.max(3, Math.floor(nameRoom / 3)))}`, fg: row.tag.fg }] : []
-  const text = Math.max(3, nameRoom - lineWidth(tag) - (narrow ? 0 : 1))
-  const name: Line = [...(input.query && !input.browsing ? marked(row.name, input.query, text, "text", picked) : [{ text: truncateEnd(row.name, text), fg: "text" as const, ...(picked ? { bold: true } : {}) }]), ...tag]
+  const owner = row.kind === "chat" ? (narrow ? 0 : Math.min(16, Math.floor(room / 3))) : 0
+  const tag: Line = row.tag && row.icon ? [row.icon, ...(!owner ? [] : [{ text: truncateEnd(row.tag.text, owner - 4), fg: row.tag.fg }])] : []
+  const nameRoom = narrow ? room : Math.min(Math.floor((room - owner) * 0.6), 46)
+  const text = Math.max(3, nameRoom - (narrow ? lineWidth(tag) : 1))
+  const title: Line = input.query && !input.browsing ? marked(row.name, input.query, text, "text", picked) : [{ text: truncateEnd(row.name, text), fg: "text", ...(picked ? { bold: true } : {}) }]
+  const name: Line = owner ? [...fit(title, nameRoom), ...fit(tag, owner)] : [...tag, ...title]
   const used = lineWidth(name)
-  const whereRoom = narrow ? room - used - 2 : room - nameRoom
-  const where: Line = whereRoom > 2 && row.where ? [{ text: " ".repeat(narrow ? 2 : nameRoom - used) }, { text: truncateEnd(row.where, whereRoom), fg: "muted" }] : []
+  const whereRoom = narrow ? room - used - 2 : room - nameRoom - owner
+  const where: Line = whereRoom > 2 && row.where ? [{ text: " ".repeat(narrow ? 2 : nameRoom + owner - used) }, { text: truncateEnd(row.where, whereRoom), fg: "muted" }] : []
   const line = fit(spread([...before, ...name, ...where], right, width), width)
   return picked ? line.map((span) => ({ ...span, bg: "element" as const })) : line
 }

@@ -42,8 +42,9 @@ export async function refreshLiveTasks(ctx: AppContext): Promise<void> {
       ctx.requestFrame()
     }
   } finally {
-    if (state.liveTasksAsk === ask) state.liveTasksAsk = undefined
+    const current = state.liveTasksAsk === ask
+    if (current) state.liveTasksAsk = undefined
     landed()
-    if (ask.again && target === listTarget(state)) void refreshLiveTasks(ctx)
+    if (current && ask.again && target === listTarget(state)) void refreshLiveTasks(ctx)
   }
 }

@@ -161,7 +161,7 @@ describe("the Sessions page lists bot chats under their bot", () => {
 
 describe("the sidebar's New chat button and working chip", () => {
   test("New chat is a filled button; the plain row stays one setting away", async () => {
-    const h = botApp({ agentFile: true })
+    const h = botApp({ agentFile: true, profile: { sidebarButtons: "newChat" } })
     await h.app.start()
     await until(h, () => sidebarText(h).includes("New chat"))
     expect(sidebarText(h)).toContain(" + New chat ")
@@ -171,7 +171,7 @@ describe("the sidebar's New chat button and working chip", () => {
   })
 
   test("New chat stays beside Active and its working session count", async () => {
-    const h = botApp({ agentFile: true, running: true })
+    const h = botApp({ agentFile: true, running: true, profile: { sidebarButtons: "newChat,active|dot|Active" } })
     await h.app.start()
     await until(h, () => sidebarText(h).includes("New chat"))
     expect(sidebarText(h).split("\n").find((row) => row.includes("New chat"))).toMatch(/\+ New chat\s+● Active 1\s*│$/)

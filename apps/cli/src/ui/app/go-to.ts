@@ -44,6 +44,7 @@ export type GoChats = {
 }
 
 export type GoToRequest = {
+  attention?: { rows: GoRow[]; open(id: string): Promise<void> }
   title: string
   /** Opens on the projects instead of everything: `/new` and `n`, where Enter is a chat in the open folder. */
   tab?: "projects"
@@ -114,7 +115,7 @@ export function createGoTo(ctx: AppContext) {
   let card: { top: number; left: number; hits: readonly GoHit[] } | undefined
 
   const onHub = () => scope === "hub" && hubStart !== undefined
-  const browsing = () => request !== undefined && (!request.remote || onHub()) && looksLikePath(query)
+  const browsing = () => request !== undefined && !request.attention && (!request.remote || onHub()) && looksLikePath(query)
   const homeNow = () => onHub() ? hubHome : request?.home ?? ""
   const ascii = () => state.tuiProfile?.accessible || state.glyphMode === "ascii"
 
@@ -242,6 +243,13 @@ export function createGoTo(ctx: AppContext) {
     const mine = ++generation
     const typed = query.trim()
     const before = keep ? list.rows[selected]?.id : undefined
+    if (from.attention) {
+      const rows = from.attention.rows.filter((row) => `${row.name} ${row.where}`.toLowerCase().includes(typed.toLowerCase()))
+      list = { rows, total: rows.length, lines: rows.map((row, at) => ({ row, at })) }
+      selected = 0
+      requestFrame()
+      return
+    }
     let folders: FolderChoice[] | undefined
     let found: GoList
     if (onHub()) {
@@ -264,7 +272,8 @@ export function createGoTo(ctx: AppContext) {
       folders.forEach((choice, at) => choices.set(found.rows[at]!.id, choice))
     } else {
       runSearch(index!, typed)
-      found = goSections({ index: index!, tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, ascii: ascii() })
+      // Don't preselect a device or folder while the initial chat list is still on its way.
+      found = goSections({ index: index!, tab: loading && !typed && tab === TAB_ALL ? TAB_CHATS : tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, ascii: ascii() })
       if (tab === TAB_PROJECTS && !typed && browseRoot) {
         // Right under the open folder: the way to a folder no chat was in yet.
         const choice = browseRow(browseRoot)
@@ -311,6 +320,7 @@ export function createGoTo(ctx: AppContext) {
   /** Takes a set of data: what the terminal holds when the window opens, then the daemon's answer. */
   async function take(next: GoToRequest, mine: number, keep: boolean) {
     request = next
+    if (next.attention) return refresh()
     hubStart = next.hubStart ?? hubStart
     localFolders = next.folders
     browseRoot = next.remote ? undefined : usualRoot({ folders: next.folders, home: next.home })
@@ -333,8 +343,8 @@ export function createGoTo(ctx: AppContext) {
     void later?.then((full) => {
       if (mine !== opening) return
       loading = false
-      return full ? take(full, mine, true) : requestFrame()
-    }, () => { if (mine === opening) { loading = false; requestFrame() } })
+      return full ? take(full, mine, true) : refresh({ keep: true })
+    }, () => { if (mine === opening) { loading = false; void refresh({ keep: true }) } })
     if (mine === opening && !hubStart && next.findHub) void next.findHub().then((found) => {
       if (!found || mine !== opening || hubStart) return
       hubStart = found
@@ -406,6 +416,11 @@ export function createGoTo(ctx: AppContext) {
     const from = request
     if (!from) return
     const row = list.rows[selected]
+    if (from.attention) {
+      if (!row || fresh) return
+      close()
+      return from.attention.open(row.id)
+    }
     const choice = row && choices.get(row.id)
     if (choice) return startFolder(from, choice)
     const typed = query.trim()
@@ -478,6 +493,7 @@ export function createGoTo(ctx: AppContext) {
     if (key !== "\r") confirming = undefined
     if (key === "\x1b" || key === "\x03") { if (waiting) requestFrame(); else close() }
     else if (arrow === "\x1b[A") move(-1)
+    else if (key === "\x0b" && !query && tab === TAB_ALL && list.rows[selected]?.kind === "chat" && list.rows[selected + 1]?.kind !== "chat") selected = 0
     else if (arrow === "\x1b[B" || key === "\x0b") move(1)
     else if (key === "\x1b[5~") move(-PAGE, false)
     else if (key === "\x1b[6~") move(PAGE, false)
@@ -524,6 +540,7 @@ export function createGoTo(ctx: AppContext) {
 
   /** What Enter and Ctrl+N do on the picked row, in words. */
   function actionsOf(row: GoRow | undefined): { enter: string; fresh?: string } {
+    if (request?.attention) return { enter: "open chat" }
     const choice = row && choices.get(row.id)
     if (choice) return { enter: choice.kind === "browse" ? "browse" : choice.kind === "create" ? "create it and start a chat" : "new chat here" }
     if (row?.kind === "chat") return { enter: "open", fresh: row.tag ? `new chat with ${row.tag.text}` : "new chat here" }
@@ -555,6 +572,7 @@ export function createGoTo(ctx: AppContext) {
   }
 
   function emptyText(): string {
+    if (request?.attention) return query.trim() ? "No match" : "Nothing needs you"
     const typed = query.trim()
     if (looksLikePath(typed)) return request?.remote && !onHub() ? "↵ starts a chat in that folder" : "No such directory"
     if (loading) return "Loading…"

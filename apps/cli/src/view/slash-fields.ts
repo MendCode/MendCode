@@ -165,7 +165,7 @@ export const FIELDS: Readonly<Record<string, SlashField>> = {
 
 /** Commands that take nothing: Enter runs them and the prompt shows no field. */
 export const NO_ARGUMENTS: ReadonlySet<string> = new Set([
-  "new", "sessions", "today", "usage", "providers", "approve", "plan", "compact", "undo", "redo", "history", "skills", "variants", "editor", "timeline",
+  "new", "sessions", "needs-you", "today", "usage", "providers", "approve", "plan", "compact", "undo", "redo", "history", "skills", "variants", "editor", "timeline",
   "tree", "changelog", "emoji", "debug-config", "pwd", "scratch", "drafts", "shortcuts", "backtrack", "keymap", "terminal-setup", "doctor",
   "context", "files", "env", "privacy", "secrets", "ps", "approvals", "tasks", "bg", "dream", "fetch", "status", "hooks", "restart", "reload",
   "storage", "acp", "tools", "help", "quit", "thinking", "terminal-title", "tips", "sticky-prompt", "raw", "messages", "plan-review",

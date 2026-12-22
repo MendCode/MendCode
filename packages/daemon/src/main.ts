@@ -2,6 +2,7 @@
 import "@mendcode/protocol/zod-config"
 import { dataDirFromEnv, defaultDataDirNow, isDefaultDataDir, mendEnv, recordStartFailure, sameDir } from "@mendcode/program/data-dir"
 import { engineEnvironment } from "./engine-environment"
+import { createNeedsYouTool } from "./needs-you-tool"
 import { instructionControls, projectSources } from "./project-control"
 import { remoteInstructions } from "./remote-instructions"
 import { createWebfetchResources } from "./webfetch-resources"
@@ -709,6 +710,7 @@ export const daemon = await startDaemon({
     builtinTools.push(createExtendTool({ dir, extensions: { reload: extensions.reload, report: extensions.report, routeInput: extensions.routeInput, checkTool: extensionToolCheck(extensions) } }))
     builtinTools.push(createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), models: (patch) => unusableRoles(patch, store.settings.get().models, modelCatalog), imageProblem: (cfg) => imageProblem(cfg), write: settingsWrite }))
     builtinTools.push(createMemoryTool(memory))
+    if (!safeMode) builtinTools.push(createNeedsYouTool({ store, mask: (id, text) => secrets.mask(id, text), now: () => clock.now(), changed: (sessionId) => emitGlobal({ type: "session.background.changed", sessionId }) }))
     // `review_config` (pr_review): the PR reviewer's config, `global` or `personal`, never guessed; its modules load on its first call.
     // Listed only while the reviewer is on (the tier permits it and `experimental.pr_review` is set), like the daemon's `pr.review`.
     const prReviewOn = () => featureOn(store.settings.get(), "pr_review", { safeMode }) && effectiveSettings(store.settings.get(), { safeMode }).experimental?.pr_review === true

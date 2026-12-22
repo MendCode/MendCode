@@ -11,7 +11,7 @@ Window: the session's /context-window 200k|1m|128000|reset, else the model's [[s
 Compaction point, the first set, never above the window: compaction.token_limit of the model's or provider's providers.json entry; MENDCODE_COMPACT_AT_TOKENS of the daemon; compactAt of modelContext; [[setting:compactAtTokens]] (8000–2000000); token_limit of [[setting:compaction]]. None set: min(threshold % of the window (default 90), window − reply reserve). No window stated: 160,000.
 Claude Code (claude_compact, balanced): compacts at that point, else 200k; /compact runs its own.
 For every session: /settings, Behavior, row "compact at" (450k; "default" clears), or propose {"compactAtTokens":450000} with mendcode_settings.
-Mode ahead (default): summary written in background from 90%, swapped at the point or idle. {{program}} compaction.
+Ahead (default, native children too): prepare at 90%, swap at limit or idle. {{program}} compaction.
 While idle (full tier; /tier idle_compact on|off): a native session of [[setting:idleCompactAtTokens]] tokens or more (default 100000; /settings row "idle compact") compacts once just before the provider's prompt cache expires; the context command says when or why not. Other providers: [[setting:cacheLifetimeMinutes]] {id: minutes}.
 Notice (/tier compact_notice off): at [[setting:compactNoticePercent]] percent of the point (80; "off"; /settings row "compact notice") the transcript says once the tokens and turns left.
 

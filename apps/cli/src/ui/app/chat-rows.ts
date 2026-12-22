@@ -137,6 +137,8 @@ export function createChatRows(ctx: AppContext, actions: {
 
   /** Whether anything answers the loopback links on screen (created when the first one is drawn; checks only while one is). */
   let loopback: LoopbackProbe | undefined
+  // Share one bounded history lookup across all unresolved engine agents in this view.
+  const agentPages = new WeakMap<object, number>()
   const loopbackProbe = () => loopback ??= createLoopbackProbe({ now, changed: () => ctx.requestFrame() })
   /** The open chat's hub while the link to it is down: its running state is the last the hub reported. */
   const hubAway = () => hubAwayOf(state.sessions, state.sessionId)
@@ -341,6 +343,13 @@ export function createChatRows(ctx: AppContext, actions: {
     // Child tasks of the daemon and the sub-agents an engine runs inside the session (Claude Code's) are one list, with the
     // background commands right over the prompt; the multiplexer's pane reports the same children (session-children.ts).
     const { tasks: stripList, commands: backgroundItems, activity: childActivity } = sessionChildren(state, { now: now(), sep: g.sep })
+    const page = state.paging
+    if (rich && !inlineView && !home && !state.agentRoot && page?.ready && page.more && !page.loading &&
+        (agentPages.get(page) ?? 0) < 3 && state.agentShells.some(shell => shell.kind === "agent" && shell.status === "running" &&
+          shell.sessionId === state.sessionId && stripList.some(task => task.taskId === shell.id))) {
+      agentPages.set(page, (agentPages.get(page) ?? 0) + 1)
+      void actions.loadEarlier()
+    }
     // With sub-agents in the strip, the commands are rows of its tree: one block for everything that runs, not two lists.
     const stripOpen = state.agentView ?? (state.sessionParentId ? state.sessionId : undefined) ? (state.agentView ?? state.sessionId) as string : undefined
     const strip = rich && !inlineView && stripList.length ? renderAgentsStrip({ run: subagentRunOf(state, g.sep).ofTask, ...(stripOpen !== undefined ? { open: stripOpen } : {}), tasks: stripList, activity: childActivity, now: now(), width: width - (agentsPet ? agentsPet.cols + 1 : 0), inset: PROMPT_MARGIN + 1, glyphs: g, root: !working, openHint: `ctrl+x ↓ open ${g.sep} /tasks`, ...(!asking ? { commands: backgroundItems } : {}) }) : { rows: [], ids: [] }

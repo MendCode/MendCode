@@ -16,7 +16,7 @@ export const AUXILIARY_ROLES = ["title", "summary", "recap", "quickReply", "memo
 export type AuxiliaryRole = (typeof AUXILIARY_ROLES)[number]
 export type AuxiliaryCall = { role: AuxiliaryRole; sessionId?: SessionId | undefined; directory?: string | undefined }
 /** The daemon's budgeted completion for calls outside a turn: `auxiliary` says whose call it is. */
-export type AuxiliaryComplete = (input: { system: string; prompt: string; signal: AbortSignal; model?: ModelChoice; onText?(text: string): void; auxiliary: AuxiliaryCall; onUsage?(usage: BudgetUsage | undefined): void }) => Promise<string>
+export type AuxiliaryComplete = (input: { system: string; prompt: string; images?: import("@mendcode/engine-native").RequestImage[]; signal: AbortSignal; model?: ModelChoice; onText?(text: string): void; auxiliary: AuxiliaryCall; onUsage?(usage: BudgetUsage | undefined): void }) => Promise<string>
 export type AuxiliaryUsagePort = {
   /** One finished or failed call: `usage` as the provider reported it; none counts a call of `model` with unknown tokens and cost. */
   record(call: AuxiliaryCall, usage: BudgetUsage | undefined, model: string): void

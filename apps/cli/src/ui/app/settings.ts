@@ -1,4 +1,5 @@
 import type { createSession } from "./session"
+import { quietCompletion } from "../../view/sidebar-family"
 import type { createPrompt } from "./prompt"
 import type { createPets } from "./pets"
 import type { createLoops } from "./loops"
@@ -236,8 +237,9 @@ export function createSettings(ctx: AppContext, actions: {
   }
 
   /** The terminal bell when a turn of this session ends while you are here; events replayed from before this terminal opened stay silent. */
-  function ringTurnBell(event: { type: string; at: number; kind?: string; title?: string }) {
+  function ringTurnBell(event: { type: string; at: number; kind?: string; title?: string; sessionId?: string }) {
     if (event.at < state.openedAt || !noticeWanted()) return
+    if (event.type === "turn.completed" && quietCompletion(state.sessions, event.sessionId)) return
     if (state.tuiProfile.turnBell && (event.type === "turn.completed" || event.type === "turn.failed")) input.screen.write?.("\x07")
     notifyDesktop(event)
   }

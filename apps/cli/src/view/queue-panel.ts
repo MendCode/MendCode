@@ -2,15 +2,12 @@ import type { Settings } from "@mendcode/protocol"
 import type { Line } from "../ui/theme"
 import { keyText, preferChord } from "../ui/key-labels"
 import { fit, lineWidth } from "./deck"
-import { onColor } from "./panel-box"
 import { readableText } from "./reply-comments"
 import { truncateEnd } from "./session-list"
 import { queuedNotice } from "./pr-notice"
 import { HUB_AWAY_QUEUE } from "./hub-away"
 
 export const QUEUE_SHOWN = 3
-const STEER = " STEERING "
-const DELIVERED = " DELIVERED "
 const SEND = " ↗ Send now  ctrl+s "
 const HELD_INDENT = "  "
 /** Cells of another session's title in the held label, so the panel's title still fits a narrow terminal. */
@@ -39,14 +36,14 @@ export function renderQueuePanel(input: { width: number; /** Short answers given
     return { rows: [fit([{ text: forms.find((form) => lineWidth([{ text: form }]) <= width) ?? forms.at(-1)!, fg: "muted" }], width)] }
   }
   const body: Line[] = []
+  const delivered = shown.every((entry) => input.handed?.has(entry.index))
   const pad = width >= 64 ? "  " : " "
   const inner = Math.max(1, width - 2 - 2 * pad.length)
   const framed = (line: Line): Line => fit([{ text: `│${pad}`, fg: "border" }, ...fit(line, inner), { text: `${pad}│`, fg: "border" }], width)
   let sendChip: { row: number; from: number; to: number } | undefined
   shown.slice(0, QUEUE_SHOWN).forEach(({ preview, index: at }, index) => {
-    const status = input.handed?.has(at) ? DELIVERED : input.delivery?.[at] === "steer" ? STEER : undefined
-    const chips: Line = []
-    if (status) chips.push({ text: status, bold: true, ...onColor("accent") })
+    const status = delivered ? undefined : input.handed?.has(at) ? "Delivered" : input.delivery?.[at] === "steer" ? "Steering" : undefined
+    const chips: Line = status ? [{ text: ` · ${status}`, fg: "muted" }] : []
     const prefix = shown.length === 1 ? "› " : `${index + 1}. `
     const room = Math.max(1, inner - prefix.length - lineWidth(chips))
     const answer = input.replies?.get(at)?.replace(/\s+/g, " ").trim()
@@ -67,14 +64,13 @@ export function renderQueuePanel(input: { width: number; /** Short answers given
   const held = input.heldBy === "restart" ? "Held since the restart" : input.heldBy === "interrupt" ? "Held since the interruption" : input.heldBy === "cancel" ? cancel : "Held"
   const label = `${input.paused ? "Paused" : input.held ? held : mode === "after-tools" ? "After tools" : mode === "immediate" ? "Sending" : "After response"}${input.away ? ` · ${HUB_AWAY_QUEUE}` : ""}`
   // Only messages the engine already holds: there is nothing left to drop or edit, so the hints say what happens instead.
-  const delivered = shown.every((entry) => input.handed?.has(entry.index))
   const hints = keyText(input.paused ? "/unpause" : delivered ? "the model reads it when the tool ends" : `ctrl+k drop last · ${preferChord() ? "ctrl+x ^" : "alt+↑"} edit`)
-  const header: Line = [{ text: "╭─ ", fg: "border" }, { text: `${previews.length} queued`, fg: "accent", bold: true }, { text: ` · ${label} `, fg: "body" }]
+  const header: Line = [{ text: "╭─ ", fg: "border" }, delivered ? { text: "Delivered", fg: "muted" } : { text: `${previews.length} queued`, fg: "accent", bold: true }, { text: delivered && !input.paused && !input.held && !input.away ? " " : ` · ${label} `, fg: "body" }]
   const space = width - lineWidth(header) - 3
   const send = space >= SEND.length + 3 ? SEND : " ↗ Send "
   const to = width - 3
   const from = to - lineWidth([{ text: send }])
-  if (!input.paused && from >= lineWidth(header) + 2) {
+  if (!delivered && !input.paused && from >= lineWidth(header) + 2) {
     header.push({ text: "─".repeat(from - lineWidth(header) - 1) + " ", fg: "border" }, { text: send, fg: "accent", bold: true, bg: "element" }, { text: " ─╮", fg: "border" })
     sendChip = { row: 0, from, to }
   } else {

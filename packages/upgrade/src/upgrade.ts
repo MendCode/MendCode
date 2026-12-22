@@ -136,6 +136,24 @@ async function performUpgrade(request: UpgradeRequest, ports: UpgradePorts): Pro
   const target = request.target && request.target !== "latest" ? request.target.startsWith("v") || request.target.startsWith("dev-") ? request.target : `v${request.target}` : undefined
   const json = await remote("cannot list releases", () => ports.fetchJson(target && !isNightlyTag(target) ? `${GITHUB_API}/repos/${request.repo}/releases/tags/${encodeURIComponent(target)}` : listUrl))
   const releases = parseReleases(target && !Array.isArray(json) ? [json] : json)
+  // GitHub orders by creation, not by the last update of the moving nightly.
+  // Bound the search and keep only the best candidate from each additional page.
+  if (Array.isArray(json) && (!target || isNightlyTag(target))) {
+    let full = json.length === RELEASES_PER_PAGE
+    for (let page = 2; full && page <= 5; page++) {
+      const found = target ? releases.some((row) => row.tag === target && channelOf(row) !== undefined) : channel === "nightly"
+        ? json.some((row) => row?.tag_name === "nightly")
+        : releases.some((row) => channelOf(row) === channel)
+      if (found) break
+      const more = await remote("cannot list older releases", () => ports.fetchJson(`${listUrl}&page=${page}`))
+      if (!Array.isArray(more)) break
+      full = more.length === RELEASES_PER_PAGE
+      const rows = parseReleases(more)
+      const best = target ? rows.find((row) => row.tag === target && channelOf(row) !== undefined) : pickRelease(rows, channel)
+      if (best) releases.push(best)
+      if (!target && channel === "nightly" && more.some((row) => row?.tag_name === "nightly")) break
+    }
+  }
   const release = target ? releases.find((row) => row.tag === target && channelOf(row) !== undefined) : pickRelease(releases, channel)
   if (!release) throw new UpgradeError("no-release", `no ${channel} release found in ${request.repo}`)
   const selectedChannel = channelOf(release)!

@@ -281,7 +281,8 @@ summary (`failed`), the covered history does not fit one request (`too_large`), 
 (`mode_changed`). At most three summaries start between two compactions. Nothing is stored before the swap: a daemon restart or
 shutdown while it is written loses only that request, and the next call past the start point writes it again.
 
-Sub-agent sessions, workflow turns, a `compaction` role with a model or an effort of its own, and sessions that use the model's own compaction (`strategy` `native` or `auto`) compact
+Native sub-agents with their own session prepare their own summary. Inline helpers never replace the parent's context. A fork using its parent's prefix waits for an independent request.
+Workflow turns, a `compaction` role with a model or an effort of its own, and sessions that use the model's own compaction (`strategy` `native` or `auto`) compact
 the classic way.
 
 The context figure of the footer and the prompt status line adds `summary…` while it is written and `summary ready` when ready.

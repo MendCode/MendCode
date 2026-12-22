@@ -52,6 +52,7 @@ export function createSessionStarter(input: {
   }
 
   return {
+    destination: plan,
     plan(from: SessionId, directory: string) {
       const found = plan(from, directory)
       return found.ok

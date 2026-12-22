@@ -355,6 +355,33 @@ export function createSlash(ctx: AppContext, actions: {
       case "sessions":
         await openSessions()
         break
+      case "needs-you": {
+        if (input.screen.inline) { say("Open the full terminal to use Needs you", "info"); break }
+        const [waiting, notices] = await Promise.all([
+          input.send({ type: "session.list", state: "waiting", archived: true, limit: 500 }),
+          input.remote ? undefined : input.send({ type: "needs-you.list" }),
+        ])
+        if (!waiting.ok) { fail(waiting.error.message); break }
+        const rows: import("../../view/go-to").GoRow[] = []
+        for (const chat of (waiting.result?.sessions ?? []) as import("@mendcode/protocol").SessionSummary[]) {
+          rows.push({ id: chat.sessionId, kind: "chat", name: chat.pending || chat.title || "Untitled chat", where: chat.pendingKind ?? "approval", mark: chat.pendingKind ?? "approval" })
+        }
+        // Two notices of one chat are two rows, so a notice's row carries its own id. Opening it is having read it.
+        const noticeOf = new Map<string, SessionId>()
+        if (notices?.ok) {
+          for (const item of (notices.result?.items ?? []) as Array<{ id: string; sessionId: SessionId; text: string; createdAt: number }>) {
+            noticeOf.set(item.id, item.sessionId)
+            rows.push({ id: item.id, kind: "chat", name: item.text, where: state.sessions.find((s) => s.sessionId === item.sessionId)?.title || "Agent notice", at: item.createdAt })
+          }
+        } else if (notices) say("Agent notices unavailable on this daemon", "warning")
+        const picker = state.goTo ??= (await import("./go-to")).createGoTo(ctx)
+        await picker.show({ title: "Needs you", folders: [], base: "", home: "", remote: false, start: async () => {}, attention: { rows, open: async (id) => {
+          const owner = noticeOf.get(id)
+          await switchSession(owner ?? id as SessionId)
+          if (owner) await input.send({ type: "needs-you.dismiss", noticeId: id })
+        } } })
+        break
+      }
       case "approvals": {
         const launcher = [...state.childWaiting.keys()].find((id) => id !== state.sessionId) ?? [...state.childWaiting.keys()][0]
         if (!launcher) say("no child session waits for approval", "info")

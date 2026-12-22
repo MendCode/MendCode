@@ -323,7 +323,7 @@ export function renderSessionSidebar(input: {
     // A running row counts up from the turn's start on the same tick that moves its spinner; every other row shows its age.
     const time = session.later ? untilLabel(input.now, session.later.until) : mark === "running" && session.since !== undefined && input.now >= session.since ? elapsedLabel(input.now - session.since) : relativeTime(input.now, sessionActivityAt(session))
     const childCount = children.get(session.sessionId) ?? 0
-    const pr = session.lifecycle?.pr
+    const pr = (session as SessionSummary).pr ?? session.lifecycle?.pr
     // Compacting takes the time's place; sub-agents at work show their live count in the working colour, else the listed children stay dim.
     const clock = isCompacting(session) ? { text: "compacting", fg: "info" as const } : { text: time, fg: "muted" as const }
     const kids = session.agents ? agentsSpans(session, input.ascii) : childCount ? [{ text: ` ${mk.child}${childCount}`, fg: "muted" as const }] : []
@@ -338,8 +338,8 @@ export function renderSessionSidebar(input: {
     const lead: Line = current ? [{ text: "▌", fg: "primary" }, { text: " " }] : selected ? [{ text: mk.pick, fg: "muted" }, { text: " " }] : [{ text: "  " }]
     list.push({ line: spread([{ ...symbol(mark), text: `${symbol(mark).text} ` }, ...title], meta, inner), lead, id: session.sessionId, fill: selected })
     if (!selected) return
-    const branch = pr?.branch || (current ? input.folder?.branch : undefined)
-    const detail = [branch ?? "", input.folder?.worktree ? `worktree ${input.folder.worktree}` : "", ...liveDetail(session), session.tool ? `tool ${session.tool}` : "", session.queued > 0 ? `${session.queued} queued` : "", session.paused ? "paused" : "", session.draft ? `draft ${draftSizeLabel(session.draft)}` : "", childCount ? `${childCount} child${childCount === 1 ? "" : "ren"}` : "", pr ? `PR ${pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open"}` : "", mark === "unread" ? "new reply" : mark === "error" ? "failed" : mark === "approval" ? "needs approval" : mark === "question" ? "asks you a question" : mark === "plan" ? "plan ready" : ""].filter(Boolean)
+    const branch = session.lifecycle?.pr?.branch || (current ? input.folder?.branch : undefined)
+    const detail = [branch ?? "", input.folder?.worktree ? `worktree ${input.folder.worktree}` : "", ...liveDetail(session), session.tool ? `tool ${session.tool}` : "", session.queued > 0 ? `${session.queued} queued` : "", session.paused ? "paused" : "", session.draft ? `draft ${draftSizeLabel(session.draft)}` : "", childCount ? `${childCount} child${childCount === 1 ? "" : "ren"}` : "", pr ? `PR ${pr.state.toLowerCase()}` : "", mark === "unread" ? "new reply" : mark === "error" ? "failed" : mark === "approval" ? "needs approval" : mark === "question" ? "asks you a question" : mark === "plan" ? "plan ready" : ""].filter(Boolean)
     if (detail.length) list.push({ line: [{ text: `  ${truncateEnd(detail.join(" · "), inner - 2)}`, fg: "muted" }], id: session.sessionId, detail: true, fill: true })
   }
   const settled = input.sessions.filter(isAway)

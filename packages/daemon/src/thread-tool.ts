@@ -50,16 +50,19 @@ export const threadsTool = defineTool({
     if (["read", "search", "wait"].includes(args.action) && args.sessionId && context?.threads?.ownTask?.(args.sessionId)) return false
     return ["read", "search", "wait", "merge_back"].includes(args.action) && !(args.sessionId && context?.threads?.granted(args.sessionId))
   },
-  // A message to another project's session, and a session opened there, ask in every mode but full access: they reach folders and rules
-  // this session was not started in, and only full access is the user's word that threads run unattended.
+  // Full access can send a notice unattended, but never confirms an assignment.
   approvalFor(args, context) {
+    if (args.action === "start" && context?.threads?.canAssign?.({ directory: args.directory ?? "", text: args.text ?? "", title: args.title })) return true
     if (context?.mode === "full") return false
     if (args.action === "start") return true
     return args.action === "message" && args.sessionId !== undefined && context?.threads?.projectOf?.(args.sessionId) !== undefined
   },
   refusalFor: (args, context) => (args.action === "message" && args.sessionId ? context?.threads?.refusal?.(args.sessionId) : undefined),
   async preview(args, context) {
-    if (args.action === "start") return `${context.threads?.startPlan?.(args.directory ?? "") ?? `Open a new session in ${args.directory ?? "?"}`}\nFirst message, sent as from an agent, not from you:\n${args.text ?? ""}`
+    if (args.action === "start") {
+      const preview = context.threads?.assignmentPreview?.({ directory: args.directory ?? "", text: args.text ?? "", title: args.title, callId: context.callId }, context.signal)
+      return preview ?? `${context.threads?.startPlan?.(args.directory ?? "") ?? `Open a new session in ${args.directory ?? "?"}`}\nFirst message, sent as from an agent, not from you:\n${args.text ?? ""}`
+    }
     if (args.action === "message") {
       const project = args.sessionId ? context.threads?.projectOf?.(args.sessionId) : undefined
       return `To ${args.sessionId ?? "?"}${project === undefined ? "" : ` in another project (${project})`}:\n${args.text ?? ""}`
@@ -91,7 +94,7 @@ export const threadsTool = defineTool({
     // Only a session of another project is addressed as such, which is exactly what `approvalFor` asked the user about.
     const elsewhere = sessionId && port.projectOf?.(sessionId) !== undefined ? { elsewhere: true } : {}
     const result = args.action === "list" ? port.list(args.limit, { mine: args.mine, scope: args.scope, directory: args.directory, query: args.query, state: args.state, project: args.project })
-      : args.action === "start" ? await (port.start?.({ directory: args.directory!, text, title: args.title }) ?? Promise.resolve({ ok: false as const, message: "starting sessions is not available here" }))
+      : args.action === "start" ? await (port.start?.({ directory: args.directory!, text, title: args.title, callId: context.callId }) ?? Promise.resolve({ ok: false as const, message: "starting sessions is not available here" }))
       : args.action === "stats" ? port.stats({ sessionId: args.sessionId })
       : args.action === "read" ? await port.read({ sessionId, limit: args.limit, before: args.before, offset: args.offset })
       : args.action === "search" ? await port.search({ sessionId, query: text, limit: args.limit, before: args.before })
