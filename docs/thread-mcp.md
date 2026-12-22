@@ -55,7 +55,8 @@ Each bridge process serves one session's turn, then stops; engine bindings resum
 
 Claude Code's background agents (and Claude Code's own answer when one ends) live inside its process. When a bridged turn ends with background agents still running, its process is kept instead:
 - The session's next turns run in that same process, so the agents live on.
-- That process was started with the earlier turn's bearer. The bridge accepts it for the same session's live turn, until one hour after it was issued; it never answers for another session. The listener opens again on the port it had, so the process's config still reaches it.
+- The process keeps its earlier bearer. After a normal turn ends, that bearer can reach only a live turn of the same session. It expires after an hour, renewed when another turn of that session starts before expiry. Cancellation revokes the cancelled turn's bearer.
+- The listener tries its previous port first, then a free port if that one is taken.
 - It stops once no background agent is left, and the next turn starts a new bridged process.
 
 A process without the bridge that still runs background agents also keeps the session's turns.
@@ -94,6 +95,10 @@ Without the bridge, a Claude Code, Codex or ACP session whose MendCode tools (`h
 
 ## Tools
 
+For `delegate_task`, `effort` is an alias for `variant`. Pass one, for example `effort: "high"`. If both are present and disagree, the bridge refuses the call.
+
+`thread_read` and `thread_search` take 1 to 10 messages per page. For a long message, use `thread_read` with `limit: 1` to read up to 24,000 characters. Continue with the returned `before` and `offset` together to stay on that message.
+
 - `thread_list {limit?, query?, state?}`: other sessions in the same project, bounded metadata only, in the compact form of [`sessions`](peers.md#sessions): 10 by default, `limit` up to 100 (more returns 100 and says so), `query` filters titles, `state` is `busy` or `idle`. Its ids are the short ones; every thread tool takes them.
 - `thread_create {title}`: an idle child session, with the parent's model and permission ceiling. Send a message to start it.
 - `thread_message {sessionId, text}`: the existing bounded peer queue, with its pending-message and rate limits.
@@ -106,9 +111,10 @@ Without the bridge, a Claude Code, Codex or ACP session whose MendCode tools (`h
 
 ## Permissions and failures
 
-Cross-session `thread_read`, `thread_search` and `thread_wait` require an explicit `@thread` grant for that target or individual user approval for each operation, including full/edits modes.
+Outside `full`, cross-session `thread_read`, `thread_search` and `thread_wait` need an `@thread` grant for that target or individual approval for each operation. In `full` these calls run unattended unless a rule asks or denies.
 
-- Allow rules and session-scoped answers cannot grant future history reads.
+- When individual approval is required, allow rules and session-scoped answers cannot grant future history reads.
+- The bridge checks both the operation name and its family (`task` for `delegate_task`, `threads` otherwise). A denial on either wins. Otherwise a matching operation rule takes precedence over the family rule.
 - Explicit deny rules still win and are checked again after approval.
 - Plan mode permits individually approved reads but refuses all mutations, including delegation; child modes inherit or narrow.
 - Other mutations use normal host/project/agent/session permission rules.

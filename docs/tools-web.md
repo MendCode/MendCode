@@ -92,7 +92,7 @@ Never combine reference selectors. For a new image, omit both or use recent coun
 
 ### Save generated images
 
-With the setting absent, files are saved inside the project, by default `generated/<prompt-slug>-<n>.png`. The default name never overwrites: it takes the first free number.
+Without a `path`, files go to `<dataDir>/generated_images` when `image_gen` is on through your settings, a ChatGPT login or a saved OpenAI key. With only an environment key, they are saved inside the project as `generated/<prompt-slug>-<n>.png`. The default name never overwrites: it takes the first free number.
 
 An explicit `path` is resolved against the project. A path outside it, including through a symlink, is refused before any paid call.
 

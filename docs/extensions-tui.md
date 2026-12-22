@@ -494,7 +494,7 @@ Actions:
 | `sidebar.search` | `ctrl+x <` (search the left list's sessions, projects and bots; `/` in the focused list does the same; see `sidebar.md`) |
 | `session.tuck` / `session.snooze` | `alt+t` / `alt+v`, and `cmd+shift+s` / `cmd+shift+l` where the terminal hands them over (tuck the open chat away, or ask until when it waits in Later; see `sidebar.md`) |
 | `session.tuck-undo` | `alt+g` (takes the last one back at any time; while its notice is new the keys of `terminal.suspend` and `edit.undo` do it) |
-| `sidebar.active` | none (the Active view is gone; a file that still binds it loads, and the key says so) |
+| `sidebar.active` | `w` in the list toggles Active for chats and bots |
 | `scratch.edit` | `ctrl+x s` (the dock's scratch note) |
 | `diagram.open` | `ctrl+x i` (the last Mermaid diagram of the session, full screen; same as `/diagram`) |
 | `messages.open` | `ctrl+x k` (Message Actions: copy, revert or fork a message; same as `/messages`; a plain click on the transcript never opens it) |

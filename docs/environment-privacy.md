@@ -13,6 +13,8 @@ What is already stored is not tied to the tier: credentials saved with `/env` st
 
 Run `/env` to open the local credential panel.
 
+Both `/env` and `/privacy` require the local owner. Remote clients and paired devices cannot list or change the host's vault or chat encryption through these commands.
+
 ### Add, replace or remove a credential
 
 | Key | Does |
@@ -75,7 +77,7 @@ Pasted and imported values are literal. Quotes, comments, `export` and multiline
 - Runtime configuration names such as `PATH`, `BASH_ENV`, `NODE_OPTIONS` and `LD_*` are refused.
 - Imports are validated and saved atomically.
 
-The protocol's `env.import` takes either `path` or pasted `content`, plus `digest` and optionally `names` to apply a subset.
+For `env.import`, send either `path` or pasted `content` without a `digest` to preview. Repeat with the returned `digest` to save. Only pasted `content` accepts a selection of `names`; a file import saves all detected values.
 
 ### Use credentials in the native engine
 
@@ -115,11 +117,13 @@ A credential added, changed or removed while a session is open reaches it withou
 
 For Claude Code, MendCode sets `CLAUDE_ENV_FILE`, which Claude Code runs before each Bash command. After a save, the session's current credentials go to a file private to you (mode 0600 in a 0700 folder in your temporary folder) that it reads. The file exists only while the running process differs from the vault, and is removed when the process ends or the next daemon starts. A `CLAUDE_ENV_FILE` of your own keeps working: it runs first. Between turns, once no background agent runs, Claude Code is still restarted so its model is told the new names.
 
+MendCode **cannot mask** values these engines print through their own tools. To stop sharing credentials with these engines, set `engineEnvironment` to `false` (`settings.set { patch: { engineEnvironment: false } }` or the daemon's settings file; local clients only).
+
 ### Use credentials in MCP servers
 
-In the `env` and `headers` of a server in your own `mcp.json` or a trusted project's, `${NAME}` also takes a `/env` credential of global or project scope. It is read when the server starts. A save drops the read configuration, so a server whose value changed restarts at its next use. A profile's servers never get credentials, and command lines and URLs are not filled from `/env` because they are shown in status.
+MCP reads the vault independently of `engineEnvironment`. In your own `mcp.json` or a trusted project's, use `${NAME}` in `env` or `headers`. Project and global credentials work, not session credentials.
 
-These engines print through their own tools, so MendCode **cannot mask** a value they print as `‹env:NAME›`; their models are told never to print them. To keep credentials native-only, set `engineEnvironment` to `false` (`settings.set { patch: { engineEnvironment: false } }` or the daemon's settings file; local clients only).
+After a change, running calls can finish. The next use starts the affected server with the new value. See [MCP credential precedence and exclusions](mcp-oauth.md#use-a-saved-credential).
 
 ### Vault storage
 
@@ -130,7 +134,8 @@ Names/scopes are returned by `env.list`; there is no agent tool to reveal a valu
 ## `/privacy`
 
 1. Run `/privacy`. It opens the same panel with an encryption confirmation.
-2. Press **p**, then **y**, to change the setting. Conversion waits until active turns and scheduled jobs finish.
+2. Press **y** to confirm, or Esc to cancel. From the `/env` list, press **p** first to open this confirmation.
+3. If the daemon reports `busy`, wait for active turns and jobs to finish, then retry. It does not queue the change.
 
 Encryption is **off by default**. Turning it off again restores ordinary SQLite/files for local analyzers.
 

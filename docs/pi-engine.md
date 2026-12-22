@@ -127,7 +127,9 @@ The version decides lifecycle capabilities:
 
 ## Approvals
 
-pi is local-only: peer clients cannot select it or submit/compact a pi turn. Plan mode refuses writes even with a previous session grant.
+pi is local-only by default. To let a full-token remote client use pi, enable the engine on the host and include `"pi"` in the host's [remoteEngines](remote.md#remote-engines) list. A remote client cannot grant itself access.
+
+Plan mode refuses writes even with a previous session grant.
 
 The temporary bridge refuses tool arguments over 6,000 characters rather than approving a clipped operation.
 

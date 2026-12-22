@@ -2,6 +2,29 @@
 
 Use these model-callable tools alongside `shell`, `shell_output` and `shell_kill` to run interactive programs, wait for work, monitor output or edit notebook cells.
 
+## Find and change files
+
+| Tool | Use it for |
+|---|---|
+| `ls` | List one directory, directories first, up to 1,000 entries. Skips `.git` and `node_modules`. |
+| `glob` | Find file names by `pattern` or up to 32 `patterns`, newest first, up to 1,000 results. Name hidden paths explicitly. |
+| `grep` | Search contents by regular expression. Narrow with `path` or `include`, set `ignoreCase`, or request up to 5 lines of `context` on each side. At most 500 matches, lines cut at 1,000 characters. |
+| [`read`](attachments.md#read-a-file-or-directory) | Read one `path` or several `paths`, including images and PDFs. |
+| `edit` | Replace `oldString` with `newString`. The match must be unique unless `replaceAll` is set. Use `edits` for several replacements in one file. |
+| `write` | Replace the whole file with `content`, creating missing parent directories. |
+| `apply_patch` | Add, update, move or delete files together in one patch. |
+| [`review`](changes.md#review-tool) | Inspect the Git diff without changing files. |
+
+File changes follow [edit permissions](permissions.md#tool-and-path-rules-native-engine). For notebook cells use [`notebook_edit`](#notebook_edit).
+
+## Run a command
+
+Use `shell` with `command` and optional `workdir` for a single command. Foreground `timeoutMs` defaults to 120,000 and accepts up to 600,000. For [admin commands](permissions.md#commands-that-need-admin-rights), use `shell_admin`, not a password prompt.
+
+1. Start a server or watcher with `background: true`. You get a task ID immediately. The foreground timeout does not apply.
+2. Use `shell_output` without an ID to list this session's tasks, or pass `id` to read unread output. `waitMs` waits up to 30 seconds for output; `until: "exit"` waits for completion instead.
+3. To stop it, pass `id` to `shell_kill`. It sends SIGTERM, then SIGKILL after two seconds. A task you stop sends no exit notice.
+
 ## `shell_session` (interactive process on a PTY)
 
 Use `shell_session` for programs that need stdin or a TTY: scaffolders that ask questions, REPLs, debuggers, `ssh` and TUIs.
@@ -80,7 +103,9 @@ Compaction keeps background commands: the registry lives in the daemon, and the 
 
 ### Availability and transcript
 
-The tool is available on macOS and Linux under Bun (`Bun.Terminal`, no new dependency). Elsewhere it is not offered and `shell` remains. Start failures return a tool error, never throw.
+The tool requires `Bun.Terminal` (no new dependency). It is available on macOS and Linux. On Windows, the runtime must expose it and the daemon must start with `MENDCODE_CONPTY=1` or `MENDCODE_V2_CONPTY=1`.
+
+When unavailable, `shell` remains. Start failures return a tool error, never throw.
 
 The transcript card follows the `shell_output` card: head `Session <action> <command or id>`, live tail while running,
 `ctrl+o` expands. The tool is listed with the core tools of `tool_search`.
@@ -171,11 +196,11 @@ A model's `shell` command still running after 15 seconds moves to the background
 - The turn does not end while it runs. If the model answers before it ends, a "waiting for …" card shows while the turn waits. The model then gets how it ended and its output, and answers again. A scripted run (`mendcode run`) or a workflow task therefore never finishes before the command does.
 - A command you type yourself (`!command`) and a command started with `background: true` do not use this. When eight background tasks already run, the command stays in the foreground.
 
-## Not done: model-callable worktree enter/exit (K85)
+## Run tools in another worktree
 
-A chat session's directory is fixed at creation. Permission roots, undo snapshots, project instructions and the session list are keyed on it.
+Enable `/experimental worktree_tool on` to let the agent move the session. Use `worktree` with `enter` to create a checkout or `handoff` to use an existing one. Later file and shell calls run there. `exit` returns to the project checkout.
 
-Switching it mid-session is the same change as an in-session `/cd` (K23) and belongs with it. Existing worktree flows (`/worktrees`, loops, workflows) are unchanged.
+See [worktree actions and cleanup](worktrees.md#the-worktree-tool-model-callable) for `status`, `list`, `close` and the conditions for removal.
 
 ## Implementation and tests
 

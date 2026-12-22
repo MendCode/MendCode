@@ -323,7 +323,9 @@ Shift+arrows select graphemes; typing or deletion replaces the selection in one 
 
 Kill ring: `ctrl+w` (and those two), `ctrl+k`, `ctrl+u`, `alt+d` and `ctrl+shift+d` keep what they delete (30 entries, per terminal). Kills in a row, with no other edit or cursor move between them, grow one entry (backwards kills in front, forward ones behind). `alt+y` puts the newest entry at the cursor; right after it `alt+shift+y` swaps it for the next older one, and again, cycling. `ctrl+y` stays redo. Deleting a selection, backspace and delete are not kills. `alt+j` then a character moves to that character's next occurrence on the line (`alt+shift+j`: previous); any other key cancels. `ctrl+]` stays the side-chat key.
 
-All editing actions are named `edit.<action>` (for example `edit.select-word-forward`, `edit.buffer-home`, `edit.delete-line`). The `leader` field in `keybindings.json` changes Ctrl+X. `null` unbinds a key, including editor defaults. F2/Shift+F2 cycle recent models; `model.favorite.next`/`previous` cycle favorites. Primary agents expose `agent.next`, `agent.previous`, `agent.picker`; the conflicting Tab/Shift+Tab/leader+A/S defaults remain unchanged. Completion takes priority over a bound Tab agent action.
+All editing actions are named `edit.<action>` (for example `edit.select-word-forward`, `edit.buffer-home`, `edit.delete-line`). The `leader` field in `keybindings.json` changes Ctrl+X. `null` unbinds a key, including editor defaults.
+
+To cycle favorites, bind `model.favorite.next` or `model.favorite.previous`. `agent.next`, `agent.previous` and `agent.picker` also start unbound. Completion takes priority over a bound Tab agent action.
 
 ## Search earlier prompts
 
@@ -399,7 +401,13 @@ Terminals without bracketed paste deliver a paste as plain text with raw newline
 
 ## Emoji shortcodes
 
-Typing `:name:` in the prompt turns it into the emoji, as in Discord: `:fire:` becomes 🔥 and `:thumbsup:` becomes 👍. A `:` after a space, a bracket or a quote followed by two or more letters (`:thu`) opens a list of matching names; Tab or Enter picks one. The names are the Discord and GitHub shortcodes. Code spans, fenced code blocks, URLs (`http://`), paths (`C:\`) and times (`12:30`) are never changed, and an unknown name stays as typed. Undo (`ctrl+z`) puts the typed `:name:` back. The name list loads the first time a shortcode is typed, so it costs nothing until then. The `emojiShortcodes` row (Customize, Input & keys, Typing; default on) turns both the conversion and the list off.
+In balanced and full, typing `:fire:` turns it into 🔥 and `:thumbsup:` into 👍. Press `ctrl+_` to undo the conversion and get `:name:` back. On Unix, `ctrl+z` suspends the terminal instead.
+
+Start with `:` at the beginning of a line, after a space, opening bracket, quote or emoji. Two more characters (`:thu`) open up to 50 matches. Use Up and Down, then Tab or Enter. [Custom emoji](emoji.md#custom-emoji) come before the Discord and GitHub names.
+
+Conversion happens when you type the closing `:`, not on paste or draft restore. It skips shell mode, single-line slash commands, code spans and fenced blocks. URLs (`http://`), paths (`C:\`), times (`12:30`) and unknown names stay as typed.
+
+The list loads on first use. Turn off **Input & keys > Typing > Emoji shortcodes** (`emojiShortcodes`, on by default) in `/customize` to disable both suggestions and conversion.
 
 ## Undo and redo
 
@@ -497,6 +505,79 @@ On terminals that support it, the cursor becomes a block outside insert mode. Se
 Enter sends the prompt from normal mode too. Letters with no meaning in normal mode are ignored, never typed. `Ctrl+R` is redo in normal and visual mode and still restores a draft in insert mode. Counts and dot repeat cover the commands above; registers other than the unnamed one, macros, marks, search and `:` commands are not included. Undo steps follow the editor's own (a word typed in insert mode is one step), not vim's whole-insert step.
 
 ## Keymap editor
+
+### Default chat keys
+
+Press `?` on an empty prompt for a quick reminder. Run `mendcode docs key-actions` for the action names and default keys, or `/keymap` for your current bindings.
+
+| Key | In chat |
+|---|---|
+| `ctrl+k` | Open [Go to](sidebar.md#go-to) with an empty prompt and nothing queued. With a queue and an empty prompt, drop the newest entry. With text, cut to the end of the line. |
+| `cmd+k` | Open Go to even with a draft, if the terminal sends it. Bind `goto.open` for another dedicated key. Rebinding `queue.drop` does not move the `ctrl+k` shortcut with it. |
+| `ctrl+p`, `ctrl+t`, `ctrl+o` | Open the command palette, toggle the dock, expand or collapse tool output. |
+| `Tab`, `Shift+Tab` | Cycle views on an empty prompt, or cycle permission modes. An open completion menu takes priority. |
+| `F2`, `Shift+F2`, `F3`, `Shift+F3` | Next or previous recent model, next effort, or the variant list. |
+| `ctrl+s`, `ctrl+shift+enter` | Send the first queued prompt now or continue a held queue. The second key switches between steering and queuing for just this message. |
+| `PgUp`, `PgDn`, `Home`, `End` | Scroll by page. With an empty prompt, Home and End go to the start and latest output. With text, they move in the draft. |
+| `ctrl+alt+y`, `ctrl+alt+e` | Scroll up or down one line. |
+| `ctrl+alt+u`, `ctrl+alt+d` | Scroll up or down half a page. |
+| `ctrl+f`, `ctrl+]` | Search the transcript or open the [side chat](btw.md). |
+| `↑`, `←`, `→` | With an empty prompt, go to the parent, previous or next child when available. Up edits an editable queued prompt first. The arrow toward the [session list](sidebar.md) can focus it instead. |
+
+### Two-key shortcuts
+
+Press `ctrl+x`, release it, then press the next key within two seconds. Capital letters mean Shift. See also the [alternatives to Alt keys](#chords-for-the-alt-keys).
+
+| After `ctrl+x` | In the same order |
+|---|---|
+| `n`, `l`, `q` | New chat, sessions, quit |
+| `m`, `t`, `c`, `U`, `h` | Model, theme, compact, usage, home tips |
+| `a`, `↓`, `d`, `s`, `v` | Agents, first child, changes, scratchpad, dictation |
+| `g`, `G`, `x`, `k` | Timeline, history, export, message actions |
+| `u` or `z` | Undo a **sent message** and its file edits, not a draft edit. |
+| `r` | Redo the undone message. |
+| `b`, `B`, `<`, `A` | Toggle the session list, toggle the right panel, search the list, toggle Active |
+| `/`, `i`, `f`, `Y` | Find in transcript, open the last diagram, fold or open details, copy a block |
+| `e`, `y`, `p`, `o` | External editor, copy the last answer, stash the prompt, restore the newest stash |
+| `;`, `-`, `{`, `}` | Open a file, close it, switch between file and panel, focus the right side |
+
+### Change a binding
+
+Use the action name, not its description, in `keybindings.json`. For example, `{"f7": "goto.open"}` gives Go to its own key. See [key bindings](extensions-tui.md#keys) for the file format.
+
+| To rebind | Action names in the same order |
+|---|---|
+| Start a chat, switch sessions, quit | `new`, `sessions`, `quit` |
+| Toggle the dock, expand tools, cycle permissions | `dock`, `tools.expand`, `permission.next` |
+| Next model, previous model, variant list, next view | `model.next`, `model.previous`, `variant.list`, `view.next` |
+| Send from the queue, drop the newest, reverse delivery for one prompt | `queue.send`, `queue.drop`, `queue.flip` |
+| Paste an image, switch between file and panel | `image.paste`, `file.switch` |
+| Undo or redo a sent message | `message.undo`, `message.redo` |
+| Timeline, export, message actions | `session.timeline`, `session.export`, `messages.open` |
+| Edit the scratchpad, open a diagram | `scratch.edit`, `diagram.open` |
+| History, first child, next child, previous child, parent | `session.history`, `session.child.first`, `session.child.next`, `session.child.previous`, `session.parent` |
+| Chat start, latest output, page up, page down | `scroll.top`, `scroll.bottom`, `scroll.up`, `scroll.down` |
+| Scroll one line up or down | `scroll.line-up`, `scroll.line-down` |
+| Scroll half a page up or down | `scroll.half-up`, `scroll.half-down` |
+| Next message, previous message, last user message | `message.next`, `message.previous`, `message.last-user` (no default keys) |
+| Toggle Markdown concealment, list stashes, open extensions | `messages.conceal`, `stash.list`, `extensions.open` (no default keys) |
+| Toggle home tips, scrollbar or username | `tips.toggle`, `scrollbar.toggle`, `username.toggle` |
+| Toggle window title, reasoning or the pinned prompt | `terminal-title.toggle`, `thinking.toggle`, `sticky-prompt.toggle` |
+
+For prompt edits, use these names. A key that also navigates the chat keeps its chat behavior in the conditions above.
+
+| Prompt keys | Action names |
+|---|---|
+| `ctrl+j`, `alt+enter`, `shift+enter`, `ctrl+enter` | `edit.newline` in single-line mode |
+| Arrows | `edit.move-left`, `edit.move-right`, `edit.move-up`, `edit.move-down` |
+| Shift+arrows | `edit.select-left`, `edit.select-right`, `edit.select-up`, `edit.select-down` |
+| `ctrl+a`, `ctrl+e`, with Shift to select | `edit.line-home`, `edit.line-end`, `edit.select-line-home`, `edit.select-line-end` |
+| `alt+a`, `alt+e`, with Shift to select | `edit.visual-line-home`, `edit.visual-line-end`, `edit.select-visual-line-home`, `edit.select-visual-line-end` |
+| Home, End, with Shift to select | `edit.buffer-home`, `edit.buffer-end`, `edit.select-buffer-home`, `edit.select-buffer-end` |
+| `alt+b`, `alt+f`, with Shift to select | `edit.word-backward`, `edit.word-forward`, `edit.select-word-backward`, `edit.select-word-forward` |
+| Backspace, Delete | `edit.backspace`, `edit.delete` |
+| `ctrl+w`, `alt+d` | `edit.delete-word-backward`, `edit.delete-word-forward` |
+| `ctrl+u`, `ctrl+k`, `ctrl+shift+d` | `edit.delete-to-line-start`, `edit.delete-to-line-end`, `edit.delete-line` |
 
 `/keymap` (alias `/keybindings`) lists every action with its keys, the defaults beside them, and rebinds by pressing a key. Type to filter by action or key name.
 

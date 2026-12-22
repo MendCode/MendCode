@@ -197,7 +197,7 @@ header and keys; `esc` returns to the conversation at the same scroll position. 
 
 ## Settings
 
-All in `/customize` > Terminal (customize keys), all switchable.
+Open `/customize` > Input & keys > Files & links. To jump directly to a row, use its key, for example `/settings viewerWrap`.
 
 | Setting | Values | Default |
 |---|---|---|

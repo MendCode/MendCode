@@ -433,7 +433,7 @@ export type TuiProfile = {
   sidebarWorking: boolean
   /** The buttons on the left list's top row, in order (`newChat`; each `token|icon|label`; `none` hides the row): see docs/sidebar.md "The button row". */
   sidebarButtons: string
-  /** No longer used (the Active view is gone); kept so a profile that has it loads as before. */
+  /** Remember the sidebar's Active filter across launches. */
   sidebarActiveOnly: boolean
   /** How the sidebar's New chat shows: a `button` (filled in the theme's colors, lit while it has focus) or the quiet `row` it used to be. */
   sidebarNewChat: SidebarNewChat

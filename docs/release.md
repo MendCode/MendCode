@@ -292,6 +292,10 @@ set, accept only `vX.Y.Z`, `vX.Y.Z-beta.N`, `vX.Y.Z-nightly.YYYYMMDD.RUN` and `d
 refuse mismatches before replacing the binary. With `cosign` installed, the release's cosign bundles for `SHA256SUMS` and for
 the binary are verified against the exact tag identity; a missing bundle or an invalid signature fails the install.
 
+The installers check the version already in the destination. To replace a newer release with an older one, pass `--force` to `install.sh` or `-Force` to `install.ps1`. This does not skip verification.
+
+The installer chooses one download. To keep following that channel, run `mendcode upgrade channel set beta` or `mendcode upgrade channel set nightly`. Check the saved choice with `mendcode upgrade channel`.
+
 Without `cosign` the installers install after the SHA256 check and say that the signature was not checked, like most
 `curl | sh` installers. A checksum from the same release protects against corruption, not against a compromised release:
 install cosign 2.6.1 or newer to check the signature, and set `MENDCODE_REQUIRE_SIGNATURE=1` to refuse any install without it.

@@ -47,7 +47,7 @@ export type KeyAction =
   // The open file (docs/file-viewer.md): switch the right slot between the file and the panel, close the file, and open a path from the transcript.
   | "file.switch" | "file.close" | "file.open"
 
-/** The Active view is gone: a `keybindings.json` that names its switch still loads, and its key says so. Listed nowhere. */
+/** Compatibility action for saved bindings; the list handles w directly. */
 export const RETIRED_ACTION = "sidebar.active" satisfies KeyAction
 /** Every action a key can run by name, in the order `docs/extensions-tui.md` lists them. */
 export const KEY_ACTIONS: readonly KeyAction[] = [
@@ -349,7 +349,7 @@ export const ACTION_LABEL: Readonly<Record<KeyAction, string>> = {
   "session.export": "export the session",
   "sidebar.toggle": "toggle the sidebar",
   "sidebar.search": "search the session list (sessions, projects, bots)",
-  "sidebar.active": "no longer used (the Active view is gone)",
+  "sidebar.active": "toggle active chats and bots",
   "goto.open": "go to a chat, bot, project or device",
   "panel.toggle": "toggle the right panel",
   "scratch.edit": "edit the scratch note",

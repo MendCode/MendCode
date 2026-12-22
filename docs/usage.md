@@ -77,7 +77,7 @@ Run `mendcode stats` for all-time bordered stats, tools by calls and optional mo
 | Selector | Does |
 | --- | --- |
 | `--days N` | Choose days; `0` = today |
-| `--tools N` | Limit tools; `0` = all |
+| `--tools N` | Limit tools to 1 through 10,000 rows; `0` = all |
 | `--models [N]` | Show models; bare = all, default hidden |
 | `--project [ID]` | Choose project; bare or empty = current project |
 | `--scope global|project|directory` | Choose scope |
@@ -122,8 +122,9 @@ There is no built-in external service or network listener. Without an adapter, t
 Run `mendcode usage --quota` to print the provider quota windows the footer shows, one line each (`codex 5h  62% left (38% used)
 · resets in 2h · seen 1m ago`).
 
-`--json` prints `{ now, daemon, quota: [{ provider, window, usedPercent, leftPercent,
-resetsAt?, observedAt, ageMs, stale }] }`, the same list `api.usage()` gives an extension.
+`--json` prints `now`, `daemon`, `quota` and `resetCredits`. Each `quota` row has `provider`, `window`, `usedPercent`, `leftPercent`, `resetsAt?`, `observedAt`, `ageMs` and `stale`, the same list `api.usage()` gives an extension.
+
+`resetCredits` lists providers with unused early resets, including the nearest expiry when known. If the daemon is present but does not answer, the result includes `error: "daemon_unanswered"`. Check this field even on exit 0.
 
 This is read-only and free: it asks an already-running daemon for readings it holds, starts no daemon and sends nothing to any provider. It is local only and available in every tier.
 

@@ -32,6 +32,8 @@ mendcode --dir /tmp/mendcode-data ai-config validate --file preview.json --json
 mendcode --dir /tmp/mendcode-data ai-config apply --file preview.json --yes --json
 ```
 
+Use `--project PATH` to select a project and `--dir` to select daemon storage. Pass either `--input` or `--file`, not both.
+
 For `--file`, save the plan **data object** (not the CLI result envelope) as `preview.json`. Validate/apply accept that preview or a patch with explicit `--scope`, `--target`, and `--expected-hash`.
 
 The CLI creates its own causal session after validation. Saving requires permission:

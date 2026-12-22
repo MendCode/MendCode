@@ -1189,9 +1189,9 @@ Frames: `bun scripts/render-frames.ts .agents-frames/B28 100x30 180x50 --b28`.
 
 ## Thread tools and `@thread` (T4, tier balanced)
 
-Other local sessions of the same project, two ways.
+Attach a snapshot with `@thread` or let the agent use `threads`. Snapshots stay in the same project. The tool also supports [messages across projects](peers.md#other-projects).
 
-Both are bounded, redacted text (credential patterns replaced, secret markers `‹secret:N›` stay markers: values never cross sessions), same canonical project only, and never offered to a remote or peer client.
+Both return bounded, redacted text (credential patterns replaced, secret markers `‹secret:N›` stay markers: values never cross sessions) and are not offered to remote or peer clients.
 
 ### Use the `threads` tool
 
@@ -1222,7 +1222,9 @@ Plan mode can approve these reads individually.
 
 Explicit deny rules always win.
 
-Other projects (`list scope=all` or `directory`, `message` and `wait` by full id, and `start` to open a session in another folder) follow the ask-outside-full-access, never-above-the-sender rules of [peers](peers.md#other-projects).
+For another project, use `list scope=all` or `directory`, then `message` or `wait` with the printed short id or the full id. Use `start` to open a session in another folder. The [cross-project permission rules](peers.md#other-projects) apply.
+
+After a message to another project, `wait` and `read` can retrieve its answer again, not later replies to someone else. [Bots](agents.md#bot-memory) have separate permission to read local sessions across projects.
 
 ### Read chats from other programs
 

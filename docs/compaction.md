@@ -184,6 +184,12 @@ retain the 160k fallback.
 Provider model metadata can supply `inputLimit` and
 `outputLimit` in addition to `context`.
 
+### What happens to trimmed tool output
+
+Pruning shortens the copy sent to the model, not the transcript. Once the native engine trims a result, it stays trimmed across turns until the next compaction. The next check uses the size actually sent, not the original history.
+
+The engine adds another batch only if it saves more than 20,000 additional tokens. A new image or notice does not by itself bring earlier results back or make the provider read them again.
+
 ### Where a session compacts, and how to read it
 
 The compaction point is the first of these that is set, never above the window (a provider's `inputLimit` when it states one, else
@@ -341,6 +347,11 @@ mendcode compaction mode classic           ahead | classic | off
 mendcode compaction set ahead_start 85     ahead_start, ahead_swap, ahead_idle, ahead_max_turns, tail_turns, idle
 mendcode compaction reset [KEY]
 ```
+
+`mendcode compaction status --json` returns the saved compaction fields and the effective `idle` switch. Without `--json`, the command also shows native defaults. The native engine starts at least one percentage point before `ahead_swap`, even if you set `ahead_start` higher.
+
+- `ahead_idle` installs a summary already written. `idle` controls a separate [compaction while idle](#compaction-while-idle) before the prompt cache expires. Both take `on` or `off`.
+- `reset idle` restores the tier's choice. `reset` without a key also clears the mode, legacy `auto`, all four `ahead_*` settings and `tail_turns`. Other settings such as `threshold` stay in place.
 
 The summary prompt is `COMPACTION.md` when present ([prompt files](extensions.md#prompt-files): project over profiles over user),
 as for every compaction; an edit to it drops a summary written with the old prompt.

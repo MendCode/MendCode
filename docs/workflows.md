@@ -307,6 +307,10 @@ Workflow, task and agent restrictions compose; nothing increases the user's gran
 
 Approval-required actions still ask in full mode. In custom mode, side effects outside `approvedActions` ask; approved actions remain subject to session grants and global rules.
 
+A workflow started by a remote client with restricted tools keeps those limits for the whole run. `/workflows` shows `limited: started from` and the client name.
+
+A remote retry, verification or permission change can further restrict existing task and audit sessions. A local retry or verification clears those extra limits, not the original ones. Pausing, resuming and answering approvals do not add limits.
+
 Read-only tasks cannot exit plan mode, delegate, send through MCP/custom tools or run host checks; an MCP tool whose server marks it read-only (`readOnlyHint`) is the one exception, and its approval still applies unless the run has full access. A task reads outside the project when the session that started the run could without asking, and a repeated identical call is refused for the model to adapt instead of waiting for you. When a task does wait, `/workflows`, `workflow_status` and `workflow_events` show what it asks for; a human step is answered only by you in `/workflows`. The session that started a run is told when it completes, fails or blocks. Restrictions also apply to delegated child sessions. No remote read-only command is added.
 
 ### Choose a workspace

@@ -2,6 +2,22 @@
 
 The first time you start MendCode, one screen finds the logins and models you already have and lets you pick a model, a tier, a permission mode, a look and what to import. Enter starts chatting. `/setup` opens the same screen again later.
 
+## Install
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://github.com/MendCode/MendCode/releases/latest/download/install.sh | sh
+```
+
+Windows (PowerShell 5.1 or newer):
+
+```powershell
+irm https://github.com/MendCode/MendCode/releases/latest/download/install.ps1 | iex
+```
+
+Package managers, channels and installer options are in the [README](../README.md#install).
+
 ## First run
 
 1. Run `mendcode`. The setup screen opens on its own; nothing is asked before it.
@@ -193,7 +209,7 @@ Good to know:
 - The link stays open 15 minutes; then the login fails as timed out and nothing is saved. Ctrl+C or `providers.auth.action cancel` stops it.
 - Declining the plan permission, or a grant without it, fails with "ChatGPT plan use was not allowed" and saves no tokens. Signing in again offers it.
 - The access token lasts an hour and is renewed with the refresh token (30 days, replaced on each renewal). A refresh token OpenAI no longer accepts clears the login and asks you to sign in again; a network or server failure keeps it for the next try.
-- There is no device code on this route: a daemon on a machine without a browser cannot sign in this way.
+- There is no device code on this route. If the daemon runs on a machine without a browser, open the link on yours and [paste the final address](connect.md#oauth-controls) into the waiting sign-in screen.
 - Requests go to `api.openai.com/v1/responses` and count against your plan. ChatGPT → Settings → Usage shows MendCode and can limit or revoke it.
 - That route has no native compaction (MendCode's own summary is used), no hosted image generation and no `/fast` priority, and drops the request fields it refuses.
 

@@ -350,9 +350,9 @@ When width cannot hold the panels, an empty Todos panel gives way first, then Sc
 ### Todos and jobs
 
 - **Todos** wraps task text with a hanging indent under its marker, using the extra width left by hidden panels. Current tasks come first, then pending, then completed/cancelled; completed text is muted. The five body rows stay capped, with `+N more` counting items not fully shown (including an oversized first item's remaining text). Full text remains in the transcript and sidebar Todos card.
-- **Jobs** stays available through `/jobs` whether or not its dock panel is enabled. It shows the session's background shell tasks (`background.list`, asked at startup, when the dock opens, on session
+- **Jobs** shows the session's background shell tasks (`background.list`, asked at startup, when the dock opens, on session
   activity and after turns): running ones first with their elapsed time, finished ones with `exit N` or `killed`.
-  The footer counts running jobs across sessions.
+  The footer counts running jobs across sessions. Use `/ps` to inspect or stop background work even with the dock panel off.
 ### Edit the scratchpad
 
 The Scratchpad is a per-project note excluded from model history. It is persisted by `scratchpad.get/set` in the daemon's data directory: `scratchpads/<sha256 canonical project path>.txt`, at most 8,000 characters.
@@ -436,6 +436,13 @@ it, `End` and the pill return to its newest row.
 
 ### Scroll controls
 
+| To | Use |
+|---|---|
+| Follow the newest output | Click **↓ latest** or press End with an empty prompt. A count means new messages and tool calls, not lines. |
+| Move or hide the button | `/jump left`, `/jump center`, `/jump right` (default) or `/jump off`. `/jump` opens [Jump to latest](customize.md#jump-to-latest). |
+| Show a [scrollbar](customize.md#scrollbar) | `/scrollbar auto` while reading back, `/scrollbar always` whenever the transcript overflows, `/scrollbar off` by default. Drag the thumb or click the track to page. |
+| Move the working status | `/activity above`, `/activity inside`, `/activity transcript` (default) or `/activity off`. |
+
 The transcript's own scroll chrome is drawn inside the chat column, never over a sidebar. The jump-to-latest pill sits on
 the row just above the prompt's top rule whenever the view is off the bottom, on a row of its own when the transcript's last line would reach it; the optional scrollbar is a one-cell column
 at the column's right edge, reserved for as long as `scrollbar` is `auto` or `always` so showing it moves no text. With the
@@ -461,7 +468,7 @@ Success is silent when the result is already on screen:
 
 Only failures or new information are announced. `confirmNotices` (Customize > Confirmations) brings those confirmations back.
 
-A multiline toast, such as an error with detail, takes the first empty place at its right, below the top bar and pinned prompt. With none, it falls back to that row, never over text.
+For a long notice, press F4 to read the full text. To put [notices](commands.md#notices) in the top right instead, set `toastPosition` to `corner`.
 
 Mouse selection, find highlights, images and the pet use the same rows as drawn.
 
@@ -636,7 +643,7 @@ The short preview is capped by kind:
 | `read` | 3 lines then `… N more lines` |
 | `grep` | 3 matching lines |
 | `shell` | Last 3 lines, 4 for a failure |
-| `shell` running only `git` | Its files by state, commits, changed lines or refs, up to 10 rows; the header says the branch and the counts |
+| `shell` running only `git` | [Git cards](#git-cards) show files by state, commits, changed lines or refs. The header gives the branch and counts when available. |
 | `ls`, `glob` | 2 rows |
 | `web_search` | 3 titles |
 | Diff | 8 rows |
@@ -648,6 +655,21 @@ thought blocks, to-do lists, questions and plans are not part of it and draw as 
 
 Heights stay put while a session streams. A call never changes its own height when it finishes (running, its live tail; finished,
 its preview). In `calm` an earlier call folds to its row when the next call is added, and the assistant's answer arriving moves nothing above it. A click on a one-row call opens it like any card.
+
+#### Git cards
+
+In the full view, click a Git card to read the original output, including hints and transfer progress omitted from its preview. This changes only what you see, not what the command ran.
+
+| Command | What to look for in the preview |
+|---|---|
+| `git status` | Branch, counts and a status letter beside each path |
+| `git log`, `git show` | Short commit IDs, refs and subjects |
+| `git diff` | Changed files, additions and deletions |
+| `git branch`, `git push`, `git fetch` | Branches or remote refs |
+
+Long previews show the first 10 rows and a count of the rest. If just one more row would fit in place of the count, it shows that row instead.
+
+Running or failed commands keep their usual shell output. So do unrecognized results, output over 4,000 lines and commands that mix Git with other work, such as `git status && bun test`.
 
 ## Context report (UI-8)
 
@@ -763,6 +785,10 @@ custom editing, Review, scrolling, TODO cards, the dock, clearing and an opt-in 
 the app harness, with temporary data and no provider.
 
 ## Pages: one set of keys
+
+Switch chats with a page open, then return. Pages such as `/settings`, `/usage` and `/changes` reopen where you left them, including the selected tab, row or filter. Close the page before switching if you want to return to the chat instead.
+
+The terminal remembers pages for up to 16 chats. The oldest one drops out first. Pages with session data refresh on return. A revealed secret does not come back: `/secrets` reopens the list.
 
 Every page with a list behaves the same way (a test, `apps/cli/test/page-standard.test.ts`, holds each page to it):
 
