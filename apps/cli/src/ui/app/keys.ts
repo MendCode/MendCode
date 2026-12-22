@@ -254,7 +254,7 @@ export function createKeys(ctx: AppContext, actions: {
       return requestFrame()
     }
     // A chat was just put away: the key that undoes is the notice's until another key is pressed.
-    const undoing = MOUSE_SGR.test(key) ? undefined : state.chatPlace?.claim(key)
+    const undoing = MOUSE_SGR.test(key) ? undefined : state.chatPlace?.claim(optionKeys.takingBack(key))
     if (undoing) {
       await undoing
       return requestFrame()
@@ -626,6 +626,7 @@ export function createKeys(ctx: AppContext, actions: {
         // Up from the first row wraps to the last and down from the last to the first.
         if (key === "/") await openSidebarSearch()
         else if (opensGoTo(key)) await openGoTo()
+        else if (multi && key === "w") return runKeyAction("sidebar.active")
         else if (multi && key === "\r" && stops[index] && isButtonId(stops[index]!)) await runButton(stops[index]!)
         // `n` starts a chat where the row says (its project at once, its bot after a folder is picked); `N` always asks for the folder; `r` takes the list as it is now.
         else if (multi && key === "n" && stops[index]) await multi.newChat(stops[index]!, rowActions)
@@ -928,6 +929,7 @@ export function createKeys(ctx: AppContext, actions: {
    */
   async function runButton(id: string) {
     const token = buttonToken(id)
+    if (token === "active") return runKeyAction("sidebar.active")
     const extension = sidebarButtonExtension(token)
     const action = extension !== undefined ? state.ext?.button(extension)?.action : token
     if (!action) return say(`the ${token} button has nothing to run now`, "info")
@@ -944,8 +946,10 @@ export function createKeys(ctx: AppContext, actions: {
       return action === "session.tuck" ? place.tuck(state.sessionId) : place.ask(state.sessionId)
     }
     if (action === "session.tuck-undo") return (await actions.chatPlace()).undo()
-    // A key bound to it in an old `keybindings.json` still loads; the chats at work and the ones that ask are told on their own rows.
-    if (action === "sidebar.active") return say("the Active view is gone: the list marks who works and who waits for you", "info")
+    if (action === "sidebar.active") {
+      actions.changeProfile({ sidebarActiveOnly: !state.tuiProfile.sidebarActiveOnly })
+      return requestFrame()
+    }
     if (action === "selection.quote") { mouseSelection.quote(); return requestFrame() }
     // The comment key: with comments off (or `commentKey` set to quote) it keeps its old job of quoting the selection into the prompt.
     // ctrl+g never had that job: it always comments.

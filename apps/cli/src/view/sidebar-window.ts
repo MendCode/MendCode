@@ -16,7 +16,9 @@ export type SidebarScroll = {
 
 export function sidebarWindowStart({ total, shownRoom, overflow, anchorIndex, scroll }: { total: number; shownRoom: number; overflow: boolean; anchorIndex: number; scroll?: SidebarScroll | undefined }): number {
   const max = overflow ? Math.max(0, total - shownRoom) : 0
-  const followed = overflow && anchorIndex >= 0 ? Math.max(0, Math.min(anchorIndex - shownRoom + 1, max)) : 0
+  // Keep a visible selection where it was. A transient missing anchor during a switch must not reset the viewport.
+  const previous = Math.min(scroll?.start ?? 0, max)
+  const followed = anchorIndex < 0 ? previous : Math.max(0, Math.min(max, anchorIndex, Math.max(previous, anchorIndex - shownRoom + 1)))
   const start = scroll?.top !== undefined && overflow ? Math.max(0, Math.min(scroll.top, max)) : followed
   if (scroll) {
     scroll.start = start

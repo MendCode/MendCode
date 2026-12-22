@@ -170,10 +170,10 @@ describe("the sidebar's New chat button and working chip", () => {
     await until(row, () => sidebarText(row).includes("New chat…"))
   })
 
-  test("the New chat button stands alone while sessions work", async () => {
+  test("New chat stays beside Active and its working session count", async () => {
     const h = botApp({ agentFile: true, running: true })
     await h.app.start()
     await until(h, () => sidebarText(h).includes("New chat"))
-    expect(sidebarText(h).split("\n").find((row) => row.includes("New chat"))).not.toMatch(/\d\s*│$/)
+    expect(sidebarText(h).split("\n").find((row) => row.includes("New chat"))).toMatch(/\+ New chat\s+● Active 1\s*│$/)
   })
 })

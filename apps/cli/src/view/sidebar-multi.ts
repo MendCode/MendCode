@@ -84,9 +84,11 @@ export type MultiInput = {
   header?: boolean
   /** How New chat draws: a filled `button` (the default) or the plain `row`. */
   newChat?: "button" | "row"
-  /** Whether an extension's drawing of the top row (`top`) is given how many sessions work and wait (`sidebarWorking`); false gives it zeros. */
+  /** Show the working and waiting count on Active and pass it to the custom top row (`sidebarWorking`). */
   working?: boolean
-  /** The buttons on the top row, as the profile's `sidebarButtons` text; absent, `newChat`. */
+  /** Keep the current chat and families that work or wait for you. */
+  activeOnly?: boolean
+  /** The buttons on the top row, as the profile's `sidebarButtons` text; absent, `newChat,active`. */
   buttons?: string
   /** The chats out of the list, by place: how many there are, and the ones asked for so far (none while the group is closed). */
   places?: Partial<Record<PlaceName, { count: number; rows: readonly MultiSession[] }>> | undefined
@@ -382,13 +384,14 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const host = hostOf(session)
     if (host !== undefined) byHost.set(host, [...(byHost.get(host) ?? []), session])
   }
-  const projectInput: MultiInput = botsShown || families.attached.size ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session))) } : input
   // What a sub-agent answers is for the chat that started it, so its end is never a reply to read.
   const mark = (session: MultiSession) => sessionMark(session as never, unread.has(session.sessionId) && session.sessionId !== input.current && !session.parentId)
   const isBusy = (session: MultiSession) => busyMark(mark(session))
   const familyOf = (session: MultiSession): MultiSession[] => [session, ...families.under(session.sessionId)]
   /** The session is the open one, or the open one is under it. */
   const holds = (session: MultiSession) => session.sessionId === input.current || families.under(session.sessionId).some((member) => member.sessionId === input.current)
+  const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some(isBusy)
+  const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
   const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
   const symbol = (value: SessionMark): Span => markSymbol(value, { g, spinner: input.spinner, blink: input.blink, ascii: input.ascii })
   const names = new Map<string, string>()
@@ -477,24 +480,25 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
 
   /**
    * The rows of a list of chats with their families: the children of each under it, newest first, the first few and any that waits for
-   * you or holds the open session, then one `+ N more`. A folded family shows only who waits. A chat whose children are all sub-agents
-   * at rest starts folded.
+   * you or holds the open session, then one `+ N more`. Sub-agents contribute to parent activity, not navigation rows.
    */
   const plan = (list: readonly MultiSession[], from: Families<MultiSession> = families): ChatRow[] => {
     const rows: ChatRow[] = []
     const add = (session: MultiSession, depth: number, last: boolean, inFolded: boolean) => {
       const id = session.sessionId
       const under = from.under(id)
-      const kids = input.icons || depth === FAMILY_LEVELS ? [] : depth === FAMILY_LEVELS - 1 ? under : from.childrenOf(id)
+      const active = input.activeOnly && from === families
+      const children = input.icons || depth === FAMILY_LEVELS ? [] : depth === FAMILY_LEVELS - 1 ? under : from.childrenOf(id)
+      const kids = children.filter((kid) => !kid.parentId && (!active || keep(kid)))
       const key = familyKey(id)
       const any = (kid: MultiSession, match: (member: MultiSession) => boolean) => match(kid) || from.under(kid.sessionId).some(match)
       const asks = (kid: MultiSession) => any(kid, (member) => waitsOnYou(mark(member)))
-      const open = !inFolded && (input.open.get(key) ?? under.some((member) => !member.parentId || isBusy(member)))
+      const open = !inFolded && (input.open.get(key) ?? (active || under.some((member) => !member.parentId || isBusy(member))))
       const extra = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
-      const seen = kids.filter((kid, at) => only ? any(kid, (member) => only.has(member.sessionId)) : open ? at < FAMILY_PREVIEW + extra || asks(kid) || any(kid, (member) => member.sessionId === input.current) : asks(kid))
+      const seen = kids.filter((kid, at) => only ? any(kid, (member) => only.has(member.sessionId)) : open ? active || at < FAMILY_PREVIEW + extra || asks(kid) || any(kid, (member) => member.sessionId === input.current) : asks(kid))
       rows.push({ session, depth, last, under, ...(kids.length && !inFolded ? { fold: open ? "open" as const : "folded" as const } : {}) })
       const hidden = kids.length - seen.length
-      const more = open && (hidden > 0 || (extra > 0 && kids.length > FAMILY_PREVIEW))
+      const more = open && (hidden > 0 || (!active && extra > 0 && kids.length > FAMILY_PREVIEW))
       for (const [at, kid] of seen.entries()) add(kid, depth + 1, at === seen.length - 1 && !more, !open)
       if (more) {
         const drawnKids = new Set(seen)
@@ -510,7 +514,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const found = new Map<string, MultiSession>()
     for (const project of projects) for (const member of project.sessions) found.set(member.sessionId, known.get(member.sessionId) ?? { sessionId: member.sessionId, title: member.title, state: (member.status === "running" ? "generating" : member.status.startsWith("waiting_") ? "waiting_approval" : "idle") as MultiSession["state"], queued: 0, updatedAt: member.updatedAt, ...(member.orderAt !== undefined ? { orderAt: member.orderAt } : {}), directory: input.projects?.canonical?.(project.directory) ?? project.directory })
     for (const session of byHost.get(host) ?? []) if (!found.has(session.sessionId)) found.set(session.sessionId, session)
-    return [...found.values()].filter((session) => !isAway(session) && !families.attached.has(session.sessionId) && (session.sessionId === input.current || !hiddenEmpty(session, input))).sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
+    return [...found.values()].filter((session) => !isAway(session) && !families.attached.has(session.sessionId) && (session.sessionId === input.current || !hiddenEmpty(session, input)) && keep(session)).sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
   }
   /**
    * A bot's own row, shaped as a project's: the fold arrow, its icon and name, then its state, how many chats it has here and the `+`.
@@ -530,7 +534,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   /** The chats under a bot's open row: the same preview and `+ N more` row as a project's group. */
   const botChats = (host: string, chats: readonly MultiSession[]) => {
     const key = hostKey(host)
-    const limit = input.previewCount ?? DEFAULT_PREVIEW
+    const limit = input.activeOnly ? chats.length : input.previewCount ?? DEFAULT_PREVIEW
     const more = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
     const collapsed = preview(chats, limit, holds)
     const rows = only ? chats.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(chats, collapsed, more) : collapsed
@@ -555,7 +559,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const doing = external.doing?.title && !external.activity?.some((session) => session.title?.trim() === external.doing!.title) ? external.doing : undefined
     const running = (external.activity ?? []).slice(0, doing ? ACTIVITY_ROWS - 1 : ACTIVITY_ROWS)
     const left = ACTIVITY_ROWS - running.length - (doing ? 1 : 0) - chats.length
-    const rows = [...running.map((session) => ({ session, live: true })), ...(left <= 0 ? [] : (external.recent ?? []).slice(0, left)).map((session) => ({ session, live: false }))]
+    const rows = [...running.map((session) => ({ session, live: true })), ...(input.activeOnly || left <= 0 ? [] : (external.recent ?? []).slice(0, left)).map((session) => ({ session, live: false }))]
     const open = chats.length || rows.length || doing ? input.open.get(id) ?? startsOpen : undefined
     names.set(id, external.name)
     // An imported bot keeps its glyph: no picture is made for it.
@@ -581,6 +585,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   let rankedOnce: ReturnType<typeof directoriesOf> | undefined
   /** Beside the bots a project is listed for its own chats: one whose chats are all a bot's (the opened folder too) has no row. */
   const withChats = (ranked: ReturnType<typeof directoriesOf>): ReturnType<typeof directoriesOf> => {
+    if (input.activeOnly) {
+      const all = ranked.all.filter((directory) => live(projectInput.sessions, directory, input).length > 0)
+      return { ...ranked, all, shown: all, rest: [] }
+    }
     if (input.scope === "folder" || (!botsShown && !input.sessions.some((session) => session.directory === input.directory && families.attached.has(session.sessionId)))) return ranked
     const has = (directory: string) => live(projectInput.sessions, directory, input).length > 0
     if (has(input.directory)) return ranked
@@ -605,7 +613,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const custom = input.top ? (() => {
       const { working, asking } = numbers()
       const told = input.working !== false
-      return input.top({ label: words, style: input.newChat === "row" ? "row" : "button", working: told ? working : 0, waiting: told ? asking : 0, spinner: input.spinner || g.running, selected: NEW_CHAT_ID === picked, showWorking: told, active: working + asking, activeOnly: false }, { width: inner })
+      return input.top({ label: words, style: input.newChat === "row" ? "row" : "button", working: told ? working : 0, waiting: told ? asking : 0, spinner: input.spinner || g.running, selected: NEW_CHAT_ID === picked, showWorking: told, active: working + asking, activeOnly: input.activeOnly === true }, { width: inner })
     })() : undefined
     if (custom) {
       push(custom.line, NEW_CHAT_ID)
@@ -615,8 +623,14 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       for (const spec of buttonSpecs(input.buttons ?? SIDEBAR_BUTTONS_DEFAULT)) {
         const icon = (name: string | undefined, fallback: string) => resolveButtonIcon(name ?? fallback, mk, input.ascii)
         if (spec.token === "newChat") views.push({ id: NEW_CHAT_ID, icon: icon(spec.icon, "+"), label: `${spec.label ?? words}${input.newChat === "row" ? "…" : ""}`, lit: false })
-        // A profile saved when the row had an Active button still names it: it is no button any more.
-        else if (spec.token !== "active") {
+        else if (spec.token === "active") {
+          const id = buttonId(spec.token)
+          const label = spec.label ?? "Active"
+          const { working, asking } = numbers()
+          const count = working + asking
+          views.push({ id, icon: icon(spec.icon, "dot"), label, ...(input.working !== false && count ? { count } : {}), lit: input.activeOnly === true })
+          names.set(id, label)
+        } else {
           const id = buttonId(spec.token)
           const extension = sidebarButtonExtension(spec.token)
           const model = extension !== undefined ? input.button?.(extension) : undefined
@@ -652,7 +666,14 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       }
     } else if (section === "bots") {
       const chatsOfBot = (external: ExternalBotInfo) => chatsOf(externalBotId(external), external.projects ?? [])
-      const bots = input.bots!
+      const report = input.bots!
+      const busyState = (bot: { state: ShownState }) => bot.state === "working" || bot.state === "waiting"
+      const liveExternal = (bot: ExternalBotInfo) => busyState(bot) || !!bot.doing?.title || !!bot.activity?.length
+      const bots = input.activeOnly ? {
+        bots: report.bots.filter((bot) => busyState(bot) || chatsOf(bot.name, bot.projects).length),
+        external: report.external.filter((bot) => liveExternal(bot) || chatsOfBot(bot).length),
+      } : report
+      if (input.activeOnly && !bots.bots.length && !bots.external.length) continue
       blankBetween()
       if (!input.icons) heading("Bots", bots.bots.length + bots.external.length, input.stale?.bots === true || bots.external.some((bot) => bot.stale === true))
       if (!bots.bots.length && !bots.external.length && !input.icons) push([{ text: "No bots · /bot new <name>", fg: "muted" }])
@@ -680,18 +701,18 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         const origin = `${members[0]!.origin}${place ? ` · ${place}` : ""}`
         const lately = (external: ExternalBotInfo) => external.state !== "idle" || (external.recent ?? []).some((chat) => input.now - (chat.activeAt ?? chat.startedAt ?? 0) <= DAY_MS) || chatsOfBot(external).some((session) => familyOf(session).some(isBusy) || input.now - lastUsed(session) <= DAY_MS)
         // The account of a whole team has most of its bots used today: those at work always show, the rest by their newest chat.
-        const busyBot = (external: ExternalBotInfo) => external.state !== "idle" || chatsOfBot(external).some((session) => familyOf(session).some(isBusy))
+        const busyBot = (external: ExternalBotInfo) => (input.activeOnly ? liveExternal(external) : external.state !== "idle") || chatsOfBot(external).some((session) => familyOf(session).some(isBusy))
         const usedAt = (external: ExternalBotInfo) => Math.max(0, ...(external.recent ?? []).map((chat) => chat.activeAt ?? chat.startedAt ?? 0), ...chatsOfBot(external).map(lastUsed))
-        const used = members.filter(lately)
+        const used = input.activeOnly ? members : members.filter(lately)
         const busyBots = used.filter(busyBot)
-        const recent = used.length <= FOLDED_BOTS ? used : [...busyBots, ...used.filter((external) => !busyBot(external)).sort((a, b) => usedAt(b) - usedAt(a)).slice(0, Math.max(0, FOLDED_BOTS - busyBots.length))]
+        const recent = input.activeOnly || used.length <= FOLDED_BOTS ? used : [...busyBots, ...used.filter((external) => !busyBot(external)).sort((a, b) => usedAt(b) - usedAt(a)).slice(0, Math.max(0, FOLDED_BOTS - busyBots.length))]
         const open = input.open.get(groupId) ?? false
         // The app is a label like the section's own; its bots are the rows that stand where projects do.
         names.set(groupId, `${origin} bots`)
         const bar = { holds: !open && members.some((external) => !recent.includes(external) && holdsOpen(chatsOfBot(external))) }
         const activeNow: Line = !open && busyBots.length ? [{ text: `${busyBots.length} active `, fg: "warning" }] : []
         push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(origin, inner - 14), fg: "muted", bold: groupId === picked }], [...activeNow, { text: String(members.length), fg: "muted" }], inner), groupId, undefined, { col: 0, open }, bar)
-        for (const external of open ? members : recent) externalBot(external, lately(external))
+        for (const external of open ? members : recent) externalBot(external, input.activeOnly || lately(external))
       }
     } else if (section === "projects") {
       const ranked = rankedNow()
@@ -699,6 +720,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // The list is the ranking, newest first: the shown ones and the revealed page of the rest in ranking order, so an old opened folder never goes ahead of newer ones.
       const visible = new Set([...ranked.shown, ...ranked.rest.slice(0, extra)])
       const directories = ranked.all.filter((directory) => visible.has(directory))
+      if (input.activeOnly && !directories.length) continue
       const labels = groupLabels(directories)
       if (!input.icons) { blankBetween(); heading("Projects", ranked.shown.length + ranked.rest.length, input.stale?.projects === true) }
       else blankBetween()
@@ -717,7 +739,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       for (const [at, directory] of directories.entries()) {
         const list = live(projectInput.sessions, directory, input)
         // The opened, busy and used-today folders show past the height cut as they do past the count.
-        const forced = directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
+        const forced = input.activeOnly || directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
         // Quiet, automatic count: past a few folded projects the rest wait behind the more-projects row, so the list never ends in a wall of names.
         const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS))
         if (auto && quiet && cutAt < 0 && !forced && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS) cutAt = at
@@ -737,7 +759,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         // Sessions older than the window wait behind the more row; the open and pinned ones show at any age.
         const keep = (session: MultiSession) => holds(session) || session.lifecycle?.pinnedAt !== undefined
         const recent = input.icons || recentMs === Number.POSITIVE_INFINITY ? list : list.filter((session) => keep(session) || input.now - Math.max(lastUsed(session), session.backAt ?? 0) <= recentMs)
-        const collapsed = input.icons ? list : preview(recent, limit, holds)
+        const collapsed = input.icons || input.activeOnly ? list : preview(recent, limit, holds)
         const rows = !open ? [] : only ? list.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(list, collapsed, more) : collapsed
         const planned = plan(rows)
         if (!input.icons) {
@@ -786,8 +808,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         push([{ text: "  " }, { text: waiting > 0 ? `${quiet ? "" : "+ "}${waiting} more projects` : "show fewer", fg: "muted", bold: MORE_PROJECTS === picked }], MORE_PROJECTS)
       }
     } else {
-      blankBetween()
       const loose = live(projectInput.sessions, input.directory, input)
+      if (input.activeOnly && !loose.length) continue
+      blankBetween()
       if (!input.icons) heading("Sessions", loose.length)
       if (!loose.length && !input.icons) push([{ text: "No sessions yet", fg: "muted" }])
       sessionRows(plan(loose), "")

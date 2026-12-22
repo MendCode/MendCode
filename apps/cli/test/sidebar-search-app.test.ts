@@ -217,13 +217,14 @@ describe("past the lists held here", () => {
   })
 })
 
-describe("a profile from when the list had an Active view", () => {
-  test("the whole list shows, idle chats too, and no button or key turns the view on", async () => {
+describe("a saved Active view", () => {
+  test("only matching chats show until w restores the whole list", async () => {
     const h = searchApp({ working: ["Client reconnect"], profile: { sidebarActiveOnly: true, sidebarButtons: "newChat,active" } })
     h.clock.at += 3 * 60 * MINUTE
-    await until(h, "Docs pass")
+    await until(h, "Client reconnect")
+    expect(sidebarText(h)).not.toContain("Docs pass")
     expect(sidebarText(h)).toContain("Client reconnect")
-    expect(sidebarText(h)).not.toContain("Active")
+    expect(sidebarText(h)).toContain("Active")
     await h.type(LEFT)
     await h.type("w")
     h.app.render()

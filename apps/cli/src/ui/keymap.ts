@@ -148,8 +148,9 @@ export const DIRECT_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x1b[12;2~": "model.previous", "\x1b[1;2Q": "model.previous", "\x1a": "terminal.suspend",
   "\x14": "dock", // ctrl+t
   [CMD_K]: "goto.open", // cmd+k, where the terminal hands it over; ctrl+k does the same on an empty prompt with nothing queued (ui/app/keys.ts)
-  "\x1bt": "session.tuck", "\x1b[116;3u": "session.tuck", // alt+t tucks the chat away, alt+h holds it for later: one press, in every terminal
-  "\x1bh": "session.snooze", "\x1b[104;3u": "session.snooze",
+  "\x1bt": "session.tuck", "\x1b[116;3u": "session.tuck", // one column of the left hand: alt+t tucks the chat away, alt+g gets it back, alt+v leaves it for later; one press, in every terminal
+  "\x1bg": "session.tuck-undo", "\x1b[103;3u": "session.tuck-undo",
+  "\x1bv": "session.snooze", "\x1b[118;3u": "session.snooze",
   [CMD_SHIFT_S]: "session.tuck", // the app's own keys, cmd+shift+s and cmd+shift+l, where the terminal hands them over
   [CMD_SHIFT_L]: "session.snooze",
   "\x06": "transcript.find", // ctrl+f (the arrow keys still move the prompt cursor)
@@ -442,10 +443,10 @@ const heldAction = (bindings: Bindings, key: string): string | undefined => {
   return bound ? "action" in bound ? bound.action : undefined : bindings.inline.get(key)
 }
 export const takesBack = (bindings: Bindings, key: string): boolean => TAKES_BACK.includes(heldAction(bindings, key) ?? "")
-/** The key the notice names for it: ⌘Z where it has reached the app, then a key bound to the undo itself, then the one that suspends. */
+/** The key the notice names for it: one the person bound to the undo, then the shipped one, then ⌘Z where it has reached the app, then the one that suspends. */
 export function takeBackKey(bindings: Bindings): string | undefined {
   const seqs = [...bindings.direct.keys(), ...bindings.inline.keys()].filter((seq) => takesBack(bindings, seq) && reaches(seq))
-  const rank = (seq: string) => seq === CMD_Z ? -1 : TAKES_BACK.indexOf(heldAction(bindings, seq)!)
+  const rank = (seq: string) => seq === CMD_Z ? 0.5 : TAKES_BACK.indexOf(heldAction(bindings, seq)!) + (DIRECT_KEYS[seq] === "session.tuck-undo" ? 0.25 : 0)
   const seq = seqs.sort((a, b) => rank(a) - rank(b))[0]
   return seq === undefined ? undefined : keyText(describe(seq))
 }

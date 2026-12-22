@@ -1,20 +1,19 @@
 /**
  * The buttons on the left list's top row (`sidebarButtons` in the /customize profile, docs/sidebar.md "The button row"). Data only, so
  * the profile can be checked without loading the client. A button is an icon, an optional label and an action in the keymap's own
- * vocabulary; `newChat` is the one the list draws itself (`active`, of profiles saved when the list had that button, is accepted and
- * draws nothing), `ext:<id>` is a button an extension registered with
+ * vocabulary; `newChat` and `active` are built in, `ext:<id>` is a button an extension registered with
  * `api.sidebarButton`, and anything else is a keymap action (`usage`, `sidebar.search`, `command:<name>`, `page:<id>`, `modal:<id>`,
  * `action:<id>`), so a button can run whatever a key can.
  */
-export const SIDEBAR_BUTTONS_DEFAULT = "newChat"
+export const SIDEBAR_BUTTONS_DEFAULT = "newChat,active"
 /** The most buttons on the row, and the longest list text. */
 export const SIDEBAR_BUTTONS_MAX = 6
 export const SIDEBAR_BUTTONS_TEXT_MAX = 240
 export const SIDEBAR_BUTTON_ICON_MAX = 8
 export const SIDEBAR_BUTTON_LABEL_MAX = 16
 
-/** The button the list draws itself. */
-export const SIDEBAR_BUILTIN_BUTTONS = ["newChat"] as const
+/** The buttons the list draws itself. */
+export const SIDEBAR_BUILTIN_BUTTONS = ["newChat", "active"] as const
 const EXTENSION_BUTTON = /^ext:[a-z0-9_-]{1,32}$/
 const NAMED_ACTION = /^(?:command|page|modal|action):[A-Za-z0-9_.:-]{1,40}$/
 const KEYMAP_ACTION = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/
@@ -23,7 +22,7 @@ const CONTROL = /[\x00-\x1f\x7f-\x9f|,]/
 export type SidebarButtonSpec = { token: string; icon?: string; label?: string }
 
 /** Whether `token` names a button: one of the list's own, an extension's, or a keymap action. */
-export const isSidebarButtonToken = (token: string): boolean => token === "newChat" || EXTENSION_BUTTON.test(token) || NAMED_ACTION.test(token) || KEYMAP_ACTION.test(token)
+export const isSidebarButtonToken = (token: string): boolean => SIDEBAR_BUILTIN_BUTTONS.some((name) => name === token) || EXTENSION_BUTTON.test(token) || NAMED_ACTION.test(token) || KEYMAP_ACTION.test(token)
 /** The id of the extension a `ext:<id>` token names, or undefined for any other token. */
 export const sidebarButtonExtension = (token: string): string | undefined => EXTENSION_BUTTON.test(token) ? token.slice("ext:".length) : undefined
 

@@ -50,7 +50,7 @@ export function createOptionKeys(ctx: AppContext) {
   const live: Record<OptionBindingKey, () => boolean> = {
     q: () => afterSelection() || emptyPrompt(),
     l: () => ctx.comments.hasActive() && (afterSelection() || emptyPrompt()),
-    r: emptyPrompt, p: emptyPrompt, ",": emptyPrompt, ".": emptyPrompt, t: emptyPrompt, h: emptyPrompt,
+    r: emptyPrompt, p: emptyPrompt, ",": emptyPrompt, ".": emptyPrompt, t: emptyPrompt, g: emptyPrompt, v: emptyPrompt,
     "}": () => state.tuiProfile.rightSidebar && emptyPrompt(),
     b: () => false, s: () => false, m: () => false,
   }
@@ -78,7 +78,13 @@ export function createOptionKeys(ctx: AppContext) {
     return OPTION_BINDINGS[binding]
   }
 
-  return { rewrite }
+  /** The character Option+G types, read as that key: while the notice of a chat put away is new it undoes also with text in the prompt. */
+  function takingBack(key: string): string {
+    if (optionIsAlt || key <= "\x7f" || state.tuiProfile.optionKeys === "off" || !isMac(input.platform) || [...key].length !== 1) return key
+    return bound("g") && optionBindingFor(key, input.keyboardLayout?.()) === "g" ? OPTION_BINDINGS.g : key
+  }
+
+  return { rewrite, takingBack }
 }
 
 export type OptionKeys = ReturnType<typeof createOptionKeys>

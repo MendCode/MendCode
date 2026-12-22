@@ -88,11 +88,12 @@ Once a bot exists the list also holds the bots (hide them with `sidebarSections`
 |---|---|
 | `sidebarLayout` | `bots-first` (the default; a profile that never chose a layout gets it, a saved choice is kept), `projects-first`, `icons-only` (a narrow column of icons; the picked row's name shows under it) and `scratch` (no section until you add them) |
 | `sidebarSections` | the sections shown and their order, a comma list of `projects`, `bots`, `sessions` (the opened folder's sessions with no bot, shown when `projects` is not) and `sidebar:<id>` (a section an extension draws, see [views](views.md#sidebarid)); `none` hides all; empty takes the layout's own, followed by the sections extensions added. Choosing a layout clears it |
-| `sidebarButtons` | the buttons on the top row, in order: `newChat`, `ext:<id>` (an extension's) or any key action; `none` hides the row; default `newChat` (see [The button row](#the-button-row)) |
+| `sidebarButtons` | the buttons on the top row, in order: `newChat`, `active`, `ext:<id>` (an extension's) or any key action; `none` hides the row; default `newChat,active` (see [The button row](#the-button-row)) |
+| `sidebarActiveOnly` | remember the Active filter between runs (off by default) |
 | `sidebarNewChatLabel` | the words on the New chat button or row; empty keeps `New chat` (at most 24 characters) |
 | `sidebarStyle` | `quiet` (the default) or `classic`: see [The look](#the-look-quiet-or-classic) |
 | `sidebarNextChat` | whether tucking the open chat away, or leaving it for later, opens the next one (on by default): see [Tuck away and Later](#tuck-away-and-later) |
-| `sidebarWorking` | whether an extension's own top row (`sidebar.top`) is told how many sessions work and wait; off tells it zero |
+| `sidebarWorking` | show the number of working and waiting sessions on Active; off hides it and tells an extension's `sidebar.top` row zero |
 
 ### The button row
 
@@ -101,6 +102,7 @@ The top row is a list of buttons, `sidebarButtons` (`/customize` › Top & side 
 | Token | Button |
 |---|---|
 | `newChat` | New chat: opens the folder picker |
+| `active` | Active: show only the current chat, chats working or waiting for you, and bots with matching chats or live activity |
 | `ext:<id>` | A button an extension registered with `api.sidebarButton` (see [extensions](extensions-tui.md#add-a-sidebar-button)); left out while that extension is not loaded |
 | any key action | `usage`, `sessions`, `sidebar.search`, `command:<name>`, `page:<id>`, `modal:<id>`, `action:<id>`: a press runs what the key would (the names `keybindings.json` takes, see [extensions](extensions-tui.md#keys)) |
 
@@ -113,7 +115,7 @@ Each entry may end in `|icon|label`, either part empty: `usage|dot|Usage`, `newC
 { "sidebarButtons": "none" }
 ```
 
-Each button is a stop of the keyboard (up and down walk them like rows; Enter runs it; a click on its cells does the same). `sidebarNewChat: row` draws every button as plain text instead of a fill. The list had an Active button once; a saved profile that still names `active`, or keeps `sidebarActiveOnly`, loads as before and the button is left out.
+Each button is a stop of the keyboard (up and down walk them like rows; Enter runs it; a click on its cells does the same). `sidebarNewChat: row` draws every button as plain text instead of a fill. Press `w` with the list focused to switch Active on or off. Search still finds idle chats, and Later and Tucked away keep their contents.
 
 ### Families
 
@@ -131,14 +133,14 @@ Two ways to take a chat out of the way without deleting anything. Both groups st
 | | From the chat | In the focused list | Command | Comes back |
 |---|---|---|---|---|
 | Tucked away | `alt+t` (`⌥T` on a Mac) | `x` | `/tuck [reason]` (`/archive` and `/settle` do the same) | when you bring it back, write in it, or someone in its family needs an answer |
-| Later | `alt+h` (`⌥H` on a Mac) | `l` | `/snooze 2h`, `/snooze tomorrow`, `/snooze monday 9:00`, `/snooze 17:30`, `/snooze someday` | at that time, and for the same reasons as a tucked one |
-| Undo | `ctrl+z` while the notice is new | `u` or `ctrl+z` | `/tuck undo` | |
+| Later | `alt+v` (`⌥V` on a Mac) | `l` | `/snooze 2h`, `/snooze tomorrow`, `/snooze monday 9:00`, `/snooze 17:30`, `/snooze someday` | at that time, and for the same reasons as a tucked one |
+| Undo | `alt+g` (`⌥G` on a Mac) | `u` or `alt+g` | `/tuck undo` | |
 
-- On a Mac whose terminal types a character for Option (`†` for `⌥T`), both keys still work on an empty prompt; with text in it they need [Option as Alt](editor.md#option-as-alt-on-a-mac). `⌘⇧S` and `⌘⇧L`, the app's own keys, do the same in a terminal that hands them over, as Ghostty outside tmux.
+- On a Mac whose terminal types a character for Option (`†` for `⌥T`), the three keys still work on an empty prompt; with text in it they need [Option as Alt](editor.md#option-as-alt-on-a-mac). `⌘⇧S` and `⌘⇧L`, the app's own keys, do the same in a terminal that hands them over, as Ghostty outside tmux.
 - Later from a key, or `/snooze` alone, asks until when with the first choice marked: `Enter` takes it, a number takes that one, and the last row is for writing another time. A day without an hour is 9:00 in the morning; `someday` has no hour. `/snooze off` brings the chat back. The time is kept by the daemon, so it holds through a restart; one that passed while the machine was off comes back at the next start.
 - The keys are `session.tuck`, `session.snooze` and `session.tuck-undo` in [`keybindings.json`](extensions-tui.md). In the list `x` on a chat of either group brings it back, and on a project it hides the project, as before.
 - The whole family goes with the chat, except what was already put away on its own. What is working goes on working, and the notice says how many went, how many still work and whether a question is still open. A child that finishes does not bring the family back; one that asks something new does.
-- **Undo** takes the last one back, every chat to where it was, and opens the chat you did it from. Several put in the same place while the notice shows are one undo, and the notice counts them. While the notice is new `ctrl+z` is its own, also with text in the prompt, until you press another key or paste; after that it is the suspend key again, which asks for a second press, and a click on the notice still undoes. `⌘Z` does the same where the terminal hands it over (Ghostty keeps it for itself). A sweep rule you set with `/tuck rules` stays on.
+- **Undo** takes the last one back, every chat to where it was, and opens the chat you did it from. Several put in the same place while the notice shows are one undo, and the notice counts them. `alt+g` does it at any time. While the notice is new `ctrl+z` does it too, also with text in the prompt, until you press another key or paste; after that it is the suspend key again, which asks for a second press, and a click on the notice still undoes. `⌘Z` does the same where the terminal hands it over (Ghostty keeps it for itself). A sweep rule you set with `/tuck rules` stays on.
 - **The next chat**: with the open chat gone, the next one opens: a chat that waits for your answer, then one that finished and you have not read, then the last one you visited. One that works by itself is never picked, and with none left a new chat opens. If you went to another chat meanwhile you stay there. `sidebarNextChat` off (`/customize` › Sidebar & panel › Next chat) stays in the chat.
 - Both are the same for every terminal of the daemon. A tucked chat is the archived one of `/sessions` and the sync hub knows it; Later stays on this machine.
 - A closed group holds no chats: the list knows only its number. Opened, it asks for 25 at a time.

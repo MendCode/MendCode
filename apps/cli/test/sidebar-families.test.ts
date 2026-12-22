@@ -25,8 +25,8 @@ describe("a chat another one started", () => {
     for (const row of list) expect(textWidth(row)).toBe(SIDEBAR_WIDTH)
   })
 
-  test("a sub-agent hangs the same way; a grandchild stands one step further in, and what is deeper stays at that step", () => {
-    const list = rows([chat("mother"), chat("child", { parentId: "mother", state: "generating" }), chat("grand", { launchedBy: "child" }), chat("deep", { launchedBy: "grand" })])
+  test("a launched chat has its own row; a grandchild stands one step further in, and what is deeper stays at that step", () => {
+    const list = rows([chat("mother"), chat("child", { launchedBy: "mother", state: "generating" }), chat("grand", { launchedBy: "child" }), chat("deep", { launchedBy: "grand" })])
     const at = (title: string) => rowOf(list, title)[0]!.indexOf("└") < 0 ? rowOf(list, title)[0]!.indexOf("├") : rowOf(list, title)[0]!.indexOf("└")
     expect(at("Chat grand")).toBe(at("Chat child") + 2)
     expect(at("Chat deep")).toBe(at("Chat grand"))
@@ -82,9 +82,9 @@ describe("a family", () => {
     expect(rowOf(asking, "Chat c5")[0]).toMatch(/\? Chat c5/)
   })
 
-  test("sub-agents at rest start folded, at work they show", () => {
+  test("sub-agents never take a row, even while working", () => {
     expect(rowOf(rows([chat("mother"), chat("child", { parentId: "mother" })]), "Chat child")).toEqual([])
-    expect(rowOf(rows([chat("mother"), chat("child", { parentId: "mother", state: "tool" })]), "Chat child")).toHaveLength(1)
+    expect(rowOf(rows([chat("mother"), chat("child", { parentId: "mother", launchedBy: "mother", state: "tool" })]), "Chat child")).toEqual([])
   })
 
   test("the rows keep their order while a chat of the family works", () => {

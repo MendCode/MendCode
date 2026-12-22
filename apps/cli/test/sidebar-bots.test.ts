@@ -262,12 +262,12 @@ describe("a project previews a few sessions", () => {
 
   test("the more row is a stop and a hit; expanding lists everything and the row becomes show less", () => {
     const input = { ...base, sessions: many(75) as never, current: "m0", height: 120, sections: ["projects"] as MultiInput["sections"] }
-    expect(multiStops(input)).toEqual(["new:", "group:/work/app", "m0", "m1", "m2", "more:/work/app"])
+    expect(multiStops(input)).toEqual(["new:", "button:active", "group:/work/app", "m0", "m1", "m2", "more:/work/app"])
     const out = renderMultiSidebar(input)
     const hit = out.hits.find((candidate) => candidate.id === "more:/work/app")!
     expect(plain(out.rows[hit.row]!)).toContain("+ 72 more")
     const open = { ...input, expanded: new Set(["/work/app"]) }
-    expect(multiStops(open)).toHaveLength(78)
+    expect(multiStops(open)).toHaveLength(79)
     expect(multiStops(open).at(-1)).toBe("more:/work/app")
     const rows = renderMultiSidebar(open).rows.map(plain)
     expect(taskRows(rows)).toHaveLength(75)
@@ -323,7 +323,7 @@ describe("sessions nobody used stay out of the sidebar", () => {
     const out = rows([blank("e1"), blank("e2")])
     expect(out.some((row) => row.includes("Untitled session"))).toBe(false)
     expect(out.find((row) => row.includes("▾ app"))).toMatch(/1 \+ │$/)
-    expect(multiStops({ ...base, sessions: [session("t1", "Real work", "/work/app", { lastSeq: 14 }), blank("e1")] as never, current: "t1", sections: ["projects"] })).toEqual(["new:", "group:/work/app", "t1"])
+    expect(multiStops({ ...base, sessions: [session("t1", "Real work", "/work/app", { lastSeq: 14 }), blank("e1")] as never, current: "t1", sections: ["projects"] })).toEqual(["new:", "button:active", "group:/work/app", "t1"])
   })
 
   test("the current one is kept even when it is empty", () => {
@@ -383,13 +383,13 @@ describe("the icon and one space", () => {
 
 describe("keyboard stops and mouse hits agree with what is drawn", () => {
   test("stops run in drawing order: bots, groups and their visible sessions, never a hidden one", () => {
-    expect(multiStops(base)).toEqual(["new:", "group:/other/api", "s3", "s4", "group:/work/site", "s5", "group:/work/app", "s2", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops"])
-    expect(multiStops({ ...base, sections: ["bots", "projects"], open: new Map([["/other/api", false]]) })).toEqual(["new:", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops", "group:/other/api", "group:/work/site", "s5", "group:/work/app", "s2"])
+    expect(multiStops(base)).toEqual(["new:", "button:active", "group:/other/api", "s3", "s4", "group:/work/site", "s5", "group:/work/app", "s2", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops"])
+    expect(multiStops({ ...base, sections: ["bots", "projects"], open: new Map([["/other/api", false]]) })).toEqual(["new:", "button:active", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops", "group:/other/api", "group:/work/site", "s5", "group:/work/app", "s2"])
   })
 
-  test("the top row is the New chat button alone; no title row over it, and the key hint takes the last row while focused", () => {
+  test("the top row is the New chat and Active buttons; no title row over it, and the key hint takes the last row while focused", () => {
     const rows = text()
-    expect(rows[0]).toMatch(/^ {4}\+ New chat +│$/)
+    expect(rows[0]).toMatch(/^ {4}\+ New chat +● Active 2 +│$/)
     expect(rows.filter((row) => row.includes("Sessions"))).toEqual([])
     expect(rows.at(-1)).not.toContain("focus")
     const focused = text({ focused: true, selected: "s1" })
@@ -400,10 +400,10 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
   test("the first row starts a chat anywhere, and the rows a chat can be started from end in a `+` with its own hit zone", () => {
     const out = draw()
     // A button with its own cells; the plain row is one setting away.
-    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +│$/)
-    expect(out.hits.filter((hit) => hit.span !== undefined).map((hit) => hit.id)).toEqual(["new:"])
+    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +● Active 2 +│$/)
+    expect(out.hits.filter((hit) => hit.span !== undefined).map((hit) => hit.id)).toEqual(["new:", "button:active"])
     const quiet = draw({ newChat: "row", working: false })
-    expect(plain(quiet.rows[quiet.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +│$/)
+    expect(plain(quiet.rows[quiet.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +● Active +│$/)
     expect(out.hits[0]!.id).toBe("new:")
     const zones = out.hits.filter((hit) => hit.plus)
     expect(zones.map((hit) => hit.id)).toEqual(["group:/other/api", "group:/work/site", "group:/work/app", "bot:calm", "bot:scout", "bot:hermes-1", "bot:oops"])
@@ -423,23 +423,23 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
     const first = [made("a", NOW - 30 * MINUTE), made("b", NOW - 20 * MINUTE), made("c", NOW - 10 * MINUTE)]
     const hold = {}
     const input = (list: unknown[], over: Partial<MultiInput> = {}): MultiInput => ({ ...base, sessions: list as never, current: "none", height: 40, sections: ["projects"], hold, ...over })
-    expect(multiStops(input(first))).toEqual(["new:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input(first))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     // A person writes in a from another terminal, a new session d appears, and c works: the rows stay as they were, c's mark moves.
     const later = [made("a", NOW - 30 * MINUTE, { lastHumanAt: NOW }), first[1], made("c", NOW - 10 * MINUTE, { state: "generating" }), made("d", NOW)]
-    expect(multiStops(input(later))).toEqual(["new:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input(later))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     expect((hold as { behind?: boolean }).behind).toBe(true)
     const rows = renderMultiSidebar(input(later, { spinner: "⠋" })).rows.map(plain)
     expect(rows.find((row) => row.includes("Chat c"))).toContain("⠋")
     // What a held row shows is live: the header's count is the list's as it is now.
     expect(rows.find((row) => row.includes("▾ app"))).toMatch(/ 4 \+ │$/)
     // A held row whose session is gone keeps its place until the list is taken again.
-    expect(multiStops(input([first[1], first[2]]))).toEqual(["new:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input([first[1], first[2]]))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     // Cleared (the hold ended, `r`, or the user's own act on the list): the list as it is now, held again from there.
     ;(hold as { rows?: unknown }).rows = undefined
-    expect(multiStops(input(later))).toEqual(["new:", "group:/work/app", "a", "d", "c", "more:/work/app"])
+    expect(multiStops(input(later))).toEqual(["new:", "button:active", "group:/work/app", "a", "d", "c", "more:/work/app"])
     expect((hold as { behind?: boolean }).behind).toBe(false)
     // Without a hold nothing is kept.
-    expect(multiStops({ ...input(first), hold: undefined })).toEqual(["new:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops({ ...input(first), hold: undefined })).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
   })
 
   test("a held list still takes the heading drawn now: the stale mark appears while the rows stay held", () => {
@@ -449,7 +449,7 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
     const input = (stale: boolean): MultiInput => ({ ...base, sessions: list as never, current: "none", height: 40, sections: ["projects"], hold, ...(stale ? { stale: { projects: true } } : {}) })
     expect(renderMultiSidebar(input(false)).rows.map(plain).find((row) => row.trimStart().startsWith("Projects"))).not.toContain("stale")
     expect(renderMultiSidebar(input(true)).rows.map(plain).find((row) => row.trimStart().startsWith("Projects"))).toContain("stale")
-    expect(multiStops(input(true))).toEqual(["new:", "group:/work/app", "b", "a"])
+    expect(multiStops(input(true))).toEqual(["new:", "button:active", "group:/work/app", "b", "a"])
   })
 
   test("a held row whose session fell out of the new preview still shows that session as it is, and the header counts only what the held rows hide", () => {
@@ -457,7 +457,7 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
     const first = [made("a", NOW - 30 * MINUTE), made("b", NOW - 20 * MINUTE), made("c", NOW - 10 * MINUTE)]
     const hold = {}
     const input = (list: unknown[]): MultiInput => ({ ...base, sessions: list as never, current: "none", height: 40, sections: ["projects"], hold, previewCount: 3, spinner: "⠋" })
-    expect(multiStops(input(first))).toEqual(["new:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input(first))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     // d is newer, so the preview is [d, c, b]: a still exists and now works; e (not held) works too and joins the preview of nobody held.
     const later = [made("a", NOW - 30 * MINUTE, { state: "generating" }), first[1], first[2], made("d", NOW), made("e", NOW - 5 * MINUTE, { state: "generating" })]
     const rows = renderMultiSidebar(input(later)).rows.map(plain)

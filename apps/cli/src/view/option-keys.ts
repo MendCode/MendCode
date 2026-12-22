@@ -15,7 +15,7 @@ export { OPTION_LAYOUTS, type OptionBindingKey, type OptionLayout }
 
 /** The key each binding is pressed with, and what the terminal would have sent for it as an Alt key. */
 export const OPTION_BINDINGS: Readonly<Record<OptionBindingKey, string>> = {
-  q: "\x1bq", l: "\x1bl", r: "\x1br", p: "\x1bp", ",": "\x1b,", ".": "\x1b.", "}": "\x1b}", b: "\x1bb", s: "\x1bs", m: "\x1bm", t: "\x1bt", h: "\x1bh",
+  q: "\x1bq", l: "\x1bl", r: "\x1br", p: "\x1bp", ",": "\x1b,", ".": "\x1b.", "}": "\x1b}", b: "\x1bb", s: "\x1bs", m: "\x1bm", t: "\x1bt", g: "\x1bg", v: "\x1bv",
 }
 
 /** The layout the table starts from when the active one is not known. */

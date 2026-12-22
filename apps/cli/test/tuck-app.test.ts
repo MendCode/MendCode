@@ -175,14 +175,14 @@ describe("the keys that put away and take back", () => {
     return { ...h, count }
   }
 
-  for (const [name, seqs] of [["⌘⇧S", [CMD_SHIFT_S]], ["alt+t", ["\x1bt"]], ["alt+t as CSI u", ["\x1b[116;3u"]]] as const) test(`${name} tucks away, ctrl+z takes it back while the notice is new`, async () => {
+  for (const [name, seqs] of [["⌘⇧S", [CMD_SHIFT_S]], ["alt+t", ["\x1bt"]], ["alt+t as CSI u", ["\x1b[116;3u"]]] as const) for (const [back, seq] of [["alt+g", "\x1bg"], ["alt+g as CSI u", "\x1b[103;3u"], ["ctrl+z", CTRL_Z]] as const) test(`${name} tucks away, ${back} takes it back while the notice is new`, async () => {
     const h = await keys()
     await h.type("half a thought")
     for (const seq of seqs) await h.app.onKey(seq)
     expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "tucked" }])
     expect(h.app.sessionId).toBe(h.id.recent)
-    expect(h.screen()).toContain("ctrl+z Undo")
-    await h.app.onKey(CTRL_Z)
+    expect(h.screen()).toContain("alt+g Undo")
+    await h.app.onKey(seq)
     expect(h.places()[1]!.items).toEqual([{ sessionId: h.id.open, place: "list" }])
     expect([h.app.sessionId, h.app.editor.text, h.count.suspended]).toEqual([h.id.open, "half a thought", 0])
     // Once it is taken back the key is the terminal's again, and one press too many does not suspend.
@@ -193,7 +193,7 @@ describe("the keys that put away and take back", () => {
     expect([h.places().length, h.count.suspended]).toEqual([2, 1])
   })
 
-  for (const [name, seqs] of [["⌘⇧L", [CMD_SHIFT_L]], ["alt+h", ["\x1bh"]], ["alt+h as CSI u", ["\x1b[104;3u"]]] as const) test(`${name} then Enter leaves it for later`, async () => {
+  for (const [name, seqs] of [["⌘⇧L", [CMD_SHIFT_L]], ["alt+v", ["\x1bv"]], ["alt+v as CSI u", ["\x1b[118;3u"]]] as const) test(`${name} then Enter leaves it for later`, async () => {
     const h = await keys()
     for (const seq of [...seqs, "\r"]) await h.app.onKey(seq)
     expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "later", until: NOW + 3_600_000 }])
@@ -222,6 +222,18 @@ describe("the keys that put away and take back", () => {
     await pasted.app.onKey(CTRL_Z)
     await pasted.app.onKey(CTRL_Z)
     expect([pasted.places().length, pasted.count.suspended]).toEqual([1, 1])
+  })
+
+  test("alt+g takes it back also after other keys, and says when there is nothing to take back", async () => {
+    const h = await keys()
+    await h.app.onKey("\x1bt")
+    await h.type("text")
+    await h.app.onKey("\x1bg")
+    expect(h.places()[1]!.items).toEqual([{ sessionId: h.id.open, place: "list" }])
+    expect(h.app.sessionId).toBe(h.id.open)
+    await h.app.onKey("\x1bg")
+    expect(h.places()).toHaveLength(2)
+    expect(h.screen()).toContain("Nothing to undo")
   })
 
   test("several put away in a row are one undo, back at the chat it began from", async () => {
@@ -270,7 +282,7 @@ describe("the keys that put away and take back", () => {
     expect(h.screen()).toContain("alt+t")
     const mac = await keys(undefined, { platform: "darwin" })
     await mac.type("/snooze")
-    expect(mac.screen()).toContain("opt+h")
+    expect(mac.screen()).toContain("opt+v")
     expect(mac.screen()).not.toContain("ctrl+x ctrl")
   })
 
@@ -278,6 +290,8 @@ describe("the keys that put away and take back", () => {
     const h = await keys(undefined, { platform: "darwin", keyboardLayout: () => "ABC" })
     await h.app.onKey("†")
     expect(h.places()[0]!.items).toEqual([{ sessionId: h.id.open, place: "tucked" }])
+    await h.app.onKey("©")
+    expect(h.places()[1]!.items).toEqual([{ sessionId: h.id.open, place: "list" }])
     const writing = await keys(undefined, { platform: "darwin", keyboardLayout: () => "ABC" })
     await writing.type("a")
     await writing.app.onKey("†")

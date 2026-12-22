@@ -23,7 +23,7 @@ The session widget, list and prompt chip show the PR. `#N` attaches only that sa
 
 ### Tuck away and Later
 
-`/tuck [reason]` (`/archive` and `/settle` do the same) takes a chat and the ones it started out of the list without deleting anything or stopping work that runs. `/snooze 2h` (or `tomorrow`, `monday 9:00`, `someday`) does it until a time. `ctrl+z` while the notice is new, or `/tuck undo`, takes the last one back, and writing in such a chat brings it back by itself. What opens next, the keys and what brings a chat back are in [the left list](sidebar.md#tuck-away-and-later).
+`/tuck [reason]` (`/archive` and `/settle` do the same) takes a chat and the ones it started out of the list without deleting anything or stopping work that runs. `/snooze 2h` (or `tomorrow`, `monday 9:00`, `someday`) does it until a time. `alt+g`, or `/tuck undo`, takes the last one back, and writing in such a chat brings it back by itself. What opens next, the keys and what brings a chat back are in [the left list](sidebar.md#tuck-away-and-later).
 
 `/tuck rules inactive N`, `/tuck rules pr` and `/tuck rules off` set optional rules for one chat. They run on local listing/foreground idle, skip pinned/busy threads and use saved PR state; `/tuck check` explicitly refreshes it. By default no rule is set. An agent that puts its own chat away with `session_meta` waits for its work to finish.
 

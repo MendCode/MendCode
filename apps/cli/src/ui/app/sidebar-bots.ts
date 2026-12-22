@@ -530,6 +530,7 @@ export function createSidebarBots(ctx: AppContext) {
       style: state.tuiProfile.sidebarStyle,
       newChatLabel: state.tuiProfile.sidebarNewChatLabel,
       working: state.tuiProfile.sidebarWorking,
+      activeOnly: state.tuiProfile.sidebarActiveOnly,
       buttons: state.tuiProfile.sidebarButtons,
       now: now(),
       ...(botsOn() && report ? { bots: report } : {}),

@@ -74,10 +74,8 @@ describe("sub-agents never stand at the top level of the left list", () => {
         h.app.render()
         await Bun.sleep(1)
         h.app.render()
-        // With families they hang from the chat that started them; the one-folder list has none. Either way no other row moves.
-        if (!bots) expect(sidebarText(h)).not.toContain("child")
-        for (const row of side(h).filter((line) => line.includes("child"))) expect(row).toMatch(/[├└]/)
-        expect(titles(h).filter((title) => !title.includes("child"))).toEqual(before)
+        expect(sidebarText(h)).not.toContain("child")
+        expect(titles(h)).toEqual(before)
       }
     })
   }
