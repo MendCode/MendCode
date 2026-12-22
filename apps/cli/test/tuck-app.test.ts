@@ -63,19 +63,39 @@ describe("tucking the open chat away", () => {
     expect(h.screen()).toContain("Tucked away")
   })
 
-  test("Tuck abre el anterior aunque otro espere respuesta y no vuelve al más reciente", async () => {
+  test("it opens the row right under it: not the one that waits, nor one of the same bot further down", async () => {
     const waiting = await app(() => ({ older: { state: "waiting_approval", pendingKind: "question" } }))
     await waiting.type("/tuck\r")
     expect(waiting.app.sessionId).toBe(waiting.id.recent)
-    const bot = await app(() => ({ open: { agent: "helper" }, recent: { agent: "other" }, older: { agent: "helper", directory: "/work/other" } }))
+    const bot = await app(() => ({ open: { agent: "helper" }, recent: { agent: "other", state: "generating" }, older: { agent: "helper" } }))
     await bot.type("/tuck\r")
-    expect(bot.app.sessionId).toBe(bot.id.older)
-    const folder = await app(() => ({ recent: { lastHumanAt: NOW }, older: { directory: "/work/other" } }))
-    await folder.type("/tuck\r")
-    expect(folder.app.sessionId).toBe(folder.created)
-    const alone = await app(() => ({ older: { state: "generating" }, recent: { archivedAt: 5 } }))
+    expect(bot.app.sessionId).toBe(bot.id.recent)
+  })
+
+  test("from the last row it opens the one above, and with no other chat a new one", async () => {
+    const last = await app(() => ({ recent: { lastHumanAt: NOW, updatedAt: NOW }, older: { archivedAt: 5 } }))
+    await last.type("/tuck\r")
+    expect(last.app.sessionId).toBe(last.id.recent)
+    const alone = await app(() => ({ older: { archivedAt: 5 }, recent: { archivedAt: 5 } }))
     await alone.type("/tuck\r")
     expect(alone.app.sessionId).toBe(alone.created)
+  })
+
+  test("in the list of every project it goes down row by row, into the next folder too", async () => {
+    const h = await app(() => ({ older: { directory: "/work/other" } }), { inspectProject: async () => ({ git: true }), profile: { sidebarProjects: "all", sidebarStyle: "classic" } as never })
+    h.screen()
+    await Bun.sleep(30)
+    const rows = () => { const drawn = h.screen().split("\n"); return ["Open one", "Landing page", "Old notes"].map((title) => drawn.findIndex((line) => line.slice(0, 40).includes(title))) }
+    const [open, recent, older] = rows()
+    expect(open).toBeGreaterThan(0)
+    expect(recent).toBeGreaterThan(open!)
+    expect(older).toBeGreaterThan(recent!)
+    await h.app.onKey("\x1bt")
+    await Bun.sleep(5)
+    expect(h.app.sessionId).toBe(h.id.recent)
+    await h.app.onKey("\x1bt")
+    await Bun.sleep(5)
+    expect(h.app.sessionId).toBe(h.id.older)
   })
 
   test("F6 puts it back where it was and opens it again, once", async () => {

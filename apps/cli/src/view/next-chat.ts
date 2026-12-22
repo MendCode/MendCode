@@ -40,3 +40,26 @@ export function nextChat({ sessions, gone, unread, visits = NO_VISITS, tucked }:
     ?? order.find((session) => marks.get(session) === "unread" || marks.get(session) === "error" && unread(session))
     ?? first((mark) => mark === "idle" || mark === "error")
 }
+
+/**
+ * The chat under `from` in the list, else the one above it: what tucking a chat away opens. `rows` are the list's rows from top to bottom,
+ * buttons and headers among them; `find` names the chats. A chat that works counts; the ones that went along or are away do not.
+ */
+export function nextInList({ rows, from, gone, find }: {
+  rows: readonly string[]
+  from: string
+  gone: ReadonlySet<string>
+  find(id: string): SessionSummary | undefined
+}): SessionSummary["sessionId"] | undefined {
+  const at = rows.indexOf(from)
+  if (at < 0) return undefined
+  const chat = (id: string) => {
+    const found = gone.has(id) ? undefined : find(id)
+    return found && !found.parentId && !isAway(found) ? found.sessionId : undefined
+  }
+  for (const id of [...rows.slice(at + 1), ...rows.slice(0, at).reverse()]) {
+    const found = chat(id)
+    if (found) return found
+  }
+  return undefined
+}

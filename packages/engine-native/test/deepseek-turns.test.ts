@@ -56,10 +56,29 @@ test("DeepSeek conserva todas las respuestas solo en la sesión activa", async (
   expect(JSON.stringify([stored, events])).not.toContain("opaco")
   const copy = turn({ text: "Otra" }).input
   await history.save(copy.sessionId, stored!)
-  for (const result of [await engine.runTurn(copy), await create().runTurn(next())]) expect(JSON.stringify(result)).toContain("The earlier reasoning is missing")
+  const sent = () => bodies.at(-1).messages.filter((m: any) => m.role === "assistant").map((m: any) => m.reasoning_content)
+  await engine.runTurn(copy)
+  expect(sent()).toEqual(["", "", ""])
+  await create().runTurn(next())
+  expect(sent()).toEqual(["", "", ""])
   engine.forget?.(sessionId)
-  expect(JSON.stringify(await engine.runTurn(next()))).toContain("start a new session")
-  expect(bodies).toHaveLength(3)
+  await engine.runTurn(next())
+  expect(sent()).toEqual(["", "", "", ""])
+  expect(bodies).toHaveLength(6)
+})
+
+test("un saludo que DeepSeek responde sin razonar no corta el siguiente mensaje", async () => {
+  const bodies: any[] = []
+  const provider = createChatCompletionsProvider({ id: "deepseek", model: "deepseek-flash", baseUrl, fetch: async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return new Response('data: {"choices":[{"delta":{"content":"Hello!"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } })
+  } })
+  const engine = createNativeEngine({ provider, history: memoryHistory(), tools: [tool], cwdFor: () => "/srv/app", system: () => "", compactionPrompt: "Resume", retries: 0 })
+  const { input } = turn({ text: "hello" })
+  await engine.runTurn(input)
+  const result = await engine.runTurn(turn({ text: "can you go to my sessions?", sessionId: input.sessionId }).input)
+  expect(JSON.stringify(result)).not.toContain("[PROVIDER]")
+  expect(bodies[1].messages.find((m: any) => m.role === "assistant")).toEqual({ role: "assistant", content: "Hello!", reasoning_content: "" })
 })
 
 test("DeepSeek reintenta antes de ejecutar una herramienta si se corta el flujo tras tool_calls", async () => {
@@ -110,7 +129,6 @@ test("DeepSeek separa intentos, modelos, caché y el modo sin razonamiento", asy
   const reasoning = { provider: "deepseek", model, blocks: ["opaco ñ\n"] }
   expect(events).toContainEqual({ type: "reasoning_state", state: reasoning })
   const prior: ModelRequest = { ...request(), messages: [{ role: "assistant", content: "listo", toolCalls: [], reasoning }] }
-  await expect(collectAll(provider.stream({ ...prior, model: "deepseek-v4-pro" }))).rejects.toThrow("The earlier reasoning is missing")
   await collectAll(provider.stream({ ...prior, effort: "none" }))
   expect(bodies[2].thinking.type).toBe("disabled")
   expect(bodies[2].messages[0]).not.toHaveProperty("reasoning_content")
@@ -118,6 +136,10 @@ test("DeepSeek separa intentos, modelos, caché y el modo sin razonamiento", asy
   await collectAll(provider.stream({ ...prior, transformBody: async (body) => (hookBody = body) }))
   expect(JSON.stringify(hookBody)).not.toContain("opaco")
   expect(bodies[3].messages[0].reasoning_content).toBe("opaco ñ\n")
+  await collectAll(provider.stream({ ...prior, model: "deepseek-v4-pro" }))
+  expect(bodies[4].messages[0].reasoning_content).toBe("")
+  await collectAll(provider.stream({ ...prior, transformBody: async (body) => ({ ...body, messages: [{ role: "system", content: "extra" }, ...(body.messages as object[])] }) }))
+  expect(bodies[5].messages.map((m: any) => m.reasoning_content)).toEqual([undefined, ""])
   const aborted = await collectAll(provider.stream({ ...request(), signal: AbortSignal.abort() }))
   expect(aborted.some((event) => event.type === "reasoning_state")).toBe(false)
 })

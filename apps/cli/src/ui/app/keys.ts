@@ -32,6 +32,7 @@ import { PERMISSION_MODES, MOUSE_SGR, SUSPEND_AGAIN_MS } from "./constants"
 import { rightBarCells } from "../../view/right-bar"
 import { rightClick } from "../selection"
 import { createMouseSelection } from "./mouse-selection"
+import { createFieldMouse } from "./field-mouse"
 import { loopbackPort } from "@mendcode/protocol/loopback"
 import { portsFor } from "./ports-lazy"
 import { createDetails } from "./details"
@@ -44,6 +45,10 @@ import { fastStep, wheelStep } from "./page-wheel"
 
 /** The arrows of a terminal in application-cursor mode, as the list reads them. */
 const APPLICATION_ARROWS: Record<string, string> = { "\x1bOA": "\x1b[A", "\x1bOB": "\x1b[B", "\x1bOC": "\x1b[C", "\x1bOD": "\x1b[D" }
+
+/** Two Tabs closer than this are one key held down, which then changes the list's tab at the second pace. */
+const TAB_REPEAT_MS = 120
+const TAB_HOLD_MS = 450
 
 export function createKeys(ctx: AppContext, actions: {
   slashMenu: ReturnType<typeof import("./slash-menu").createSlashMenu>
@@ -161,6 +166,18 @@ export function createKeys(ctx: AppContext, actions: {
     if (loopbackPort(url) !== undefined && [...state.sessions, ...state.paletteSessions].some((listed) => listed.sessionId === state.sessionId && listed.hub !== undefined)) { void portsFor(ctx).then((ports) => ports.click(url)); return }
     void input.send({ type: "url.open", url }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message}`) })
   }, openImage: (path, reveal) => void input.send({ type: "image.open", path, ...(reveal ? { reveal: true } : {}) }).then((reply) => { if (!reply.ok) fail(`not opened: ${reply.error.message.replace(/^\[[A-Z]+\]: /, "")}`) }), goalAction: (action) => void actions.goalAction(action), openChild: (taskId) => void actions.openAgent(taskId).then(() => ctx.requestFrame()) })
+  /** When the last Tab reached the list, and when one last changed its tab. */
+  let tabAt = Number.NEGATIVE_INFINITY
+  let tabStepAt = Number.NEGATIVE_INFINITY
+  // A press in the side chat's field gives it the keyboard; the other boxes are only drawn as fields while they have it.
+  const fields = createFieldMouse(ctx, (box) => {
+    const chat = sideChat(ctx)
+    chat.kept = undefined
+    if (box !== chat.editor) return
+    chat.focused = true
+    state.sidebarFocus = false
+    state.rightFocus = false
+  })
   const vim = ctx.vim
   const optionKeys = createOptionKeys(ctx)
   /** A session row of the list opens its chat; a workflow's run opens on /workflows, where its tasks are. */
@@ -321,8 +338,14 @@ export function createKeys(ctx: AppContext, actions: {
     if (state.page === "tutorial") return MOUSE_SGR.test(key) ? undefined : pageKey(key)
     // An extension modal owns the keyboard while it is open, ctrl+c included (it closes the modal); mouse reports are dropped.
     if (state.extModalId) return MOUSE_SGR.test(key) ? undefined : actions.extensionModalKey(key)
+    // The boxes with an editor of their own (the scratch pad, a commit message, a plan's comments…): the mouse selects in them and ctrl+c copies it.
+    if (!state.palette && !state.modelQuick) {
+      const wheel = wheelOf(key)
+      if (MOUSE_SGR.test(key) ? fields.onMouse(key, wheel && wheel * state.tuiProfile.wheelLines) : fields.onKey(key)) return
+    }
     if (await actions.planReviewKey(key)) return requestFrame()
-    if (state.page === "chat" && state.editingScratch) return actions.scratchKey(key)
+    // The scratch pad has the keys; the mouse still works on the rest of the screen, and a selection kept there is copied from there.
+    if (state.page === "chat" && state.editingScratch && !MOUSE_SGR.test(key)) return state.selection && mouseSelection.onKey(key) ? undefined : actions.scratchKey(key)
     // The compaction arcade owns every key but the mouse while it has focus; the prompt sees none of them.
     if (state.page === "chat" && actions.compactionLive.focused() && !MOUSE_SGR.test(key)) return actions.compactionLive.playKey(key)
     // A kept mouse selection: ctrl+c copies it; any other key drops it.
@@ -354,6 +377,13 @@ export function createKeys(ctx: AppContext, actions: {
     // The prompt-history search bar takes the keyboard the same way (the wheel and paging keys still scroll).
     if (state.page === "chat" && state.promptSearch && await actions.composer.searchKey(key)) return requestFrame()
     // The left list's search takes every key but the mouse while it is open (ui/app/sidebar-search.ts).
+    if (state.page === "chat" && key === "\t" && state.sidebarSearch?.isOpen()) {
+      if (!tabSteps()) return
+      state.sidebarSearch.close(true)
+      // The list keeps the keyboard, also when the search was opened from the prompt.
+      state.sidebarFocus = true
+      return runButton("button:sidebar.all")
+    }
     if (state.page === "chat" && state.sidebarSearch?.isOpen() && await state.sidebarSearch.key(key, actions)) return requestFrame()
     noteCmdKeys(key)
     // The "Go to" window does the same (ui/app/go-to.ts); its own key goes one row down.
@@ -411,7 +441,11 @@ export function createKeys(ctx: AppContext, actions: {
       return input.exit()
     }
     const scratchClick = clickOf(key)
-    if (state.page === "chat" && scratchClick && state.scratchArea && scratchClick.row >= state.scratchArea.top && scratchClick.row < state.scratchArea.top + state.scratchArea.rows && scratchClick.col >= state.scratchArea.left && scratchClick.col < state.scratchArea.left + state.scratchArea.width) return editScratch()
+    if (state.page === "chat" && scratchClick && state.scratchArea && scratchClick.row >= state.scratchArea.top && scratchClick.row < state.scratchArea.top + state.scratchArea.rows && scratchClick.col >= state.scratchArea.left && scratchClick.col < state.scratchArea.left + state.scratchArea.width) {
+      // The press that opens the pad already starts a selection in it.
+      if (!state.editingScratch && !input.remote?.readOnly) fields.open({ ...state.scratchArea, editor: ctx.scratchEditor }, state.scratchArea.first, scratchClick)
+      return editScratch()
+    }
     // The keys that move the keyboard or the right slot are keymap keys: where one is bound it acts at once, from any row; unbound (keybindings.json), alt+} and alt+{ do nothing.
     const slotKey = state.bindings.direct.get(key)
     const slotAction = slotKey && "action" in slotKey && (slotKey.action === "panel.focus" || slotKey.action === "file.switch") ? slotKey.action : undefined
@@ -633,10 +667,14 @@ export function createKeys(ctx: AppContext, actions: {
         else if (multi && key === "N") await multi.newChatAnywhere(rowActions)
         else if (multi && key === "r") multi.refresh()
         else if (arrow === "\x1b[A" || arrow === "\x1b[B") state.sidebarSelected = stops[(index + (arrow === "\x1b[B" ? 1 : -1) + stops.length) % stops.length]
-        else if (multi && (key === "\t" || key === "\x1b[Z")) {
-          // Tab and Shift+Tab land on the first row of the next and the previous section, wrapping; a Shift+Tab inside a section goes to its own first row first.
+        // Tab goes through the All, Recent and Search tabs, where the list draws them.
+        else if (key === "\t" && stops.includes("button:sidebar.all")) {
+          if (tabSteps()) await runButton(state.sidebarRecent ? "button:sidebar.search" : "button:sidebar.recent")
+        }
+        else if (multi && (key === "\t" || key === "]" || key === "[" || key === "\x1b[Z")) {
+          // `]` and `[` (Tab too in a list without tabs, and Shift+Tab) land on the first row of the next and the previous section, wrapping; going back inside a section stops at its own first row first.
           const starts = multi.sectionStarts().map((id) => stops.indexOf(id)).filter((at) => at >= 0)
-          const next = key === "\t" ? starts.find((at) => at > index) ?? starts[0] : starts.findLast((at) => at < index) ?? starts.at(-1)
+          const next = key === "\t" || key === "]" ? starts.find((at) => at > index) ?? starts[0] : starts.findLast((at) => at < index) ?? starts.at(-1)
           if (next !== undefined) state.sidebarSelected = stops[next]
         } else if (multi && key === "b") {
           const bot = multi.firstBot()
@@ -914,6 +952,16 @@ export function createKeys(ctx: AppContext, actions: {
       syncMentions()
     }
     requestFrame()
+  }
+
+  /** Whether this Tab changes the list's tab: every tap does, a key held down only every `TAB_HOLD_MS`, so each view can be read. */
+  function tabSteps(): boolean {
+    const at = now()
+    const held = at - tabAt < TAB_REPEAT_MS
+    tabAt = at
+    if (held && at - tabStepAt < TAB_HOLD_MS) return false
+    tabStepAt = at
+    return true
   }
 
   /** `/` in the focused list or `sidebar.search` from the chat: the list's search, loaded by its first use. */

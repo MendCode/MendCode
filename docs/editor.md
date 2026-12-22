@@ -849,7 +849,9 @@ Open the tray Scratchpad with `/scratch` or `ctrl+x s`. It shares the prompt's e
 | --- | --- |
 | Enter | Add a newline |
 | Esc | Flush outstanding changes and return to the prompt |
+| Drag, double click, triple click | Select text, a word or a line; releasing copies it (`copyOnSelect`) |
+| Ctrl+C | Copy the selected text; with nothing selected, close the pad |
 
 Changes autosave after 500 ms through the daemon's per-project `scratchpad.set`. The note never becomes a prompt draft or model message.
 
-Long text wraps and scrolls within the panel, with a mini scrollbar.
+Long text wraps and scrolls within the panel, with a mini scrollbar. The wheel over the pad scrolls it, and so does a drag held past its edge. What is copied is the note's own text, without the breaks of the wrap.

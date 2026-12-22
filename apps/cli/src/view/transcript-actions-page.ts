@@ -2,6 +2,7 @@ import type { BlobRef, HistoryItem, HistoryReport, ItemId, TurnId } from "@mendc
 import { glyph } from "../ui/theme"
 import type { Line } from "../ui/theme"
 import { fit, panelGrid, spread } from "./deck"
+import { fieldLine, type Editor } from "./editor"
 import { renderMarkdown } from "./markdown"
 import { truncateEnd } from "./session-list"
 import { todayTimeOrDateTime } from "./time"
@@ -24,6 +25,8 @@ export type MessageActionsState = {
 }
 export type ExportOptionsState = {
   filename: string
+  /** The file name's own editor; the row shows its cursor's part while it is selected. */
+  editor?: Editor
   format: "markdown" | "json" | "html"
   reasoning: boolean
   toolDetails: boolean
@@ -87,6 +90,7 @@ export function renderExportOptions(input: { state: ExportOptionsState; width: n
     const label = { filename: "Filename", format: "Format", reasoning: "Include thinking", toolDetails: "Include tool details", assistantMetadata: "Assistant metadata", timestamps: "Timestamps", destination: "Destination", openEditor: "Open in editor", sanitize: "Sanitize content" }[field]
     const value = field === "sanitize" ? s.sanitize ?? false : s[field]
     const text = typeof value === "boolean" ? `${value ? "[x]" : "[ ]"} ${label}` : `${label}: ${value}`
+    if (field === "filename" && i === s.selected && s.editor) return [[{ text: `› ${label}: `, fg: "primary", bold: true }, ...fieldLine(s.editor, Math.max(1, w - 12)).line.map((span) => span.bg ? span : { ...span, fg: "primary" as const, bold: true })]]
     return [[{ text: truncateEnd(`${i === s.selected ? "›" : " "} ${text}`, w), fg: i === s.selected ? "primary" : "text", bold: i === s.selected }]]
   })
   const destination = s.destination === "editor" ? "Temporary file · no project file" : s.destination === "clipboard" ? "Terminal clipboard · OSC 52" : s.filename

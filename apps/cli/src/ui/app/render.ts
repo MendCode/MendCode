@@ -41,7 +41,8 @@ import { renderModelPage } from "../lazy-pages"
 import type { PaletteItem, PaletteOverlay, PaletteState } from "../../view/palette"
 import { pageModel } from "../../view/page-views"
 import { changesData, customizeData, helpData, loopsData, modelPickerData, sessionsData, workflowsData } from "../../view/page-data"
-import { sideChat, sideInput, sideInputRow, type createAside } from "./aside"
+import { sideChat, sideInputRow, type createAside } from "./aside"
+import { fieldLine } from "../../view/editor"
 import { renderSideCard, type SideCard } from "./side-card"
 import { markdownStyleFor } from "../../view/markdown-style"
 import { renderFetchCard } from "../../view/fetch-card"
@@ -160,6 +161,7 @@ export function createRender(ctx: AppContext, actions: {
       state.pet?.setVisible(false)
       const planRows = planLeft ? attachSidebar(plan.rows, sidebarRows(height), width - planLeft, planSide, sidebarCells(width)) : plan.rows
       const planCursor = plan.cursor && planSide === "left" ? { ...plan.cursor, col: plan.cursor.col + planLeft } : plan.cursor
+      state.drawnRows = planRows
       input.screen.draw(planRows, planCursor)
       return
     }
@@ -258,13 +260,14 @@ export function createRender(ctx: AppContext, actions: {
       const shiftedCursor = state.sidebarFocus && sidebarOn
         ? { row: state.sidebarHits?.find((hit) => hit.sessionId === (state.sidebarSelected ?? state.sessionId))?.row ?? 0, col: sessionsSide === "left" ? 3 : width - sidebarCells(width) + 3 }
         : { ...cursor, col: cursor.col + chatOffset }
-      const sideCursor = chat.open && chat.focused && right.right && !laid.sideCard && state.rightChatArea ? { row: state.rightChatArea.top + sideInputRow(state.rightChatArea.height), col: chatOffset + chatCols + 5 + sideInput(chat.draft, chat.editor.cursor.col, right.right - 6).cursor } : shiftedCursor
+      const sideCursor = chat.open && chat.focused && right.right && !laid.sideCard && state.rightChatArea ? { row: state.rightChatArea.top + sideInputRow(state.rightChatArea.height), col: chatOffset + chatCols + 5 + fieldLine(chat.editor, right.right - 6).cursor } : shiftedCursor
 
       // A picture stays unless a card is over it: the pet keeps its place while a picker or card opens elsewhere on the screen.
       const coverOfCard = (shown: { rows: Line[]; top: number; left: number } | undefined, shift: number) => shown ? coverOf({ rows: shown.rows, top: shown.top, left: shown.left + shift, measure: lineWidthOf }) : undefined
       const covers = [coverOfCard(paint, 0), coverOfCard(modal, 0), coverOfCard(quick, chatOffset), coverOfCard(asideCard, chatOffset), coverOfCard(rewind, chatOffset), coverOfCard(goalView, chatOffset), coverOfCard(returnView, chatOffset), coverOfCard(psView, chatOffset), coverOfCard(preview, chatOffset)].filter((cover) => cover !== undefined)
       const previewPlacement = preview?.placement && !paint ? [{ ...preview.placement, col: preview.placement.col + chatOffset }] : []
-      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, toast.length ? [] : [...uncovered([...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])], covers), ...previewPlacement])
+      state.drawnRows = withToast(layered(withSidebar))
+      input.screen.draw(state.drawnRows, paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, toast.length ? [] : [...uncovered([...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])], covers), ...previewPlacement])
     } else {
       if (state.rightTick) {
         clearInterval(state.rightTick)
@@ -281,7 +284,8 @@ export function createRender(ctx: AppContext, actions: {
       const pageCursor = state.page === "memory-assistant" && state.memoryAssistant ? memoryAssistantCursor(state.memoryAssistant, pageWidth, height - (state.tuiProfile.showStatus && state.tuiProfile.pageFooter ? actions.statusRows(pageWidth).length : 0)) : state.page === "compaction" ? state.compactionCursor : undefined
       const shiftedPageCursor = pageCursor ? { ...pageCursor, col: pageCursor.col + chatOffset } : undefined
       const sidebarPlacements = sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : []
-      input.screen.draw(withToast(layered(rows)), paint?.cursor ?? (modal ? undefined : shiftedPageCursor), paint || modal || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...sidebarPlacements])
+      state.drawnRows = withToast(layered(rows))
+      input.screen.draw(state.drawnRows, paint?.cursor ?? (modal ? undefined : shiftedPageCursor), paint || modal || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...sidebarPlacements])
     }
   }
 

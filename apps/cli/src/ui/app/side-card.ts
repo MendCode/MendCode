@@ -1,5 +1,6 @@
 import type { AsideThread } from "@mendcode/protocol"
 import { fit } from "../../view/deck"
+import { fieldLine } from "../../view/editor"
 import { renderMarkdown } from "../../view/markdown"
 import type { MarkdownStyle } from "../../view/markdown-style"
 import { PROMPT_MARGIN } from "../../view/prompt-chrome"
@@ -106,13 +107,14 @@ export function renderSideCard(chat: SideChatState, input: CardInput): SideCard 
   if (chat.drawn) chat.drawn = { ...chat.drawn, headerRow: 0, header: [{ from: closeFrom - 1, to: inner + 1, action: { kind: "close" } }], actions: lines.map(actionsOf) }
 
   const lead = `${input.lead} `
-  const field = input.typed ? sideInput(input.typed.text, input.typed.cursor, inner - textWidth(lead)) : sideInput(chat.draft, chat.editor.cursor.col, inner - textWidth(lead))
+  const typed = input.typed ? sideInput(input.typed.text, input.typed.cursor, inner - textWidth(lead)) : undefined
+  const field: { line: Line; cursor: number } = typed ? { line: typed.text ? [{ text: typed.text, fg: "text" }] : [], cursor: typed.cursor } : chat.draft ? fieldLine(chat.editor, inner - textWidth(lead)) : { line: [], cursor: 0 }
   const hint = chat.view === "list" ? "↑↓ pick · enter open" : chat.view === "entry" ? "pgup/pgdn scroll" : hidden && lines.length ? "Ask… · pgup shows the last answer" : shown.length ? "" : "Ask…"
   const rows: Line[] = [
     top,
     ...shown.map(row),
     ...(shown.length ? [[margin, { text: ascii ? `${box.v}${box.h.repeat(width - 2)}${box.v}` : `├${box.h.repeat(width - 2)}┤`, fg: TONE, dim: true }] as Line] : []),
-    row([{ text: lead, fg: TONE, bold: true }, field.text ? { text: field.text, fg: "text" } : { text: keyText(hint), fg: "muted" }]),
+    row([{ text: lead, fg: TONE, bold: true }, ...(field.line.length ? field.line : [{ text: keyText(hint), fg: "muted" as const }])]),
     [margin, { text: `${box.bl}${box.h.repeat(width - 2)}${box.br}`, fg: TONE }],
   ]
   return { rows, cursor: { row: rows.length - 2, col: PROMPT_MARGIN + 2 + textWidth(lead) + field.cursor } }

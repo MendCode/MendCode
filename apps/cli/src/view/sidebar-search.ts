@@ -375,7 +375,7 @@ export function renderSidebarSearch(input: SearchDraw): { rows: Line[]; hits: Ar
   const count = index.topCount < index.hitCount ? `${index.topCount}/${index.hitCount}` : String(index.hitCount)
   const field: Line = [{ text: "/ ", fg: "muted" }, { text: input.query, fg: "text" }, { text: " ", bg: "primary" }]
   body.push({ line: spread(field, [{ text: input.query && !index.hitCount ? "0" : count, fg: input.query && !index.hitCount ? "warning" : "muted" }], inner) })
-  body.push({ line: [{ text: "↑↓ move  ↵ open  esc back", fg: "muted" }] })
+  body.push({ line: [{ text: inner >= 31 ? "↑↓ move ↵ open tab all esc back" : "↑↓ move  ↵ open  esc back", fg: "muted" }] })
   body.push({ line: [] })
   const hits: Array<{ row: number; id: string }> = []
   const detailRows = 2

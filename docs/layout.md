@@ -528,6 +528,10 @@ A double click selects the word under the pointer (letters, digits and `_`, plus
 and a triple click the whole wrapped line, in the transcript or the prompt; like a drag, releasing copies it (`copyOnSelect`) or keeps it for
 `ctrl+c`. Two presses count as a double click when they land on the same cell within 450 ms.
 
+The other boxes you write in select and copy the same way: the [Scratchpad](editor.md#scratchpad-editor), the side chat, the note for a
+compaction, a plan and its comments, a commit message, the pull request and publish fields, your own answer to a question, the memory
+assistant and the export's file name. `ctrl+c` copies what is selected there, with the mouse or with Shift and the arrows.
+
 ### Mouse scrolling and paste
 
 While you are scrolled up, the

@@ -16,7 +16,7 @@ import type { PanelRows } from "./request-panel"
 
 export type QuestionDraft = { requestId: string; tab: number; choice: number; answers: string[][]; custom: string[]; editing: boolean; scroll: number }
 /** The text field of the custom answer: the editor's rows laid out at `questionFieldWidth` and the cursor among them. */
-export type QuestionField = { lines: readonly string[]; row: number; col: number }
+export type QuestionField = { lines: readonly string[]; row: number; col: number; /** The same rows with what is selected in them. */ drawn?: readonly Line[] }
 /** The rows of a card, its click regions and where the terminal cursor goes (the field's caret, or the highlighted row). */
 export type QuestionCard = PanelRows & { cursor?: { row: number; col: number } }
 
@@ -81,7 +81,7 @@ function answerRows(input: { width: number; question: QuestionInfo; draft: Quest
       const empty = lines.length === 1 && lines[0] === ""
       lines.forEach((text, at) => {
         const head: Span[] = at === 0 ? lead(index, true) : hang
-        const body: Span[] = empty ? [{ text: CUSTOM_LABEL, fg: "muted", dim: true }] : [{ text, fg: "text" }]
+        const body: Span[] = empty ? [{ text: CUSTOM_LABEL, fg: "muted", dim: true }] : input.field?.drawn?.[at] ?? [{ text, fg: "text" }]
         rows.push({ line: [...head, ...body], fill: "element" })
       })
       cursor = { row: from + input.field.row, col: LEFT + indent + input.field.col }
