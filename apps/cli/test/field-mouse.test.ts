@@ -5,6 +5,10 @@ import { b63Harness } from "./b63-fixtures"
 import { b59Harness } from "./b59-harness"
 import { gitApp, keys, settle } from "./git-page-helpers"
 import { planHarness } from "./plan-review-harness"
+import { createFieldMouse } from "../src/ui/app/field-mouse"
+import type { AppContext } from "../src/ui/app/context"
+import { createEditor } from "../src/view/editor"
+import { messageRows } from "../src/view/git-commit-page"
 import { AUTOSCROLL_MS } from "../src/ui/app/mouse-selection"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 
@@ -40,15 +44,16 @@ async function sweep(h: App, from: string, to = from) {
   return shown
 }
 
-function padApp(options: { copyOnSelect?: boolean; note?: string } = {}) {
+function padApp(options: { copyOnSelect?: boolean; note?: string; /** The side chat in the right panel, so its field stays on screen beside the pad. */ beside?: true } = {}) {
   const dataDir = tempDir()
-  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...(options.copyOnSelect === undefined ? {} : { copyOnSelect: options.copyOnSelect }) })
-  const h = appHarness({ dataDir, directory: "/work/app", height: 30, reply(command) {
+  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...(options.copyOnSelect === undefined ? {} : { copyOnSelect: options.copyOnSelect }), ...(options.beside ? { rightSidebar: true, sidebarWidgets: [{ type: "sidechat", options: {} }] } : {}) } as typeof DEFAULT_TUI_PROFILE)
+  const h = appHarness({ dataDir, ...(options.beside ? { width: 200 } : {}), directory: "/work/app", height: 30, reply(command) {
     if (command.type === "scratchpad.get") return { ok: true, result: { text: options.note ?? "" } } as unknown as CommandReply
     return command.type === "scratchpad.set" ? { ok: true } : undefined
   } })
-  conversation(h.sessionId, h.app.onEvent).exchange("hello", "an answer to read")
-  return h
+  const chat = conversation(h.sessionId, h.app.onEvent)
+  chat.exchange("hello", "an answer to read")
+  return { ...h, chat }
 }
 
 /** The pad names the key that leaves it only while it has the keyboard. */
@@ -157,6 +162,55 @@ describe("the scratch pad", () => {
   })
 })
 
+describe("several boxes on one screen", () => {
+  const draft = async (h: App) => { await h.type("/btw \r"); await h.type("draft words"); return find(h, "draft words") }
+
+  test("a press on the side chat's field while the note is edited gives it the typing", async () => {
+    const h = padApp({ note: "alpha beta", beside: true })
+    await draft(h)
+    await h.type("\x1b")
+    await h.type("/scratch\r")
+    expect(editing(h)).toBe(true)
+    const at = find(h, "draft words")
+    await h.app.onKey(press(at.col, at.row))
+    await h.app.onKey(release(at.col, at.row))
+    await h.type("X")
+    find(h, "Xdraft words")
+    find(h, "alpha beta")
+    expect(editing(h)).toBe(false)
+  })
+
+  test("ctrl+c copies what was selected last, not what another box still shows selected", async () => {
+    const h = padApp({ copyOnSelect: false, note: "alpha beta", beside: true })
+    await draft(h)
+    await sweep(h, "draft")
+    await h.type("\x1b")
+    await h.type("/scratch\r")
+    await sweep(h, "beta")
+    expect(lit(h)).toBe("beta")
+    await h.type("\x03")
+    expect(copied(h)).toEqual(["beta"])
+    await sweep(h, "alpha")
+    await sweep(h, "words")
+    expect(lit(h)).toBe("words")
+    await h.type("\x03")
+    expect(copied(h).slice(1)).toEqual(["words"])
+  })
+
+  test("a note scrolled away from its cursor shows no caret, and shows it again when it is back", async () => {
+    const h = padApp({ note: Array.from({ length: 30 }, (_, i) => `note line ${i}`).join("\n") })
+    await h.type("/scratch\r")
+    const { row, col } = find(h, "note line 29")
+    expect(h.cursors.at(-1)).toEqual({ row, col: col + "note line 29".length })
+    for (let i = 0; i < 20; i++) await h.app.onKey(wheel(col, row, false))
+    await h.type("")
+    expect(h.cursors.at(-1)).toBeUndefined()
+    for (let i = 0; i < 20; i++) await h.app.onKey(wheel(col, row, true))
+    await h.type("")
+    expect(h.cursors.at(-1)).toEqual({ row, col: col + "note line 29".length })
+  })
+})
+
 describe("the other boxes with an editor of their own", () => {
   test("a commit message", async () => {
     const app = await gitApp()
@@ -232,15 +286,43 @@ describe("the other boxes with an editor of their own", () => {
     expect(copied(h)).toEqual(["the tests\nand the docs"])
   })
 
+  test("a commit message's row keeps its last character under the mouse when the cursor's block pushes it", async () => {
+    const editor = createEditor()
+    editor.insert("abcdefghij")
+    editor.moveTo(3)
+    const state = { drawnRows: messageRows(editor, 11, 1, true, ""), tuiProfile: DEFAULT_TUI_PROFILE } as Record<string, unknown>
+    const fields = createFieldMouse({ state, now: () => 0, requestFrame() {}, copyText() {} } as unknown as AppContext, () => {})
+    expect(state.drawnRows).toMatchObject([[{ text: "abc" }, { text: "█" }, { text: "defghij" }]])
+    expect(fields.onMouse(press(10, 0), undefined)).toBe(true)
+    expect(editor.cursorOffset).toBe(9)
+  })
+
+  test("a long answer to a question takes only the presses on the rows it shows", async () => {
+    const h = padApp()
+    const turnId = ids("turn"), requestId = ids("request")
+    h.chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+    h.chat.emit({ type: "server.request", requestId, turnId, kind: "question", title: "Images", detail: "How?", options: [{ label: "One" }, { label: "Two" }] })
+    h.app.render()
+    await h.type("3")
+    await h.type(`${"filler ".repeat(500)}the end`)
+    const end = find(h, "the end")
+    const shown = h.text().findIndex((line) => line.includes("filler"))
+    expect(shown).toBeGreaterThan(2)
+    await h.app.onKey(press(end.col, shown - 2))
+    await h.app.onKey(release(end.col, shown - 2))
+    await h.type("Z")
+    find(h, "the endZ")
+  })
+
   test("the answer typed to a question", async () => {
     const h = padApp()
     const turnId = ids("turn"), requestId = ids("request")
-    const chat = conversation(h.sessionId, h.app.onEvent)
-    chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
-    chat.emit({ type: "server.request", requestId, turnId, kind: "question", title: "Images", detail: "How?", options: [{ label: "One" }, { label: "Two" }] })
+    h.chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+    h.chat.emit({ type: "server.request", requestId, turnId, kind: "question", title: "Images", detail: "How?", options: [{ label: "One" }, { label: "Two" }] })
     h.app.render()
     await h.type("3")
     await h.type("my own answer")
+    expect(h.text().join("\n")).toContain("How?")
     expect(await sweep(h, "own answer")).toBe("own answer")
     expect(copied(h)).toEqual(["own answer"])
   })

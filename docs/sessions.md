@@ -405,7 +405,7 @@ Write while a turn runs and you get a short answer right away, under your messag
 
 The chat's own model answers, from a copy of the conversation as it stands, as if it had paused for a moment. The copy runs no tools and changes nothing. It is told not to say that something is finished while it still runs, and to say so when it does not know. No other model answers in its place.
 
-Your message still goes to the agent as described above, with a note of what you were told, so the agent does not contradict it. The short answer itself is not stored, and only the terminals open at that moment show it.
+Your message still goes to the agent as described above, with a note of what you were told, so the agent does not contradict it. The transcript never holds the short answer, and only the terminals open at that moment show it; the note, once the agent read it, is part of its own conversation. Take the message back or rewrite it before the agent reads it and the note goes too.
 
 What it costs depends on the engine:
 

@@ -440,17 +440,17 @@ export function createChatRows(ctx: AppContext, actions: {
       return state.transcript.viewport(tw, bodyHeight, offset)
     }
     let visible = readable ? look() : []
-    // A window that grew down to the newest row is at the bottom again, and follows it.
-    if (resized) {
-      localState.follow = localState.offset === 0
-      if (localState.follow) localState.unseen = 0
-    }
     // The newest prompt, once it has scrolled up out of view, stays pinned under the top bar (one muted row taken from the transcript).
     const pinned = !inlineBody && !home && !cleared && state.tuiProfile.stickyPrompt && bodyHeight > STICKY_MIN_BODY ? stickyPrompt(visible, width) : undefined
     if (pinned) {
       topbar = [...topbar, pinned]
       bodyHeight -= 1
       visible = look()
+    }
+    // A window that grew down to the newest row is at the bottom again, and follows it; asked once the pinned prompt took its row.
+    if (resized) {
+      localState.follow = localState.offset === 0
+      if (localState.follow) localState.unseen = 0
     }
     // The "jump to latest" button: a pill whenever the view is off the bottom, with how many rows arrived below while it was. A click or End (with
     // an empty prompt) follows the newest output again. It never covers text: on the last row when that row is clear under it, else on a row of
@@ -620,7 +620,9 @@ export function createChatRows(ctx: AppContext, actions: {
     const cursor = findRow ? { row: bodyEnd + above.length - 1, col: Math.min(width - 1, findRow.cursor) } : side ? { row: bodyEnd + above.length + popup.length + side.cursor.row, col: Math.min(width - 1, side.cursor.col) } : asking && request?.cursor ? { row: requestTop + request.cursor.row, col: Math.min(width - 1, request.cursor.col) } : state.editingScratch && state.scratchCursor ? { row: dockTop + state.scratchCursor.row, col: state.scratchCursor.col } : replacement ? { row: bodyEnd + above.length + popup.length + frame.top.length + replacement.cursor.row, col: replacement.cursor.col } : { row: rawReplacement ? Math.min(cursorRow, bodyEnd + above.length + popup.length + frame.top.length + Math.max(0, rawReplacement.length - 1)) : cursorRow, col: Math.min(width - 1, frame.inset + textWidth(before)) }
     // The prompt's first text row: cards above the prompt end over it, so a prompt of several rows is never covered.
     const promptFirst = bodyEnd + above.length + popup.length + promptTop.length
-    return { rows, placements, cursor, panel, promptFirst, ...(side ? { sideCard: { top: promptFirst, height: side.rows.length } } : {}), body: { top: topbar.length, end: topbar.length + body.length } }
+    // The note scrolled away from its cursor: no caret, rather than one where typing does not go.
+    const caretAway = !findRow && !side && !(asking && request?.cursor) && state.editingScratch !== undefined && !!state.scratchArea && !state.scratchCursor
+    return { rows, placements, cursor, ...(caretAway ? { caretAway } : {}), panel, promptFirst, ...(side ? { sideCard: { top: promptFirst, height: side.rows.length } } : {}), body: { top: topbar.length, end: topbar.length + body.length } }
   }
 
   /** The usage-limit bar through the `notice` slot; chip regions are the ones the view named, each checked against the real chips. */

@@ -173,8 +173,10 @@ export function createKeys(ctx: AppContext, actions: {
   const fields = createFieldMouse(ctx, (box) => {
     const chat = sideChat(ctx)
     chat.kept = undefined
+    if (box === ctx.scratchEditor) chat.focused = false
     if (box !== chat.editor) return
     chat.focused = true
+    if (state.editingScratch) actions.endScratchEdit()
     state.sidebarFocus = false
     state.rightFocus = false
   })

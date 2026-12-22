@@ -77,7 +77,7 @@ export function renderPlanReviewPage(input: { record: PlanReviewRecord; draft: P
   // Keep a single header hint row even on a narrow terminal.
   const rows: Line[] = [spread(header, [{ text: hints, fg: "muted" }], width), [], ...grid.map((row) => [{ text: "  " }, ...row]), [{ text: draft.note || (body.length > visible ? `${draft.scroll + 1}–${Math.min(body.length, draft.scroll + visible)} / ${body.length}` : ""), fg: draft.note ? "warning" : "muted" }]]
   while (rows.length < height) rows.push([])
-  const cursor = editing ? { row: 2 + 2 + Math.max(0, Math.min(visible - 1, cursorRow - draft.scroll)), col: 2 + (compact ? 0 : 2) + textWidth(graphemes(draft.editor.text).slice(visual[cursorRow]!.start, draft.editor.cursorOffset).join("")) } : undefined
+  const cursor = editing && cursorRow >= draft.scroll && cursorRow < draft.scroll + visible ? { row: 2 + 2 + cursorRow - draft.scroll, col: 2 + (compact ? 0 : 2) + textWidth(graphemes(draft.editor.text).slice(visual[cursorRow]!.start, draft.editor.cursorOffset).join("")) } : undefined
   return { rows: rows.slice(0, height).map((row) => fit(row, width)), ...(cursor ? { cursor: { row: Math.min(height - 1, cursor.row), col: Math.min(width - 1, cursor.col) } } : {}) }
 }
 

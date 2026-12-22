@@ -98,11 +98,12 @@ export type EditorRow = ReturnType<typeof editorRows>[number]
 /**
  * What a drawn span of an editable box says about itself, so the mouse finds the text wherever the layout put it
  * (ui/app/field-mouse.ts): its editor, the row of the box it is on, the rows and cells of the box, whether it is a one-row field that
- * scrolls sideways (`fieldLine`), and whether the row draws the cursor as a block of its own. A symbol, so cloning a row for a custom
+ * scrolls sideways (`fieldLine`), and whether the row draws the cursor as a block of its own, and whether
+ * the card around it may show only some of its rows (`cut`). A symbol, so cloning a row for a custom
  * view leaves the editor out.
  */
 export const FIELD = Symbol("field")
-export type FieldMark = { editor: Editor; row: number; rows: number; width: number; line?: true; block?: true }
+export type FieldMark = { editor: Editor; row: number; rows: number; width: number; line?: true; block?: true; cut?: true }
 
 export const markField = (line: Line, mark: FieldMark): Line => line.map((span) => ({ ...span, [FIELD]: mark }))
 
@@ -113,11 +114,11 @@ function selectedSpans(chars: readonly string[], from: number, to: number): Line
 }
 
 /** Row `row` of a box of `rows` rows that shows `visual` of `editor`: its text, what is selected in it, and where it is. */
-export function fieldRow(editor: Editor, visual: EditorRow, { row, rows }: { row: number; rows: number }): Line {
+export function fieldRow(editor: Editor, visual: EditorRow, { row, rows, cut }: { row: number; rows: number; cut?: true }): Line {
   const selection = editor.selection
   const from = selection ? Math.max(0, selection.start - visual.start) : 0
   const to = selection ? Math.min(visual.end - visual.start, selection.end - visual.start) : 0
-  return markField(to > from ? selectedSpans(graphemes(visual.text), from, to) : [{ text: visual.text, fg: "text" }], { editor, row, rows, width: editor.visualWidth })
+  return markField(to > from ? selectedSpans(graphemes(visual.text), from, to) : [{ text: visual.text, fg: "text" }], { editor, row, rows, width: editor.visualWidth, ...(cut ? { cut } : {}) })
 }
 
 /**

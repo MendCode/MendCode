@@ -15,12 +15,16 @@ import { AUTOSCROLL_MAX_ROWS, AUTOSCROLL_MS, DOUBLE_CLICK_MS } from "./mouse-sel
 /** A drag past the end of a one-row field moves its text by at most this many characters a step. */
 const AUTOSCROLL_MAX_CELLS = 8
 
-type Box = { editor: Editor; top: number; left: number; rows: number; width: number; line: boolean }
+/** `shown`: the screen rows a press counts on, when the card that holds the box shows only some of its rows. `block`: the row that draws the cursor as a cell of its own. */
+type Box = { editor: Editor; top: number; left: number; rows: number; width: number; line: boolean; shown?: { from: number; to: number }; block?: number }
 /** A cell of a box as text: the grapheme offset under it, whether there is one there, and the row it is on (its text, first offset and cell). */
 type Spot = { at: number; over: boolean; text: string; start: number; col: number; row: number }
 
 const cells = (chars: readonly string[]) => textWidth(chars.join(""))
-const inside = (box: Box, point: Point) => point.row >= box.top && point.row < box.top + box.rows && point.col >= box.left && point.col < box.left + box.width
+const inside = (box: Box, point: Point) => {
+  const { from, to } = box.shown ?? { from: box.top, to: box.top + box.rows }
+  return point.row >= from && point.row < to && point.col >= box.left && point.col < box.left + box.width + (point.row === box.block ? 1 : 0)
+}
 
 /** How many of `chars` start before cell `col`. */
 function charsBefore(chars: readonly string[], col: number): number {
@@ -43,7 +47,10 @@ export function createFieldMouse(ctx: AppContext, focus: (editor: Editor) => voi
       let left = 0
       for (const span of row) {
         const mark = span[FIELD]
-        if (mark && !found.has(mark.editor)) found.set(mark.editor, { editor: mark.editor, top: y - mark.row, left, rows: mark.rows, width: mark.width, line: mark.line === true })
+        const known = mark && found.get(mark.editor)
+        if (known?.shown) known.shown.to = y + 1
+        if (mark && !known) found.set(mark.editor, { editor: mark.editor, top: y - mark.row, left, rows: mark.rows, width: mark.width, line: mark.line === true, ...(mark.cut ? { shown: { from: y, to: y + 1 } } : {}) })
+        if (mark?.block) found.get(mark.editor)!.block = y
         left += textWidth(span.text)
       }
     })
@@ -54,7 +61,7 @@ export function createFieldMouse(ctx: AppContext, focus: (editor: Editor) => voi
   function spotAt(box: Box, point: Point, pressed = false): Spot {
     const { editor } = box
     const chars = graphemes(editor.text)
-    let col = Math.max(0, Math.min(box.width - 1, point.col - box.left))
+    let col = Math.max(0, Math.min(box.width - (pressed && point.row === box.block ? 0 : 1), point.col - box.left))
     if (box.line) {
       col += cells(chars.slice(0, editor.view?.top ?? 0))
       let at = 0
@@ -150,6 +157,11 @@ export function createFieldMouse(ctx: AppContext, focus: (editor: Editor) => voi
     lastPress = { at: now, point, count: again ? lastPress!.count + 1 : 1 }
     // What is selected here replaces a selection kept anywhere else, so ctrl+c copies what was chosen last.
     state.selection = undefined
+    for (const { editor } of boxes()) {
+      if (editor === box.editor || !editor.selection) continue
+      editor.moveTo(editor.cursorOffset)
+      holdView(editor)
+    }
     const anchor = spotAt(box, point, true)
     box.editor.moveTo(anchor.at, shift)
     holdView(box.editor)
@@ -222,7 +234,9 @@ export function createFieldMouse(ctx: AppContext, focus: (editor: Editor) => voi
     drag = undefined
     stop()
     if (key !== "\x03" || state.selection?.moved) return false
-    const box = boxes().find((one) => one.editor.selection)
+    // The box that has the keyboard first: another one may still show what was selected in it before.
+    const chosen = boxes().filter((one) => one.editor.selection)
+    const box = chosen.find((one) => state.editingScratch && one.editor === ctx.scratchEditor) ?? chosen[0]
     if (!box) return false
     copyFrom(box.editor)
     return true

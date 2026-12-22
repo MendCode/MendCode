@@ -249,6 +249,7 @@ describe("a new chat in the same project", () => {
     const run = (args: object) => threadsTool.execute({ action: "start", text: "hi", ...args } as never, { threads: h.threads(a) } as never)
     expect((await run({ model: "missing" })).output).toContain("unknown model missing")
     expect((await run({ model: "careful", effort: "xhigh" })).output).toContain("supports low, medium")
+    expect((await run({ model: "plain", effort: "bogus" })).output).toContain("unknown effort bogus")
     expect((await run({ effort: "low" })).output).toContain("effort needs model")
     expect((await run({ text: "x".repeat(4_001) })).output).toContain("No chat was opened")
     expect(await count()).toBe(before)

@@ -92,6 +92,13 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ### Fixed
 
+- A chat opened with an effort that does not exist is refused, instead of opening on the default model.
+- When Claude Code cannot compact, its running process goes back to its normal compaction point, and a compaction long after the last call is no longer missed when the chat resumes.
+- Making the window taller while reading near the end no longer hides the last row without the button to jump to it.
+- A queued message you take back or rewrite no longer reaches the agent through the note about its quick answer, and a quick answer never starts a web search or another tool the provider runs.
+- Quick answers in Claude Code chats respect the budget, and what a failed one cost is counted.
+- `/context` no longer shows a message or a file larger than the whole context, and keeps the provider's count of the last call apart from Claude Code's estimate.
+- With several text boxes on screen, a click gives the typing to the one clicked, `ctrl+c` copies what you selected last, and a box scrolled away from its cursor shows none.
 - A program tied to one folder can no longer tuck away or snooze chats of another folder.
 - Pressing `x` twice quickly on the open chat no longer leaves you in one that was just put away, and an undo pressed while a move fails takes back nothing older.
 - Another hour for a snoozed chat is now the hour of the chats that went with it, two chats snoozed by name each come back at their own hour, and searches and filters work in Later.

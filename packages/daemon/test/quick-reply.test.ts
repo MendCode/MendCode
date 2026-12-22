@@ -219,7 +219,9 @@ describe("in the daemon", () => {
     expect(taken[1]).toContain('The user wrote "how is it going?" and was told "Going well."')
     expect(taken[1]).toEndWith("how is it going?")
     await until(() => events.filter((entry) => entry.type === "turn.completed").length === 2)
-    expect(JSON.stringify(events.filter((entry) => entry.type === "item.completed" && "text" in entry && entry.text === "how is it going?"))).not.toContain("MendCode note")
+    const asked = events.filter((entry) => entry.type === "item.started" && entry.kind === "user_message").map((entry) => "itemId" in entry && entry.itemId)
+    expect(asked).toHaveLength(2)
+    expect(events.flatMap((entry) => (entry.type === "item.completed" && entry.itemId === asked[1] ? [entry.text] : []))).toEqual(["how is it going?"])
     await client.send({ type: "user.submit", sessionId, text: "/say next", attachments: [] })
     await until(() => taken.length === 3)
     expect(taken[2]).toBe("/say next")
@@ -234,6 +236,31 @@ describe("in the daemon", () => {
     await pause(QUICK_REPLY.waitMs + 400)
     expect(helper).toEqual([])
     expect(globals.some((entry) => entry.type === "quick.reply")).toBe(false)
+  }, 15_000)
+
+  test("a message taken back or rewritten after its answer leaves nothing for the agent to read", async () => {
+    for (const change of ["remove", "edit"] as const) {
+      const { client, sessionId, events, globals, taken } = await boot("balanced")
+      await client.send({ type: "user.submit", sessionId, text: "/tool 2500", attachments: [] })
+      await until(() => events.some((entry) => entry.type === "turn.started"))
+      const sent = await client.send({ type: "user.submit", sessionId, text: "drop the table", attachments: [] })
+      const queueId = (sent.ok ? sent.result?.queueId : "") as never
+      await until(() => globals.some((entry) => entry.type === "quick.reply"))
+      expect(await client.send(change === "remove" ? { type: "queue.remove", sessionId, queueId } : { type: "queue.edit", sessionId, queueId, text: "/say keep it" })).toMatchObject({ ok: true })
+      if (change === "remove") await client.send({ type: "user.submit", sessionId, text: "/say keep it", attachments: [] })
+      await until(() => taken.length === 2)
+      expect(taken[1]).toBe("/say keep it")
+    }
+  }, 25_000)
+
+  test("a chat of another program asks for nothing once the budget is spent", async () => {
+    const { client, sessionId, events, calls } = await boot("balanced")
+    await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await client.send({ type: "settings.set", patch: { budgets: { mode: "api-usage", stopUsd: 1, suppliedUsd: 2, prices: { "engine default": { input: 1, output: 1 } } } } })).toMatchObject({ ok: true })
+    await client.send({ type: "user.submit", sessionId, text: "how is it going?", attachments: [] })
+    await pause(QUICK_REPLY.waitMs + 400)
+    expect(calls).toEqual([])
   }, 15_000)
 
   test("a custom command written while a turn runs is no question to answer", async () => {

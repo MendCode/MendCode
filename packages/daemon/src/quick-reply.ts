@@ -112,8 +112,8 @@ export type QuickReplyInput = {
   told(sessionId: SessionId): ReadonlyArray<{ message: string; answer: string }>
   /** `lastModelAt`: when the agent's model last wrote something. */
   ask(input: { sessionId: SessionId; question: string; signal: AbortSignal; attachments: Added["attachments"]; lastModelAt: number | undefined }): Promise<string | undefined>
-  /** `full`: everything the answer was given to, for the agent's note; `message` only names the message it stands under. */
-  publish(reply: { sessionId: SessionId; queueId: QueueId; message: string; sentAt: number; text: string }, full: string): void
+  /** `full`: everything the answer was given to, for the agent's note, and the queue ids of those messages; `message` only names the message it stands under. */
+  publish(reply: { sessionId: SessionId; queueId: QueueId; message: string; sentAt: number; text: string }, full: string, queueIds: readonly string[]): void
   wait?: { first: number; second: number }
 }
 
@@ -155,7 +155,7 @@ export function createQuickReplies(input: QuickReplyInput) {
       // The agent was faster: its own words are the answer.
       if (!text || stopped || state(entry.event) === "settled") return
       const shown = entry.event.displayText ?? entry.event.text
-      input.publish({ sessionId, queueId: entry.event.queueId, message: shown.slice(0, 200), sentAt: entry.event.at, text }, messages.map((message) => message.displayText ?? message.text).join("\n\n"))
+      input.publish({ sessionId, queueId: entry.event.queueId, message: shown.slice(0, 200), sentAt: entry.event.at, text }, messages.map((message) => message.displayText ?? message.text).join("\n\n"), messages.map((message) => message.queueId))
     } catch {
       // No answer, no network, over budget, a deleted session: the message waits for the agent as it always did.
     } finally { calls.delete(call) }

@@ -150,7 +150,7 @@ import { loadSystemPrompt, createSkillLoader, type SkillLoader } from "@mendcode
 import { systemPartsWith } from "./extensions/prompt-files"
 import { packageContextCost } from "./package-context"
 import { createSessionAutomation } from "./session-automation"
-import { readContextWindow, windowOverride } from "./session-context-window"
+import { lastMeasuredContext, readContextWindow, windowOverride } from "./session-context-window"
 import { sessionContextWindow } from "./model-context-window"
 import { createMentionRouting, expandAgentMentions, leadingMention } from "./agent-mentions"
 import type { createRestSessions } from "./session-rest"
@@ -2615,6 +2615,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function observeQuickReplies(event: SessionEvent) {
     // An undone message takes with it what was said about it.
     if (event.type === "turn.reverted") return sideNotes.forget(event.sessionId)
+    if (event.type === "queue.edited") return sideNotes.withdraw(event.sessionId, event.queueId)
     if (event.type !== "queue.added" || event.origin !== "tui" || event.program || event.notice || event.shell || event.compact) return
     // A custom command is no question to answer: its text was written by whoever made it.
     if (event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
@@ -2628,6 +2629,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
       told: sideNotes.pending,
       ask: async ({ lastModelAt, ...request }) => {
+        // The native engine checks the budget at its own call; another program's side question is checked here, as its turns are.
+        const model = turnRuns.get(request.sessionId)?.model ?? modelOfTurn(request.sessionId, undefined)
+        if (options.info?.engine !== "native" || modelEngine(model, catalog) || model.model.startsWith("acp:")) await budgets.guard({ model: model.model, signal: request.signal })
         const answer = await rawEngine.sideAnswer?.({ ...request, cache: cacheSince(request.sessionId, lastModelAt) })
         if (answer?.usage) {
           budgets.record(answer.usage)
@@ -2635,8 +2639,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         return answer?.text
       },
-      publish: (reply, full) => {
-        sideNotes.add(reply.sessionId, { message: full, answer: reply.text })
+      publish: (reply, full, queueIds) => {
+        sideNotes.add(reply.sessionId, { message: full, answer: reply.text, queueIds })
         const body: GlobalEvent = { type: "quick.reply", gseq: 0, at: clock.now(), ...reply }
         for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
       },
@@ -6044,6 +6048,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           globalSink.append({ type: "settings.changed", settings })
           return reply(connection, command.id, { ok: true, result: { ...result.result, remembered: { level: remembered.level, label: remembered.offer.label } } })
         }
+        if (result.ok && safe.type === "queue.remove") sideNotes.withdraw(safe.sessionId, safe.queueId)
         if (result.ok && safe.type === "turn.cancel") {
           continuity.cancelSession(safe.sessionId)
           await withdrawAsyncNotices(safe.sessionId)
@@ -7892,8 +7897,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const report = toolOwners?.size ? { ...withExtensions, rent: baseReport.rent!.map((entry) => toolOwners.has(entry.tool) ? { ...entry, owner: `extension:${toolOwners.get(entry.tool)}` } : entry) } : withExtensions
         const info = options.models ? catalogModel(options.models, report.model) : undefined
         // The provider's count of the last call, derived from what usage already stores (the `context` column stays empty for most providers); not once a compaction packed the history since.
-        const lastCall = report.measuredTokens === undefined ? store.recentUsage(command.sessionId, 1)[0] : undefined
-        const measured = lastCall && !store.readAfter(command.sessionId, lastCall.seq, 500).some((event) => event.type === "compaction.updated" && event.state === "packed") ? usageContext(lastCall) : undefined
+        const measured = report.measuredTokens === undefined ? lastMeasuredContext(store, command.sessionId) : undefined
         const measuredPart = measured !== undefined ? { measuredTokens: measured } : {}
         const override = windowOverride({ meta: store.meta, sessionId: command.sessionId, model: info, settings: store.settings.get() })
         if (override) return reply(connection, command.id, { ok: true, result: { ...report, ...measuredPart, sessionId: command.sessionId, contextWindow: override.tokens, ...(override.source === "session" ? { contextWindowOverride: true } : { contextWindowModelSetting: true }) } })

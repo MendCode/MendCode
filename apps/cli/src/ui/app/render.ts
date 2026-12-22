@@ -96,7 +96,7 @@ export function createRender(ctx: AppContext, actions: {
   sidebarShown: (width: number) => boolean
   /** Columns the left list takes (without the gap); 0 when it does not show. */
   sidebarCells: (width: number) => number
-  chatRows: (width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], toastRow?: Line, sideCard?: (input: { width: number; maxRows: number; lead: string }) => SideCard) => { rows: Line[]; placements: ImagePlacement[]; cursor: { row: number; col: number; }; panel?: { top: number; height: number } | undefined; promptFirst?: number; sideCard?: { top: number; height: number }; body: { top: number; end: number } }
+  chatRows: (width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], toastRow?: Line, sideCard?: (input: { width: number; maxRows: number; lead: string }) => SideCard) => { rows: Line[]; placements: ImagePlacement[]; cursor: { row: number; col: number; }; /** The cursor is scrolled out of the box that has the keyboard: none is drawn. */ caretAway?: true; panel?: { top: number; height: number } | undefined; promptFirst?: number; sideCard?: { top: number; height: number }; body: { top: number; end: number } }
   sidebarRows: (height: number) => Line[]
   memoryDirectory: ReturnType<typeof createMemory>["memoryDirectory"]
   memoryPageData: ReturnType<typeof createMemory>["memoryPageData"]
@@ -260,7 +260,7 @@ export function createRender(ctx: AppContext, actions: {
       const shiftedCursor = state.sidebarFocus && sidebarOn
         ? { row: state.sidebarHits?.find((hit) => hit.sessionId === (state.sidebarSelected ?? state.sessionId))?.row ?? 0, col: sessionsSide === "left" ? 3 : width - sidebarCells(width) + 3 }
         : { ...cursor, col: cursor.col + chatOffset }
-      const sideCursor = chat.open && chat.focused && right.right && !laid.sideCard && state.rightChatArea ? { row: state.rightChatArea.top + sideInputRow(state.rightChatArea.height), col: chatOffset + chatCols + 5 + fieldLine(chat.editor, right.right - 6).cursor } : shiftedCursor
+      const sideCursor = chat.open && chat.focused && right.right && !laid.sideCard && state.rightChatArea ? { row: state.rightChatArea.top + sideInputRow(state.rightChatArea.height), col: chatOffset + chatCols + 5 + fieldLine(chat.editor, right.right - 6).cursor } : laid.caretAway && !(state.sidebarFocus && sidebarOn) ? undefined : shiftedCursor
 
       // A picture stays unless a card is over it: the pet keeps its place while a picker or card opens elsewhere on the screen.
       const coverOfCard = (shown: { rows: Line[]; top: number; left: number } | undefined, shift: number) => shown ? coverOf({ rows: shown.rows, top: shown.top, left: shown.left + shift, measure: lineWidthOf }) : undefined

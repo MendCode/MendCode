@@ -2,13 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { z } from "zod"
 import type { SideQuestion } from "@mendcode/kernel"
 import { defineTool } from "@mendcode/tools"
-import { createNativeEngine, memoryHistory, type ModelEvent, type ModelProvider, type ModelRequest } from "../src"
+import { createNativeEngine, createResponsesProvider, memoryHistory, type ModelEvent, type ModelProvider, type ModelRequest } from "../src"
 import { callTool, echoTool, ids, stop, turn } from "./harness"
 
 const usage = (input: number, cacheRead: number): ModelEvent => ({ type: "usage", usage: { input, output: 10, reasoning: 0, cacheRead, cacheWrite: 0 } })
 
 /** A turn held in its first tool while a question is asked about it. */
-async function paused(options: { before?: ModelEvent; first?: ModelEvent; aside: ModelEvent[]; again?: ModelEvent[] }) {
+async function paused(options: { before?: ModelEvent; first?: ModelEvent; aside: ModelEvent[]; again?: ModelEvent[]; hosted?: true; fails?: true }) {
   let release!: () => void
   let running!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
@@ -20,15 +20,17 @@ async function paused(options: { before?: ModelEvent; first?: ModelEvent; aside:
   const asides: ModelRequest[] = []
   const provider: ModelProvider = {
     id: "scripted", model: "script-1",
+    ...(options.hosted ? { cacheBinding: async () => ({ provider: "openai", model: "script-1", endpoint: "https://api.openai.com/v1", auth: "api" as const, transport: "responses" as const, account: "a" }) } : {}),
     async *stream(request) {
       const last = request.messages.at(-1) as { role: string; content?: unknown }
       const aside = last.role === "user" && String(last.content).startsWith("how is it going?")
       ;(aside ? asides : requests).push({ ...request, messages: structuredClone(request.messages) })
+      if (aside && options.fails && asides.length > 1) throw new Error("offline")
       yield* aside ? (asides.length > 1 && options.again) || options.aside : main.shift()!
     },
   }
   const history = memoryHistory()
-  const engine = createNativeEngine({ provider, tools: [wait, echoTool], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "Summarize", compactAtTokens: 500_000 })
+  const engine = createNativeEngine({ provider, tools: [wait, echoTool], history, cwdFor: () => "/repo", system: () => "sys", compactionPrompt: "Summarize", compactAtTokens: 500_000, ...(options.hosted ? { hostedTools: () => ["web_search" as const], cacheConfig: () => ({ mode: "smart" }) as never } : {}) })
   const sessionId = ids("session")
   const run = turn({ text: "do the work", sessionId, mode: () => "full" })
   const done = engine.runTurn(run.input)
@@ -86,6 +88,27 @@ describe("a question about the running turn", () => {
     const words = await paused({ first: usage(100, 90_000), aside: [usage(200, 90_000), ...callTool("wait", {})], again: [usage(210, 90_000), ...stop("Waiting.")] })
     expect(await words.ask()).toMatchObject({ text: "Waiting.", usage: { input: 410, output: 20, cacheRead: 180_000 } })
     expect((await words.finish()).runs).toBe(1)
+  })
+
+  test("a tool the provider runs itself is named, to read the cache, and forbidden", async () => {
+    const h = await paused({ first: usage(100, 90_000), aside: stop("Going."), hosted: true })
+    expect(await h.ask()).toMatchObject({ text: "Going." })
+    // The cache is found under the same key: forbidding the tools changes nothing of the prefix.
+    const key = h.asides[0]!.cacheKeyForBody!
+    expect(key({ model: "m", tool_choice: "none", tools: [] })).toBe(key({ model: "m", tool_choice: "auto", tools: [] })!)
+    expect(key({ model: "other", tool_choice: "auto", tools: [] })).not.toBe(key({ model: "m", tool_choice: "auto", tools: [] }))
+    expect([h.asides[0]!.hostedTools, h.asides[0]!.noTools, h.requests[0]!.noTools]).toEqual([["web_search"], true, undefined])
+    await h.finish()
+    let body: Record<string, unknown> = {}
+    const provider = createResponsesProvider({ id: "openai", baseUrl: "https://api.example/v1", model: "m", authHint: "k", headers: async () => ({}), fetch: (async (_url: unknown, init?: { body?: unknown }) => { body = JSON.parse(String(init?.body)); return new Response("", { status: 400 }) }) as never })
+    try { for await (const _ of provider.stream({ ...h.asides[0]!, signal: new AbortController().signal })); } catch {}
+    expect(body).toMatchObject({ tool_choice: "none", tools: expect.arrayContaining([expect.objectContaining({ type: "web_search" })]) })
+  })
+
+  test("what the first call cost is told although the second fails", async () => {
+    const h = await paused({ first: usage(100, 90_000), aside: [usage(200, 90_000), ...callTool("wait", {})], fails: true })
+    expect(await h.ask()).toMatchObject({ text: "", usage: { input: 200, cacheRead: 90_000 } })
+    await h.finish()
   })
 
   test("once the turn is over there is nothing to answer for", async () => {

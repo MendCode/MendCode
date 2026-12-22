@@ -11,12 +11,18 @@ export function readContextWindow(meta: { get(key: string): string | undefined }
   return Number.isInteger(tokens) && tokens >= MODEL_CONTEXT_RANGE.min && tokens <= MODEL_CONTEXT_RANGE.max ? tokens : undefined
 }
 
+const PAGE = 500
 /** The context the session's last recorded call left, or undefined when it says none or a compaction packed the history since. */
 export function lastMeasuredContext(store: Pick<Store, "recentUsage" | "readAfter">, sessionId: SessionId): number | undefined {
   const last = store.recentUsage(sessionId, 1)[0]
   const tokens = last ? usageContext(last) : undefined
   if (!last || tokens === undefined) return undefined
-  return store.readAfter(sessionId, last.seq, 500).some((event) => event.type === "compaction.updated" && event.state === "packed") ? undefined : tokens
+  for (let cursor = last.seq; ; ) {
+    const page = store.readAfter(sessionId, cursor, PAGE)
+    if (page.some((event) => event.type === "compaction.updated" && event.state === "packed")) return undefined
+    if (page.length < PAGE) return tokens
+    cursor = page.at(-1)!.seq
+  }
 }
 
 export type WindowOverride ={ tokens: number; source: "session" | "model-setting" }

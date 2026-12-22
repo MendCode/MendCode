@@ -95,8 +95,9 @@ export function createHarnessHistory(undone: ReadonlySet<string>) {
 
 /**
  * `/context` for a session Claude Code or Codex runs: they keep the request themselves. While Claude Code's process runs, its own report
- * is what counts (`live`). Otherwise the last call's measured context is the total, MendCode's transcript since the last compaction
- * (chars / 4) says how much of it is messages, and the rest is the harness's prompt, tools and files. The parts always add up to the total.
+ * says what the parts are (`live`), and the last call's count stays the measured total. Otherwise that count is the total, MendCode's
+ * transcript since the last compaction (chars / 4) says how much of it is messages, and the rest is the harness's prompt, tools and files.
+ * The parts always add up to `estimatedTokens`.
  */
 export function harnessContextReport(input: { harness: string; model: string; history: HarnessHistory; live?: LiveContext | undefined; lastUsage?: Usage | undefined; contextWindow?: number | undefined; compactAtTokens: number }): ContextReport {
   const { history, live } = input
@@ -112,8 +113,10 @@ export function harnessContextReport(input: { harness: string; model: string; hi
   const stale = history.compaction !== undefined && (input.lastUsage?.seq ?? 0) < history.compaction.seq
   const counted = input.lastUsage && !stale ? usageContext(input.lastUsage) : undefined
   const used = live?.usedTokens ?? counted ?? (stale ? history.compaction?.tokens : undefined) ?? written
-  const measured = live ? live.measured : counted !== undefined
   const messages = live?.categories.find((entry) => entry.id === "messages")?.tokens ?? (live ? 0 : Math.min(written, used))
+  // One message or file is never larger than what all of them take.
+  const scale = written > messages ? messages / written : 1
+  const sized = <T extends { tokens: number }>(entry: T): T => (scale === 1 ? entry : { ...entry, tokens: Math.round(entry.tokens * scale) })
   const count = roles.slice(0, 3).reduce((sum, entry) => sum + entry.count, 0)
   const rest = used - messages
   const categories = live
@@ -134,11 +137,11 @@ export function harnessContextReport(input: { harness: string; model: string; hi
     categories,
     ...(live ? { mcpTools: live.mcpTools, agents: live.agents, skills: live.skills, memoryFiles: live.memoryFiles } : {}),
     sections,
-    largest: history.largest,
-    ...(history.files.length ? { files: history.files } : {}),
+    largest: history.largest.map(sized),
+    ...(history.files.length ? { files: history.files.map(sized) } : {}),
     images: history.images,
     estimatedTokens: used,
-    ...(measured ? { measuredTokens: used } : {}),
+    ...(counted !== undefined ? { measuredTokens: counted } : {}),
     compactAtTokens: live?.compactAtTokens ?? input.compactAtTokens,
   }
 }

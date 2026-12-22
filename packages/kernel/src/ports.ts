@@ -78,8 +78,8 @@ export type SideQuestion = { sessionId: SessionId; question: string; attachments
 export type SideAnswer = { text: string; usage?: Extract<EngineEvent, { type: "usage" }> }
 /** A cold or never cached conversation up to this size is small enough to send again for a side answer. */
 export const SIDE_ANSWER_UNCACHED_TOKENS = 16_000
-/** The categories add up to `usedTokens`, which `measured` says comes from the provider's count of the last call. */
-export type LiveContext = { usedTokens: number; measured: boolean; compactAtTokens?: number; categories: NonNullable<ContextReport["categories"]> } & Pick<ContextReport, "mcpTools" | "agents" | "skills" | "memoryFiles">
+/** The categories are the engine's own estimates and add up to `usedTokens`; the provider's count of the last call is in the recorded usage. */
+export type LiveContext = { usedTokens: number; compactAtTokens?: number; categories: NonNullable<ContextReport["categories"]> } & Pick<ContextReport, "mcpTools" | "agents" | "skills" | "memoryFiles">
 
 /** What an engine reports while running a turn. Item ids come from the kernel's id factory. */
 export type EngineEvent =

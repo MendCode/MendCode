@@ -35,6 +35,10 @@ describe("the modelContext setting", () => {
     expect(lastMeasuredContext(store([]), sessionId)).toBe(300_000)
     expect(lastMeasuredContext(store([{ type: "compaction.updated", state: "packed" }]), sessionId)).toBeUndefined()
     expect(lastMeasuredContext(store([], []), sessionId)).toBeUndefined()
+    // However much was recorded between the call and the compaction, a page at a time.
+    const log = [...Array.from({ length: 1_200 }, (_, index) => ({ type: "item.started", seq: 6 + index })), { type: "compaction.updated", state: "packed", seq: 1_206 }]
+    const paged = { recentUsage: () => [usage], readAfter: (_: string, seq: number, limit: number) => log.filter((event) => event.seq > seq).slice(0, limit) } as never
+    expect(lastMeasuredContext(paged, sessionId)).toBeUndefined()
   })
 
   test("is keyed by the reference mendcode models prints, 1,000 to 10,000,000 tokens, with a window or a compaction point", () => {
