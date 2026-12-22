@@ -336,17 +336,26 @@ function build(raw: MultiInput): Built {
 
 /** `only`: the sessions a held list draws; every group lists those instead of its own preview. */
 /**
- * Per kept order, the time of the last message each chat was seen to hold in the queue: taken back, it started no turn, and one that did
- * start is ranked by its turn (`since`). This terminal notes a message as it sends it, a moment before the daemon does: `QUEUE_SLACK_MS`.
+ * Per kept order, what each chat last showed: the time of its last message, how many wait in the queue, and until when (`until`) a message
+ * may be one that waited there. Taken back, it started no turn; one that did start is ranked by its turn (`since`). A push tells the queue
+ * without the message's time, so that time is then the moment it was seen; the slack covers the daemon noting it just after this terminal.
  */
-const QUEUE_SLACK_MS = 5_000
-const heldChats = new WeakMap<Map<string, number>, Map<string, number>>()
+const QUEUE_SLACK_MS = 1_000
+type Held = { human: number; queued: number; until: number }
+const heldChats = new WeakMap<Map<string, number>, Map<string, Held>>()
+function holdChat(before: Held | undefined, human: number, queued: number, now: number): Held {
+  const told = before !== undefined && human !== before.human
+  let until = before?.until ?? 0
+  if (queued) until = told ? Math.max(until, human + QUEUE_SLACK_MS) : queued > (before?.queued ?? 0) ? now + QUEUE_SLACK_MS : until
+  else if (told && human <= until) until = Math.min(until, human + QUEUE_SLACK_MS)
+  return { human, queued, until }
+}
 // A bot-only row can become a full summary (or a partial activity push) on click.
 // Keep its original position across those sources until a real turn starts.
 function rankedChats(input: MultiInput): MultiInput {
   const ranks = input.chatRanks
   if (!ranks) return input
-  const held = heldChats.get(ranks) ?? new Map<string, number>()
+  const held = heldChats.get(ranks) ?? new Map<string, Held>()
   heldChats.set(ranks, held)
   const present = new Set<string>()
   for (const bot of [...(input.bots?.bots ?? []), ...(input.bots?.external ?? [])]) {
@@ -355,7 +364,7 @@ function rankedChats(input: MultiInput): MultiInput {
       if (member.orderAt === undefined) continue
       const rank = ranks.get(member.sessionId)
       // At rest, a newer message than the kept place is of a turn whose start was never told here (a lost connection).
-      if (rank === undefined || (member.status === "idle" && member.orderAt > Math.max(rank, held.get(member.sessionId) ?? 0))) ranks.set(member.sessionId, member.orderAt)
+      if (rank === undefined || (member.status === "idle" && member.orderAt > Math.max(rank, held.get(member.sessionId)?.until ?? 0))) ranks.set(member.sessionId, member.orderAt)
     }
   }
   const sessions = input.sessions.map(session => {
@@ -363,8 +372,9 @@ function rankedChats(input: MultiInput): MultiInput {
     const id = session.sessionId
     present.add(id)
     const human = session.lastHumanAt ?? 0
-    if (session.queued) held.set(id, human + QUEUE_SLACK_MS)
-    const missed = session.state === "idle" && !session.queued && human > (held.get(id) ?? 0)
+    const before = held.get(id)
+    const missed = session.state === "idle" && !session.queued && human > (before?.until ?? 0)
+    held.set(id, holdChat(before, human, session.queued ?? 0, input.now))
     const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0, missed ? human : 0)
     ranks.set(id, rank)
     return rank === sessionOrderAt(session) ? session : { ...session, orderAt: rank }
