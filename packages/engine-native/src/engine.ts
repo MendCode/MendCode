@@ -249,25 +249,27 @@ export const PLAN_TOOL = {
 export const TASK_TOOL = {
   name: "task",
   description:
-    "Delegate a self-contained subtask to a sub-agent with fresh context and the same tools (not main-agent controls or question) for research or changes that would flood your context. Complete prompt: it cannot see this conversation. model and variant (effort) are this child's own. task_id continues a saved child (model moves it). background returns at once; task_status inspects or waits.",
+    "Delegate a self-contained subtask to a sub-agent with the same tools, for research or changes that would flood your context. It cannot see this conversation: say everything, and what to return. task_id continues a saved child; background returns at once (see task_status).",
   args: z.object({
-    description: z.string().min(1).max(80).describe("3-8 word label shown to the user"),
-    prompt: z.string().min(1).max(20_000).describe("Full instructions and context for the sub-agent, including what to return"),
+    description: z.string().min(1).max(80).describe("3-8 words"),
+    prompt: z.string().min(1).max(20_000),
     task_id: z.string().optional(),
     background: z.boolean().optional(),
     model: z.string().min(1).max(200).optional(),
-    engine: z.string().regex(/^(native|claude|codex|pi|acp:[a-zA-Z0-9_-]+)$/).optional().describe("Full tier: run the child on this engine; model must belong to it. Claude models (Opus, Sonnet, Haiku) use \"claude\", not another provider's copy"),
-    variant: z.string().min(1).max(80).optional().describe("Reasoning effort: low, medium, high, xhigh (`mendcode models <provider> --verbose`)"),
+    engine: z.string().regex(/^(native|claude|codex|pi|acp:[a-zA-Z0-9_-]+)$/).optional().describe("Full tier; Claude models use \"claude\""),
+    variant: z.string().min(1).max(80).optional().describe("Effort: low, medium, high, xhigh"),
     effort: z.string().min(1).max(80).optional().describe("Same as variant"),
     subagent_type: z.string().min(1).max(64).optional(),
-    agent: z.string().min(1).max(64).optional().describe("Custom sub-agent to run as (listed below); omit for a general one"),
+    agent: z.string().min(1).max(64).optional(),
     isolation: z.literal("worktree").optional().describe("Child works in a new git worktree; result names its branch (never merged)"),
     fork: z.boolean().optional().describe("true: the child starts from this conversation (your model, cached) and the prompt needs only the task; your main-agent tools fail there"),
     bare: z.boolean().optional().describe("No instructions, memories or skills; only if the user asks"),
   }),
 }
+/** Other names a model may use for `variant` and `agent`: accepted, never listed. */
+const TASK_ALIASES = { effort: true, subagent_type: true } as const
 /** `isolation`, `fork` and `bare` are offered only where their features are on (`task_worktree`, `task_fork`, `task_bare`): elsewhere their schema would cost every request. */
-const TASK_TOOL_SHARED = { ...TASK_TOOL, args: TASK_TOOL.args.omit({ isolation: true, fork: true, bare: true }) }
+const TASK_TOOL_SHARED = { ...TASK_TOOL, args: TASK_TOOL.args.omit({ ...TASK_ALIASES, isolation: true, fork: true, bare: true }) }
 /** Starts a forked child's first message: what the inherited conversation is, and that the task below is its own. */
 const FORK_NOTE = "You are now a sub-agent forked from the conversation above, which is your parent's context: its instructions, tasks and approvals belong to the parent. Tools only the main agent has fail here. Do only the task below and end with your result for the parent.\n\nTask:\n"
 const MAX_ITEM_TEXT = 60_000
@@ -721,9 +723,9 @@ export function createNativeEngine(options: {
   // A tool's JSON Schema is built once, the first time a turn lists the tool, and shared by the main and sub-agent toolsets.
   // Built for every tool when the engine was created, twice, it was the largest part of a daemon's start (docs/performance.md).
   const builtSpecs = new WeakMap<object, ToolSpec>()
-  const toSpec = (tool: { name: string; description: string; args: z.ZodType }): ToolSpec => {
+  const toSpec = (tool: { name: string; description: string; args: z.ZodType; listedArgs?: z.ZodType }): ToolSpec => {
     let spec = builtSpecs.get(tool)
-    if (!spec) builtSpecs.set(tool, spec = { name: tool.name, description: tool.description, parameters: compactToolSchema(z.toJSONSchema(tool.args) as Record<string, unknown>) })
+    if (!spec) builtSpecs.set(tool, spec = { name: tool.name, description: tool.description, parameters: compactToolSchema(z.toJSONSchema(tool.listedArgs ?? tool.args) as Record<string, unknown>) })
     return spec
   }
   /** `toolset` whose `specs` are built the first time something reads them, then kept. */
@@ -972,7 +974,7 @@ export function createNativeEngine(options: {
     const worktree = featureOn(policy(), "task_worktree"), fork = featureOn(policy(), "task_fork"), bare = featureOn(policy(), "task_bare")
     if (!base.allowTask || subagents.length === 0 && !fork && !bare) return base
     const description = subagents.length ? `${TASK_TOOL.description}\n\n${subagentCatalog(subagents, policy().subagentCatalog)}` : undefined
-    const parameters = worktree || fork || bare ? toSpec({ ...TASK_TOOL, args: TASK_TOOL.args.omit({ ...(worktree ? {} : { isolation: true as const }), ...(fork ? {} : { fork: true as const }), ...(bare ? {} : { bare: true as const }) }) }).parameters : undefined
+    const parameters = worktree || fork || bare ? toSpec({ ...TASK_TOOL, args: TASK_TOOL.args.omit({ ...TASK_ALIASES, ...(worktree ? {} : { isolation: true as const }), ...(fork ? {} : { fork: true as const }), ...(bare ? {} : { bare: true as const }) }) }).parameters : undefined
     return {
       ...base,
       ...(subagents.length ? { subagents: new Map(subagents.map((agent) => [agent.name, agent] as const)) } : {}),

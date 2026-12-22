@@ -94,7 +94,7 @@ export default {
 }
 ```
 
-The writing tool `customize_ui` uses the normal tool permission gate: plan mode cannot write, and approval/denial follows the active permission policy. Its model-visible schema includes every customize key and its API description includes the terminal contract. Actions:
+The writing tool `customize_ui` uses the normal tool permission gate: plan mode cannot write, and approval/denial follows the active permission policy. The model is shown a short description and one flat schema; `keys` returns the customize keys with their values, and the terminal contract is in `mendcode docs extensions`. Actions:
 
 - `{action: "settings", values: {userIcon: "◆", messageMeta: "off"}}` applies a validated `/customize` patch and reloads.
 - `{action: "write", file: "look.ts", content: "export default ..."}` writes a complete user module.

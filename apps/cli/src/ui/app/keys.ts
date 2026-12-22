@@ -28,7 +28,7 @@ import type { AppContext } from "./context"
 import { EDIT_ACTIONS, type EditAction } from "../../view/editor-actions"
 import type { AgentsReport } from "@mendcode/protocol"
 import { HOME_BOT_PREFIX, homeVisibleSessions, type HomeSession } from "../../view/home"
-import { PERMISSION_MODES, MOUSE_SGR } from "./constants"
+import { PERMISSION_MODES, MOUSE_SGR, SUSPEND_AGAIN_MS } from "./constants"
 import { rightBarCells } from "../../view/right-bar"
 import { rightClick } from "../selection"
 import { createMouseSelection } from "./mouse-selection"
@@ -153,6 +153,7 @@ export function createKeys(ctx: AppContext, actions: {
   gitClick(at: { row: number; col: number }): Promise<boolean>
 }) {
   const { input, state, now, editor, say, fail, requestFrame, drafts, random, leader } = ctx
+  let suspendArmedAt = -Infinity
   const details = createDetails(ctx, { chatWidth: () => actions.transcriptWidth() })
   const blockCopy = createBlockCopy(ctx, { chatWidth: () => actions.transcriptWidth() })
   const mouseSelection = createMouseSelection(ctx, { by: (rows) => actions.scrollTranscript(rows), width: () => actions.transcriptWidth(), offset: () => ctx.view.get(state.sessionId).offset, fold: details.click, card: (itemId) => actions.openAgentCard(itemId), openPath: (text, at) => actions.fileOpen.clickPath(text, at), openUrl: (url) => {
@@ -998,7 +999,15 @@ export function createKeys(ctx: AppContext, actions: {
     else if (action === "stash.list") await runSlash("/stash list")
     else if (action === "terminal.suspend") {
       if (process.platform === "win32" || !input.terminal?.suspendProcess) say("terminal suspend unavailable", "warning")
-      else await input.terminal.suspendProcess()
+      else if (now() - suspendArmedAt > SUSPEND_AGAIN_MS) {
+        // One press is too easy to hit by mistake (it is also the undo of a chat put away): the first only says what the second does.
+        suspendArmedAt = now()
+        say("press it again to suspend MendCode · fg in the shell brings it back", "info")
+      }
+      else {
+        suspendArmedAt = -Infinity
+        if (await input.terminal.suspendProcess() === false) say("not suspended: this window has no shell to bring MendCode back from", "warning")
+      }
     }
     else if (action === "scrollbar.toggle" || action === "username.toggle" || action === "terminal-title.toggle" || action === "tips.toggle" || action === "thinking.toggle" || action === "sticky-prompt.toggle") {
       const commands = { "scrollbar.toggle": "/scrollbar", "username.toggle": "/username", "terminal-title.toggle": "/terminal-title", "tips.toggle": "/tips", "thinking.toggle": "/thinking", "sticky-prompt.toggle": "/sticky-prompt" }

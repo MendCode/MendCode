@@ -1255,6 +1255,8 @@ app = createApp({
   // The external editor (ctrl+x e) owns the terminal while it runs: we leave the alternate screen and raw mode, then take them back and repaint.
   terminal: {
     async suspendProcess() {
+      const { shellCanResume } = await import("./job-control")
+      if (!shellCanResume()) return false
       process.stdin.pause()
       screen.leave()
       process.stdin.setRawMode?.(false)

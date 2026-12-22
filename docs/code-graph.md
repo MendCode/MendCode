@@ -241,7 +241,7 @@ It follows feature `codegraph` (balanced and full) and the project's `/graph off
 
 While `graph_find` is listed (balanced and full, in a folder the graph indexes), the system prompt of focus, guide and full modes carries one static line (`packages/daemon/prompts/graph-locate.md`):
 
-> To locate a function, class or symbol, call graph_find first; call graph_callers before you change a symbol. A `[code graph]` block above a search result is the graph's answer for the names you searched: use its file:line instead of searching again.
+> To locate a function, class or symbol, call graph_find first; call graph_callers before you change what its callers rely on. A `[code graph]` block above a search result is the answer: use its file:line.
 
 Claude Code (its server instructions and its sub-agents' `SubagentStart` context), Codex and ACP agents get the same with the `mcp__mendcode__` names while MendCode serves them the graph tools; only Claude Code is told about the block.
 

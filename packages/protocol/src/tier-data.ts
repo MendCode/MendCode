@@ -107,8 +107,8 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   // Parses each file an edit tool wrote with the runtime's own parsers; a clean file adds nothing to the result, a broken one a few lines.
   syntax_check: { label: "Syntax check after every edit", tier: "minimalist", mode: "tier", cost: [], legacy: true, own: "/tier syntax_check off", doc: "docs/syntax-check.md" },
   // Calls: one, only when the user confirms `p` in `/whatsnew` (opening it, `/whatsnew all` and `/changelog` call nothing). No tool, no prompt text. Minimalist keeps only the copyable prompt of the release notes.
-  // image_gen found by tool_search with no `image_generation` setting, while a ChatGPT login or an OpenAI key exists. Minimalist keeps it off unless configured.
-  image_default: { label: "image_gen without configuration", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier image_default off · image_generation.enabled", doc: "docs/attachments.md" },
+  // image_gen found by tool_search with no `image_generation` setting, while a ChatGPT login or an OpenAI key exists. In every tier: deferred, it adds nothing to a request.
+  image_default: { label: "image_gen without configuration", tier: "minimalist", mode: "tier", cost: ["tools"], legacy: true, own: "/tier image_default off · image_generation.enabled", doc: "docs/attachments.md" },
   whats_new: { label: "What's new for you", tier: "balanced", mode: "tier", cost: ["calls"], legacy: true, own: "/whatsnew · /whatsnew all · /tier whats_new off", doc: "docs/whats-new.md" },
   handoff: { label: "Focused session handoff", tier: "balanced", mode: "tier", cost: [], legacy: false, own: "/handoff <goal>", doc: "docs/sessions.md" },
   instruction_includes: { label: "Instruction includes", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "@relative/path in AGENTS.md", doc: "docs/prompt-modes.md" },
@@ -130,7 +130,8 @@ export const FEATURES: Readonly<Record<FeatureId, FeatureSpec>> = {
   find_tools: { label: "glob and grep in every request", tier: "minimalist", mode: "tier", cost: ["tools"], legacy: true, own: "/tier find_tools off", doc: "docs/tool-discovery.md" },
   // customize_ui listed: a model asked to hide a bar used it 20 times of 20; deferred, 14 of 20 (docs/tool-discovery.md).
   ui_tool: { label: "Screen settings tool in every request", tier: "balanced", mode: "tier", cost: ["tools"], legacy: true, own: "/tier ui_tool on", doc: "docs/tool-discovery.md" },
-  orientation: { label: "Orientation block in the first message", tier: "balanced", mode: "tier", cost: ["prompt"], legacy: false, own: "/tier orientation off", doc: "docs/tool-discovery.md" },
+  // On from minimalist: without it the model spent its first step listing files in 23 of 30 tasks, which costs more than the block.
+  orientation: { label: "Orientation block in the first message", tier: "minimalist", mode: "tier", cost: ["prompt"], legacy: false, own: "/tier orientation off", doc: "docs/tool-discovery.md" },
   acp_registry: { label: "ACP registry", tier: "full", mode: "tier", cost: [], legacy: false, own: "/tier acp_registry on", safe: true, doc: "docs/acp-engine.md" },
   storage_compact: { label: "Lossless storage compaction", tier: "minimalist", mode: "permit", cost: [], legacy: true, own: "storage --compact --offline --dir DATA", doc: "docs/storage.md" },
   extensions: { label: "Extensions", tier: "minimalist", mode: "kernel", cost: [], legacy: true, own: "MENDCODE_EXTENSIONS=0 · --pure", safe: true, doc: "docs/extensions.md" },
@@ -232,7 +233,7 @@ export const slashTier = (name: string): Tier => (MINIMALIST_SLASH as readonly s
  * Estimated tokens of system prompt plus tool definitions on every request, per tier, for the test pool of tools
  * (packages/daemon/test/tier.test.ts holds each tier to it). Setup and the tutorial quote it as "what it costs in context".
  */
-export const TIER_BASELINE_TOKENS: Readonly<Record<Tier, number>> = { minimalist: 3_500, balanced: 4_860, full: 6_400 }
+export const TIER_BASELINE_TOKENS: Readonly<Record<Tier, number>> = { minimalist: 3_000, balanced: 4_000, full: 5_600 }
 
 /** The slice of Settings the manifest reads; a real Settings object fits. */
 export type TierSettings = {

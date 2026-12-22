@@ -1046,8 +1046,9 @@ export const daemon = await startDaemon({
           // A `grep` or a shell grep/rg for identifiers the code graph knows carries its answer above the search's own output.
           ...(searchHint ? { searchHint } : {}),
           // The subscription backend runs web search itself: no API key, no local process. MENDCODE_WEB_SEARCH=0 turns it off.
+          // Pictures go through `image_gen`, found with `tool_search`, in every tier: the provider-run tool added about 300 tokens to each request.
           // The provider-run web search is offered only when no `websearch` tool is registered: the model needs one way to search, and the hosted one has been failing.
-          hostedTools: () => [...(process.env.MENDCODE_WEB_SEARCH === "0" || keyedTools.length ? [] : (["web_search"] as const)), ...(process.env.MENDCODE_IMAGE_GEN === "0" ? [] : (["image_generation"] as const))],
+          hostedTools: () => [...(process.env.MENDCODE_WEB_SEARCH === "0" || keyedTools.length ? [] : (["web_search"] as const)), ...(process.env.MENDCODE_IMAGE_GEN === "0" || imageCredential() ? [] : (["image_generation"] as const))],
           blobPath: (ref) => store.blobPath(ref.sha256),
           // Env wins for testing; then the model's `modelContext.compactAt`; then the user's setting; otherwise the engine default.
           compactAtTokens: (_sessionId, model) => {

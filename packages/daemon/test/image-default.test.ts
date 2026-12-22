@@ -41,8 +41,9 @@ test("an explicit image_generation.enabled false never offers image_gen and give
   expect(hint(settings, false)).toBeUndefined()
 })
 
-test("the minimalist tier keeps image_gen off unless it is configured, and the hint says how to turn it on", () => {
-  const minimal: Settings = { tier: "minimalist" }
+test("every tier offers image_gen, and turning the feature off leaves a hint that says how to turn it on", () => {
+  const minimal: Settings = { tier: "minimalist", features: { image_default: false } }
+  expect(offered({ settings: { tier: "minimalist" }, credential: true })?.name).toBe("image_gen")
   expect(offered({ settings: minimal, credential: true })).toBeUndefined()
   expect(hint(minimal, true)).toMatch(/image_generation\.enabled true/)
   expect(offered({ settings: { ...minimal, features: { image_default: true } }, credential: true })?.name).toBe("image_gen")
@@ -52,7 +53,7 @@ test("the minimalist tier keeps image_gen off unless it is configured, and the h
 test("MENDCODE_IMAGE_GEN=0 removes the implicit tool and its hint; a Claude Code session ignores the tier", () => {
   expect(imageGenImplicit({ settings: { tier: "balanced" }, host: false, credential: true, env: { MENDCODE_IMAGE_GEN: "0" } })).toBe(false)
   expect(imageGenSearchHint({ query: "image", settings: { tier: "balanced" }, tierAllows: true, credential: false, env: { MENDCODE_IMAGE_GEN: "0" } })).toBeUndefined()
-  expect(imageGenImplicit({ settings: { tier: "minimalist" }, host: true, credential: true, env: {} })).toBe(true)
+  expect(imageGenImplicit({ settings: { tier: "minimalist", features: { image_default: false } }, host: true, credential: true, env: {} })).toBe(true)
 })
 
 test("tool_search carries the hint next to the empty list for an image query", async () => {

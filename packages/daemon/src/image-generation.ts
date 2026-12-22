@@ -31,7 +31,7 @@ export function createPetImageApi(input: { settings: Settings; credentials?(prov
 
 /**
  * Whether an unset `image_generation.enabled` counts as on: a harness session (Claude Code) always, a native one where the tier includes
- * `image_default` (not minimalist unless `features.image_default` says so), and only with a usable credential. `MENDCODE_IMAGE_GEN=0` turns it off.
+ * `image_default` (every tier unless `features.image_default` is off), and only with a usable credential. `MENDCODE_IMAGE_GEN=0` turns it off.
  */
 export function imageGenImplicit(input: { settings: Settings; host: boolean; safeMode?: boolean; credential: boolean; env?: Record<string, string | undefined> }): boolean {
   return (input.env ?? process.env).MENDCODE_IMAGE_GEN !== "0" && (input.host || featureOn(input.settings, "image_default", { safeMode: input.safeMode === true })) && input.credential

@@ -182,9 +182,9 @@ const CAPABILITY_GROUPS: ReadonlyArray<{ tools: readonly string[] | RegExp; name
   { tools: /^workflow_/, name: "workflow_*" },
   { tools: ["lsp"] }, { tools: ["secrets"] }, { tools: ["threads"] }, { tools: ["pr_watch"] }, { tools: ["todo"] },
   // Deferred, a model asked to change the default model told the user to do it by hand.
-  { tools: ["mendcode_settings"], note: "change MendCode's own settings: default model, tier, permissions, context window" },
+  { tools: ["mendcode_settings"], note: "default model, tier, permissions, context window" },
   // Deferred behind the always-listed customize_ui, "rename the title" read as a screen setting.
-  { tools: ["session_meta"], note: "rename this session's title, pin or archive it" },
+  { tools: ["session_meta"], note: "session title, pin, archive" },
 ]
 
 /** The group's present tools in one of the two lists, as the model reads them: `remember/memory`, `computer_* (computer use)`. */
@@ -202,7 +202,8 @@ function capabilityLabels(names: ReadonlySet<string>): string[] {
  * so it is the same on every call of a session until its tool set changes (finding a tool does not move one from deferred to listed).
  */
 export function capabilityIndex(catalog: ToolCatalog): string {
-  const listed = capabilityLabels(new Set(catalog.listed)), deferred = capabilityLabels(new Set(catalog.deferred))
+  // A listed `todo` has its own prompt line.
+  const listed = capabilityLabels(new Set(catalog.listed.filter((name) => name !== VISIBLE_PLAN_TOOL))), deferred = capabilityLabels(new Set(catalog.deferred))
   if (!listed.length && !deferred.length) return ""
   const sentences = [
     ...(listed.length ? [`MendCode tools listed here: ${listed.join(", ")}.`] : []),

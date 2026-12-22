@@ -152,7 +152,7 @@ export type AppInput = {
   safeMode?: boolean
   profile?: TuiProfile
   /** Gives up the terminal to another program (leave the alternate screen and raw mode) and takes it back; the external editor needs both. */
-  terminal?: { suspend(): void; resume(): void; suspendProcess?(): Promise<void> }
+  terminal?: { suspend(): void; resume(): void; /** False when no shell could bring the process back, and nothing was suspended. */ suspendProcess?(): Promise<boolean | void> }
   /** Loads the external-editor launcher; the real one is a dynamic import, tests inject a fake. */
   editorLauncher?: () => Promise<EditorLauncher>
   /** Environment for `$VISUAL`/`$EDITOR` and tmux detection; `process.env` by default. */

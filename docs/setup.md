@@ -86,7 +86,7 @@ The preview shows the focused row's sample, drawn by the real components; nothin
 | Choice | Preview | Saved as |
 |---|---|---|
 | **Model**: every model found (Space lists them by who runs them) | the chat's status row with that model, under the sample | `models.main.model` |
-| **Tier**: `minimalist`, `balanced`, `full` | the real chat transcript at that tier, with what you get and its context cost: about 3.5k / 5.0k / 6.4k tokens of baseline per request (`TIER_BASELINE_TOKENS`) | `tier` and its bundle, as `/tier` |
+| **Tier**: `minimalist`, `balanced`, `full` | the real chat transcript at that tier, with what you get and its context cost: about 3.0k / 4.0k / 5.6k tokens of baseline per request (`TIER_BASELINE_TOKENS`) | `tier` and its bundle, as `/tier` |
 | **Permission**: `ask`, `edits`, `full`, `plan` | the real approval card for `bun test` (a completed command for `full`, the plan card for `plan`) | `defaultPermission` |
 | **Look · Theme**: `system` and the themes | the whole screen repaints in the theme | `theme` |
 | **Look · Glyphs**: `auto`, `ascii`, `unicode`, `nerd` | the whole screen redraws with that symbol set (`ascii`: nothing outside printable ASCII) | `glyphs` in the terminal settings (see [customize](customize.md)) |

@@ -125,6 +125,26 @@ The following first-request sizes measure chars of tool JSON, then tokens at 0.2
 
 The `read` schema grew by about 500 characters when it learned `paths`; the table is measured with it. It was measured before the three code graph lookups joined the always-listed set (balanced and full): those rows now list three more tools, with short schemas.
 
+### Short descriptions
+
+On 2026-12-19 the descriptions and schemas of the always-listed tools were cut to what a model needs to choose and call them. Measured as the input tokens of the first request of the same small task, gpt-6-luna on the ChatGPT backend, no skills and no MCP:
+
+| Tier | Before | After |
+|---|---|---|
+| balanced | 3,866 | 2,305 |
+| minimalist | 1,648 | 1,028 |
+
+Minimalist then got the orientation block and one sentence asking for few steps, which puts its first request at about 1,260 tokens and lowers the total. Over the 30 tasks of the [eval kit](benchmarks.md), one run each on gpt-6-luna at medium effort:
+
+| Minimalist | Model calls | Input tokens | Solved |
+|---|---|---|---|
+| without them | 239 | 837,939 | 26 |
+| with them | 138 | 413,220 | 27 |
+
+- `customize_ui` shows one flat object (`listedArgs`) instead of five shapes; its own schema still validates every call. The extension contract is in `mendcode docs extensions`.
+- `task` lists `variant` and `agent`; `effort` and `subagent_type` are still accepted.
+- The provider's hosted `image_generation` (about 300 tokens in every request) is sent only without an image credential; `image_gen`, found with `tool_search`, does the same work.
+
 ## Deferred loading on the ChatGPT backend
 
 On the ChatGPT subscription (`https://chatgpt.com/backend-api/codex`), the Responses adapter sends `tool_search` as the API's own client-executed tool search. A found tool never joins the `tools` array.
@@ -190,7 +210,7 @@ The model searched for `AGENTS.md` 14 times although the system prompt already c
 |---|---|---|
 | Multi-path `read` | `read` takes `paths: [{path, offset?, limit?}]` (up to 64; one 120 KB output budget and one 80 MiB budget for attached images and PDFs are the real bounds); each file is a `=== path ===` section, a bad path is reported in its section and only fails the call when every path failed. Once a budget is spent the call ends with one `[not read: …]` marker that lists every path left, one per line, for the next call. Permission rules are checked per path. | The system text decides what the model is told; `read` with a single `path` is unchanged |
 | `apply_patch` as the edit path | The system text names `apply_patch` for one or several files (no earlier `read` needed when the model has the text), `edit` for one replacement, `write` for new files. A hunk that does not match names the closest line. Hunks are matched against the file as it is on disk: out of file order they still apply when they fit exactly one unclaimed place (several places or an overlap with another hunk is an error that says so), a hunk that changes nothing (context only, or the same lines removed and added) is an anchor that says where the next hunk goes, and a file whose hunks change nothing at all is an error instead of a reported `M`, except with `*** Move to:`, where the rename is the change. Any error leaves every file of the patch untouched. | Revert the wording in `packages/engine-native/prompts/system.md` (lines 3 to 6) |
-| `orientation` (tier balanced and up) | The first user message of a main session starts with an `<orientation>` block: cwd, git branch, package manager and test command from `package.json` (or Cargo, Go), the project instruction files the system prompt already holds, and the top two levels of the tree (at most 150 paths, ignoring `.gitignore` plain names and `node_modules`, `dist`, `build` and the like; at most 6,000 characters). Built once, kept in the history, never in the cached system prefix. | `/tier orientation off` or `features.orientation: false` |
+| `orientation` (every tier) | The first user message of a main session starts with an `<orientation>` block: cwd, git branch, package manager and test command from `package.json` (or Cargo, Go), the project instruction files the system prompt already holds, and the top two levels of the tree (at most 150 paths, ignoring `.gitignore` plain names and `node_modules`, `dist`, `build` and the like; at most 6,000 characters). Built once, kept in the history, never in the cached system prefix. | `/tier orientation off` or `features.orientation: false` |
 
 ### Search several patterns
 

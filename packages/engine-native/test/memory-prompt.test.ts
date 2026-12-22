@@ -28,8 +28,9 @@ test("memory guidance and the orientation line stay within the prompt budget", a
   // The line on system commands before Python (read, search, transform, move files) added 241 characters to the base prompt.
   expect(total - 2381 - 241).toBeLessThanOrEqual(0)
   expect(system).toContain("If a request needs no code, answer without tools.")
-  // Code questions reach for the graph before text search, without the user having to say "use graph".
-  expect(system).toContain("Find code with `graph_find`/`graph_callers` when listed, text with `grep`/`glob`")
+  // The graph line is a part of its own (packages/daemon/prompts/graph-locate.md), sent only while graph_find is listed.
+  expect(system).toContain("Find text with `grep`/`glob`")
+  expect(system).not.toContain("graph_find")
   expect(system).not.toContain("Use the tools to inspect before you change anything")
 })
 

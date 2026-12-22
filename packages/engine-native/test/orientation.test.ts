@@ -77,7 +77,7 @@ describe("orientation feature", () => {
   }
   const userTexts = (request: { messages: ReadonlyArray<{ role: string; content?: unknown }> }) => request.messages.filter((message) => message.role === "user").map((message) => String(message.content))
 
-  test("on in the balanced tier: only the first user message carries it, before the text, and the system prompt does not", async () => {
+  test("on from minimalist: only the first user message carries it, before the text, and the system prompt does not", async () => {
     const { requests, root } = await run({ tier: "balanced" }, true)
     const first = userTexts(requests[0]!)[0]!
     expect(first.startsWith("<orientation>")).toBe(true)
@@ -87,8 +87,8 @@ describe("orientation feature", () => {
     expect(JSON.stringify(requests[0]!.system)).not.toContain("<orientation>")
   })
 
-  test("off without a tier, in minimalist, and when switched off", async () => {
-    for (const settings of [{}, { tier: "minimalist" }, { tier: "balanced", features: { orientation: false } }] as Settings[]) {
+  test("off without a tier and when switched off", async () => {
+    for (const settings of [{}, { tier: "minimalist", features: { orientation: false } }, { tier: "balanced", features: { orientation: false } }] as Settings[]) {
       const { requests } = await run(settings)
       expect(userTexts(requests[0]!)).toEqual(["first task"])
     }

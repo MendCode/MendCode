@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
-import { createNativeEngine, createInstructionLoader, loadSystemPrompt, type ModelRequest } from "@mendcode/engine-native"
+import { NATIVE_DEFAULTS, createNativeEngine, createInstructionLoader, loadSystemPrompt, type ModelRequest } from "@mendcode/engine-native"
 import { PROMPT_FAMILIES, promptFocusLabel, type PromptBuildReport } from "@mendcode/protocol/wire"
 import type { SessionId as ProtocolSessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
@@ -72,7 +72,7 @@ test("mode composition matches preset boundaries, memory stays independent and c
   // The user's instructions are in every mode; the skill catalog is a focus/full choice (minimal and custom leave it to the skill tool).
   // Every mode but custom carries the one-line pointer to `mendcode docs` right after the boundary. APPEND_SYSTEM.md (`append`) is
   // the user's own text, like the instructions, so every mode carries it.
-  expect(build("minimal").parts.map((p) => p.id)).toEqual(["base", "self-knowledge", "instructions", "append", "memory"])
+  expect(build("minimal").parts.map((p) => p.id)).toEqual(["base", "self-knowledge", "minimal-core", "instructions", "append", "memory"])
   // Memory is chosen per user message, so in focus, guide and full it is the last part and everything before it is a stable prefix.
   expect(build("focus").parts.map((p) => p.id)).toEqual(["base", "instructions", "skills", "append", "boundary", "self-knowledge", "focus", "focus-core", "rendering", "memory"])
   expect(build("guide").parts.map((p) => p.id)).toEqual(["base", "instructions", "skills", "append", "boundary", "self-knowledge", "focus", "focus-guide", "rendering", "memory"])
@@ -252,4 +252,16 @@ test("wire commands, typed client, daemon restart and real native requests share
   const restarted = await boot()
   expect(await restarted.client.promptStatus(project)).toMatchObject({ ok: true, result: { mode: "custom", focusID: "claude" } })
   expect(await restarted.client.send({ type: "prompt.sources", directory: project })).toMatchObject({ ok: true, result: { profileMapping: "undecided" } })
+})
+
+test("beside the packaged base prompt, focus sends only the boundary rules that prompt lacks; a SYSTEM.md keeps the whole boundary", () => {
+  const dir = temp(), root = temp()
+  const packaged = readFileSync(NATIVE_DEFAULTS.systemPromptFile, "utf8").replaceAll("{{cwd}}", root)
+  const boundary = (text: string, mode: "focus" | "full") => composePromptParts(dir, root, [{ id: "base", label: "base prompt", text }], { mode, modelID: "gpt-6-luna" }).parts.find((part) => part.id === "boundary")!.text
+  const short = boundary(packaged, "focus")
+  expect(short.length).toBeLessThan(300)
+  for (const rule of ["permissions", "budgets", "preserve unrelated work", "Never invent", "iteration cap to zero"]) expect(short).toContain(rule)
+  for (const rule of ["secrets", "path:line"]) expect(packaged).toContain(rule)
+  expect(boundary("My own system prompt", "focus")).toContain("Do not expose secrets")
+  expect(boundary(packaged, "full")).toContain("Do not expose secrets")
 })

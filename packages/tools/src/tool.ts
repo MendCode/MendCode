@@ -391,6 +391,8 @@ export interface Tool<Args extends z.ZodType = z.ZodType> {
   /** The lowest tier that offers this tool to the model (docs/tiers.md); absent means every tier. Ignored while no `tier` is set. */
   tier?: import("@mendcode/protocol/wire").Tier
   args: Args
+  /** The schema the model is shown when `args` (which still validates every call) costs too much to send: the same keys, flatter. */
+  listedArgs?: z.ZodType
   execute(args: z.infer<Args>, context: ToolContext): Promise<ToolResult>
   /**
    * Optional read-only preview of what `execute` would change, shown to the user inside the approval

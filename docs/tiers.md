@@ -120,8 +120,8 @@ The unverified OpenCode serve and Cursor SDK adapters and their tier switches ha
 | `visible_plan` (`todo` listed in every request and one guidance line; lists remain in the transcript, Todos dock and sidebar, with no current-task row; [layout](layout.md#the-visible-plan)) | balanced | tier | `/tier visible_plan off` (on without a tier; minimalist has no `todo` tool at all, not even through `tool_search`) |
 | `find_tools` (`glob` and `grep` in every request; they keep minimalist's first request above the provider's cacheable minimum, [tool discovery](tool-discovery.md#lean-catalogue-and-plan-tools-tier-defaults)) | minimalist | tier | `/tier find_tools off` (on without a tier; off, `shell` searches with `rg` and `tool_search` finds them) |
 | `ui_tool` (`customize_ui`, the user's screen settings, in every request) | balanced | tier | `/tier ui_tool on` (on without a tier; deferred in minimalist) |
-| `image_default` (`image_gen` offered with `image_generation` unset while a ChatGPT login or an OpenAI key exists; [image_gen](tools-web.md#enable-generation-and-captions)) | balanced | tier | `/tier image_default off`, or `image_generation.enabled` (on without a tier; `enabled: false` always wins) |
-| `orientation` (cwd, branch, test command, loaded instruction files and a top-level tree in the first user message; [tool discovery](tool-discovery.md#fewer-round-trips-reads-patches-and-the-orientation-block)) | balanced | tier | `/tier orientation off` (off without a tier) |
+| `image_default` (`image_gen` offered with `image_generation` unset while a ChatGPT login or an OpenAI key exists; [image_gen](tools-web.md#enable-generation-and-captions)) | minimalist | tier | `/tier image_default off`, or `image_generation.enabled` (on without a tier; `enabled: false` always wins) |
+| `orientation` (cwd, branch, test command, loaded instruction files and a top-level tree in the first user message; [tool discovery](tool-discovery.md#fewer-round-trips-reads-patches-and-the-orientation-block)) | minimalist | tier | `/tier orientation off` (off without a tier) |
 | `file_viewer` (a click on a path opens the file in the right slot, `/open`; [file viewer](file-viewer.md)) | balanced | tier | `pathClick` in `/customize` (`editor` turns the click off, `panel` turns it on in any tier); `/tier file_viewer off` |
 | `git_hub` (`/git`: Changes, Commit, Worktrees and PR tabs, a local commit of the files you tick, and `git init` in a folder that is not a repository; [git](git.md)) | balanced | tier | `git.defaultTab`, `git.newSessionWorktree`; `/tier git_hub off` (off without a tier; no model tool, no prompt text) |
 | `git_actions` (the Git page's push, publish to GitHub as a private repository and create pull request, and the PR tab's read; [git](git.md)) | balanced (switched on by default in full) | permit | `experimental.git_actions` (network through your own `git` and `gh`; balanced needs the switch, full has it on until you set it off; every push, publish and pull request still waits for Enter on a card with its exact command; no model tool, no prompt text, no tokens) |
@@ -186,7 +186,7 @@ What the releases from v0.0.18 to v0.0.22 and the nightlies after them added, ju
 | Code graph, its prompt line, autopilot | balanced; line with `graph_find`; autopilot full | unchanged | savings tool in balanced, autopilot full | none in minimalist |
 | Dream and memory review (`memory_auto`) | balanced (review), full (nightly Dream) | unchanged | minimalist runs nothing until a switch is set | none in minimalist |
 | PR review, watch-repo, PR watch | balanced, permit plus own switch | unchanged | never on by itself | none until switched on |
-| `image_gen` without configuration (`image_default`) | balanced, full | unchanged | minimalist needs `image_generation` | none in minimalist |
+| `image_gen` without configuration (`image_default`) | every tier | unchanged | found with `tool_search` | none until it is found |
 | Bots, `/today`, `/autoflow`, workflow pages | balanced (slash menu), bots only once one exists | unchanged | not listed in minimalist | none at rest |
 | Compaction arcade, scrollbar, jump pill, activity placement | opt-in settings or small chrome | unchanged | the compaction panel and scrollbar are off until chosen | no timer at rest |
 | New-model notice | not on main yet (its lane is open) | - | judge when it lands | - |
@@ -216,7 +216,7 @@ Settings are untouched. Restarting without the flag restores everything.
 
 `packages/daemon/test/tier.test.ts` builds the first request of a fresh session for each tier through the real engine, a fake provider and the real prompt modes, and counts the system prompt plus every tool definition (characters over four, a growth guard rather than an exact cost).
 
-Stored budgets: minimalist 3,500, balanced 4,800, full 6,400 estimated tokens for the test's tool pool (built-in, code graph, computer, browser and two fake MCP tools, with sub-agents on); measured 3,402, 4,780 and 6,291 (balanced was 5,023 before its prompt told the terminal's drawing in one sentence instead of the full block: [prompt modes](prompt-modes.md)) (grep's `context` and edit's `edits` cost nothing: see [tool discovery](tool-discovery.md)).
+Stored budgets: minimalist 3,000, balanced 4,000, full 5,600 estimated tokens for the test's tool pool (built-in, code graph, computer, browser and two fake MCP tools, with sub-agents on); measured 2,904, 3,890 and 5,495 (grep's `context` and edit's `edits` cost nothing: see [tool discovery](tool-discovery.md)).
 
 The test also requires minimalist < balanced < full and checks which tools each tier offers.
 

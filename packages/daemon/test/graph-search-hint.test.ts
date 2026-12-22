@@ -126,7 +126,7 @@ describe("where to look for a symbol", () => {
   }
 
   test("the full tier's prompt says it once while graph_find is listed, and balanced too", () => {
-    expect(line).toBe("To locate a function, class or symbol, call graph_find first; call graph_callers before you change a symbol. A `[code graph]` block above a search result is the graph's answer for the names you searched: use its file:line instead of searching again.")
+    expect(line).toBe("To locate a function, class or symbol, call graph_find first; call graph_callers before you change what its callers rely on. A `[code graph]` block above a search result is the answer: use its file:line.")
     for (const tier of ["full", "balanced"] as const) expect(compose(tier, ["shell", "graph_find", "graph_callers"]).split(line).length - 1).toBe(1)
   })
 
