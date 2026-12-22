@@ -191,6 +191,8 @@ export function createSessionActor(options: SessionActorOptions) {
   /** Pause after the running turn: nothing new starts until `resume`, whatever is queued or submitted meanwhile. */
   let paused = false
   let permissionMode: PermissionMode = options.permissionMode ?? "ask"
+  /** The user's own mode while a plan the agent opened for review keeps the turn read-only; the turn's end gives it back. */
+  let modeBeforeReview: PermissionMode | undefined
   let draining = false
   let disposed = false
 
@@ -470,6 +472,15 @@ export function createSessionActor(options: SessionActorOptions) {
     settleIdle()
   }
 
+  /** A plan review never leaves the session in a plan mode the user did not choose. */
+  function leaveReviewMode() {
+    const mode = modeBeforeReview
+    modeBeforeReview = undefined
+    if (!mode || permissionMode !== "plan") return
+    permissionMode = mode
+    emit({ type: "session.permission", sessionId, mode })
+  }
+
   function finish(turn: ActiveTurn) {
     turn.scope.dispose()
     active = undefined
@@ -510,6 +521,7 @@ export function createSessionActor(options: SessionActorOptions) {
     }
     turn.grace?.cancel()
     abandonPending(turn)
+    leaveReviewMode()
     // Already announced at the cancel: the engine has now stopped, so what waits can start.
     if (turn.cancelBy) return finish(turn)
     if (turn.interruptReason) {
@@ -914,6 +926,8 @@ export function createSessionActor(options: SessionActorOptions) {
         return { ok: true, result: { queueId } }
       }
       case "session.permission.set": {
+        // The user's own choice stands, plan mode included.
+        modeBeforeReview = undefined
         if (command.mode === permissionMode) return { ok: true }
         permissionMode = command.mode
         emit({ type: "session.permission", sessionId, mode: command.mode, byClientId: command.clientId })
@@ -977,6 +991,7 @@ export function createSessionActor(options: SessionActorOptions) {
       case "engine.permission":
         // Only the live turn may change the mode; a late request from a finished turn is dropped.
         if (!isLive(message.turnId) || message.mode === permissionMode) return
+        modeBeforeReview = message.mode === "plan" ? permissionMode : undefined
         permissionMode = message.mode
         emit({ type: "session.permission", sessionId, mode: message.mode })
         return

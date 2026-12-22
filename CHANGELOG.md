@@ -92,6 +92,7 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ### Fixed
 
+- A plan the agent opens for review no longer leaves the chat in plan mode when you close it: the chat goes back to the access you had, and a question asked in plan mode gets an answer instead of another plan.
 - Packing a chat's context no longer makes a model alias, or an answer already given, show an older version of the model.
 - Two projects whose folders have the same name can both be registered, and a folder that cannot be registered says why.
 - A chat opened from another folder no longer stops to ask whether it may do the task it was opened for. Its permissions stay the same, it is told to always ask you before deleting, publishing, deploying, spending, writing to people, using credentials or changing permissions, and messages from other projects' chats that did not open it are treated as before.

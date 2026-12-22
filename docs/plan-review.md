@@ -64,7 +64,12 @@ The reply carries the choice as `permission: "full" | "edits" | "ask"`.
 | Remote terminal | The page defaults to `ask before edits`; a remote apply that names no access runs in `ask`, with `full` only when that reply asks for it |
 | REST bridge (`POST /plan-review/:id/reply`) | Keeps `ask` unless the body sets `permission` |
 
-Accepting without implementation, editing, rejecting, closing and planning-only packets change no access and stay in plan mode.
+Accepting without implementation, editing, rejecting, closing and planning-only packets authorize no work, and the rest of that turn stays read-only. What comes after depends on who chose plan mode:
+
+- **You did:** the chat stays in plan mode.
+- **The agent opened the review from another mode:** the chat goes back to the access you had when the turn ends.
+
+A question you ask in plan mode gets an answer, not another plan.
 
 **Warning:** Deny rules and the engine's own safety checks still apply in full access ([permissions](permissions.md)).
 
@@ -74,7 +79,8 @@ Accepting without implementation, editing, rejecting, closing and planning-only 
 |---|---|
 | `/plan` alone | toggle plan mode |
 | `/plan <text>` | enter plan mode, or stay in it when already there, and send `<text>` as the message |
-| Shift+Tab, the `plan` agent, a `plan_review` call | enter plan mode |
+| Shift+Tab, the `plan` agent | enter plan mode |
+| a `plan_review` call from another mode | plan mode until that turn ends |
 
 Every way of entering announces `Plan mode: read-only · <plan model> plans · you review first` in a toast. The footer shows `Plan · <plan model>`: the mode is named once. Shift+Tab leaves it.
 

@@ -26,7 +26,7 @@ import type { BackgroundPort, InteractivePort, LoopPort, PeerPort, ThreadPort, R
 import { cacheHash, cacheProject, passiveCache, selectCache } from "./cache-policy"
 import { z } from "zod"
 import { agentAllows, agentSection, capPermission, LIST_AGENTS, subagentCatalog, subagentListing, subagentName, type AgentPort, type AgentProfile } from "./agents"
-import { PLAN_EXIT_TOOL, PLAN_MODE_NOTE, PLAN_REVIEW_TOOL, PLAN_TOOL_NAMES, READ_ONLY_RUN_REFUSAL, REPORT_ONLY_NOTE, looksLikePlan, planPhase, safePlanArgs } from "./plan-tools"
+import { PLAN_EXIT_TOOL, PLAN_MODE_NOTE, PLAN_REVIEW_TOOL, PLAN_TOOL_NAMES, READ_ONLY_RUN_REFUSAL, REPORT_ONLY_NOTE, asksQuestion, looksLikePlan, planPhase, safePlanArgs } from "./plan-tools"
 import { continuationStream } from "./continuation"
 import { pairToolCalls } from "./history"
 import { GOAL_TOOL_NAMES, GOAL_TOOLS, runGoalTool, type GoalPort } from "./goal-tools"
@@ -2576,7 +2576,7 @@ export function createNativeEngine(options: {
         repeats = 0
       }
       // A plan written as plain text in plan mode is shown in the review like a plan_review call (the model was told to use it): the user can apply it.
-      if (!final && !input.signal.aborted && !planSettled && !reportOnlyRun && autoReviews < 2 && reply.toolCalls.length === 0 && toolset.main && !loop.structured && !loop.fork && modeOf(input, toolset) === "plan" && looksLikePlan(reply.text)) {
+      if (!final && !input.signal.aborted && !planSettled && !reportOnlyRun && autoReviews < 2 && reply.toolCalls.length === 0 && toolset.main && !loop.structured && !loop.fork && modeOf(input, toolset) === "plan" && !asksQuestion(input.text) && looksLikePlan(reply.text)) {
         autoReviews++
         reply.toolCalls.push({ callId: `plan_review_${input.turnId}_${step}`, name: PLAN_REVIEW_TOOL.name, args: safePlanArgs({ markdown: reply.text.trim().slice(0, 30_000) }, (text) => secrets ? secrets.mask(input.sessionId, text) : text) })
       }
