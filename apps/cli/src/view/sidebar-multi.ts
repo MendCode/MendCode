@@ -543,7 +543,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const under = from.under(id)
       const active = input.activeOnly && from === families
       const children = input.icons || depth === FAMILY_LEVELS ? [] : depth === FAMILY_LEVELS - 1 ? under : from.childrenOf(id)
-      const kids = children.filter((kid) => !kid.parentId && (!active || keep(kid)))
+      // A sub-agent has no row; the chats it started take its place.
+      const chats = (list: readonly MultiSession[]): MultiSession[] => list.flatMap((kid) => kid.parentId ? (children === under ? [] : chats(from.childrenOf(kid.sessionId))) : [kid])
+      const kids = chats(children).filter((kid) => !active || keep(kid))
       const key = familyKey(id)
       const any = (kid: MultiSession, match: (member: MultiSession) => boolean) => match(kid) || from.under(kid.sessionId).some(match)
       const asks = (kid: MultiSession) => any(kid, (member) => waitsOnYou(mark(member)))

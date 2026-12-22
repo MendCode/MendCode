@@ -4,7 +4,8 @@ import path from "node:path"
 import { afterEach, expect, test } from "bun:test"
 import { threadsTool } from "../src/thread-tool"
 import { createClient, type CommandInput } from "@mendcode/client"
-import { Command, type SessionDetail, type SessionId } from "@mendcode/protocol"
+import { remoteTokens } from "../src/remote"
+import { Command, createIdFactory, type SessionDetail, type SessionId, type SessionPlaceItem } from "@mendcode/protocol"
 import { boot, callTool, hang, jumpClock, openSession, say, stop, until, type NativeHarness } from "./native-harness"
 
 const HOUR = 3_600_000
@@ -206,6 +207,80 @@ test("families add the sub-agents in use after their parents, and leave out the 
   await placed([{ sessionId: away, place: "tucked" }], { family: true })
   expect(await idsOf({ place: "list" })).toEqual([mother])
   expect(await idsOf({ place: "list", families: true })).toEqual([mother, child])
+})
+
+test("whoever works in one folder moves only its chats, also when the family goes along", async () => {
+  const dir = keptDir()
+  const { token } = remoteTokens(dir).create({ name: "script", readOnly: false })
+  h = await boot({ dir, http: true })
+  const ids = createIdFactory()
+  const over = async (items: SessionPlaceItem[]) => {
+    const response = await h!.daemon.httpAdapter!.fetch(new Request("http://127.0.0.1/command", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ id: ids("command"), clientId: ids("client"), type: "session.place", items, family: true }) }))
+    return JSON.stringify(await response!.json())
+  }
+  const mine = await openSession(h)
+  const made = await h.client.send({ type: "session.create", directory: keptDir() })
+  const theirs = (made.ok ? made.result?.sessionId : "") as SessionId
+  h.store.launchers.set(theirs, mine)
+  expect(await over([{ sessionId: mine, place: "tucked" }, { sessionId: theirs, place: "tucked" }])).toContain("target_mismatch")
+  expect(new Set(await idsOf({ place: "list" }))).toEqual(new Set([mine, theirs]))
+  expect(await over([{ sessionId: mine, place: "tucked" }])).toContain(mine)
+  expect(await idsOf({ place: "list" })).toEqual([theirs])
+})
+
+test("the chats left for later answer the same questions as the list, in the order they come back", async () => {
+  h = await boot()
+  const [late, soon] = [await openSession(h), await openSession(h)]
+  const made = await h.client.send({ type: "session.create", directory: keptDir() })
+  const apart = (made.ok ? made.result?.sessionId : "") as SessionId
+  await h.client.send({ type: "session.rename", sessionId: soon, title: "Invoices of May" })
+  const now = Date.now()
+  await placed([{ sessionId: late, place: "later", until: now + 3 * HOUR }, { sessionId: soon, place: "later", until: now + HOUR }, { sessionId: apart, place: "later", until: now + 2 * HOUR }])
+  expect(await idsOf({ place: "later" })).toEqual([soon, apart, late])
+  expect(await idsOf({ place: "later", find: "invoices" })).toEqual([soon])
+  expect(await idsOf({ place: "later", search: "INVOICES" })).toEqual([soon])
+  expect(await idsOf({ place: "later", since: now + HOUR })).toEqual([])
+  expect(await idsOf({ place: "later", directory: h.project })).toEqual([soon, late])
+  expect(await idsOf({ place: "later", agent: "nobody" })).toEqual([])
+})
+
+test("another hour for a chat left for later is the hour of its family too, and the undo gives each back its own", async () => {
+  h = await boot()
+  const mother = await openSession(h)
+  const child = await opened(mother)
+  const until1 = Date.now() + HOUR
+  await placed([{ sessionId: mother, place: "later", until: until1 }], { family: true })
+  const again = await placed([{ sessionId: mother, place: "later", until: until1 + HOUR }], { family: true })
+  expect(again.moved.map((item) => item.sessionId)).toEqual([mother, child])
+  expect((await list({ place: "later" })).sessions.map((session) => session.later?.until)).toEqual([until1 + HOUR, until1 + HOUR])
+  await placed(again.moved)
+  expect((await list({ place: "later" })).sessions.map((session) => session.later?.until)).toEqual([until1, until1])
+  // The undo tied them again.
+  expect((await placed([{ sessionId: mother, place: "list" }], { family: true })).moved).toHaveLength(2)
+})
+
+test("two chats left for later by name, without their family, each come back at their own hour", async () => {
+  const start = Date.now()
+  const clock = jumpClock(start)
+  h = await boot({ clock })
+  const mother = await openSession(h)
+  const child = await opened(mother)
+  await placed([{ sessionId: mother, place: "later", until: start + HOUR }, { sessionId: child, place: "later", until: start + 5 * HOUR }])
+  clock.jump(2 * HOUR)
+  expect(await idsOf({ place: "list" })).toEqual([mother])
+  expect(await idsOf({ place: "later" })).toEqual([child])
+})
+
+test("every kept place is read at the start, however many there are", async () => {
+  const dir = keptDir()
+  h = await boot({ dir })
+  const id = await openSession(h)
+  await placed([{ sessionId: id, place: "later" }])
+  // Keys that sort before it, more than two pages of them.
+  for (let n = 0; n < 10_001; n++) h.store.meta.set(`session.later:ses_0${String(n).padStart(6, "0")}`, "{}")
+  await h.cleanup()
+  h = await boot({ dir })
+  expect(await idsOf({ place: "later" })).toEqual([id])
 })
 
 test("the command takes only its own shape", () => {

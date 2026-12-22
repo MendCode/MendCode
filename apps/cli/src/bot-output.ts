@@ -6,8 +6,10 @@ import { shownState, type ShownState } from "./view/bot-state-mark"
 export type BotView = {
   name: string
   displayName?: string | undefined
-  /** `mendcode`, or the connector id of the app the bot lives in. */
+  /** `mendcode`, the connector id of the app the bot lives in, or where one kept as a file here says it came from. */
   origin: string
+  /** It is an agent file of this computer: its chats run as that agent, whatever its `origin` says. */
+  own?: true
   /** `offline`: its app did not answer, so what it does now is not known. */
   state: ShownState
   /** A bot of another app: its id there, and the model its chats here run on. */
@@ -29,7 +31,7 @@ const clean = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
 const STATE_WORDS: Record<ShownState, string> = { working: "working", waiting: "waiting for you", idle: "idle", problem: "problem", offline: "offline" }
 
 function ownView(bot: BotInfo): BotView {
-  return { name: bot.name, displayName: bot.identity.displayName, origin: bot.identity.origin, state: bot.state, ...(bot.description ? { description: bot.description } : {}), ...(bot.model ? { model: bot.model } : {}), ...(bot.permission ? { permission: bot.permission } : {}), projects: bot.projects, schedules: bot.schedules ?? [], chats: [] }
+  return { name: bot.name, displayName: bot.identity.displayName, origin: bot.identity.origin, own: true, state: bot.state, ...(bot.description ? { description: bot.description } : {}), ...(bot.model ? { model: bot.model } : {}), ...(bot.permission ? { permission: bot.permission } : {}), projects: bot.projects, schedules: bot.schedules ?? [], chats: [] }
 }
 
 function externalView(bot: ExternalBotInfo): BotView {
@@ -45,12 +47,17 @@ export function botViews(report: BotListReport): BotView[] {
 /** Compared without case or accents: `Zoé` is found as `zoe`. */
 const plainName = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 
-/** Every bot `name` may mean: its name or id, else the first word of its name; a MendCode bot before an app's, the cloud's before a local one. */
+/**
+ * Every bot `name` may mean. What names one bot goes first: the name of an agent file, or an app's id (a MendCode bot before an app's, the
+ * cloud's before a local one). Then the name it shows and then the first word of that, which several may share: all of them are given.
+ */
 export function resolveBot(report: BotListReport, name: string): BotView[] {
   const wanted = plainName(name)
   const views = botViews(report)
-  const exact = views.filter((bot) => plainName(bot.name) === wanted || bot.id === wanted || (bot.displayName !== undefined && plainName(bot.displayName) === wanted))
-  return exact.length ? exact.slice(0, 1) : views.filter((bot) => plainName(bot.displayName ?? bot.name).split(/\s+/)[0] === wanted)
+  const canonical = views.find((bot) => plainName(bot.own ? bot.name : bot.id ?? bot.name) === wanted)
+  if (canonical) return [canonical]
+  const shown = views.filter((bot) => plainName(bot.displayName ?? bot.name) === wanted)
+  return shown.length ? shown : views.filter((bot) => plainName(bot.displayName ?? bot.name).split(/\s+/)[0] === wanted)
 }
 
 /** The bot `name` means, when it means only one. */

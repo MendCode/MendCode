@@ -176,6 +176,17 @@ test("arrows and Enter toggle held rows immediately; search and Esc leave Active
   expect(h.saved()).toBe(true)
 })
 
+test("w on a chat that leaves the list moves the keyboard to the open one, and Enter does not press New chat", async () => {
+  const h = await screen()
+  await h.type("\x1b[D")
+  await h.type("\x1b[B")
+  await h.type("w")
+  expect(h.side()).not.toContain("Idle notes")
+  await h.type("\r")
+  expect(h.text()).not.toContain("Go to")
+  expect(h.side()).toContain("Current")
+})
+
 test("a failed profile write reports the error rather than claiming the selection was saved", async () => {
   const h = await screen()
   const file = tuiProfilePath(h.layout.dataDir)

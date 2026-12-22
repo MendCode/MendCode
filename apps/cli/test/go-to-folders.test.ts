@@ -170,3 +170,19 @@ test("the window closes when the terminal has no room for it", async () => {
   await Bun.sleep(1)
   expect(goTo.isOpen()).toBe(false)
 })
+
+test("a remote terminal starts in the path typed, not in a longer one it is the start of", async () => {
+  const { goTo, request, started } = setup(["/srv/app-old", "/srv/app-older"], { remote: true, ...everything() })
+  await goTo.show(request)
+  goTo.paste("/srv/app")
+  await goTo.key("\r")
+  await goTo.show(request)
+  goTo.paste("/srv/app")
+  await Bun.sleep(5)
+  expect(goTo.rows().length).toBeGreaterThan(1)
+  await goTo.key("\x1b[B")
+  await goTo.key("\r")
+  // A row picked by hand is the one meant.
+  expect(started[0]).toBe("/srv/app")
+  expect(started[1]).toStartWith("/srv/app-old")
+})

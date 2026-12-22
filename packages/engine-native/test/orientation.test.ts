@@ -78,7 +78,7 @@ describe("orientation feature", () => {
   const userTexts = (request: { messages: ReadonlyArray<{ role: string; content?: unknown }> }) => request.messages.filter((message) => message.role === "user").map((message) => String(message.content))
 
   test("on from minimalist: only the first user message carries it, before the text, and the system prompt does not", async () => {
-    const { requests, root } = await run({ tier: "balanced" }, true)
+    const { requests, root } = await run({ tier: "minimalist" }, true)
     const first = userTexts(requests[0]!)[0]!
     expect(first.startsWith("<orientation>")).toBe(true)
     expect(first).toContain(`cwd: ${root}`)

@@ -421,12 +421,12 @@ export function createGoTo(ctx: AppContext) {
       close()
       return from.attention.open(row.id)
     }
+    const typed = query.trim()
+    // A remote terminal reads no disk: it starts in the typed absolute path, not in the longer one of a row that begins like it.
+    if (from.remote && typed.startsWith("/") && !onHub() && (!row || selected === 0)) { close(); return from.start(typed) }
     const choice = row && choices.get(row.id)
     if (choice) return startFolder(from, choice)
-    const typed = query.trim()
     const { chats } = from
-    // A remote terminal reads no disk: it starts in the typed absolute path.
-    if (!row && from.remote && typed.startsWith("/")) { close(); return from.start(typed) }
     if (!row || !chats) return say(looksLikePath(typed) ? "that is not a directory" : "nothing picked · type a name or a path", "warning")
     const place = places.get(row.id)
     const hub = hubStart

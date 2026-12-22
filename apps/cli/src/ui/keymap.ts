@@ -196,7 +196,7 @@ export const INLINE_KEYS: Readonly<Record<string, KeyAction>> = {
   "\x10": "palette", // ctrl+p
   "\x0f": "tools.expand", // ctrl+o
   "\x1b[Z": "permission.next", // shift+tab
-  "\t": "view.next", // tab on an empty prompt (a menu or text keeps tab for completion)
+  "\t": "view.next", // tab on an empty prompt: the list's tabs where they show, the view otherwise (a menu or text keeps tab for completion)
   "\x13": "queue.send", // ctrl+s
   "\x0b": "queue.drop", // ctrl+k; with nothing queued it opens "Go to" (ui/app/keys.ts)
   "\x1b[13;6u": "queue.flip", // ctrl+shift+enter: send this one message the other way (ctrl+enter stays a newline)
@@ -327,7 +327,7 @@ export const ACTION_LABEL: Readonly<Record<KeyAction, string>> = {
   palette: "command palette",
   "tools.expand": "expand tool output",
   "permission.next": "permissions: ask · edits · full · plan",
-  "view.next": "view: minimal · balanced · full (empty prompt)",
+  "view.next": "session list tabs; without the list, view: minimal · balanced · full (empty prompt)",
   "queue.send": "send first queued now (or continue a held queue)",
   "queue.drop": "drop last queued (empty prompt)",
   "queue.flip": "send this message the other way: steer a running turn, or queue when the policy steers",

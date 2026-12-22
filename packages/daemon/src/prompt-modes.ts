@@ -151,6 +151,8 @@ const FOCUS_BOUNDARY = "Stay within the user's scope, runtime permissions and co
  */
 const MINIMAL_CORE = "Every step re-sends the whole conversation, so take few: read all the files you need in one step, then make every change, tests included, in one `apply_patch`."
 
+/** The label `systemPartsWith` gives the packaged prompt; a SYSTEM.md, even one copied from it, has another. */
+const PACKAGED_LABEL = "base prompt"
 const PACKAGED_BASE = "You are MendCode, a coding agent working in the user's project at"
 const COST_ROOT = "/project"
 const costCache = new Map<string, PromptModeCost[]>()
@@ -221,7 +223,7 @@ function buildParts({ mode, focusID, resolved, root, parts, override, custom }: 
     const longGuidance = mode === "guide" || mode === "full"
     // A SYSTEM.md may replace the base prompt with anything, so only beside the packaged one is the boundary short and the Codex line,
     // which repeats that prompt, left out.
-    const lean = mode === "focus" && parts.some((part) => part.id === "base" && part.text.startsWith(PACKAGED_BASE))
+    const lean = mode === "focus" && parts.some((part) => part.id === "base" && part.label === PACKAGED_LABEL && part.text.startsWith(PACKAGED_BASE))
     result = [...result, lean ? { ...safe, text: FOCUS_BOUNDARY } : safe, self, { id: "focus", label: `${promptFocusLabel({ focusID, resolvedFocus: resolved })} focus`, text: `MendCode focus: ${resolved}${focusID === "auto" ? " (auto)" : ""}.${lean && resolved === "codex" ? "" : ` ${FOCUS_CONTEXT[resolved].behavior}`}` }]
     // `guide` and `full` add the working basics and the family's guidance file; `focus` the short core of the basics instead, never both.
     result.push(longGuidance ? { id: "focus-guide", label: "Provider guide", text: guideText(resolved) } : { id: "focus-core", label: "Working core", text: focusCore() })

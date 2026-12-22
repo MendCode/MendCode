@@ -156,7 +156,9 @@ original spelling as its display name.
 A bot's chats list in one place, under the bot in the Bots section;
 Projects holds only chats without a bot. A chat made through an ACP agent
 you set up by hand (`acp-agents.json`) that runs `hermes -p <profile> acp`, here
-or over `ssh`, is a chat of that Hermes bot and lists under it. With the Bots
+or over `ssh`, is a chat of that Hermes bot and lists under it. One over `ssh` or in a container belongs to
+the bot of your cloud account, or of the `MENDCODE_HERMES_URL` you set, and never to this computer's bot of the same name. One with another
+`HERMES_HOME` lists apart. With the Bots
 section hidden the chats list in Projects as plain ones. A bot row's `+`, or `n` while selected, opens
 [Go to](sidebar.md#go-to) on the folders for a new chat with that bot, including chat-capable external bots.
 
@@ -737,7 +739,7 @@ one moved, its model and its schedules. It waits for the apps the bots live in, 
 `mendcode bot show <name>` prints one bot's chats by folder, newest first, each with its status, age, session id (for
 `mendcode attach`) and title, then the chats it has in its own app and its schedules.
 
-`mendcode bot send <name> "text"` prints the bot's answer. It continues the newest chat in the current folder that is not running, waiting or held. If none qualifies, it starts one there.
+`mendcode bot send <name> "text"` prints the bot's answer. It continues the newest chat in the current folder that is not running, waiting or held. If none qualifies, it starts one there. A chat made through an agent you set up by hand is never continued, since it may be with a bot of that name on another machine. `<name>` is the bot's name or id first, then the name it shows; a name that several bots show is refused with their ids.
 
 | Option | Effect |
 |---|---|

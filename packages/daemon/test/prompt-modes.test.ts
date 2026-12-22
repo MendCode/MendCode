@@ -264,4 +264,6 @@ test("beside the packaged base prompt, focus sends only the boundary rules that 
   for (const rule of ["secrets", "path:line"]) expect(packaged).toContain(rule)
   expect(boundary("My own system prompt", "focus")).toContain("Do not expose secrets")
   expect(boundary(packaged, "full")).toContain("Do not expose secrets")
+  const copied = systemPartsWith({ files: { system: packaged.split("\n")[0]! }, root, packaged: () => packaged, rest: [] })
+  expect(composePromptParts(dir, root, copied, { mode: "focus", modelID: "gpt-6-luna" }).parts.find((part) => part.id === "boundary")!.text).toContain("Do not expose secrets")
 })

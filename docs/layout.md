@@ -554,7 +554,7 @@ on its own while `ctrl+o` has everything open.
 Tool results are display only: the model gets the whole result, and `/copy`, `/export` and the session log keep it.
 
 What a
-card shows follows the `view` setting (`/view`, or Tab on an empty prompt: minimal → balanced → full; a menu or text in the prompt keeps Tab for completion, and `view.next` rebinds it in `keybindings.json`); no view prints a whole file or listing. `minimal` is unchanged (one line for a run of
+card shows follows the `view` setting (`/view`, or Tab on an empty prompt while the session list shows no tabs: minimal → balanced → full; a menu or text in the prompt keeps Tab for completion, and `view.next` rebinds it in `keybindings.json`); no view prints a whole file or listing. `minimal` is unchanged (one line for a run of
 tools).
 
 `balanced` and `full` share one frame, drawn by `view/tool-card.ts` from `tool-frame.ts` (header, rule, grid),

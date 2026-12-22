@@ -33,7 +33,7 @@ export const CustomizeUiArgs = z.preprocess((input) => {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input
   const keep: Readonly<Record<string, readonly string[]>> = { keys: ["query"], settings: ["values"], write: ["file", "content"], edit: ["file", "old", "new"], reload: [] }
   const args = input as Record<string, unknown>
-  const own = keep[String(args.action)]
+  const own = typeof args.action === "string" && Object.hasOwn(keep, args.action) ? keep[args.action] : undefined
   const empty = (value: unknown) => value === "" || value === null || typeof value === "object" && !Array.isArray(value) && Object.keys(value as object).length === 0
   return own ? Object.fromEntries(Object.entries(args).filter(([key, value]) => key === "action" || own.includes(key) || !(key in CustomizeUiListedArgs.shape) || !empty(value))) : input
 }, CustomizeUiAction)

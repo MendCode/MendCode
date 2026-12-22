@@ -250,6 +250,26 @@ describe("dream revisions in the daemon", () => {
     expect(h.runs.at(-1)!.notes).toContain("6 repeated memories merged")
   })
 
+  test("a merged text waits while nothing it takes in may go, and nothing goes into a memory whose own text still waits", async () => {
+    let reply = {}
+    const h = await boot(() => JSON.stringify(reply))
+    await h.client.send({ type: "settings.set", patch: { memoryRequireApproval: false } })
+    const seed = (text: string, over: object = {}) => {
+      const memoryId = createIdFactory()("memory")
+      h.daemon.store.memories.add({ memoryId, scope: "project", directory: "/repo", text, category: "preferences", status: "saved", source: "agent", ...over })
+      return memoryId
+    }
+    const keep = seed("Run the linter before each commit"), other = seed("Deploys go through Heroku")
+    const own = seed("Format the docs before each release", { source: "user" }), repeat = seed("Before each release format the docs")
+    reply = {
+      updates: [{ id: keep, text: "Run the linter before each commit, also for docs", why: "adds docs" }, { id: own, text: "Format the docs before each release, with prettier", why: "adds the tool" }],
+      archives: [{ id: other, keep, why: "repeat" }, { id: repeat, keep: own, why: "repeat" }],
+    }
+    await h.dream()
+    expect((await h.list("saved")).map((m) => m.memoryId).sort()).toEqual([keep, other, own, repeat].sort())
+    expect(await h.list("pending")).toHaveLength(4)
+  })
+
   test("with approval on, a repeat waits like any other revision", async () => {
     let reply = {}
     const h = await boot(() => JSON.stringify(reply))

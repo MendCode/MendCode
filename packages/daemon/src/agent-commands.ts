@@ -3,7 +3,8 @@ import { startedQueueIds } from "@mendcode/protocol"
 import { replaceSecretMarkers } from "@mendcode/protocol/wire"
 import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
-import { asks, leavesOpen, peerBody, peerMessage, peerProject, peerReply } from "./peers"
+import { memoryStems } from "./memory-duplicates"
+import { asks, leavesOpen, peerMessage, peerProject, peerReply } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
@@ -49,6 +50,10 @@ export function createAgentCommands(input: {
   const items = new Map<string, TurnId>()
   /** Notices a running turn is taking in, by item. */
   const noticed = new Map<string, TurnId>()
+  /** The turn that is reading a notice this very moment, by session. */
+  const readNow = new Map<SessionId, TurnId>()
+  /** Turns that may continue an open message and hold something the user wrote. */
+  const userTurns = new Set<TurnId>()
   /** Messages whose answer left the work open, and the turn that may continue each. Kept across restarts. */
   let following: Following[] = []
   const continues = new Map<TurnId, Set<AgentCommandRecord["commandId"]>>()
@@ -135,11 +140,23 @@ export function createAgentCommands(input: {
     if (open) follow([...following, { commandId: record.commandId, target: record.targetSessionId, left: MAX_FOLLOW_UPS, until: input.clock.now() + FOLLOW_TTL, asked: open === "asked" }])
     answerTo(record, { answer: settled.result ?? "", ended: turn.ended ?? "failed", open: open !== undefined })
   }
+  /**
+   * Whether `answer` is about the work a message left open, and not whatever its user went on to talk about: the chat was opened by the
+   * sender for that work, or the answer shares two topic words with the message or with what was answered so far.
+   */
+  function continuesWork(record: AgentCommandRecord, answer: string) {
+    if (input.store.meta.get(`session.started-by:${record.targetSessionId}`) === record.sourceSessionId) return true
+    const topic = memoryStems(`${record.request.kind === "peer_message" ? record.request.text : ""} ${record.result ?? ""}`)
+    let shared = 0
+    for (const word of memoryStems(answer)) if (topic.has(word) && ++shared === 2) return true
+    return false
+  }
   /** The next answer of a target that had left a message open: it goes to the sender too, and closes the message unless it is still open. */
-  function carryOn(commandId: AgentCommandRecord["commandId"], answer: string) {
+  function carryOn(commandId: AgentCommandRecord["commandId"], answer: string, byUser: boolean) {
     const entry = following.find((each) => each.commandId === commandId)
     const record = entry && records.get(commandId)
     if (!entry || !record || record.request.kind !== "peer_message" || !answer.trim()) return
+    if (byUser && !continuesWork(record, answer)) return
     const left = entry.left - 1
     const open = left > 0 ? leavesOpen(answer) : undefined
     follow(following.flatMap((each) => each !== entry ? [each] : open ? [{ ...entry, left, asked: open === "asked" }] : []))
@@ -290,6 +307,18 @@ export function createAgentCommands(input: {
     observe(event: SessionEvent) {
       if (event.type === "queue.changed") {
         const queued = new Set(event.queue.map((entry) => entry.queueId))
+        // A busy target read queued messages inside the turn it is running: the ones that left the queue with it are answered by that turn.
+        const reading = readNow.get(event.sessionId)
+        readNow.delete(event.sessionId)
+        if (reading) for (const [queueId, id] of byQueue) {
+          const record = records.get(id)
+          if (record?.targetSessionId !== event.sessionId || queued.has(queueId) || started.has(queueId)) continue
+          byQueue.delete(queueId)
+          const turn = turns.get(reading)
+          // What it said before reading the message is not the answer.
+          if (turn) turn.answer = ""
+          attach(record, reading)
+        }
         // The actor removes a queue entry just before publishing turn.started in the same mailbox pass.
         queueMicrotask(() => {
           for (const [queueId, id] of byQueue) {
@@ -324,22 +353,17 @@ export function createAgentCommands(input: {
         // A notice is not the user's answer: it does not continue what waits for one.
         const waiting = continues.get(event.turnId)
         if (waiting) for (const entry of following) if (entry.asked) waiting.delete(entry.commandId)
+      } else if (event.type === "item.started" && event.kind === "user_message") {
+        if (continues.has(event.turnId)) userTurns.add(event.turnId)
       } else if (event.type === "item.started" && event.kind === "agent_message") {
         items.set(event.itemId, event.turnId)
         trim(items, (_itemId, turnId) => byTurn.has(turnId))
       } else if (event.type === "item.completed" && noticed.has(event.itemId)) {
-        // A busy target may read a queued message inside the turn it is running: that turn answers it.
-        const turnId = noticed.get(event.itemId)!
+        // The actor takes what was read out of the queue right after this, in the same mailbox pass.
+        const { sessionId } = event
+        readNow.set(sessionId, noticed.get(event.itemId)!)
         noticed.delete(event.itemId)
-        for (const [queueId, id] of byQueue) {
-          const record = records.get(id)
-          if (record?.targetSessionId !== event.sessionId || !event.text?.includes(record.sourceSessionId) || record.request.kind === "peer_message" && !event.text.includes(peerBody(record.request.text))) continue
-          byQueue.delete(queueId)
-          const turn = turns.get(turnId)
-          // What it said before reading the message is not the answer.
-          if (turn) turn.answer = ""
-          attach(record, turnId)
-        }
+        queueMicrotask(() => readNow.delete(sessionId))
       } else if (event.type === "item.completed") {
         const turnId = items.get(event.itemId)
         const turn = turnId && turns.get(turnId)
@@ -356,8 +380,9 @@ export function createAgentCommands(input: {
           if (record) finish(record, turn)
         }
         const waiting = continues.get(event.turnId)
+        const byUser = userTurns.delete(event.turnId)
         continues.delete(event.turnId)
-        if (waiting && turn.state === "completed") for (const id of waiting) carryOn(id, turn.answer)
+        if (waiting && turn.state === "completed") for (const id of waiting) carryOn(id, turn.answer, byUser)
       }
     },
   }

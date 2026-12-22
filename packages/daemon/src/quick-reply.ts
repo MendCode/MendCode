@@ -35,16 +35,23 @@ const clip = (text: string, length: number) => (text.length > length ? `${text.s
 const ENDS = new Set<string>(["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"])
 
 /** What became of a message since it was queued, from the session's events after it. */
-export function messageState(events: readonly Event[], queueId: string): "waiting" | "read" | "settled" {
+export function messageState(events: readonly Event[], message: { queueId: string; messageId?: string | undefined; text: string; displayText?: string | undefined }): "waiting" | "read" | "settled" {
   let waiting = true
+  let shown = false
+  const texts = [message.text, message.displayText]
   for (const event of events) {
     // The turn it met is over: the message starts (or started) a turn of its own, which answers it.
     if (ENDS.has(event.type)) return "settled"
-    if (event.type === "queue.changed") waiting = event.queue.some((entry) => entry.queueId === queueId)
+    // Rewritten while it waited: an answer to the old words would stand under the new ones.
+    if (event.type === "queue.edited" && event.queueId === message.queueId) return "settled"
+    if (event.type === "item.started" && event.kind === "user_message" && event.itemId === message.messageId) shown = true
+    if (event.type === "item.completed" && event.text !== undefined && texts.includes(event.text)) shown = true
+    if (event.type === "queue.changed") waiting = event.queue.some((entry) => entry.queueId === message.queueId)
     // The agent speaks after it read the message: that is the answer.
     else if (!waiting && event.type === "item.started" && event.kind === "agent_message" && event.meta?.agentParent === undefined) return "settled"
   }
-  return waiting ? "waiting" : "read"
+  // Out of the queue and never shown in the chat: the user took it back.
+  return waiting ? "waiting" : shown ? "read" : "settled"
 }
 
 const MODEL_ITEMS = new Set(["tool_call", "agent_message", "reasoning"])
@@ -118,7 +125,7 @@ export function createQuickReplies(input: QuickReplyInput) {
   const pending = new Map<SessionId, Pending>()
   const calls = new Set<AbortController>()
   let stopped = false
-  const state = (event: Added) => messageState(input.events.after(event.sessionId, event.seq, QUICK_REPLY.tailEvents), event.queueId)
+  const state = (event: Added) => messageState(input.events.after(event.sessionId, event.seq, QUICK_REPLY.tailEvents), event)
 
   function later(sessionId: SessionId, entry: Omit<Pending, "timer">, ms: number, second: boolean) {
     const timer = setTimeout(() => { pending.delete(sessionId); void settle(sessionId, entry, second) }, ms)
@@ -126,12 +133,16 @@ export function createQuickReplies(input: QuickReplyInput) {
     pending.set(sessionId, { ...entry, timer })
   }
 
-  async function settle(sessionId: SessionId, entry: Omit<Pending, "timer">, second: boolean) {
+  async function settle(sessionId: SessionId, pendingEntry: Omit<Pending, "timer">, second: boolean) {
     const call = new AbortController()
     try {
       if (stopped || !input.enabled()) return
-      const now = state(entry.event)
-      if (now === "settled") return
+      // The ones taken back or rewritten drop out; the answer stands under the last one left.
+      const left = pendingEntry.messages.filter((message) => state(message) !== "settled")
+      const event = left.at(-1)
+      if (!event) return
+      const entry = { event, messages: left }
+      const now = state(event)
       if (now === "read" && !second) return later(sessionId, entry, wait.second, true)
       calls.add(call)
       // A removed attachment looks like a delivery in the event log. Check the live queue before reading its bytes.

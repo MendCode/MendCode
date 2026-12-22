@@ -275,7 +275,7 @@ import { createEvolutionPromotions } from "./evolution-promotion"
 import { createPeers, peerReply } from "./peers"
 import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
-import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, personAnswers, type AgentOrigin } from "./agent-origin"
+import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, isProgram, personAnswers, type AgentOrigin } from "./agent-origin"
 import { createSessionStarter } from "./session-start"
 import { threadAssignments } from "./thread-assignment"
 import { markDeviceChat } from "./chat-place"
@@ -863,7 +863,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const minutesToMs = (minutes: number | undefined) => minutes === undefined ? undefined : minutes * 60_000
   const interactive = createInteractiveProcesses({ ...(options.interactive?.driver ? { driver: options.interactive.driver } : {}), caps: () => { const limits = store.settings.get().processLimits; return { idleMs: minutesToMs(limits?.idleMinutes), maxLifetimeMs: minutesToMs(limits?.lifetimeMinutes) } } })
   // The exit notice is dropped unread once shell_output gave the model that task's exit and final output itself.
-  const background: ReturnType<typeof createBackgroundTasks> = createBackgroundTasks({ lifetimeMs: () => minutesToMs(store.settings.get().processLimits?.lifetimeMinutes), onExit: (sessionId, task, tail) => void actorFor(sessionId as SessionId)?.notify(secrets.mask(sessionId as SessionId, backgroundNotice(task, tail)), undefined, false, "steer", true, () => background.exitShown(sessionId, task.id)), onWatch: (sessionId, task, lines, final) => void actorFor(sessionId as SessionId)?.notify(secrets.mask(sessionId as SessionId, watchNotice(task, lines, final)), undefined, false, "steer", true) })
+  const background: ReturnType<typeof createBackgroundTasks> = createBackgroundTasks({ lifetimeMs: () => minutesToMs(store.settings.get().processLimits?.lifetimeMinutes), onExit: (sessionId, task, tail) => void actorFor(sessionId as SessionId)?.notify(backgroundNotice(task, tail, undefined, (text) => secrets.mask(sessionId as SessionId, text)), undefined, false, "steer", true, () => background.exitShown(sessionId, task.id)), onWatch: (sessionId, task, lines, final) => void actorFor(sessionId as SessionId)?.notify(watchNotice(task, lines.map((line) => secrets.mask(sessionId as SessionId, line)), final, (text) => secrets.mask(sessionId as SessionId, text)), undefined, false, "steer", true) })
 
   /** A command that hangs never ends, so nothing above speaks of it: its session is told once (docs/interactive-tools.md). */
   const quietCommands = createQuietCommands({
@@ -873,7 +873,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     report: (quiet) => {
       const sessionId = quiet.sessionId as SessionId
       logLine("warn", `[DAEMON]: ${quiet.name} (pid ${quiet.pid}) of session ${sessionId} has done nothing for ${Math.round(quiet.quietMs / 60_000)} min`)
-      void actorFor(sessionId)?.notify(secrets.mask(sessionId, quietNotice(quiet)), undefined, false, "steer", true, () => !quietCommands.stillQuiet(quiet))
+      void actorFor(sessionId)?.notify(quietNotice(quiet, (text) => secrets.mask(sessionId, text)), undefined, false, "steer", true, () => !quietCommands.stillQuiet(quiet))
     },
   })
 
@@ -2615,7 +2615,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function observeQuickReplies(event: SessionEvent) {
     // An undone message takes with it what was said about it.
     if (event.type === "turn.reverted") return sideNotes.forget(event.sessionId)
-    if (event.type !== "queue.added" || event.origin !== "tui" || event.notice || event.shell || event.compact) return
+    if (event.type !== "queue.added" || event.origin !== "tui" || event.program || event.notice || event.shell || event.compact) return
+    // A custom command is no question to answer: its text was written by whoever made it.
+    if (event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
     if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
     quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
       now: () => clock.now(),
@@ -2776,6 +2778,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function startDream(directory: string, trigger: DreamTrigger = "manual", policy?: "disabled" | "preview" | "auto-consolidate", deterministic = false): { runId: number; completion: Promise<import("@mendcode/protocol").DreamRun> } | { error: string; code: ErrorCode } {
     const dream = options.dream
     if (!dream) return { error: "[DAEMON]: Dream needs the native engine", code: "invalid_command" }
+    // By itself it never reads the chats of someone who turned memory off.
+    if (trigger !== "manual" && memorySettings(store.settings.get(), directory).memoryEnabled === false) return { error: "[DAEMON]: memory is off for this project", code: "invalid_command" }
     if (store.dreamRuns.list(directory).some((run) => run.status === "running")) return { error: "[DAEMON]: a Dream run is already in progress for this project", code: "busy" }
     const run = store.dreamRuns.start(directory, trigger)
     let finish!: (run: import("@mendcode/protocol").DreamRun) => void
@@ -2793,10 +2797,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       run: async (job) => {
         const settings = memorySettings(store.settings.get(), directory)
         const evolutionRevision = store.evolution.policyRevision()
-        const consolidationPolicy = policy ?? settings.dreamConsolidationPolicy ?? "disabled"
-        const mergesApply = consolidationPolicy === "auto-consolidate" || consolidationPolicy === "disabled" && settings.memoryRequireApproval === false
+        const memoryOn = settings.memoryEnabled !== false
+        const consolidationPolicy = memoryOn ? policy ?? settings.dreamConsolidationPolicy ?? "disabled" : "disabled"
+        const mergesApply = memoryOn && (consolidationPolicy === "auto-consolidate" || consolidationPolicy === "disabled" && settings.memoryRequireApproval === false)
         /** Memories whose merged text was not applied: the ones folded into them must not go before it is. */
         const heldKeepers = new Set<string>()
+        /** Whether `keeper`, saying `text`, can stand for `gone`. */
+        const folds = (gone: MemoryEntry | undefined, keeper: MemoryEntry, text: string) => gone?.status === "saved" && !gone.pinned && gone.source !== "user" && keeper.status === "saved" && keeper.scope === gone.scope && keeper.directory === gone.directory && keeper.profile === gone.profile && coveredBy(gone.text, text)
         announce("reading")
         let closing: Parameters<typeof store.dreamRuns.finish>[1]
         try {
@@ -2841,14 +2848,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             revise: (entry) => {
               const revisionId = addRevision(entry)
               const target = store.memories.get(entry.targetId as MemoryId)
+              // Until the merged text is in place, what it takes in stays.
+              if (entry.merge) heldKeepers.add(entry.targetId)
               if (!revisionId || !target || store.memories.get(revisionId)?.status !== "pending" || !mergesApply || target.pinned || target.source === "user") return
               if (entry.merge) {
-                if (redactSecrets(entry.text).count || !coveredBy(target.text, entry.text)) { heldKeepers.add(entry.targetId); return }
+                // With nothing it may really take in, it is a plain update, which waits for review.
+                if (redactSecrets(entry.text).count || !coveredBy(target.text, entry.text) || !entry.merge.some((id) => folds(store.memories.get(id as MemoryId), target, entry.text))) return
               } else {
                 const keeper = entry.keepId ? store.memories.get(entry.keepId as MemoryId) : undefined
-                if (!keeper || keeper.status !== "saved" || heldKeepers.has(keeper.memoryId) || keeper.scope !== target.scope || keeper.directory !== target.directory || keeper.profile !== target.profile || !coveredBy(target.text, keeper.text)) return
+                if (!keeper || heldKeepers.has(keeper.memoryId) || !folds(target, keeper, keeper.text)) return
               }
               if (decidePendingMemory(revisionId, true) !== "done") return
+              heldKeepers.delete(entry.targetId)
               if (entry.keepId) store.memories.link({ from: entry.keepId as MemoryId, to: target.memoryId, kind: "supersedes" })
               return "saved"
             },
@@ -3145,8 +3156,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // The last two messages: the rule may come just before an "ok, go on".
     // A headless run has no typed message: its prompt is what the user said.
     asked: (sessionId) => {
-      const typed = store.userMessages(sessionId, { limit: 2 })
-      return (typed.length ? typed : store.userMessages(sessionId, { limit: 2, origin: "cli" })).map((message) => message.text).join("\n")
+      const typed = store.userMessages(sessionId, { limit: 2, read: true })
+      return (typed.length ? typed : store.userMessages(sessionId, { limit: 2, origin: "cli", read: true })).map((message) => message.text)
     },
     control: {
       categoryPolicy: (category, policy) => {
@@ -6017,17 +6028,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // An extension may add text of its own (a file, an environment value): secrets in that are markers too.
           const rewritten = captured(safe.sessionId, routed.text)
           if ("ok" in rewritten) return reply(connection, command.id, rewritten)
-          const result = await actor.handle(rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, connectionOrigin(connection), atOwnTerminal(connection))
-          if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (connection.remoteAddress !== "http" && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
+          const result = await actor.handle(rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, connectionOrigin(connection), atOwnTerminal(connection), isProgram(connection))
+          if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
           const answer = result.ok && routed.notice ? { ok: true as const, result: { ...result.result, notice: routed.notice } } : result
           if (requestKey && answer.ok) rememberRequest(requestKey, answer)
           return reply(connection, command.id, answer)
         }
         // `attended`: typed in the user's own local terminal; only such a turn may ask to run a command as admin (shell_admin).
         const local = safe.type === "user.submit" || (safe.type === "request.resolve" && interactions.get(safe.requestId)?.tool === "threads")
-        const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), local && atOwnTerminal(connection))
+        const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), local && atOwnTerminal(connection), isProgram(connection))
         if (requestKey && result.ok) rememberRequest(requestKey, result)
-        if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (connection.remoteAddress !== "http" && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
+        if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
         if (result.ok && remembered) {
           const settings = store.settings.set(approvalRulePatch({ settings: store.settings.get(), level: remembered.level, directory: canonicalDir(store.sessionDirectory(command.sessionId) ?? process.cwd()), rules: remembered.offer.rules }))
           globalSink.append({ type: "settings.changed", settings })
@@ -7804,7 +7815,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         return reply(connection, command.id, { ok: true, result: { session: sessionAutomation.detail(command.sessionId) } })
       }
       case "session.place": {
-        const result = (await loadPlaces()).place(command.items, { family: command.family, reason: command.reason })
+        // Whoever works in one folder moves only its chats, those of a family too.
+        const within = connection.directory === undefined ? undefined : (id: SessionId) => canonicalDir(store.sessionDirectory(id) ?? "/") === connection.directory
+        if (within && command.items.some((item) => store.hasSession(item.sessionId) && !within(item.sessionId))) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "session outside selected workspace" })
+        const result = (await loadPlaces()).place(command.items, { family: command.family, reason: command.reason, ...(within ? { within } : {}) })
         return reply(connection, command.id, { ok: true, result })
       }
       case "session.search": {

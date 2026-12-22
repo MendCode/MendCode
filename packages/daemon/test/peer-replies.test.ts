@@ -30,7 +30,7 @@ function boot() {
   let commands = open()
   const emit = (event: Record<string, unknown>) => commands.observe({ sessionId: worker, ...event } as unknown as SessionEvent)
   const say = (turnId: TurnId, text: string) => { const itemId = ids("item"); emit({ type: "item.started", turnId, itemId, kind: "agent_message" }); emit({ type: "item.completed", itemId, status: "ok", text }) }
-  const reads = (turnId: TurnId, text: string, notice: boolean) => { const itemId = ids("item") as ItemId; emit({ type: "item.started", turnId, itemId, kind: "user_message", ...(notice ? { meta: { notice: true } } : {}) }); emit({ type: "item.completed", itemId, status: "ok", text }) }
+  const reads = (turnId: TurnId, text: string, notice: boolean, /** What still waits once it was read inside a running turn. */ queue?: QueueId[]) => { const itemId = ids("item") as ItemId; emit({ type: "item.started", turnId, itemId, kind: "user_message", ...(notice ? { meta: { notice: true } } : {}) }); emit({ type: "item.completed", itemId, status: "ok", text }); if (queue) emit({ type: "queue.changed", queue: queue.map((queueId) => ({ queueId })) }) }
   const start = (queueId: QueueId = ids("queue"), extra: Record<string, unknown> = {}) => { const turnId = ids("turn"); emit({ type: "turn.started", turnId, queueId, ...extra }); return turnId }
   const end = (turnId: TurnId, type = "turn.completed") => emit({ type, turnId })
   /** A whole turn the user starts in the worker's chat. */
@@ -60,7 +60,7 @@ describe("every message between chats gets its answer", () => {
   test("two read in the same turn both get their answer", async () => {
     const h = boot()
     const turnId = h.start()
-    for (const text of ["first thing", "second thing"]) h.reads(turnId, (await h.ask(text)).notice.text, true)
+    for (const text of ["first thing", "second thing"]) h.reads(turnId, (await h.ask(text)).notice.text, true, [])
     h.say(turnId, "both done")
     h.end(turnId)
     expect(h.answers()).toHaveLength(2)
@@ -111,6 +111,33 @@ describe("every message between chats gets its answer", () => {
     for (let i = 0; i < 8; i++) { const next = h.start(); h.reads(next, "[task output]", true); h.say(next, `step ${i}\n${UNFINISHED}`); h.end(next) }
     expect(h.answers()).toHaveLength(6)
     expect(h.answers().at(-1)).not.toContain("Not finished:")
+  })
+
+  test("what the user talks about besides an open question is not sent; the answer about it is", async () => {
+    const h = boot()
+    const asked = h.start((await h.ask("fix the login guard")).notice.queueId)
+    h.say(asked, "Do you allow me to change the login guard?")
+    h.end(asked)
+    h.userTurn("Your salary spreadsheet is ready.")
+    expect(h.answers()).toHaveLength(1)
+    h.userTurn("The login guard is fixed.")
+    expect(h.answers()).toHaveLength(2)
+    expect(h.answers()[1]).toEndWith("The login guard is fixed.")
+  })
+
+  test("a message still in the queue is not taken as read because one that holds its words was", async () => {
+    const h = boot()
+    const turnId = h.start()
+    const short = (await h.ask("run tests")).notice
+    const long = (await h.ask("run tests and lint")).notice
+    h.reads(turnId, long.text, true, [short.queueId])
+    h.say(turnId, "tests and lint pass")
+    h.end(turnId)
+    expect(h.answers()).toHaveLength(1)
+    const next = h.start(short.queueId)
+    h.say(next, "tests pass")
+    h.end(next)
+    expect(h.answers()).toHaveLength(2)
   })
 
   test("a finished answer is the end, and a new message to the same chat replaces what was open", async () => {

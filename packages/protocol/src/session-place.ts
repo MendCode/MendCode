@@ -10,6 +10,8 @@ export const SessionPlaceItem = lazySchema(() => z.strictObject({
   sessionId: SessionId,
   place: z.enum(["list", "later", "tucked"]),
   until: z.number().int().positive().nullable().optional(),
+  /** The chat it went away with, which brings it back too. In `moved`, so that the undo ties them again; with `family` it is not needed. */
+  by: SessionId.optional(),
 }))
 export type SessionPlaceItem = z.infer<typeof SessionPlaceItem>
 

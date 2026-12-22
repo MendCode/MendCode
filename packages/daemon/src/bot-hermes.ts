@@ -138,6 +138,12 @@ export function profileOfAgent({ command, args = [] }: Pick<AcpAgentConfig, "com
   return profile && PROFILE_NAME.test(profile) && rest.includes("acp", flag + 2) ? profile : undefined
 }
 
+/** It runs its Hermes at the end of an `ssh`, or inside a container. */
+const elsewhere = ({ command, args = [] }: Pick<AcpAgentConfig, "command" | "args">) => {
+  const words = [command, ...args].flatMap((part) => part.trim().split(/\s+/))
+  return words.slice(0, words.findIndex((word) => word === "hermes" || word.endsWith("/hermes"))).some((word) => /(?:^|\/)(?:ssh|docker|podman|kubectl)$/.test(word))
+}
+
 export function hermesConnector({ env = process.env, fetch: request = globalThis.fetch, run = defaultRun, now = Date.now, agents }: HermesDeps & { dir?: string; agents?(): Readonly<Record<string, AcpAgentConfig>> } = {}): BotConnector {
   let source: { at: number; value: Source | undefined } | undefined
   let listed: { at: number; bots: ExternalBotInfo[] } | undefined
@@ -248,9 +254,12 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
   const named = (profiles: readonly Profile[] | undefined) => (profiles ?? []).filter((profile) => PROFILE_NAME.test(profile.name ?? ""))
 
   /** The last answer of the cloud account: kept whole, so a list drawn between two answers costs no request. */
-  let cloud: { link: CloudLink["url"]; at: number; failed?: string; profiles: Profile[]; work: Map<string, CloudWork>; chats: Map<string, HermesSession[]>; office: boolean; sweptAt: number } | undefined
+  let cloud: { link: string; at: number; failed?: string; profiles: Profile[]; work: Map<string, CloudWork>; chats: Map<string, HermesSession[]>; office: boolean; sweptAt: number } | undefined
+  /** The account a link is for: another one can live on the same server, with a token of its own. */
+  const accountOf = (link: CloudLink) => `${link.url}\n${link.token}`
   const cloudDue = () => !cloud || now() - cloud.at >= (cloud.failed ? CLOUD_RETRY_MS : CLOUD_TTL_MS)
   let sweeping: Promise<void> | undefined
+  let sweepingOf: string | undefined
   /** An answer of the cloud is on its way. */
   let waitingForCloud = false
 
@@ -264,7 +273,8 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
 
   /** Asks the account for its bots, who works, and the chats of those that work or just stopped; the other bots' chats follow in the background. */
   async function readCloud(link: CloudLink, only?: string) {
-    const last = cloud?.link === link.url ? cloud : undefined
+    const account = accountOf(link)
+    const last = cloud?.link === account ? cloud : undefined
     const [answer, work] = await Promise.all([cloudGet<{ profiles?: Profile[] }>(request, link, "/api/profiles?lazy_skills=1"), cloudWork(request, link)])
     const profiles = named(answer.profiles)
     const chats = last?.chats ?? new Map<string, HermesSession[]>()
@@ -272,9 +282,12 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
     const sweepDue = !last || now() - last.sweptAt >= CLOUD_SWEEP_MS
     const first = names.filter((name) => !work || work.has(name) || last?.work.has(name) || name === ROOT_PROFILE || name === only)
     await readChats(link, first, chats)
-    cloud = { link: link.url, at: now(), profiles, work: work ?? new Map(), chats, office: work !== undefined, sweptAt: sweepDue ? now() : last.sweptAt }
+    cloud = { link: account, at: now(), profiles, work: work ?? new Map(), chats, office: work !== undefined, sweptAt: sweepDue ? now() : last.sweptAt }
     const rest = sweepDue ? names.filter((name) => !first.includes(name)) : []
-    if (rest.length && !sweeping) sweeping = readChats(link, rest, chats).then(() => void compose()).finally(() => { sweeping = undefined })
+    if (!rest.length || sweeping && sweepingOf === account) return
+    sweepingOf = account
+    const sweep: Promise<void> = readChats(link, rest, chats).then(() => { if (cloud?.link === account) compose() }).finally(() => { if (sweeping === sweep) sweeping = undefined })
+    sweeping = sweep
   }
 
   let local: Listed = none()
@@ -319,6 +332,8 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
 
   /** One discovery at a time: the process scan and the two requests to Hermes cost about half a second together, the cloud seconds. */
   let running: Promise<ExternalBotInfo[]> | undefined
+  /** What the one running asks for: a plain one may leave the cloud alone, and one for a bot reads only that bot's chats besides. */
+  let asked: { fresh: boolean; bot?: string | undefined } = { fresh: false }
   /** Why the last background discovery failed, told once to the next `list()` so the problem still reaches the report. */
   let failure: unknown
 
@@ -346,13 +361,14 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
         }
         local = found
       }).catch((error: unknown) => { if (!link) throw error }))
-      const due = link && (fresh || cloud?.link !== link.url || cloudDue())
+      const due = link && (fresh || cloud?.link !== accountOf(link) || cloudDue())
       let failed: unknown
       if (due) {
         waitingForCloud = true
         reads.push(readCloud(link, only).catch((error: unknown) => {
           failed = error
-          if (cloud) cloud = { ...cloud, at: now(), failed: error instanceof Error ? error.message : String(error) }
+          // What another account said is not this one's: nothing of it stays.
+          if (cloud) cloud = cloud.link !== accountOf(link) ? undefined : { ...cloud, at: now(), failed: error instanceof Error ? error.message : String(error) }
         }).finally(() => { waitingForCloud = false }))
       }
       await Promise.all(reads)
@@ -364,7 +380,11 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
   /** Why the cloud account's bots show as offline, for the report's `problems`. */
   let cloudProblem: string | undefined
 
-  const refresh = (fresh = false, only?: string) => (running ??= discover(fresh, only).finally(() => { running = undefined }))
+  const refresh = (fresh = false, only?: string) => {
+    if (running) return running
+    asked = { fresh, bot: only }
+    return running = discover(fresh, only).finally(() => { running = undefined })
+  }
   const background = () => { refresh().catch((error) => { if (listed?.bots.length) keepStale(); else { listed = undefined; failure = error } }) }
 
   /**
@@ -418,21 +438,31 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
 
   /** Each bot with the agents the user set up to reach it, so a chat made through one is the bot's chat and not a plain one. */
   function withOwnAgents(bots: ExternalBotInfo[]): ExternalBotInfo[] {
-    const also = new Map<string, string[]>()
+    const also = new Map<string, Array<{ model: string; reaches(bot: ExternalBotInfo): boolean }>>()
     for (const [name, agent] of Object.entries(agents?.() ?? {})) {
       const profile = profileOfAgent(agent)
-      if (profile) also.set(profile, [...(also.get(profile) ?? []), `acp:${name}`])
+      if (!profile) continue
+      const home = agent.env?.HERMES_HOME
+      // The same name is not the same bot: one run on another machine is not this computer's, nor is one of another Hermes folder.
+      const reaches = elsewhere(agent)
+        ? (bot: ExternalBotInfo) => bot.place === "cloud" || Boolean(env.MENDCODE_HERMES_URL?.trim())
+        : () => !home || !program?.home || hermesRoot(home) === hermesRoot(program.home)
+      also.set(profile, [...(also.get(profile) ?? []), { model: `acp:${name}`, reaches }])
     }
     return also.size ? bots.map((bot) => {
-      const models = (also.get(bot.id) ?? []).filter((model) => model !== bot.chat).slice(0, 20)
+      const models = (also.get(bot.id) ?? []).filter((agent) => agent.model !== bot.chat && agent.reaches(bot)).map((agent) => agent.model).slice(0, 20)
       return models.length ? { ...bot, also: models } : bot
     }) : bots
   }
 
   async function list({ fresh = false, bot }: { fresh?: boolean | undefined; bot?: string | undefined } = {}): Promise<ExternalBotInfo[]> {
     if (fresh) {
-      // The answer already on its way is the fresh one; right after it, the chats still being read complete it.
-      if (running) return running
+      // One already on its way that asks for the same is the fresh one; any other is waited for and then asked again. Right after it, the
+      // chats still being read complete it.
+      while (running) {
+        if (asked.fresh && (!bot || asked.bot === bot)) return running
+        await running.catch(() => undefined)
+      }
       if (cloud && !cloud.failed && linked && !bot && now() - cloud.at < (sweeping ? CLOUD_RETRY_MS : CLOUD_FRESH_MS)) { await sweeping; return listed?.bots ?? compose() }
       return refresh(true, bot).catch((error) => { if (listed?.bots.length) return keepStale(); throw error })
     }

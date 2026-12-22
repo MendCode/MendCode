@@ -921,6 +921,18 @@ describe("the bot card", () => {
     expect(h.app.sessionId).toBe(h.ids.created)
   })
 
+  test("x x goes down a bot's older chats that no session list holds, as down any other", async () => {
+    const [one, two] = [ids("session"), ids("session")]
+    const chats = [{ sessionId: one, title: "Old far chat", status: "idle", updatedAt: NOW - 1 }, { sessionId: two, title: "Older far chat", status: "idle", updatedAt: NOW - 2 }]
+    const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [{ name: "calm", identity: { origin: "mendcode" }, file: "/d/agents/calm.md", state: "idle", projects: [{ directory: "/far/away", state: "idle", sessions: chats }] }], external: [], problems: [] })
+      : command.type === "session.place" ? reply({ moved: command.items.map((item) => ({ sessionId: item.sessionId, place: "list" })), working: 0, waiting: 0 }) : undefined })
+    await until(h, "Older far chat")
+    await h.app.onKey("\x1b[D")
+    for (let turn = 0; turn < 20 && !/^ › .*Old far chat/.test(side(h)[rowOf(h, "Old far chat")]!); turn++) await h.type("\x1b[A")
+    await Promise.all([h.app.onKey("x"), h.app.onKey("x")])
+    expect(h.sentOf("session.place").map((command) => (command as { items: Array<{ sessionId: string }> }).items[0]!.sessionId)).toEqual([one, two])
+  })
+
   test("/bot open <name> opens the page from a chat, and without a name the open chat's bot", async () => {
     const h = chatApp()
     await until(h, "Bots")

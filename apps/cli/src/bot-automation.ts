@@ -31,6 +31,8 @@ const BUSY = /^(?:running|held|waiting_)/
 const restingChat = (bot: BotView, directory: string) => bot.projects
   .filter((project) => project.directory === directory)
   .flatMap((project) => project.sessions)
+  // One through an agent the user set up by hand may be with a bot of the same name on another machine.
+  .filter((session) => !session.byHand)
   .filter((session) => !BUSY.test(session.status))
   .sort((a, b) => b.updatedAt - a.updatedAt)[0]?.sessionId as SessionId | undefined
 
@@ -53,7 +55,8 @@ export async function runBotAutomation(ctx: Context, command: BotAutomation & Co
   if (!known.ok) return ctx.fail(known.message, 1, known.code)
   let report = known.result as unknown as BotListReport
   let found = findBot(report, name)
-  if (command.kind !== "agent.bot-send" && (!found || found.origin !== "mendcode") || command.kind === "agent.bot-send" && !found) {
+  // A message waits for the whole list: a bot still on its way may be the one named.
+  if (command.kind !== "agent.bot-send" && !found?.own || command.kind === "agent.bot-send" && (!found || report.refreshing)) {
     const asked = await bots(ctx, found?.id)
     if (!asked.ok) return ctx.fail(asked.message, 1, asked.code)
     report = asked.report
@@ -70,7 +73,7 @@ export async function runBotAutomation(ctx: Context, command: BotAutomation & Co
     const chat = command.chat ?? newestChat(found)
     if (!chat) return ctx.fail(`${found.name} has no chats yet`, 1, "not_found")
     if (found.projects.some((project) => project.sessions.some((session) => session.sessionId === chat))) return ctx.run({ kind: "session.export", id: chat, outputFormat: command.json ? "json" : "markdown", json: command.json })
-    if (found.origin === "mendcode" || !found.id) return ctx.fail(`${found.name} has no chat ${chat}; ${PROGRAM_NAME} bot show ${found.name} lists them`, 1, "not_found")
+    if (found.own || !found.id) return ctx.fail(`${found.name} has no chat ${chat}; ${PROGRAM_NAME} bot show ${found.name} lists them`, 1, "not_found")
     const reply = await ctx.request({ type: "bot.activity", origin: found.origin, bot: found.id, session: chat, ...(command.limit ? { limit: command.limit } : {}) })
     if (!reply.ok) return ctx.fail(reply.message.replace(/^\[[A-Z]+\]: /, ""), 1, reply.code)
     return ctx.result({ chat, ...reply.result }, botReadText(found, chat, reply.result as unknown as BotActivityReport, ctx.now()))
@@ -78,8 +81,8 @@ export async function runBotAutomation(ctx: Context, command: BotAutomation & Co
 
   let sessionId: SessionId | undefined = command.fresh ? undefined : restingChat(found, ctx.directory)
   if (!sessionId) {
-    if (found.origin !== "mendcode" && !found.chat) return ctx.fail(`${found.name} cannot be chatted with from here`)
-    const made = await ctx.request({ type: "session.create", directory: ctx.directory, title: "", ...(found.origin === "mendcode" ? { agent: found.name } : { choice: { model: found.chat! } }) })
+    if (!found.own && !found.chat) return ctx.fail(`${found.name} cannot be chatted with from here`)
+    const made = await ctx.request({ type: "session.create", directory: ctx.directory, title: "", ...(found.own ? { agent: found.name } : { choice: { model: found.chat! } }) })
     if (!made.ok) return ctx.fail(made.message, 1, made.code)
     sessionId = made.result.sessionId as SessionId
   }

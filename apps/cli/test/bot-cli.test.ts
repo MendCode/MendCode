@@ -129,6 +129,33 @@ describe("bot CLI", () => {
     expect(h.sent.some((command) => command.type === "bot.activity")).toBe(false)
   })
 
+  test("a message waits for the whole list, goes by the id before the name shown, and a name two bots show goes to neither", async () => {
+    const bot = (id: string, name: string) => ({ origin: "hermes", id, name, state: "idle" as const, chat: `acp:hermes-${id}`, place: "cloud" as const, projects: [] })
+    const send = async (early: BotListReport["external"], whole: BotListReport["external"]) => {
+      const h = catalogHarness({ send: (command) => ({ ok: true, result: command.type === "bot.list" ? { bots: [], problems: [], external: command.fresh ? whole : early, ...(command.fresh ? {} : { refreshing: true }) } : command.type === "session.create" ? { sessionId: "ses_newnewne" } : { queueId: "q1" } }) })
+      const code = await h.run(["bot", "send", "ada", "hi", "--async"])
+      return { code, err: h.err.join(""), model: (h.sent.find((command) => command.type === "session.create") as { choice?: { model: string } } | undefined)?.choice?.model }
+    }
+    expect((await send([bot("other", "ada")], [bot("other", "ada"), bot("ada", "Ada Prime")])).model).toBe("acp:hermes-ada")
+    const both = await send([], [bot("one", "Ada"), bot("two", "ADA")])
+    expect([both.code, both.model]).toEqual([1, undefined])
+    expect(both.err).toContain("names 2 bots: one, two")
+  })
+
+  test("a bot kept as a file here takes the message as its agent, whatever app it came from", async () => {
+    const imported = { ...report, bots: [{ ...report.bots[0]!, identity: { origin: "hermes" } }] }
+    const h = catalogHarness({ send: (command) => ({ ok: true, result: command.type === "bot.list" ? imported : command.type === "session.create" ? { sessionId: "ses_newnewne" } : { queueId: "q1" } }) })
+    expect(await h.run(["bot", "send", "reviewer", "hi", "--async"])).toBe(0)
+    expect(h.sent.find((command) => command.type === "session.create")).toMatchObject({ agent: "reviewer" })
+  })
+
+  test("send never goes on in a chat made through an agent set up by hand: it may be with a bot of that name elsewhere", async () => {
+    const external = [{ ...cloud.external[0]!, projects: [{ directory: "/work/catalog", state: "idle" as const, sessions: [{ sessionId: "ses_byhandxx", title: "By hand", status: "idle", updatedAt: NOW, byHand: true as const }] }] }]
+    const h = catalogHarness({ send: (command) => ({ ok: true, result: command.type === "bot.list" ? { ...cloud, external } : command.type === "session.create" ? { sessionId: "ses_newnewne" } : { queueId: "q1" } }) })
+    expect(await h.run(["bot", "send", "kai", "hi", "--async"])).toBe(0)
+    expect(h.sent.at(-1)).toMatchObject({ type: "user.submit", sessionId: "ses_newnewne" })
+  })
+
   test("a daemon that does not know a fresh list is asked the plain one", async () => {
     const h = catalogHarness({ send: (command) => command.type === "bot.list" && command.fresh ? { ok: false, error: { code: "invalid_command", message: "unrecognized key" } } : { ok: true, result: cloud } })
     expect(await h.run(["bot", "list"])).toBe(0)

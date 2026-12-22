@@ -34,6 +34,14 @@ function knownCategories(args: ModelInput): ModelInput {
 }
 /** What the agent is told when a memory it meant for every project stays in the chat. */
 const CHAT_ONLY = "Kept for this chat only: the user did not say it holds beyond it. Do not save it again; if they say it always applies, then save it for all projects."
+/** A message this short ("ok, go on") adds nothing of its own: the one before it is what the user said. */
+const GO_AHEAD_WORDS = 4
+/** Whether the user's latest message says it lasts, or the one before when the latest only gives the go-ahead. */
+export function lastsBeyond(messages: readonly string[]): boolean {
+  const [before, latest] = messages.length > 1 ? [messages.at(-2)!, messages.at(-1)!] : [undefined, messages[0] ?? ""]
+  if (saysItLasts(latest)) return true
+  return before !== undefined && latest.trim().split(/\s+/).length <= GO_AHEAD_WORDS && saysItLasts(`${before}\n${latest}`)
+}
 const CONTROL_KINDS = new Set(["propose-policy", "edit-category", "delete-category", "create-category", "dream-dry-run", "dream-service-start"])
 const FIXED_CATEGORIES = "v2 keeps a fixed category list; change a category's policy with edit-category instead"
 
@@ -51,8 +59,8 @@ export function createMemoryModel(input: {
   categories(): unknown
   /** `entry` is the memory as it was, for a deletion (the store no longer has it). */
   changed(memoryId: MemoryId, change: "added" | "updated" | "deleted" | "linked", entry?: MemoryEntry): void
-  /** What the user last wrote in a session; unset trusts the scope the agent asks for. */
-  asked?(sessionId: SessionId): string
+  /** The user's last messages that a turn took, oldest first; unset trusts the scope the agent asks for. */
+  asked?(sessionId: SessionId): string[]
   propose(entry: { scope: MemoryScope; directory: string; sessionId?: SessionId; text: string; category: string; origin?: MemoryOrigin }): { memoryId?: string; outcome: string }
   control?: MemoryAssistantControl
 }) {
@@ -69,7 +77,7 @@ export function createMemoryModel(input: {
   }
   /** A new memory for every project that the user never said lasts belongs to the chat it came from. */
   function chatOnly(args: ModelInput, session?: SessionId) {
-    return !!session && !!input.asked && scopeOf(args.scope) === "user" && ["add", "propose", "upsert_fact"].includes(args.action) && !saysItLasts(input.asked(session))
+    return !!session && !!input.asked && scopeOf(args.scope) === "user" && ["add", "propose", "upsert_fact"].includes(args.action) && !lastsBeyond(input.asked(session))
   }
   function target(directory: string, id: MemoryId | undefined, session?: SessionId) {
     const found = entries(directory, session).find((entry) => entry.memoryId === id && !entry.details?.action)
@@ -151,7 +159,9 @@ export function createMemoryModel(input: {
       // Kept for the chat until now, and the user just said it lasts: the same memory moves instead of being there twice.
       const promoted = same.find((entry) => entry.scope === "session")
       if (promoted) {
-        store.memories.move(promoted.memoryId, placeOf(directory, scope, session))
+        const place = placeOf(directory, scope, session)
+        if (promoted.pinned && store.memories.pinnedIn(place, promoted.memoryId) >= 20) throw new Error("The destination already has 20 pinned memories")
+        store.memories.move(promoted.memoryId, place)
         input.changed(promoted.memoryId, "updated")
         return { memory: store.memories.get(promoted.memoryId), written: true, change: "updated" }
       }

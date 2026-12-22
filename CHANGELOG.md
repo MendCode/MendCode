@@ -23,7 +23,7 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ### New
 
-- `Tab` in the focused session list goes through All, Recent and Search, and keeps going at a readable pace while you hold it. `]` and `[` jump between sections.
+- `Tab` goes through All, Recent and Search, in the session list and from an empty prompt, which keeps the keyboard; held down, it changes at a readable pace. `/view` still changes the view, and so does `Tab` where the list shows no tabs. `]` and `[` jump between sections.
 - Native sub-agents with their own sessions can prepare a context summary ahead of time.
 - The session list has All, Recent and Search tabs. Choose their look in Customize under Sidebar & panel. Nerd Fonts add icons to the section headings.
 - Recent groups chats by bot and project, keeping the open chat, work in progress, requests, unread replies and chats visited within the past hour.
@@ -92,6 +92,20 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ### Fixed
 
+- A program tied to one folder can no longer tuck away or snooze chats of another folder.
+- Pressing `x` twice quickly on the open chat no longer leaves you in one that was just put away, and an undo pressed while a move fails takes back nothing older.
+- Another hour for a snoozed chat is now the hour of the chats that went with it, two chats snoozed by name each come back at their own hour, and searches and filters work in Later.
+- `mendcode bot send` waits for the whole list of bots, prefers a bot's id over a name another one shows, and asks which one when two share it. An agent on another machine is no longer taken for the local bot of the same name.
+- A Hermes link moved to another account shows nothing of the account before.
+- A plan takes keys only once it is on screen, and a remote terminal starts in exactly the path you typed.
+- Dream no longer drops a memory you wrote or pinned as a repeat, a merged text waits for you when what it absorbs may not go, and with memory off no scheduled run reads your chats.
+- Two memories that say almost the same with a different condition or order are no longer taken for repeats.
+- Messages from a script or a bot no longer count as you having written in the chat, and get no quick answer; neither do your own `/commands`.
+- A secret in a long command stays hidden in notices, also where the text is cut.
+- An answer to another chat reaches it only when it is about what that chat asked, not whatever you write next.
+- Text pasted while a question waits goes to the question, and "to chat" in the side chat puts its card away.
+- A chat a sub-agent started keeps its row in the session list, and turning Active on moves the keyboard to the open chat when the row it was on leaves the list.
+- With an image provider that lacks its key, a ChatGPT login still makes images.
 - A plan the agent opens for review no longer leaves the chat in plan mode when you close it: the chat goes back to the access you had, and a question asked in plan mode gets an answer instead of another plan.
 - Packing a chat's context no longer makes a model alias, or an answer already given, show an older version of the model.
 - Two projects whose folders have the same name can both be registered, and a folder that cannot be registered says why.

@@ -126,7 +126,11 @@ describe("what the agent saves for every project", () => {
   async function chat() {
     const h = await boot()
     const sessionId = await h.session()
-    const say = (text: string) => h.client.send({ type: "user.submit", sessionId, text, attachments: [] })
+    /** Sent and read: what still waits in the queue is nothing the agent was told yet. */
+    const say = async (text: string) => {
+      await h.client.send({ type: "user.submit", sessionId, text, attachments: [] })
+      for (let turn = 0; turn < 400 && h.daemon.store.queueOf(sessionId).length; turn++) await Bun.sleep(5)
+    }
     const tool = createRememberTool(h.memory.propose, h.memory)
     const remember = async (text: string, scope: "user" | "project" | "session" = "user") => JSON.parse((await tool.execute({ text, scope, category: "preferences" }, { cwd: h.project, sessionId, signal: new AbortController().signal })).output) as { memory: MemoryEntry; written: boolean; note?: string }
     const seen = (session: SessionId, directory = h.project) => h.memory.visible({ directory, sessionId: session }).map((entry) => entry.text)

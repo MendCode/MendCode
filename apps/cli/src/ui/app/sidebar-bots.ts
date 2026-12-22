@@ -695,7 +695,20 @@ export function createSidebarBots(ctx: AppContext) {
     return goTo(deps, "projects")
   }
   /** The chat a row stands for, wherever it is drawn; undefined for a header, a more row or a button. */
-  const rowSession = (id: string): SessionSummary | undefined => sessions().find((candidate) => candidate.sessionId === id) ?? places.rows().find((candidate) => candidate.sessionId === id)
+  const rowSession = (id: string): SessionSummary | undefined => sessions().find((candidate) => candidate.sessionId === id) ?? places.rows().find((candidate) => candidate.sessionId === id) ?? reported(id)
+  /** An older chat of a bot is in no list of sessions: the bots' report says what its row draws. */
+  function reported(id: string): SessionSummary | undefined {
+    const of = (projects: BotListReport["bots"][number]["projects"] | undefined, agent?: string): SessionSummary | undefined => {
+      for (const project of projects ?? []) {
+        const chat = project.sessions.find((candidate) => candidate.sessionId === id)
+        if (chat) return { sessionId: chat.sessionId, title: chat.title, directory: project.directory, createdAt: chat.orderAt ?? chat.updatedAt, updatedAt: chat.updatedAt, lastSeq: 0, queued: 0, state: chat.status === "running" ? "generating" : chat.status.startsWith("waiting_") ? "waiting_approval" : "idle", ...(agent ? { agent } : {}) }
+      }
+      return undefined
+    }
+    for (const bot of report?.bots ?? []) { const found = of(bot.projects, bot.name); if (found) return found }
+    for (const bot of report?.external ?? []) { const found = of(bot.projects); if (found) return found }
+    return undefined
+  }
   const openedCanonical = () => probe.canonical(openedDirectory())
 
   /** When each folder a chat can start in was last written in by a person; hidden, scratch and dot folders are not among them. */

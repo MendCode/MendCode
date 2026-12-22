@@ -819,7 +819,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       else if (!event.compact && !event.notice) {
         q.bumpPrompt.run(dayOf(event.at), wordCount(event.text))
         q.autoTitle.run(titleFrom(event.text), event.sessionId)
-        if (event.origin === "tui") q.markHuman.run(event.at, event.sessionId)
+        if (event.origin === "tui" && !event.program) q.markHuman.run(event.at, event.sessionId)
         recordQueued(event)
       }
     }
@@ -1313,9 +1313,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       delete(key: string) {
         db.query("DELETE FROM meta WHERE key = ?").run(key)
       },
-      /** Keys starting with `prefix`, at most `limit` of them (the key is the primary key, so this is an index range). */
-      list(prefix: string, limit = 1_000): Array<{ key: string; value: string }> {
-        return db.query<{ key: string; value: string }, [string, string, number]>("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").all(prefix, `${prefix}￿`, limit)
+      /** Keys starting with `prefix`, at most `limit` of them (the key is the primary key, so this is an index range). `after`: the last key of the page before. */
+      list(prefix: string, limit = 1_000, after?: string): Array<{ key: string; value: string }> {
+        return db.query<{ key: string; value: string }, [string, string, number]>(`SELECT key, value FROM meta WHERE key ${after === undefined ? ">=" : ">"} ? AND key < ? ORDER BY key LIMIT ?`).all(after ?? prefix, `${prefix}￿`, limit)
       },
     },
     memoryProfiles,
@@ -1786,7 +1786,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
      * Later edits to a queued text are not applied: the text is what was submitted. `origin` `cli` reads the prompts of a
      * headless run instead.
      */
-    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined; origin?: "tui" | "cli" } = {}): Array<{ id: string; text: string; at: number }> {
+    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined; origin?: "tui" | "cli"; /** Only what a turn already took: not what still waits in the queue. */ read?: boolean } = {}): Array<{ id: string; text: string; at: number }> {
       const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)))
       const sinceAt = typeof options.since === "number" ? options.since : undefined
       const rows = db.query<OwnEventRow, [string, number]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND type = 'queue.added' AND at > ? ORDER BY seq").all(sessionId, sinceAt ?? -1)
@@ -1794,9 +1794,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         ? sealedTurns.all(sessionId).filter((row) => row.type === "queue.added" && (sinceAt === undefined || row.at > sinceAt))
         : []
       const decode = ownEvent(sessionId)
+      const waiting = new Set(options.read ? this.queueOf(sessionId).map((entry) => entry.queueId) : [])
       const typed = older.concat(rows).flatMap((row) => {
         const event = decode(row)
-        if (event.type !== "queue.added" || event.origin !== (options.origin ?? "tui") || event.notice || event.compact || event.shell) return []
+        if (event.type !== "queue.added" || waiting.has(event.queueId) || event.origin !== (options.origin ?? "tui") || event.notice || event.compact || event.shell) return []
         return [{ id: event.messageId ?? event.queueId, text: event.displayText ?? event.authorityText ?? event.text, at: event.at }]
       })
       const after = typeof options.since === "string" ? typed.findIndex((entry) => entry.id === options.since) : -1
@@ -1830,7 +1831,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     archivedCount(directory?: string): number {
       return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
     },
-    listSessions(options: { limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
+    listSessions(options: { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
       const where: string[] = []
       const values: Array<string | number> = []
@@ -1839,6 +1840,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         where.push(`NOT (${empty.sql})`)
         values.push(...empty.params)
       }
+      if (options.ids) { where.push("id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.ids)) }
       if (options.onlyArchived) where.push("archived_at IS NOT NULL")
       else if (!options.archived) where.push("archived_at IS NULL")
       if (options.roots !== false) where.push("parent_id IS NULL")

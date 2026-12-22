@@ -150,8 +150,9 @@ describe("a button an extension adds", () => {
     const absent = await screen({}, { sidebarButtons: "newChat,ext:deploy,active" })
     expect(topRow(absent)).not.toContain("Deploy")
     expect(topRow(absent)).toMatch(/\+ New chat +● Active 1 +│/)
-    const unnamed = await screen({ deploy: extension("deploy", DEPLOY) })
-    expect(topRow(unnamed)).not.toContain("Deploy")
+    const unnamed = await screen({ deploy: extension("deploy", DEPLOY) }, { sidebarButtons: "active,newChat" })
+    expect(topRow(unnamed)).toContain("New chat")
+    expect(topRow(unnamed)).not.toMatch(/Deploy|▶/)
   })
 
   test("a button whose renderer throws is turned off and the row goes on without it", async () => {

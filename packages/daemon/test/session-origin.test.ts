@@ -6,6 +6,8 @@ import { createClient, type Client } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { AGENT_CALLER_CAPABILITY, type SessionId, type SessionOrigin } from "@mendcode/protocol"
 import { startDaemon, type Daemon } from "../src"
+import { createIdFactory } from "@mendcode/protocol"
+import { remoteTokens } from "../src/remote"
 import { connectionOrigin } from "../src/agent-origin"
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -77,6 +79,25 @@ describe("what the daemon records", () => {
       expect(originsOf(daemon, sessionId)).toEqual([kind.origin])
       expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt !== undefined).toBe(kind.origin === "tui")
     }
+  })
+
+  test("a message sent over HTTP is not a person typing, and one still in the queue was not read yet", async () => {
+    const dir = temp()
+    const { token } = remoteTokens(dir).create({ name: "script", readOnly: false })
+    const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), http: { enabled: true }, httpListen: false, defaultDirectory: dir, engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }) })
+    cleanups.push(() => daemon.stop())
+    const person = await connect(daemon, "mendcode", ["extension-dialogs"])
+    const made = await person.send({ type: "session.create", directory: realpathSync(dir), title: "t" })
+    const sessionId = (made.ok ? made.result?.sessionId : undefined) as SessionId
+    const ids = createIdFactory()
+    const response = await daemon.httpAdapter!.fetch(new Request("http://127.0.0.1/command", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ id: ids("command"), clientId: ids("client"), type: "user.submit", sessionId, text: "/hang", attachments: [] }) }))
+    expect(JSON.stringify(await response!.json())).toContain("queueId")
+    expect(daemon.store.readExactAfter(sessionId, 0, 1_000).find((event) => event.type === "queue.added")).toMatchObject({ origin: "tui", program: true })
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeUndefined()
+    await person.send({ type: "user.submit", sessionId, text: "always answer in Spanish", attachments: [] })
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    expect(daemon.store.userMessages(sessionId).map((message) => message.text)).toEqual(["/hang", "always answer in Spanish"])
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang"])
   })
 
   test("session.list exposes origin and lastHumanAt, and a session made without a person has no lastHumanAt", async () => {
