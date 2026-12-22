@@ -12,6 +12,7 @@ import { actionHint } from "../keymap"
 import { parseCommentDraft, readableMessage } from "../../view/reply-comments"
 import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
 import { graphemes } from "../../view/editor"
+import { withoutUnfinished } from "@mendcode/protocol/unfinished"
 import { featureOn } from "@mendcode/protocol/wire"
 import { agentMentions, commandMentions, findMentionToken, findSlashToken, threadMentions, wantsThreads, type MentionEntry } from "../../view/mentions"
 import { worthKeeping, type RecallEntry, type RecallKind } from "../../view/prompt-search"
@@ -386,7 +387,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const answers = state.transcript.blocks().filter((block) => block.kind === "agent_message" && block.text.trim() !== "")
     const answer = answers[answers.length - nth]
     if (!answer) return say(answers.length === 0 ? "no answer to copy yet" : `only ${answers.length} answer${answers.length === 1 ? "" : "s"} so far`, "warning")
-    const sequence = osc52Copy(answer.text.trim(), { tmux: Boolean(env.TMUX) })
+    const sequence = osc52Copy(withoutUnfinished(answer.text).trim(), { tmux: Boolean(env.TMUX) })
     if (!sequence) return fail("that answer is too long to copy through the terminal")
     input.screen.write?.(sequence)
     say(`${nth === 1 ? "copied the last answer" : `copied answer ${nth} from the end`}${note ? ` · ${note}` : ""}`, "success")

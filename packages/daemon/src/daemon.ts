@@ -80,13 +80,14 @@ import type { createHttpAdapter, HttpPeer } from "./http"
 import { httpConfig, type HttpOptions } from "./http-config"
 import { createPtyService, PtyError } from "./pty"
 import type { PtyDriver } from "./pty-native"
-import { createWorkspaces } from "./workspaces"
+import { createWorkspaces, WorkspaceError } from "./workspaces"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { addTodayPast, readTodayPast } from "./today-past"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { defaultLocalTransport, localEndpointPath, removeLocalEndpoint, writeLocalEndpoint, type LocalTransport } from "@mendcode/client/local-endpoint"
 import { homedir } from "node:os"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { stat } from "node:fs/promises"
 import { remoteInstructions } from "./remote-instructions"
 import { ancestorLayers, BUILTIN_PACKAGE, claimLook, diagnosticLines, emptyDiagnostics, extensionLayers, foreignLayers, withForeignLayers, installPackage, listPackages, LookOwnedError, manifestCompatProblem, packageKey, PackageError, PackageNotInstalledError, readLayerFooterPacks, readLayerThemes, readLayerToolDesigns, releaseLook, removePackage, restorePackage, RESERVED_AGENTS, stageCapturedLook, type ExtensionLayer, type PackageHost, type ResourceDiagnostics } from "@mendcode/packages"
@@ -1915,6 +1916,22 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const LOOP_NOTES_MAX = 5
   type LoopNote = { text: string; runs: number; seq: number }
   const loopNotes = new Map<SessionId, Map<string, LoopNote>>()
+  /** What each session's latest turn runs with: a queued message that names the same model and agent can join it (`runsAs`). */
+  const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined }>()
+  const agentNow = (sessionId: SessionId) => livePermission(sessionId) === "plan" ? "plan" : store.sessionAgent(sessionId) ?? "build"
+  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) =>
+    agentModelOf(sessionId, catalog, selection?.agent) ?? selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+  function runsAs(sessionId: SessionId, turnId: string, selection: { model?: ModelChoice | undefined; agent?: string | undefined }): boolean {
+    const turn = turnRuns.get(sessionId)
+    if (turn?.turnId !== turnId) return false
+    // A turn that named no agent follows the session's: once that changed, a message for either one gets its own turn.
+    if (selection.agent && (selection.agent !== turn.agent || (!turn.selection?.agent && agentNow(sessionId) !== turn.agent))) return false
+    if (!selection.model) return true
+    // The chat's model was changed while the turn runs: which of the two its next call uses is the engine's matter, so the message waits.
+    if (!isDeepStrictEqual(modelOfTurn(sessionId, turn.selection), turn.model)) return false
+    // What the message leaves unsaid (its effort, say) asks for nothing else than what runs.
+    return Object.entries(modelOfTurn(sessionId, selection)).every(([key, value]) => value === undefined || isDeepStrictEqual(value, turn.model[key as keyof ModelChoice]))
+  }
   /** What quick answers told the user and the running agent has not read yet (`side-notes.ts`). */
   const sideNotes = createSideNotes()
   const engine: typeof rawEngine = {
@@ -1956,8 +1973,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       toolInheritance.apply(turn.sessionId)
       keepSessionEngine(turn.sessionId, true)
       const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent)
-      const model = agentModel ?? turn.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(turn.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
+      const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
+      turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
+      const setPermissionMode = turn.setPermissionMode
+      // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
+      turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
       // The engine router reads the turn's selection, else the session's model: a bot whose model runs on another engine (Claude Code,
       // Codex, pi, an ACP agent) names it in the selection, so the turn goes to that engine and not to the session's.
       if (agentModel && (modelEngine(agentModel, catalog) || agentModel.model.startsWith("acp:")) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
@@ -2263,8 +2284,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const alias = modelResolutions.aliasOf(event.provider, event.model, catalog.list())
     // The window the engine states for the model it ran replaces the catalog's figure in the next models report.
     if (alias && event.contextWindow) modelResolutions.noteWindow(event.provider, event.model, event.contextWindow)
-    // A session pinned to a full id of the family (`claude-haiku-4-5`) says nothing about what the alias means today.
-    if (alias && !resolveModel({ role: "main", session: store.sessionModel(event.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(event.sessionId)), catalog }).model.startsWith(`${alias}-`)) modelResolutions.note(event.provider, alias, event.model)
+    // A session pinned to a full id of the family (`claude-haiku-4-5`) says nothing about what the alias means today, and neither does a
+    // turn that called no model (`/compact` with a summary made ahead): its name may be an older model of the session.
+    if (alias && usageTokens(event) > 0 && !resolveModel({ role: "main", session: store.sessionModel(event.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(event.sessionId)), catalog }).model.startsWith(`${alias}-`)) modelResolutions.note(event.provider, alias, event.model)
   })
   const interactions = createInteractions((sessionId) => store.sessionDirectory(sessionId))
   sessionObservers.push(interactions.observe)
@@ -3396,6 +3418,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       restoredQueue: store.queueOf(sessionId).map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry)),
       permissionMode: store.permissionModeOf(sessionId),
       queueMode: () => queueModeOf(sessionId),
+      runsAs: (turnId, selection) => runsAs(sessionId, turnId, selection),
       canSteer: () => engineTakesSteer(sessionId),
       waitingNotice: () => ownerWake.waiting(sessionId),
       onForeground: (state) => {
@@ -3930,6 +3953,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
 
   const agentCommands = createAgentCommands({
     store, clock,
+    unfinished: (target) => {
+      void import("./needs-you").then(({ inbox }) => {
+        if (!store.hasSession(target)) return
+        inbox(store.meta, (sessionId) => { globalSink.append({ type: "session.background.changed", sessionId }) }, (id) => store.hasSession(id))
+          .add(target, "This chat left its assigned work unfinished with a question. Open it to answer.", undefined, clock.now())
+      }).catch(() => undefined)
+    },
     control: controlSession,
     id: () => ids("command"),
     changed: (sourceSessionId, targetSessionId) => { globalSink.append({ type: "agent-commands.changed", sourceSessionId, targetSessionId }) },
@@ -4042,10 +4072,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       return plan.ok ? { ok: true, output: plan.text } : plan
     },
     waiting: (sessionId) => agentCommands.waiting(sessionId),
-    deliver: async (from, to, text, mode, elsewhere) => {
+    openerOf: (sessionId) => store.sessionLauncher(sessionId),
+    deliver: async (from, to, text, mode, elsewhere, initial = false) => {
       const waiting = actors.get(to)?.snapshot().foreground !== undefined && actors.get(to)?.snapshot().foreground !== "idle"
       try {
-        const command = await agentCommands.create(from, to, { kind: "peer_message", text: text.slice(0, 4000), ...(mode ? { mode } : {}) }, undefined, { elsewhere: elsewhere === true, deliveryId: assignments.delivery(to) })
+        const command = await agentCommands.create(from, to, { kind: "peer_message", text: text.slice(0, 4000), ...(mode ? { mode } : {}) }, undefined, { elsewhere: elsewhere === true, deliveryId: initial ? assignments.delivery(to) : undefined })
         return command.queueId ? { ok: true, waiting } : { ok: false, message: command.error ?? "Target could not take the message" }
       } catch (error) { return { ok: false, message: String(error) } }
     },
@@ -4590,6 +4621,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     goals.forget(sessionId)
     usageLimit.forget(sessionId)
     sideNotes.forget(sessionId)
+    turnRuns.delete(sessionId)
     engine.forget?.(sessionId)
     overlapTracker?.forget(sessionId)
     options.onSessionRemoved?.(sessionId)
@@ -8404,8 +8436,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const workspaces = workspaceCatalog()
           const workspace = command.type === "workspace.create" ? workspaces.create(command.name, command.directory) : workspaces.remove(command.workspaceId)
           return reply(connection, command.id, { ok: true, result: { workspace } })
-        } catch {
-          return reply(connection, command.id, { ok: false, code: "invalid_command", message: "workspace registration failed (existing directory and unique name required)" })
+        } catch (error) {
+          return reply(connection, command.id, { ok: false, code: "invalid_command", message: `workspace ${command.type === "workspace.create" ? "registration" : "removal"} failed${error instanceof WorkspaceError ? `: ${error.message}` : ""}` })
         }
       }
       case "session.rest.read":

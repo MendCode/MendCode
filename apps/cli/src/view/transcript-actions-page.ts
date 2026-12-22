@@ -1,4 +1,5 @@
 import type { BlobRef, HistoryItem, HistoryReport, ItemId, TurnId } from "@mendcode/protocol"
+import { withoutUnfinished } from "@mendcode/protocol/unfinished"
 import { glyph } from "../ui/theme"
 import type { Line } from "../ui/theme"
 import { fit, panelGrid, spread } from "./deck"
@@ -47,7 +48,7 @@ export function messageEntries(report: HistoryReport | undefined, answers = fals
   return (report?.turns ?? []).flatMap((turn) => {
     const prompt = turn.items.find((item) => item.kind === "user_message")
     if (!prompt) return []
-    return turn.items.filter((item) => !promptsOnly && item.kind === "agent_message" || !answers && item.kind === "user_message").map((item) => ({ ...item, turnId: turn.turnId, at: turn.at, anchorId: prompt.itemId, prompt: prompt.text, promptImages: prompt.attachmentRefs ?? [], promptTruncated: !!prompt.truncated }))
+    return turn.items.filter((item) => !promptsOnly && item.kind === "agent_message" || !answers && item.kind === "user_message").map((item) => ({ ...item, ...(item.kind === "agent_message" ? { text: withoutUnfinished(item.text) } : {}), turnId: turn.turnId, at: turn.at, anchorId: prompt.itemId, prompt: prompt.text, promptImages: prompt.attachmentRefs ?? [], promptTruncated: !!prompt.truncated }))
   })
 }
 

@@ -6,7 +6,8 @@ import { realClock } from "@mendcode/kernel"
 import { createIdFactory, type ItemId, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
 import { createAgentCommands } from "../src/agent-commands"
-import { leavesOpen, peerMessage, UNFINISHED } from "../src/peers"
+import { asks, leavesOpen, peerMessage, peerReply } from "../src/peers"
+import { UNFINISHED } from "@mendcode/protocol/unfinished"
 
 const cleanups: Array<() => void> = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
@@ -44,7 +45,7 @@ describe("every message between chats gets its answer", () => {
     const h = boot()
     const turnId = h.start()
     h.say(turnId, "still on the first thing")
-    const { record, notice } = await h.ask("which port?")
+    const { record, notice } = await h.ask("Local server:\nwhich port?")
     h.reads(turnId, notice.text, true)
     h.emit({ type: "queue.changed", queue: [] })
     await Bun.sleep(1)
@@ -76,11 +77,13 @@ describe("every message between chats gets its answer", () => {
 
   test("when the other chat must ask its user first, the result after that answer comes back too, even after a restart", async () => {
     const h = boot()
+    h.store.meta.set(`session.started-by:${h.worker}`, h.asker)
     const { notice } = await h.ask("fix the guard")
     const turnId = h.start(notice.queueId)
     h.say(turnId, "Do you allow me to fix it?\n\nI will not publish anything.")
     h.end(turnId)
     expect(h.answers()[0]).toContain("Not finished")
+    expect(h.answers()[0]).toContain("Tell the user what is pending")
     h.restart()
     // A notice in between is not the user's answer.
     const other = h.start()
@@ -134,6 +137,13 @@ test("an answer is open when it says so or opens or closes with a question, not 
   expect(leavesOpen("It is ready.\n\nShall I install it?")).toBe("asked")
   expect(leavesOpen("Fixed.\n\nWhy did it fail? The path was wrong.\n\nAll tests pass.")).toBeUndefined()
   expect(leavesOpen("See https://example.com/a?b=1 for the log.")).toBeUndefined()
+  // Needs you is only for a question: work still running needs nobody.
+  expect(asks(`Waiting for the build.\n**${UNFINISHED}**`)).toBe(false)
+  expect(asks(`Which file?\n${UNFINISHED}`)).toBe(true)
+  expect(asks(UNFINISHED)).toBe(false)
+  const reply = peerReply({ to: "ses_a" as SessionId, title: "a", answer: `Waiting for the build.\n\n${UNFINISHED}`, ended: "completed", open: true })
+  expect(reply).not.toContain(UNFINISHED)
+  expect(reply).toContain("(Not finished:")
   // Another machine's reply travels once, so its message does not promise more.
   expect(peerMessage({ from: "ses_a" as SessionId, title: "a", text: "x" })).toContain(UNFINISHED)
   expect(peerMessage({ from: "ses_a" as SessionId, title: "a", text: "x", machine: "mac" })).not.toContain(UNFINISHED)
