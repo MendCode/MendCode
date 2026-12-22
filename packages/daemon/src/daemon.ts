@@ -1,4 +1,4 @@
-import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, claudeFastModel, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
+import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, cacheLifetime, claudeFastModel, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
 import { AGENT_CALLER_CAPABILITY } from "@mendcode/protocol"
 import { claudeAlias, claudeCompactPolicy } from "./claude-models"
 import { recoverUsage } from "./usage-recovery"
@@ -162,11 +162,14 @@ import { createSessionHistory } from "./session-history"
 import { sessionPanelSavings } from "./session-panel"
 import { withExternalAgent, withHandoff } from "./external-turn"
 import { createPortableContext, handoffNote } from "./portable-context"
-import { harnessContextReport } from "./harness-context"
+import { createHarnessHistory, harnessContextReport } from "./harness-context"
+import { createSideNotes } from "./side-notes"
 import type { ContextReport } from "@mendcode/protocol"
 
-/** How much of a harness session's transcript `/context` reads, newest first (about a million tokens). */
-const HARNESS_CONTEXT_CHARS = 4_000_000
+/** Events of a harness session `/context` reads at a time. */
+const HARNESS_CONTEXT_PAGE = 1_000
+/** How long a provider keeps a cached prompt when nothing says it: the shortest documented lifetime. */
+const UNKNOWN_CACHE_LIFETIME_MS = 5 * 60_000
 import { createSessionTransfer } from "./session-transfer"
 import { createForeignThreads } from "./thread-foreign"
 import { createTurnSnapshots, withTurnSnapshots } from "./turn-snapshots"
@@ -242,6 +245,7 @@ import {
   type GlobalEventDraft,
   type SessionActor,
   type SessionEventDraft,
+  type SideQuestion,
 } from "@mendcode/kernel"
 import { openStore, type Store } from "@mendcode/store"
 import type { CreateLoopInput } from "@mendcode/loops"
@@ -299,7 +303,7 @@ import { createBackgroundTasks, type BackgroundPort, type InteractivePort, type 
 import { backgroundNotice, isBackgroundNotice, quietNotice, watchNotice } from "./background-notice"
 import { createQuietCommands, QUIET_LIMITS } from "./quiet-commands"
 import { findModel } from "@mendcode/protocol"
-import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, leastEffort, modelEngine, type ModelCatalog } from "./models"
+import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
 import type { ProviderService } from "./providers"
 import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
@@ -1474,17 +1478,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /**
    * One small helper call about a session: the `summary` role's model (then `small`, then the cheaper peer of the session's model), or
    * Claude Haiku/Sonnet on the user's Claude login for a Claude Code session with neither set. Undefined without a helper model.
-   * `quick` takes the least effort the model has.
    */
-  async function askCheaply({ sessionId, role, system, prompt, signal, quick, attachments }: { sessionId: SessionId; role: "summary" | "quickReply"; system: string; prompt: string; signal: AbortSignal; quick?: boolean; attachments?: BlobRef[] }): Promise<string | undefined> {
+  async function askCheaply({ sessionId, role, system, prompt, signal }: { sessionId: SessionId; role: "summary"; system: string; prompt: string; signal: AbortSignal }): Promise<string | undefined> {
     const roles = rolesFor(store.settings.get(), store.sessionDirectory(sessionId))
     const session = store.sessionModel(sessionId)
     const auxiliary = { role, sessionId }
-    const media: { images?: import("@mendcode/engine-native").RequestImage[] } = {}
-    if (attachments?.length) {
-      if (attachments.reduce((sum, ref) => sum + ref.bytes, 0) > 5 * 1024 * 1024) return undefined
-      media.images = attachments.map(ref => ({ mime: ref.mime, base64: Buffer.from(store.readBlob(ref.sha256)).toString("base64") }))
-    }
     const claudeTier = session && !roles.summary && !roles.small && options.claudeComplete && modelEngine(session, catalog) === "claude"
       ? catalog.list().filter((info) => info.engine === "claude" && catalog.allows?.(info.id) !== false)
       : []
@@ -1494,7 +1492,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       await budgets.guard({ model: model.model, signal })
       let usage: BudgetUsage | undefined
       try {
-        const answer = await options.claudeComplete!({ system, prompt, signal, model, ...media })
+        const answer = await options.claudeComplete!({ system, prompt, signal, model })
         usage = answer.usage
         budgets.record(answer.usage)
         return answer.text
@@ -1502,10 +1500,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       finally { auxiliaryUsage.record(auxiliary, usage, model.model) }
     }
     if (!completeBudgeted) return undefined
-    const chosen = options.models?.selectable ? resolveModel({ role: "summary", session, roles, catalog: options.models }) : undefined
-    const model = chosen && quick ? { ...chosen, ...leastEffort(chosen.model, catalog) } : chosen
-    if (media.images && imageRefusal(model ?? catalog.defaults, catalog)) return undefined
-    return completeBudgeted({ system, prompt, signal, ...media, ...(model ? { model } : {}), auxiliary })
+    const model = options.models?.selectable ? resolveModel({ role: "summary", session, roles, catalog: options.models }) : undefined
+    return completeBudgeted({ system, prompt, signal, ...(model ? { model } : {}), auxiliary })
   }
   /**
    * `task_status` action `progress` and the bridge's `task_progress`: asked by the main agent when the user asks how far along a
@@ -1919,6 +1915,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const LOOP_NOTES_MAX = 5
   type LoopNote = { text: string; runs: number; seq: number }
   const loopNotes = new Map<SessionId, Map<string, LoopNote>>()
+  /** What quick answers told the user and the running agent has not read yet (`side-notes.ts`). */
+  const sideNotes = createSideNotes()
   const engine: typeof rawEngine = {
     ...rawEngine,
     async runTurn(turn) {
@@ -2001,6 +1999,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const takeQueued = turn.takeQueued
         turn = { ...turn, ...withPastedTexts(turn), ...(takeQueued ? { takeQueued: async (take) => { const queued = await takeQueued(take); return queued ? { ...queued, ...withPastedTexts(queued) } : undefined } } : {}) }
       }
+      turn = sideNotes.attach(turn, external)
+      const told = sideNotes.take(turn.sessionId)
       if (!external) importForeign(turn.sessionId, model, turn.turnId)
       const carried = portable.prepare({ sessionId: turn.sessionId, turnId: turn.turnId, key: engineKeyOf(model) })
       // An engine of another program (Claude Code, an ACP agent) takes the agent override as a permission ceiling and instructions.
@@ -2011,7 +2011,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       let messageAgent = turn.selection?.agent
       const currentProfile = () => agents.port().primary(turn.sessionId, messageAgent, { prompt: false })
       const planApproved = messageAgent === "plan" ? () => { messageAgent = undefined } : undefined
-      const routed = withHandoff(external ? withExternalAgent(turn, profile, currentProfile, planApproved) : turn, planNote ? [...carried.blocks, planNote.text] : carried.blocks)
+      const routed = withHandoff(external ? withExternalAgent(turn, profile, currentProfile, planApproved) : turn, [...carried.blocks, ...(planNote ? [planNote.text] : []), ...(told ? [told] : [])])
       const key = model.model.startsWith("acp:") ? acpAgentKey(model.model) as `acp:${string}` : modelEngine(model, catalog) ?? options.info?.engine
       let lease: ReturnType<NonNullable<typeof threadBridge>["open"]> | undefined
       try {
@@ -2057,7 +2057,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         // Calls Claude Code, Codex, pi or an ACP agent makes to MendCode's tools during this turn run as calls of this turn.
         const leave = key === "claude" || key === "codex" || key === "pi" || key?.startsWith("acp:") ? hostBridge.enter(routed) : undefined
-        const outcome = await rawEngine.runTurn(routed).finally(() => leave?.())
+        const outcome = await rawEngine.runTurn(routed).finally(() => { leave?.(); sideNotes.detach(turn.sessionId) })
         if (outcome.status === "ok") { carried.commit(); planNote?.done() }
         // The native engine keeps its own turn in its history however it ended: it is not handed to it again as another engine's.
         else if (!external) carried.ran()
@@ -2581,8 +2581,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   /** Short answers to messages typed while a turn runs (feature `quick_replies`, docs/sessions.md): the module loads with the first such message. */
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
-  const quickRepliesOn = () => Boolean(completeBudgeted ?? options.claudeComplete) && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
+  const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
+  /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
+  function cacheSince(sessionId: SessionId, at: number | undefined): SideQuestion["cache"] {
+    const last = store.recentUsage(sessionId, 1)[0]
+    if (at === undefined || !last) return "unknown"
+    const provider = options.providers?.list(true).find((entry) => entry.id === last.provider)
+    const lifetime = cacheLifetime({ provider: last.provider, type: provider?.type, baseUrl: provider?.baseUrl, model: last.model, ttl: last.cacheTtl, overrides: store.settings.get().cacheLifetimeMinutes })
+    return clock.now() - at >= (lifetime?.ms ?? UNKNOWN_CACHE_LIFETIME_MS) ? "cold" : lifetime ? "warm" : "unknown"
+  }
   function observeQuickReplies(event: SessionEvent) {
+    // An undone message takes with it what was said about it.
+    if (event.type === "turn.reverted") return sideNotes.forget(event.sessionId)
     if (event.type !== "queue.added" || event.origin !== "tui" || event.notice || event.shell || event.compact) return
     if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
     quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
@@ -2592,8 +2602,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       title: (id) => store.sessionInfo(id)?.title,
       afterStep: (id) => queueModeOf(id) === "after-tools",
       queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
-      ask: (request) => askCheaply({ ...request, role: "quickReply", quick: true }),
-      publish: (reply) => {
+      told: sideNotes.pending,
+      ask: async ({ lastModelAt, ...request }) => {
+        const answer = await rawEngine.sideAnswer?.({ ...request, cache: cacheSince(request.sessionId, lastModelAt) })
+        if (answer?.usage) {
+          budgets.record(answer.usage)
+          auxiliaryUsage.record({ role: "quickReply", sessionId: request.sessionId }, answer.usage, answer.usage.model)
+        }
+        return answer?.text
+      },
+      publish: (reply, full) => {
+        sideNotes.add(reply.sessionId, { message: full, answer: reply.text })
         const body: GlobalEvent = { type: "quick.reply", gseq: 0, at: clock.now(), ...reply }
         for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
       },
@@ -4570,6 +4589,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     void browser.forget(sessionId)
     goals.forget(sessionId)
     usageLimit.forget(sessionId)
+    sideNotes.forget(sessionId)
     engine.forget?.(sessionId)
     overlapTracker?.forget(sessionId)
     options.onSessionRemoved?.(sessionId)
@@ -5028,15 +5048,33 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** `/context` for a harness session: its last call's measured context and MendCode's transcript of the turns (`harness-context.ts`). */
-  function harnessReport(sessionId: SessionId, harness: { name: string; model: string }): ContextReport {
+  async function harnessReport(sessionId: SessionId, harness: { name: string; model: string }): Promise<ContextReport> {
+    const live = harness.name === "Claude Code" ? await engine.liveContext?.(sessionId).catch(() => undefined) : undefined
     const lastUsage = store.recentUsage(sessionId, 1)[0]
     const info = catalogModel(options.models!, harness.model)
-    const { turns } = history.portableTurns({ sessionId, turns: store.turns.list(sessionId).filter((turn) => !turn.reverted), maxChars: HARNESS_CONTEXT_CHARS, keepFirst: false })
+    const turns = store.turns.list(sessionId)
+    const undone = new Set(turns.filter((turn) => turn.reverted).map((turn) => turn.turnId))
+    // Nothing before the last compaction is in the context any more; one that failed changed nothing, so an earlier one counts.
+    const starts = [...turns.filter((turn) => turn.compacted && !turn.reverted).map((turn) => turn.seq - 1).reverse(), 0]
+    let held: ReturnType<ReturnType<typeof createHarnessHistory>["result"]> | undefined
+    for (const start of starts) {
+      const fold = createHarnessHistory(undone)
+      for (let cursor = start; ; ) {
+        const page = store.readAfter(sessionId, cursor, HARNESS_CONTEXT_PAGE)
+        fold.add(store.messages.project(page))
+        if (page.length < HARNESS_CONTEXT_PAGE) break
+        cursor = page.at(-1)!.seq
+        // A long session is many pages: other clients are served between them.
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      held = fold.result()
+      if (held.compaction) break
+    }
     // Claude Code's catalog window (200k) is not what it serves (1M on some plans): until a call reports it, the window is unknown.
     const contextWindow = readContextWindow(store.meta, sessionId) ?? lastUsage?.contextWindow ?? (harness.name === "Claude Code" ? undefined : info?.contextWindow)
     // Where the process compacts: what it was started with (its last call says), else what the next one will be given, else its window.
     const handed = harness.name === "Claude Code" ? claudeCompactPolicy({ model: harness.model, settings: store.settings.get(), on: featureOn(store.settings.get(), "claude_compact", { safeMode: options.safeMode === true }) })?.point : undefined
-    return harnessContextReport({ harness: harness.name, model: harness.model, turns, lastUsage, contextWindow, compactAtTokens: lastUsage?.compactAt ?? handed ?? contextWindow ?? DEFAULT_COMPACT_AT_TOKENS })
+    return harnessContextReport({ harness: harness.name, model: harness.model, history: held!, live, lastUsage, contextWindow, compactAtTokens: lastUsage?.compactAt ?? handed ?? contextWindow ?? DEFAULT_COMPACT_AT_TOKENS })
   }
   let restMutations: ReturnType<typeof createRestMutations> | undefined
   async function restMutationService() {
@@ -7797,7 +7835,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "context.query": {
         if (!store.hasSession(command.sessionId)) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         const harness = harnessOf(command.sessionId)
-        if (harness) return reply(connection, command.id, { ok: true, result: { ...harnessReport(command.sessionId, harness), sessionId: command.sessionId } })
+        if (harness) return reply(connection, command.id, { ok: true, result: { ...await harnessReport(command.sessionId, harness), sessionId: command.sessionId } })
         if (!engine.contextReport) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: context report is not available for this engine" })
         const baseReport = await engine.contextReport(command.sessionId)
         // Which extension owns how much of the tool schemas: already inside `tools`, shown beside it so a heavy one can be turned off.

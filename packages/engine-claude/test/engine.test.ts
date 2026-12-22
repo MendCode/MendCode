@@ -3680,3 +3680,67 @@ describe("/reload while Claude Code is busy in ways no turn shows", () => {
     h.engine.stop()
   })
 })
+
+describe("a question about the running turn, and what is in the context", () => {
+  const running = async (onControl: (api: FakeApi, request: any) => unknown) => {
+    const fake = fakeClaude({
+      onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }) },
+      onControl: (api, request) => (request.subtype === "side_question" || request.subtype === "get_context_usage" ? onControl(api, request) : {}),
+    })
+    const h = engineWith([fake])
+    const run = turnInput()
+    const done = h.engine.runTurn(run.input)
+    await Bun.sleep(10)
+    const ask = (patch: object = {}) => h.engine.sideAnswer!({ sessionId: run.input.sessionId, question: "how is it going?", attachments: [], cache: "unknown", signal: new AbortController().signal, ...patch })
+    const finish = async () => { streamText(fake.api, 0, "done"); fake.api.push(result()); await done; return run.events }
+    return { ...h, fake, ask, finish, sessionId: run.input.sessionId }
+  }
+
+  test("Claude Code answers from its own copy; the turn's items do not change, and nothing is asked once it ends", async () => {
+    const asked: any[] = []
+    const h = await running((_api, request) => { asked.push(request); return { response: "Still on it.", synthetic: false } })
+    expect(await h.ask()).toEqual({ text: "Still on it." })
+    expect(asked).toEqual([{ subtype: "side_question", question: "how is it going?", history: [] }])
+    expect(await h.ask({ attachments: [{ sha256: "a".repeat(64), mime: "image/png", bytes: 3 }] })).toBeDefined()
+    expect(asked[1].question).toContain("an image you cannot see here")
+    expect(JSON.stringify(await h.finish())).not.toContain("Still on it.")
+    expect(await h.ask()).toBeUndefined()
+    expect(asked).toHaveLength(2)
+    h.engine.stop()
+  })
+
+  test("its canned words for no answer are not shown, a cold unknown context is not sent again, and a withdrawn question is cancelled", async () => {
+    let silent = false
+    const h = await running(() => (silent ? null : { response: "No answer.", synthetic: true }))
+    expect(await h.ask()).toBeUndefined()
+    expect(await h.ask({ cache: "cold" })).toBeUndefined()
+    expect(h.fake.written.filter((line) => line.request?.subtype === "side_question")).toHaveLength(1)
+    silent = true
+    const stop = new AbortController()
+    const waiting = h.ask({ signal: stop.signal })
+    stop.abort()
+    expect(await waiting).toBeUndefined()
+    const sent = h.fake.written.findLast((line) => line.request?.subtype === "side_question")
+    expect(h.fake.written.at(-1)).toEqual({ type: "control_cancel_request", request_id: sent.request_id })
+    await h.finish()
+    h.engine.stop()
+  })
+
+  test("the running process says what fills the context: only what is loaded, adding up to what is used", async () => {
+    const h = await running(() => ({
+      categories: [
+        { id: "system_prompt", name: "System prompt", tokens: 3_000, kind: "used" }, { id: "mcp_tools", name: "MCP tools", tokens: 500, kind: "used" }, { id: "mcp_instructions", name: "MCP instructions", tokens: 200, kind: "used" },
+        { id: "memory_files", name: "Memory files", tokens: 900, kind: "used" }, { id: "later", name: "Something new", tokens: 40, kind: "used" }, { id: "messages", name: "Messages", tokens: 5_000, kind: "used" },
+        { id: "mcp_tools_deferred", name: "MCP tools (deferred)", tokens: 270_000, kind: "deferred" }, { id: "free_space", name: "Free space", tokens: 90_000, kind: "free" }, { id: "autocompact_buffer", name: "Autocompact buffer", tokens: 33_000, kind: "buffer" },
+      ],
+      mcpTools: [{ name: "a", serverName: "graft", tokens: 500, isLoaded: true }, { name: "b", serverName: "linear", tokens: 9_000, isLoaded: false }], mcpInstructions: [{ serverName: "graft", tokens: 200 }],
+      memoryFiles: [{ path: "/work/app/CLAUDE.md", type: "Project", tokens: 900 }], agents: [], isAutoCompactEnabled: true, autoCompactThreshold: 417_000, apiUsage: { input_tokens: 1 },
+    }))
+    const live = (await h.engine.liveContext!(h.sessionId))!
+    expect(live).toMatchObject({ usedTokens: 9_640, measured: true, compactAtTokens: 417_000, mcpTools: [{ label: "graft", tokens: 700, count: 1 }], memoryFiles: [{ label: "/work/app/CLAUDE.md", tokens: 900 }] })
+    expect(live.categories.map((entry) => [entry.id, entry.tokens])).toEqual([["system", 3_000], ["mcp", 700], ["memory", 900], ["later", 40], ["messages", 5_000]])
+    expect(await h.engine.liveContext!(ids("session"))).toBeUndefined()
+    await h.finish()
+    h.engine.stop()
+  })
+})

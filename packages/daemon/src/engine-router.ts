@@ -31,6 +31,9 @@ export function createEngineRouter(input: { primary: EnginePort; claude: () => P
     },
     ...(primary.runShell ? { runShell: primary.runShell.bind(primary) } : {}),
     ...(primary.warm ? { warm: primary.warm.bind(primary) } : {}),
+    liveContext: async (sessionId) => (input.usesClaude(sessionId) ? loaded : primary)?.liveContext?.(sessionId),
+    // Each engine answers only for a turn it runs itself, whatever model the session was moved to since.
+    sideAnswer: async (question) => (await loaded?.sideAnswer?.(question)) ?? primary.sideAnswer?.(question),
     needsCompaction: (sessionId) => {
       if (input.usesClaude(sessionId)) return loaded?.needsCompaction(sessionId) ?? false
       if (selected.delete(sessionId) && loaded?.needsCompaction(sessionId)) {

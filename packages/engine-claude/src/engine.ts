@@ -5,7 +5,7 @@ import { existsSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { environmentKey, processMcpTurn, realClock, sparesAgents, type Clock, type EngineEnvironment, type EngineEvent, type EnginePort, type EngineResolution, type TimerHandle, type TurnInput, type TurnOutcome } from "@mendcode/kernel"
+import { environmentKey, processMcpTurn, realClock, SIDE_ANSWER_UNCACHED_TOKENS, sparesAgents, type Clock, type EngineEnvironment, type EngineEvent, type EnginePort, type EngineResolution, type TimerHandle, type TurnInput, type TurnOutcome } from "@mendcode/kernel"
 import {
   claudeArgs,
   claudePermissionMode,
@@ -57,6 +57,8 @@ const MAX_AGENT_TASKS = 256
 const MAX_LAUNCHES = 32
 const LAUNCH_TOOLS = new Set(["Bash", "Monitor", "Agent", "Task"])
 const CONTROL_TIMEOUT_MS = 30_000
+/** `/context` waits this long for the running process, then reports what MendCode knows itself. */
+const LIVE_CONTEXT_TIMEOUT_MS = 3_000
 /**
  * Automatic resumes of one turn after a provider failure (5xx, overloaded); the backoff reaches 30 s, so this waits about ten
  * minutes. A lost connection is waited out for as long as it lasts (`networkRetries`), as the native engine does.
@@ -539,17 +541,26 @@ export function createClaudeEngine(options: {
     connection.transport.write(line)
   }
 
-  function control(connection: Connection, request: Record<string, unknown>): Promise<any> {
+  function control(connection: Connection, request: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
     const requestId = `mend-${nextRequest++}`
     return new Promise((resolve, reject) => {
-      const timer = clock.setTimer(CONTROL_TIMEOUT_MS, () => {
+      const settled = () => { timer.cancel(); signal?.removeEventListener("abort", withdraw) }
+      const giveUp = () => {
+        settled()
         connection.pending.delete(requestId)
         reject(new Error(`[CLAUDE]: no answer to ${String(request.subtype)}`))
-      })
+      }
+      // The answer is no longer wanted: Claude Code stops working on it.
+      const withdraw = () => {
+        if (!connection.closed) write(connection, JSON.stringify({ type: "control_cancel_request", request_id: requestId }))
+        giveUp()
+      }
+      const timer = clock.setTimer(CONTROL_TIMEOUT_MS, giveUp)
       connection.pending.set(requestId, {
-        resolve: (value) => (timer.cancel(), resolve(value)),
-        reject: (error) => (timer.cancel(), reject(error)),
+        resolve: (value) => (settled(), resolve(value)),
+        reject: (error) => (settled(), reject(error)),
       })
+      signal?.addEventListener("abort", withdraw, { once: true })
       write(connection, controlRequest(requestId, request))
     })
   }
@@ -1536,6 +1547,31 @@ export function createClaudeEngine(options: {
       return rewindApplied(response)
     },
     forget(id) { modes.delete(id) },
+    /** Claude Code's own side question: its model reads a copy of the conversation from the prompt cache, runs no tool and keeps nothing. */
+    async sideAnswer(input) {
+      for (const isolated of isolatedEngines) {
+        const answer = await isolated.sideAnswer?.(input)
+        if (answer) return answer
+      }
+      const connection = connections.get(input.sessionId)
+      if (!connection || connection.closed || !connection.turn || connection.turn.interrupted) return undefined
+      if (input.cache === "cold" && (contextOf(input.sessionId) ?? Infinity) > SIDE_ANSWER_UNCACHED_TOKENS) return undefined
+      // The request takes text only.
+      const unseen = input.attachments.length ? `\n\n(The message comes with ${input.attachments.length === 1 ? "an image" : `${input.attachments.length} images`} you cannot see here: say that you look at it when you read the message, and guess nothing about it.)` : ""
+      const reply = await control(connection, { subtype: "side_question", question: `${input.question}${unseen}`, history: [] }, input.signal).catch(() => undefined)
+      // `synthetic`: Claude Code's own words for "no answer", not the model's. The call is counted in the turn's usage.
+      return typeof reply?.response === "string" && reply.synthetic !== true ? { text: reply.response } : undefined
+    },
+    async liveContext(sessionId) {
+      for (const isolated of isolatedEngines) {
+        const live = await isolated.liveContext?.(sessionId)
+        if (live) return live
+      }
+      const connection = connections.get(sessionId)
+      if (!connection || connection.closed) return undefined
+      const reply = await control(connection, { subtype: "get_context_usage", detail: "summary" }, AbortSignal.timeout(LIVE_CONTEXT_TIMEOUT_MS)).catch(() => undefined)
+      return reply ? (await import("./context-usage")).liveContextOf(reply) : undefined
+    },
     needsCompaction(id) {
       const session = modes.get(id)
       if (!session?.due) return false

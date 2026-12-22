@@ -686,7 +686,7 @@ Tests use local fakes only; the external native-provider canary is pending.
 patch call of a successful result left in the history, biggest first) and `contextWindowOverride`.
 
 `/files` opens `/context` on
-its new Files tab (`3`; Tab cycles Sections, Largest and Files).
+its new Files tab (`3`; Tab cycles Overview, Largest and Files).
 
 `session.context-window { sessionId, tokens | null, always? }` (`/context-window 200k`, `1m`, `128000`, `reset`) gives a session its own window, 1,000 to 10,000,000 tokens.
 

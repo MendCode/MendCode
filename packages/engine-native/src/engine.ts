@@ -19,7 +19,7 @@ import { type RunningProcess, assistantPhaseContext, buildCompactionPrompt, comp
 import type { CompactionConfig } from "@mendcode/protocol"
 import { ReasoningError, type ReasoningPort } from "./reasoning"
 import { attachmentTokens, requestEstimates } from "./request-profile"
-import type { EngineEvent, EnginePort, EngineResolution, TurnInput, TurnOutcome, TaskPort } from "@mendcode/kernel"
+import { SIDE_ANSWER_UNCACHED_TOKENS, type EngineEvent, type EnginePort, type EngineResolution, type SideAnswer, type SideQuestion, type TaskPort, type TurnInput, type TurnOutcome } from "@mendcode/kernel"
 import { PLAN_APPLY_DEFAULT, PLAN_APPLY_LABELS, attachmentOrder, inlineTexts, layoutAttachments, pastedText, DEFAULT_COMPACT_AT_TOKENS, EARLY_TOOL_CHARS, INPUT_PROGRESS_CHARS, partialToolArgs, toolInputProgress, normalizeRenderSpec, parseRenderSpec, redactSecrets, type BlobRef, type ContextMessage, type ContextReport, type ContextSection, type ItemId, type ModelChoice, type ModelRole, type PermissionMode, type Settings, type PromptCacheMode, type SessionId } from "@mendcode/protocol"
 import { ADMIN_SHELL_TOOL, applyShellEnvironment, defaultShell, type ShellEnvironmentPolicy, type ShellPolicy, type WebPolicy } from "@mendcode/tools"
 import type { BackgroundPort, InteractivePort, LoopPort, PeerPort, ThreadPort, ReviewPort, RecalledTurn, SessionRecallPort, QuestionPrompt, Tool, ToolResult, WorkflowPort, WorktreePort, ComputerPort } from "@mendcode/tools"
@@ -115,8 +115,9 @@ function messageChars(message: ModelMessage) {
   return message.content.length + message.toolCalls.reduce((sum, call) => sum + call.name.length + JSON.stringify(call.args ?? {}).length, 0)
 }
 
-function messagePreview(message: ModelMessage) {
-  const text = message.role === "tool" ? `${message.name}: ${message.output}` : message.role === "assistant" && !message.content.trim() ? `→ ${message.toolCalls.map((call) => call.name).join(", ")}` : message.content
+/** `subject`: what a tool result is of (its file, its command), which names it better than its first words. */
+function messagePreview(message: ModelMessage, subject?: string) {
+  const text = message.role === "tool" ? `${message.name}: ${subject || message.output}` : message.role === "assistant" && !message.content.trim() ? `→ ${message.toolCalls.map((call) => call.name).join(", ")}` : message.content
   const flat = text.replace(/\s+/g, " ").trim()
   return flat.length > CONTEXT_PREVIEW_CHARS ? `${flat.slice(0, CONTEXT_PREVIEW_CHARS - 1)}…` : flat
 }
@@ -125,6 +126,9 @@ function messagePreview(message: ModelMessage) {
 const SHARED_COMPACTION_NOTE = "Do not call any tool: reply with the summary text only."
 /** The size of a summary when `compaction.max_summary_tokens` is unset: the incremental cap, and the output room a shared request must leave. */
 const DEFAULT_SUMMARY_TOKENS = 4096
+/** Prompts under about a thousand tokens are not cached by any provider (some models need four): a miss below this says nothing. */
+const CACHE_READ_MIN_TOKENS = 5_000
+const ASIDE_IN_WORDS = "Answer in words only: a tool call is ignored here."
 /** What one main call sent ahead of its messages and whether it pruned them: what a later request repeats to share the provider's cached prefix. */
 type SharedPrefix = {
   system: string; tools: ToolSpec[]; hostedTools: HostedTool[]; choice: ModelChoice | undefined; effort: ModelRequest["effort"]; parameters: ModelRequest["parameters"]; pruned: boolean | ReadonlySet<string>
@@ -134,6 +138,11 @@ type SharedPrefix = {
   turn: TurnStart | undefined
   /** The provider's count for the call: its whole request plus its reply. */
   contextTokens?: number
+  /**
+   * Whether this lineage's latest counted call read or wrote the provider's prompt cache, so repeating the request is cheap. False: it had
+   * something to read and read nothing. Unset: nothing says it (a first call to a provider that does not report what it stores).
+   */
+  cached?: boolean
   /** The prompt cache the call was keyed to, so a forked child's calls reach the same cached prefix. */
   cache: { mode: ModelRequest["cacheMode"]; key: string | undefined; forBody: ModelRequest["cacheKeyForBody"] }
 }
@@ -1011,6 +1020,10 @@ export function createNativeEngine(options: {
    * start with the same bytes (the provider's cached prefix). A portable compaction is built from it when it can be (`compact`).
    */
   const lastMain = new Map<SessionId, SharedPrefix>()
+  /** The turn each session runs here now. */
+  const mainTurns = new Map<SessionId, string>()
+  /** The latest call of a turn in plan mode, for a question about it (`answerAside`): `lastMain` never holds one. */
+  const lastPlan = new Map<SessionId, SharedPrefix>()
   // DeepSeek needs even the final answers of earlier turns. Never attach this state to stored history.
   const deepseekTurns = new Map<SessionId, Map<number, { digest: string; state: ReasoningState }>>()
   function restoreDeepseek(sessionId: SessionId, model: string, history: ModelMessage[], request: ModelMessage[], background: boolean) {
@@ -1242,6 +1255,41 @@ export function createNativeEngine(options: {
     return { summary: taken.summary, selected: { head: messages.slice(0, taken.boundary), tail, tailTurns, boundary: taken.boundary }, meta: { ...taken.meta, tailTurns, tailTokens: historyTokens(tail) } }
   }
 
+  /**
+   * A question about the running turn, answered by its own model from a copy of the turn's latest request (`callModel`, `share`): the same
+   * bytes, so the provider reads them from its prompt cache. The tools are named only to keep those bytes: none runs, and an answer that
+   * reaches for one is asked once more for words. Without a cache to read, only a small conversation is sent again.
+   */
+  async function answerAside(input: SideQuestion): Promise<SideAnswer | undefined> {
+    const { sessionId } = input
+    const last = options.compound?.(sessionId) ? undefined : lastMain.get(sessionId) ?? lastPlan.get(sessionId)
+    // A call of an earlier turn knows nothing of what is asked now.
+    if (!last?.turn || last.turn.turn !== mainTurns.get(sessionId)) return undefined
+    const history = asLastSent((await options.history.load(sessionId)) ?? [], last)?.slice(0, last.sent)
+    if (!history) return undefined
+    const size = last.contextTokens ?? requestEstimates(last.system, [], history, [...last.tools, ...last.hostedTools]).total
+    const readable = input.cache !== "cold" && last.cache.mode !== "off" && (last.cached ?? (last.contextTokens !== undefined && input.cache === "warm"))
+    if (size > SIDE_ANSWER_UNCACHED_TOKENS && !readable) return undefined
+    const limits = limitsFor(sessionId)
+    const ceiling = limits.inputLimit ?? limits.contextWindow
+    if (ceiling && size + estimateTokens(input.question.length) + 1_000 > ceiling) return undefined
+    let usage: SideAnswer["usage"]
+    const answered = (text: string): SideAnswer => ({ text, ...(usage ? { usage } : {}) })
+    for (const prompt of [input.question, `${input.question}\n\n${ASIDE_IN_WORDS}`]) {
+      const stop = new AbortController()
+      const emit = (event: EngineEvent) => {
+        if (event.type === "usage") usage = usage ? { ...event, input: usage.input + event.input, output: usage.output + event.output, reasoning: usage.reasoning + event.reasoning, cacheRead: usage.cacheRead + event.cacheRead, cacheWrite: usage.cacheWrite + event.cacheWrite, ...(event.costMicros === undefined ? {} : { costMicros: event.costMicros + (usage.costMicros ?? 0) }) } : event
+        // A tool the provider runs itself (web search, image generation) is stopped at its first sign.
+        else if (event.type === "item.started" && event.kind === "tool_call") stop.abort()
+      }
+      const callInput = { sessionId, newItemId: () => aheadIds("item"), emit, signal: AbortSignal.any([input.signal, stop.signal]) } as CallInput
+      const reply = await callModel(callInput, history, "compaction", last.tools, "compaction", undefined, { meta: {}, cacheMessages: history, background: true, share: { prompt, aside: input.attachments, last } })
+      if (callInput.signal.aborted) return answered("")
+      if (!reply.toolCalls.length) return answered(reply.text)
+    }
+    return answered("")
+  }
+
   const promptTrace = options.promptPrefixTrace ? createPromptTrace(options.promptPrefixTrace) : undefined
   /**
    * The tool results each session prunes until its next compaction (`generation`), and the turn that last decided: a request that changes
@@ -1332,7 +1380,7 @@ export function createNativeEngine(options: {
    * answers again cuts the wait short. An answer cut after some text is continued in the same item (the partial goes
    * back as history with the continuation prompt, and whatever the model repeats of it is trimmed).
    */
-  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix; /** A summary written ahead, beside the session's own work: it is not the session's context. */ background?: true }, final = false) {
+  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; /** A question about the running turn, with its images: it reads the cache under that call's own key. */ aside?: readonly BlobRef[]; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix; /** A summary written ahead, beside the session's own work: it is not the session's context. */ background?: true }, final = false) {
     // A sub-agent's context is its own; the session's context size comes from its main calls only.
     // A daemon child owns its session. Inline helpers share their caller's id and must never replace its context.
     const childSession = role === "subagent" && !input.workflow && options.tasks?.isChild(input.sessionId) === true
@@ -1394,6 +1442,10 @@ export function createNativeEngine(options: {
       let usageReported = false
       /** This attempt's entry in `lastMain`, when it is a main call. */
       let recorded: SharedPrefix | undefined
+      /** The same, in plan mode too. */
+      let lastCall: SharedPrefix | undefined
+      /** What the call before it left with the provider. */
+      let stored = 0
       const showText = (delta: string) => {
         if (!delta) return
         if (!step.textItem) {
@@ -1435,7 +1487,7 @@ export function createNativeEngine(options: {
         let outgoing = pruned.messages
         // Hooks see a copy of the messages (history stays the engine's) and only cost an await when a handler exists.
         if (!compound && !bareHooks && hooks?.has("context", cwd)) outgoing = (await hooks.context?.({ sessionId: input.sessionId, cwd, role: hookRole, messages: structuredClone(outgoing) })) ?? outgoing
-        if (share) outgoing = [...outgoing, { role: "user", content: share.prompt }, ...continued]
+        if (share) outgoing = [...outgoing, { role: "user", content: share.prompt, ...(share.aside?.length ? { attachments: [...share.aside] } : {}) }, ...continued]
         const request = await withImages(outgoing)
         const provider = options.provider.idFor?.(choice?.model) ?? options.provider.id
         const model = choice?.model ?? options.provider.model
@@ -1472,7 +1524,8 @@ export function createNativeEngine(options: {
           }
         }
         // A fork is routed to its parent's cache: the provider finds the prefix only under the key it was written with. A cache turned off since stays off.
-        if (fork && cacheMode !== "off") { cacheMode = fork.cache.mode ?? cacheMode; cacheKey = fork.cache.key; cacheKeyForBody = fork.cache.forBody }
+        const routed = fork ?? (share?.aside ? share.last : undefined)
+        if (routed && cacheMode !== "off") { cacheMode = routed.cache.mode ?? cacheMode; cacheKey = routed.cache.key; cacheKeyForBody = routed.cache.forBody }
         const hostedRules = policyRules(policy(), agent?.permissionRules, options.sessionRules?.(input.sessionId), projectRulesOf(policy(), options.cwdFor(input.sessionId)))
         const primaryOnly = policy().experimental?.primary_tools ?? []
         /** A provider-side tool runs with no approval card, so this call's own rules decide whether it is offered at all. */
@@ -1510,9 +1563,17 @@ export function createNativeEngine(options: {
         if (repeated) { modelRequest.effort = repeated.effort; modelRequest.parameters = repeated.parameters }
         // After the repeated request's effort: a fork's retry goes without the effort the image tool refused, too.
         if (effortlessImages && (modelRequest.hostedTools ?? []).includes("image_generation")) delete modelRequest.effort
-        if ((role === "main" || (childSession && !fork)) && textKind === "agent_message" && !compound) lastMain.set(input.sessionId, recorded = { system, tools: callTools, hostedTools, choice, effort: modelRequest.effort, parameters: modelRequest.parameters, pruned: pruned.ids, sent: messages.length, digest: historyDigest(messages), turn: turnStarts.get(input.sessionId), cache: { mode: cacheMode, key: cacheKey, forBody: cacheKeyForBody } })
-        // A plan-mode call is the session's latest request but not one a compaction can repeat (its own model and tools): nothing is on record after it.
-        else if (role === "plan" && textKind === "agent_message") lastMain.delete(input.sessionId)
+        if ((role === "main" || role === "plan" || (childSession && !fork)) && textKind === "agent_message" && !compound) {
+          const before = lastMain.get(input.sessionId) ?? lastPlan.get(input.sessionId)
+          // Until this call is counted, what the one before it left in the cache is what a copy of it would read.
+          const same = before && messages.length >= before.sent && before.system === system && modelKey(before.choice) === modelKey(choice) ? before : undefined
+          const cached = same?.cached
+          stored = same?.contextTokens ?? 0
+          lastCall = { system, tools: callTools, hostedTools, choice, effort: modelRequest.effort, parameters: modelRequest.parameters, pruned: pruned.ids, sent: messages.length, digest: historyDigest(messages), turn: turnStarts.get(input.sessionId), cache: { mode: cacheMode, key: cacheKey, forBody: cacheKeyForBody }, ...(cached === undefined ? {} : { cached }) }
+          // A plan-mode call is the session's latest request but not one a compaction can repeat (its own model and tools): `lastMain` holds nothing after it.
+          if (role === "plan") { lastMain.delete(input.sessionId); lastPlan.set(input.sessionId, lastCall) }
+          else { lastPlan.delete(input.sessionId); lastMain.set(input.sessionId, recorded = lastCall) }
+        }
         modelRequest.turnSignal = providerTurnSignals.get(input.signal) ?? input.signal
         modelRequest.conversationId = input.sessionId
         if (provider === "deepseek") modelRequest.messages = restoreDeepseek(input.sessionId, model, messages, request, textKind === "compaction")
@@ -1579,7 +1640,11 @@ export function createNativeEngine(options: {
             usageReported = true
             Object.assign(traceUsage, { inputTokens: event.usage.input, outputTokens: event.usage.output, cacheReadTokens: event.usage.cacheRead, cacheWriteTokens: event.usage.cacheWrite })
             if (trackContext) recordContext(input.sessionId, event.usage)
-            if (recorded) recorded.contextTokens = usageContext({ provider: "native", ...event.usage })!
+            if (lastCall) {
+              lastCall.contextTokens = usageContext({ provider: "native", ...event.usage })!
+              if (event.usage.cacheRead + event.usage.cacheWrite > 0) lastCall.cached = true
+              else if (stored >= CACHE_READ_MIN_TOKENS) lastCall.cached = false
+            }
             recordedUsage.splice(0, recordedUsage.length, () => input.emit({ type: "usage", provider: options.provider.idFor?.(choice?.model) ?? options.provider.id, model: choice?.model ?? options.provider.model, ...event.usage, ...(role === "main" ? { compactAt: compactAt(input.sessionId) } : {}), profile: { estimatedTokens, firstTokenMs, durationMs: Math.max(0, Date.now() - startedAt), toolCount: callTools.length + hostedTools.length, imageCount: request.reduce((sum, message) => sum + (message.role === "user" ? message.images?.length ?? 0 : 0), 0) } }))
           } else if (event.type === "reasoning_state") {
             step.reasoning = event.state
@@ -2819,7 +2884,7 @@ export function createNativeEngine(options: {
     forget(sessionId) {
       deepseekTurns.delete(sessionId)
       // A deleted session's prompts, schemas and profiles go with it; a fork of it keeps its own copy (`forkPrefixes` of the fork).
-      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
+      for (const map of [latestPlans, lastSpecs, lastCatalog, lastAgent, lastSubagents, lastMain, lastPlan, mainTurns, forkPrefixes, turnStarts, lineages, contextTokens, sessionPrunes] as Array<Map<SessionId, unknown>>) map.delete(sessionId)
       for (const key of [...earlyCards.keys()]) if (key.startsWith(`${sessionId}\n`)) earlyCards.delete(key)
       ahead?.forget(sessionId)
     },
@@ -2930,6 +2995,7 @@ export function createNativeEngine(options: {
       input.signal.addEventListener("abort", abortProvider, { once: true })
       if (input.signal.aborted) abortProvider()
       providerTurnSignals.set(input.signal, providerTurn.signal)
+      mainTurns.set(input.sessionId, input.turnId)
       try {
         const { outcome } = await runLoop(input, messages, toolset, {
           maxSteps: child ? options.maxTaskSteps ?? DEFAULT_TASK_STEPS : options.maxSteps ?? DEFAULT_MAX_STEPS,
@@ -2945,6 +3011,8 @@ export function createNativeEngine(options: {
         input.signal.removeEventListener("abort", abortProvider)
         providerTurnSignals.delete(input.signal)
         providerTurn.abort()
+        mainTurns.delete(input.sessionId)
+        lastPlan.delete(input.sessionId)
         turnModels.delete(input.sessionId)
         if (!child) options.reasoning?.release(input.sessionId)
       }
@@ -2966,6 +3034,7 @@ export function createNativeEngine(options: {
       await options.history.save(input.sessionId, messages)
       return { status: "ok" }
     },
+    sideAnswer: answerAside,
     async contextReport(sessionId): Promise<ContextReport> {
       let messages = (await options.history.load(sessionId)) ?? []
       const cwd = options.cwdFor(sessionId)
@@ -2989,12 +3058,18 @@ export function createNativeEngine(options: {
       const byRole = { user: { chars: 0, count: 0 }, assistant: { chars: 0, count: 0 }, tool: { chars: 0, count: 0 } }
       let images = 0
       const sized: ContextMessage[] = []
+      const subjects = new Map<string, string>()
       for (const message of messages) {
         const chars = messageChars(message)
         byRole[message.role].chars += chars
         byRole[message.role].count++
         if (message.role === "user") images += message.attachments?.length ?? 0
-        sized.push({ role: message.role, chars, tokens: estimateTokens(chars), preview: messagePreview(message) })
+        if (message.role === "assistant") for (const call of message.toolCalls) {
+          const args = (call.args ?? {}) as { path?: unknown; paths?: unknown; command?: unknown }
+          const subject = typeof args.command === "string" ? args.command : call.name === "read" ? readPaths(args).join(", ") : args.path
+          if (typeof subject === "string") subjects.set(call.callId, subject.slice(0, 4 * CONTEXT_PREVIEW_CHARS))
+        }
+        sized.push({ role: message.role, chars, tokens: estimateTokens(chars), preview: messagePreview(message, message.role === "tool" ? subjects.get(message.callId) : undefined) })
       }
       const sections = [
         ...system,

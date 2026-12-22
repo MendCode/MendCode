@@ -196,7 +196,7 @@ Local clients only; remote and peer terminals are refused.
 
 Each extension row shows its estimated context cost: the schemas of its tools that the user's tier offers (chars / 4, like `/context`), and a `+` when it also has `prompt.system`, `context` or `request.before` handlers, whose effect is not measured.
 
-`context.query` adds `extensions` (one section per extension, already counted inside `tools`) and `/context` lists them under Resources.
+`context.query` adds `extensions` (one section per extension, already counted inside `tools`) and `/context` lists them under Extensions.
 
 It also adds `rent` (each offered tool with its owner, schema tokens and calls still in the history); extension tools carry `extension:<name>` as owner, so a heavy extension nobody calls shows as unused ([layout](layout.md)).
 

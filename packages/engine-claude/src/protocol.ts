@@ -24,7 +24,7 @@ export type ClaudeModelSpend = Record<string, ClaudeSpend>
  * What of a process's running total is already counted, by model. A new process starts at `{}` (nothing spent); a resumed one has no
  * mark (`spend` undefined) until its first `result`, because Claude Code's running total then starts from what the session spent before.
  */
-export type ClaudeSpendMark = { spend?: ClaudeModelSpend | undefined }
+export type ClaudeSpendMark = { spend?: ClaudeModelSpend | undefined; /** The model of the process's last turn that named one: a `/compact` turn that calls nothing goes by it. */ main?: string | undefined }
 
 const SPEND_FIELDS = ["input", "output", "reasoning", "cacheRead", "cacheWrite"] as const
 const spendCount = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
@@ -800,11 +800,16 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
     return byModel
   }
 
-  /** The key the main thread's model goes by: its own id when listed, else the model that spent most (Claude Code named it differently). */
-  function mainModelKey(counted: ClaudeModelSpend, keys: string[]) {
+  /**
+   * The key the main thread's model goes by: its own id when listed, else the model that spent most (Claude Code named it differently).
+   * A turn that called nothing (`/compact` with a summary made ahead) has neither, and the list holds every model the session ever
+   * used, so its first one may be an old one: the process's last main model names it, else the alias it runs on.
+   */
+  function mainModelKey(counted: ClaudeModelSpend, keys: string[], called: boolean) {
     const listed = keys.length ? keys : Object.keys(counted)
     const named = model ? modelKey(model, listed) : undefined
     if (named && (listed.includes(named) || !listed.length)) return named
+    if (named && !called && keys.length > 1) return input.processMark?.main ?? named
     return listed.reduce<string | undefined>((best, key) => (best === undefined || spendTotal(counted[key] ?? emptySpend()) > spendTotal(counted[best] ?? emptySpend()) ? key : best), undefined) ?? named ?? "claude"
   }
 
@@ -825,9 +830,11 @@ export function createTurnMapper(rawInput: { newItemId(): ItemId; emit(event: En
     const keys = Object.keys(now ?? {})
     const counted: ClaudeModelSpend = now && before ? spendSince(now, before) : spentByModel(keys)
     if (input.processMark && now) input.processMark.spend = now
-    const mainKey = mainModelKey(counted, keys)
+    const called = [raw.input_tokens, raw.output_tokens, raw.cache_read_input_tokens, raw.cache_creation_input_tokens].some((count) => spendCount(count) > 0) || Object.values(counted).some((spend) => spendTotal(spend) > 0)
+    const mainKey = mainModelKey(counted, keys, called)
     // The main thread's own figures are a floor: a `modelUsage` without counts (older Claude Code) still records the turn.
     const main = (counted[mainKey] ??= emptySpend())
+    if (input.processMark && keys.includes(mainKey)) input.processMark.main = mainKey
     main.input = Math.max(main.input, spendCount(raw.input_tokens))
     main.output = Math.max(main.output, spendCount(raw.output_tokens))
     main.reasoning = Math.max(main.reasoning, spendCount(raw.output_tokens_details?.thinking_tokens))

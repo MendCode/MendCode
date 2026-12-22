@@ -6,7 +6,7 @@ import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import type { GlobalEvent, SessionEvent, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
-import { createQuickReplies, messageState, QUICK_REPLY, quickReplyPrompt, quickReplyText } from "../src/quick-reply"
+import { createQuickReplies, lastModelAt, messageState, QUICK_REPLY, quickReplyPrompt, quickReplyText } from "../src/quick-reply"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
@@ -42,12 +42,24 @@ describe("the request", () => {
     expect(prompt).toContain("step 59")
     expect(prompt).toContain("60 tool calls")
     expect(prompt).toContain("when the current step ends")
+    expect(prompt).toContain("Running now, not ended:\n- your own next answer or step")
     expect(prompt).toEndWith("how is it going?\n\nAnswer now, in the same language as what the user just wrote.")
-    expect(prompt.length).toBeLessThan(3_500)
+    expect(prompt.length).toBeLessThan(4_500)
+  })
+
+  test("names the step that has not ended, what the user was already told, and forbids claiming it is finished", () => {
+    const at = seq * 1_000
+    const events = [event({ type: "turn.started", turnId: "t", queueId: "q0" }), ...said("u1", "user_message", "fix the tests"), ...said("c1", "tool_call", "ok", { tool: "edit: a.ts" }), event({ type: "item.started", itemId: "c2", turnId: "t", kind: "tool_call", meta: { tool: "shell: bun test" } })]
+    const prompt = quickReplyPrompt({ events, messages: ["is it solved?"], told: [{ message: "and?", answer: "Still testing." }], afterStep: true, read: false, now: at + 200_000 })
+    expect(prompt).toMatch(/Running now, not ended:\n- shell: bun test \(for \d min\)/)
+    expect(prompt).not.toContain("- edit: a.ts (for")
+    expect(prompt).toContain('- to "and?": Still testing.')
+    expect(prompt).toContain("Never say that something is done, fixed, tested or solved unless")
+    expect(lastModelAt(events)).toBe(events.at(-1)!.at)
   })
 
   test("a turn longer than the events read is named by the chat's title", () => {
-    expect(quickReplyPrompt({ events: said("u", "user_message", "one more thing"), messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })).toStartWith("Your task:\nHomepage")
+    expect(quickReplyPrompt({ events: said("u", "user_message", "one more thing"), messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })).toContain("Your task:\nHomepage")
   })
 
   test("the answer is one short paragraph", () => {
@@ -65,7 +77,8 @@ describe("when it answers", () => {
       now: () => 0, enabled: () => true, title: () => "t", afterStep: () => true, wait: { first: 15, second: 30 },
       queued: (_, id) => messageState(log, id) === "waiting",
       events: { tail: () => log, after: (_, from) => log.filter((entry) => entry.seq > from) },
-      ask: async ({ prompt }) => { prompts.push(prompt); return answer() },
+      told: () => [],
+      ask: async ({ question }) => { prompts.push(question); return answer() },
       publish: (reply) => void replies.push(reply),
     })
     cleanups.push(() => quick.stop())
@@ -123,12 +136,22 @@ describe("when it answers", () => {
   })
 })
 
-async function boot(tier: "minimalist" | "balanced") {
+async function boot(tier: "minimalist" | "balanced", side = true) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-quick-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const calls: string[] = []
   const images: unknown[] = []
-  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }), complete: async ({ system, images: media }) => { if (system.includes("in the middle of a task")) { calls.push(system); images.push(...(media ?? [])) } return "Going well." } })
+  /** Calls of the helper model: a quick answer never makes one. */
+  const helper: string[] = []
+  const taken: string[] = []
+  const daemon = await startDaemon({
+    dir, socketPath: path.join(dir, "mendd.sock"),
+    engine: ({ clock }) => {
+      const faux = createFauxEngine({ clock, deltaMs: 1, ...(side ? { side: (question) => { calls.push(question.question); images.push(...question.attachments); return "Going well." } } : {}) })
+      return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn) } }
+    },
+    complete: async ({ prompt }) => { if (prompt.includes("how is it going?")) helper.push(prompt); return "From another model." },
+  })
   const events: SessionEvent[] = []
   const globals: GlobalEvent[] = []
   const client = createClient({ socketPath: daemon.socketPath, name: "owner", capabilities: ["extension-dialogs"], onEvent: (entry) => void events.push(entry), onGlobal: (entry) => void globals.push(entry) })
@@ -138,12 +161,12 @@ async function boot(tier: "minimalist" | "balanced") {
   const created = await client.send({ type: "session.create", directory: dir, title: "t" })
   const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
   await client.subscribe(sessionId, 0)
-  return { client, sessionId, events, globals, calls, daemon, images }
+  return { client, sessionId, events, globals, calls, daemon, images, helper, taken }
 }
 const until = async (check: () => boolean, ms = 6_000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error("timed out"); await pause(10) } }
 
 describe("in the daemon", () => {
-  test("a queued screenshot reaches the quick model, not the public reply event", async () => {
+  test("a queued screenshot reaches the chat's own model, not the public reply event", async () => {
     const { client, sessionId, events, globals, daemon, images } = await boot("balanced")
     await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
     await until(() => events.some(entry => entry.type === "turn.started"))
@@ -152,7 +175,7 @@ describe("in the daemon", () => {
     const sent = await client.send({ type: "user.submit", sessionId, text: "What is this?", attachments: [image] })
     expect(sent.ok).toBe(true)
     await until(() => globals.some(entry => entry.type === "quick.reply"))
-    expect(images).toEqual([{ mime: "image/png", base64 }])
+    expect(images).toMatchObject([{ mime: "image/png", sha256: image.sha256 }])
     expect(JSON.stringify(globals)).not.toContain(base64)
   }, 15000)
   test("a message typed while a turn runs is answered, stored nowhere and counted as an auxiliary call", async () => {
@@ -166,6 +189,34 @@ describe("in the daemon", () => {
     expect(calls.length).toBe(1)
     expect(events.some((entry) => JSON.stringify(entry).includes("Going well."))).toBe(false)
     expect(daemon.store.usageAuxiliary.report({ from: "0000-01-01", to: "9999-12-31" }).some((row) => row.role === "quickReply")).toBe(true)
+  }, 15_000)
+
+  test("the agent is told once, with its next message, what the user was answered; the transcript shows only what was typed", async () => {
+    const { client, sessionId, events, globals, helper, taken } = await boot("balanced")
+    await client.send({ type: "user.submit", sessionId, text: "/tool 2500", attachments: [] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    await client.send({ type: "user.submit", sessionId, text: "how is it going?", attachments: [] })
+    await until(() => globals.some((entry) => entry.type === "quick.reply"))
+    await until(() => taken.length === 2)
+    expect(taken[1]).toStartWith("[MendCode note:")
+    expect(taken[1]).toContain('The user wrote "how is it going?" and was told "Going well."')
+    expect(taken[1]).toEndWith("how is it going?")
+    await until(() => events.filter((entry) => entry.type === "turn.completed").length === 2)
+    expect(JSON.stringify(events.filter((entry) => entry.type === "item.completed" && "text" in entry && entry.text === "how is it going?"))).not.toContain("MendCode note")
+    await client.send({ type: "user.submit", sessionId, text: "/say next", attachments: [] })
+    await until(() => taken.length === 3)
+    expect(taken[2]).toBe("/say next")
+    expect(helper).toEqual([])
+  }, 15_000)
+
+  test("an engine without a copy of the conversation gives no answer, and no other model stands in", async () => {
+    const { client, sessionId, events, globals, helper } = await boot("balanced", false)
+    await client.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    await client.send({ type: "user.submit", sessionId, text: "how is it going?", attachments: [] })
+    await pause(QUICK_REPLY.waitMs + 400)
+    expect(helper).toEqual([])
+    expect(globals.some((entry) => entry.type === "quick.reply")).toBe(false)
   }, 15_000)
 
   test("minimalist makes no call", async () => {

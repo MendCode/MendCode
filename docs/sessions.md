@@ -401,9 +401,19 @@ A message sent now on its own (`queue.promote`, `delivery: "restart"`, steering 
 
 Write while a turn runs and you get a short answer right away, under your message with a `↳`, without stopping the work. Ask how it goes and it says what is done and what comes next; ask for something new and it says it is noted and when the agent gets to it.
 
-Your message still goes to the agent as described above. The short answer is only for you: it never enters the chat's history or the agent's context, it is not stored, and only the terminals open at that moment show it.
+The chat's own model answers, from a copy of the conversation as it stands, as if it had paused for a moment. The copy runs no tools and changes nothing. It is told not to say that something is finished while it still runs, and to say so when it does not know. No other model answers in its place.
 
-It costs one small call: the task, its latest steps, its todo list and your message. Queued images also go to the quick reply model and can add image tokens. If that model is text-only or the images total more than 5 MiB, the main agent handles the message without a quick reply. The chat is not read again. The model is the `summary` role's, then `small`, then the cheaper peer of the chat's model, at its lowest effort; a Claude Code chat with none set uses Haiku on your Claude login.
+Your message still goes to the agent as described above, with a note of what you were told, so the agent does not contradict it. The short answer itself is not stored, and only the terminals open at that moment show it.
+
+What it costs depends on the engine:
+
+| Chat runs on | How it answers | Cost |
+|---|---|---|
+| Claude Code | its own side question (what `/btw` uses), text only | reads the conversation from the prompt cache; counted in the turn's own usage |
+| MendCode's engine | the turn's last request again, plus your question and its images | reads the conversation from the prompt cache; `/usage` counts it as `quickReply` |
+| Codex, pi, an ACP agent | no short answer: they offer no copy of the same conversation | none |
+
+The conversation is never paid for again at full price: when it is no longer in the provider's cache (one step took longer than the cache lives, or the cache is off), a short answer is given only up to 16,000 tokens of context.
 
 No call is made when it would add nothing:
 
@@ -413,7 +423,7 @@ No call is made when it would add nothing:
 
 If the call fails or takes more than 20 seconds, nothing shows and your message waits for the agent as usual. A chat that runs on a sync hub gets no short answers here.
 
-On in balanced and full, off in minimalist and without a tier. `/tier quick_replies off` turns it off. `/usage` counts the calls as `quickReply`. Wire: global event `quick.reply { sessionId, queueId, message, sentAt, text }`.
+On in balanced and full, off in minimalist and without a tier. `/tier quick_replies off` turns it off. Wire: global event `quick.reply { sessionId, queueId, message, sentAt, text }`.
 
 ### Managing the queue (any terminal)
 
