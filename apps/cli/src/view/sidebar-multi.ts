@@ -346,7 +346,7 @@ const heldChats = new WeakMap<Map<string, number>, Map<string, Held>>()
 function holdChat(before: Held | undefined, human: number, queued: number, now: number): Held {
   const told = before !== undefined && human !== before.human
   let until = before?.until ?? 0
-  if (queued) until = told ? human + QUEUE_SLACK_MS : queued > (before?.queued ?? 0) ? now + QUEUE_SLACK_MS : until
+  if (queued) until = told ? Math.max(until, human + QUEUE_SLACK_MS) : queued > (before?.queued ?? 0) ? now + QUEUE_SLACK_MS : until
   else if (told && human <= until) until = Math.min(until, human + QUEUE_SLACK_MS)
   return { human, queued, until }
 }

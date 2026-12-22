@@ -77,6 +77,16 @@ test("un aviso de cola sin la hora del mensaje tampoco lo sube al retirarlo", ()
   expect(order({ lastHumanAt: NOW + MINUTE - 30 }, NOW + 2 * MINUTE)).toEqual(kept)
   expect(order({ lastHumanAt: NOW + 3 * MINUTE }, NOW + 4 * MINUTE)).toEqual(up)
 })
+
+test("la hora tardía del primer mensaje en cola no descubre al segundo", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1 }, NOW)).toEqual(kept)
+  expect(order({ queued: 2 }, NOW + 2000)).toEqual(kept)
+  expect(order({ queued: 2, lastHumanAt: NOW }, NOW + 2100)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 2000 }, NOW + 5000)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 4000 }, NOW + 6000)).toEqual(up)
+})
 const text = (over: Partial<MultiInput> = {}) => draw(over).rows.map(plain)
 
 describe("the sidebar's size", () => {
