@@ -81,7 +81,7 @@ export function quickReplyPrompt(input: { events: readonly Event[]; messages: re
     // As it stands there, or what the agent read itself: never pieced together from what is shown.
     if (sent.includes(shown)) return shown
     if (sent.length <= QUICK_REPLY.taskChars) return sent
-    // Files and instructions stand around the request, and nobody kept which part it is (a restart since): its beginning and its end.
+    // Files and instructions stand around the request, and which part it is was not kept (the daemon restarted while it waited): its beginning and its end.
     const half = Math.floor((QUICK_REPLY.taskChars - 3) / 2)
     return `${sent.slice(0, half).replace(/[\uD800-\uDBFF]$/, "")}\n…\n${sent.slice(-half).replace(/^[\uDC00-\uDFFF]/, "")}`
   }

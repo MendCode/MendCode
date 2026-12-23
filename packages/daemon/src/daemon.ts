@@ -2610,9 +2610,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** By chat and message: two apps may name a message alike in two chats. */
   const authored = new Map<string, "message" | "command">()
   const authoredKey = (sessionId: SessionId, messageId: string) => `${sessionId}\0${messageId}`
-  /** The requests of the latest messages that carried more than one (`HttpPeer.request`), for quick answers while their turns run. In memory only. */
-  const asked = new Map<string, string>()
-  const ASKED_KEPT = 64
+  /** The request of a message being stored now that came with more around it (`HttpPeer.request`). */
+  const requestOf = new Map<string, string>()
+  /** By chat, the requests of the messages that run or wait, for quick answers; in memory only, gone when the chat's turn ends with none waiting. */
+  const asked = new Map<SessionId, Map<string, string>>()
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
   const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
   /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
@@ -2624,6 +2625,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return clock.now() - at >= (lifetime?.ms ?? UNKNOWN_CACHE_LIFETIME_MS) ? "cold" : lifetime ? "warm" : "unknown"
   }
   function observeQuickReplies(event: SessionEvent) {
+    if (event.type in TURN_ENDS && asked.has(event.sessionId) && !actors.get(event.sessionId)?.snapshot().queue.length) asked.delete(event.sessionId)
+    if (event.type === "queue.added" && event.messageId) {
+      const request = requestOf.get(authoredKey(event.sessionId, event.messageId))
+      if (request) asked.set(event.sessionId, (asked.get(event.sessionId) ?? new Map<string, string>()).set(event.messageId, request))
+    }
     // An undone message takes with it what was said about it.
     if (event.type === "turn.reverted") return sideNotes.forget(event.sessionId)
     if (event.type === "queue.edited") return sideNotes.withdraw(event.sessionId, event.queueId)
@@ -2647,7 +2653,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       afterStep: (id) => queueModeOf(id) === "after-tools",
       queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
       told: sideNotes.pending,
-      asked: (id, messageId) => asked.get(authoredKey(id, messageId)),
+      asked: (id, messageId) => asked.get(id)?.get(messageId),
       ask: async ({ lastModelAt, ...request }) => {
         // The native engine checks the budget at its own call; another program's side question is checked here, as its turns are.
         const model = turnRuns.get(request.sessionId)?.model ?? modelOfTurn(request.sessionId, undefined)
@@ -4960,15 +4966,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    */
   const programWrote = (connection: Connection) => isProgram(connection) && !(directLocalPeer(connection) && connection.peer?.author)
   /** Hands a client's message or command to its chat, saying where it came from. */
-  async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean) {
+  async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean, request: string | undefined) {
     const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
     const key = author && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
     if (author && key) authored.set(key, author)
-    if (command.type === "user.submit" && command.messageId && connection.peer?.request) {
-      asked.set(authoredKey(command.sessionId, command.messageId), redactSecrets(connection.peer.request).text)
-      if (asked.size > ASKED_KEPT) asked.delete(asked.keys().next().value!)
-    }
-    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key) }
+    const asks = request && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
+    if (asks && request) requestOf.set(asks, request)
+    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key); if (asks) requestOf.delete(asks) }
   }
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
@@ -6071,7 +6075,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // An extension may add text of its own (a file, an environment value): secrets in that are markers too.
           const rewritten = captured(safe.sessionId, routed.text)
           if ("ok" in rewritten) return reply(connection, command.id, rewritten)
-          const result = await deliver(connection, actor, rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, atOwnTerminal(connection))
+          const result = await deliver(connection, actor, rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, atOwnTerminal(connection),
+            // One that replaced the text asks for something else than the person's words did; one that added to it does not.
+            routed.text.includes(safe.text) ? connection.peer?.request : undefined)
           if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
           const answer = result.ok && routed.notice ? { ok: true as const, result: { ...result.result, notice: routed.notice } } : result
           if (requestKey && answer.ok) rememberRequest(requestKey, answer)
@@ -6079,7 +6085,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         // `attended`: typed in the user's own local terminal; only such a turn may ask to run a command as admin (shell_admin).
         const local = safe.type === "user.submit" || (safe.type === "request.resolve" && interactions.get(safe.requestId)?.tool === "threads")
-        const result = await deliver(connection, actor, safe, safe.type === "user.submit" ? safe.displayText : undefined, local && atOwnTerminal(connection))
+        const result = await deliver(connection, actor, safe, safe.type === "user.submit" ? safe.displayText : undefined, local && atOwnTerminal(connection), connection.peer?.request)
         if (requestKey && result.ok) rememberRequest(requestKey, result)
         if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
         if (result.ok && remembered) {
