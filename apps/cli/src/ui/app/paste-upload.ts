@@ -36,14 +36,19 @@ function longestStretch(text: string, labels: readonly string[]): { start: numbe
 }
 
 /**
- * A prompt longer than a message may be: the largest pastes go to the daemon as text attachments until the rest fits, then, when
- * `typed` allows it, the end of the longest typed stretch. Each leaves its label in the prompt, where the model reads the text, and
+ * A prompt longer than a message may be: the largest pastes go to the daemon as text attachments until the rest fits, then
+ * the end of the longest typed stretch. Each leaves its label in the prompt, where the model reads the text, and
  * becomes an attachment of the message; the other pastes still expand into the text. Undefined when nothing had to move, else the
  * prompt, the attachments to send and the pastes still to expand, or why it could not. `labels` are those of the prompt's attachments.
+ * Without `typed` (a shell line, an answer, an edited note) only the text is read, so nothing moves: a label would stand there for good.
  */
 export async function moveLongText(input: { send: Send; text: string; pastes: readonly PendingPaste[]; typed: boolean; labels: readonly string[] }): Promise<{ text: string; attachments: PendingAttachment[]; pastes: PendingPaste[] } | { error: string } | undefined> {
   let { text } = input
   let pastes = livePastes(input.pastes, text)
+  if (!input.typed) {
+    const { length } = expandPastes(text, pastes).trim()
+    return length > MAX_DRAFT_CHARS ? { error: `the text is ${Math.ceil(length / 1024)} KB; here it can be at most 64 KB · trim it, or save it to a file and mention it with @` } : undefined
+  }
   const length = () => storedLength(expandPastes(text, pastes).trim())
   if (length() <= MAX_DRAFT_CHARS) return undefined
   const attachments: PendingAttachment[] = []
@@ -55,7 +60,7 @@ export async function moveLongText(input: { send: Send; text: string; pastes: re
     attachments.push({ kind: "document", ref: stored.ref, name, label: paste.label })
     pastes = pastes.filter((each) => each !== paste)
   }
-  while (input.typed && length() > MAX_DRAFT_CHARS - HEADROOM) {
+  while (length() > MAX_DRAFT_CHARS - HEADROOM) {
     const labels = [...input.labels, ...pastes.map((paste) => paste.label), ...attachments.flatMap((item) => item.label ?? [])]
     const { start, end } = longestStretch(text, labels)
     const { head, label: plain, rest } = splitLongText(text.slice(start, end))
