@@ -23,7 +23,7 @@ const oneLine = (text: string) => text.replace(/[*`#]+/g, "").replace(/\s+/g, " 
 export function peerAnswerRow(input: { title: string; text: string; open: boolean; width: number; glyphs: Glyphs }): Line {
   const { width, glyphs: g } = input
   const lead = `${g.tool} `
-  const head = truncateEnd(`Replied to ${oneLine(input.title) || "another chat"}`, Math.max(8, width - textWidth(lead)))
+  const head = truncateEnd(`Replied to ${input.title.replace(/\s+/g, " ").trim() || "another chat"}`, Math.max(8, width - textWidth(lead)))
   const room = width - textWidth(lead) - textWidth(head) - 3
   const start = input.open ? "" : oneLine(withoutUnfinished(input.text))
   return [

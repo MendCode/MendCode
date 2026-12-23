@@ -657,6 +657,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
   const commentsOpen = (block: Block) => toolsOpenAll && block.kind === "user_message" && appearance.commentFolded && block.text.includes("<mendcode_comments")
   /** Ctrl+O opens every collapsible `<details>` block along with the tool output. */
   const detailsAllOpen = () => toolsExpanded
+  /** Whether an answer that went to another chat shows whole: as it was last clicked, else as ctrl+o left everything. */
+  const answerOpen = (itemId: ItemId) => detailsState.get(`${itemId}:answer`) ?? (toolsOpenAll || detailsOpen())
 
   /**
    * The tool calls that draw no row. Every other call keeps at least its own row in every view: calls are never folded into a
@@ -1023,7 +1025,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
     const asker = block.status === "running" ? undefined : peerAnswers.get(block.itemId)
     if (asker !== undefined) {
       // `detailsOpen` is never true in the full view, where ctrl+o must open the row too.
-      const open = toolsOpenAll || detailsOpen() || openItems.has(block.itemId)
+      const open = answerOpen(block.itemId)
       const header = peerAnswerRow({ title: asker, text: block.text, open, width, glyphs: g })
       markFold(header, FOLD_ANSWER)
       return open ? [header, ...messageBody(block, width)] : [header]
@@ -2670,7 +2672,12 @@ export function createTranscript(options: { /** Where the slash command a sent m
       const block = byItem.get(itemId)
       if (!block) return
       if (block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true) return toggleTool(block, ordinal ?? FOLD_CARD)
-      if (block.kind === "compaction" || ordinal === FOLD_ANSWER) {
+      if (ordinal === FOLD_ANSWER) {
+        detailsState.set(`${itemId}:answer`, !answerOpen(itemId))
+        cache.delete(itemId)
+        return invalidateCounts()
+      }
+      if (block.kind === "compaction") {
         if (!openItems.delete(itemId)) openItems.add(itemId)
         cache.delete(itemId)
         return invalidateCounts()

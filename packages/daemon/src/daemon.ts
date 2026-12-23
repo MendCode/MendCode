@@ -273,7 +273,7 @@ import { memoryGraph } from "./memory-graph"
 import { checkWindow, dateKey, nextCheckIn, windows } from "./dream-schedule"
 import { dreamMachinery, dreamProjectSkip, hasNewMaterial } from "./dream-projects"
 import { createEvolutionPromotions } from "./evolution-promotion"
-import { createPeers, peerReply, replyHead } from "./peers"
+import { createPeers, peerReply, answersFrom } from "./peers"
 import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, isProgram, personAnswers, type AgentOrigin } from "./agent-origin"
@@ -4091,7 +4091,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     waiting: (sessionId) => agentCommands.waiting(sessionId),
     // The newest one: the sender may already know of an older answer that still waits with it.
-    unread: (from, to) => store.queueOf(from).findLast((entry) => entry.notice && entry.text.startsWith(replyHead(to)))?.queueId,
+    unread: (from, to) => store.queueOf(from).findLast((entry) => entry.notice && answersFrom(entry.text, to))?.queueId,
     openerOf: (sessionId) => store.sessionLauncher(sessionId),
     deliver: async (from, to, text, mode, elsewhere, initial = false) => {
       const waiting = actors.get(to)?.snapshot().foreground !== undefined && actors.get(to)?.snapshot().foreground !== "idle"

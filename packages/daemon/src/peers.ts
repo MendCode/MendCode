@@ -38,6 +38,12 @@ export function fitAnswer(answer: string): string {
 /** How the notice that carries `to`'s answer starts. */
 export const replyHead = (to: string) => `[reply from session ${to} `
 
+/** Whether a notice carries an answer `to` gave, and not that the message never reached it or that its turn did not end well. */
+export function answersFrom(notice: string, to: string) {
+  // The mark follows a closing quote or bracket: the same words inside a chat's quoted title do not count.
+  return notice.startsWith(replyHead(to)) && !/[")] · (?:not delivered|its turn (?:failed|cancelled|interrupted))(?:\]$| · more on your message ")/.test(notice.split("\n", 1)[0]!)
+}
+
 /** Presentation only. Folder boundaries still govern trust, approvals and permission checks. */
 export function peerProject(own: string | undefined, other: string | undefined) {
   if (!other || own === other) return undefined
