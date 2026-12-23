@@ -16,7 +16,8 @@ export type PromptPiece = { text: string; file?: string; model: boolean; shown: 
 /** A prompt over a limit its schema cannot see; the message goes to the client as it is. */
 export class PromptTooLong extends RangeError {}
 
-const fileLabel = (name: string) => {
+/** What the chat shows for a file whose text is in the message. */
+export const fileLabel = (name: string) => {
   const label = `[file ${name.replace(/[\x00-\x1f\x7f[\]]/g, " ")}]`
   return label.length <= MAX_ATTACHMENT_LABEL ? label : `${label.slice(0, MAX_ATTACHMENT_LABEL - 2)}…]`
 }
