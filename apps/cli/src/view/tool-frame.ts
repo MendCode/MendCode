@@ -14,6 +14,8 @@ export const INDENT = "   "
 /** Fold marks of a card's rows (`line-meta`): 0 opens or closes the card, 1 turns to its next page. */
 export const FOLD_CARD = 0
 export const FOLD_PAGE = 1
+/** The row that opens or closes an answer to another chat. Its own number: the answer's `<details>` blocks count from 0. */
+export const FOLD_ANSWER = 1_000_000
 
 export type Marks = { rail: string; ellipsis: string; dot: string; minus: string; dash: string; folded: string; /** The marker of a failed call: it replaces the kind's glyph so the state reads without colour. */ failed: string }
 

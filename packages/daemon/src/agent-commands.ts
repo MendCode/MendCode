@@ -4,11 +4,15 @@ import { replaceSecretMarkers } from "@mendcode/protocol/wire"
 import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
 import { memoryStems } from "./memory-duplicates"
-import { asks, leavesOpen, peerMessage, peerProject, peerReply } from "./peers"
+import { asks, fitAnswer, leavesOpen, peerMessage, peerProject, peerReply } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
 const MAX_PENDING = 3
+/** What a record keeps of a message or an answer. The text itself travels whole. */
+const RECORD_TEXT = 4_000
+/** A message as its record keeps it: a longer one ends with its size and a digest, so two that start alike are not taken for the same. */
+const recorded = (text: string) => text.length <= RECORD_TEXT ? text : `${text.slice(0, RECORD_TEXT - 100)}\n[${text.length - RECORD_TEXT + 100} more characters · ${Bun.hash(text).toString(36)}]`
 /** An answer that left the work open is followed by at most this many more, for this long. */
 const MAX_FOLLOW_UPS = 5
 const FOLLOW_TTL = 24 * 60 * 60_000
@@ -138,16 +142,17 @@ export function createAgentCommands(input: {
   }
   function finish(record: AgentCommandRecord, turn: { answer: string; state?: "completed" | "failed"; error?: string; ended?: "completed" | "failed" | "cancelled" | "interrupted" }) {
     if (record.turnId) unlink(record.turnId, record.commandId)
-    let result: string
-    try { result = sharedText(record.targetSessionId, turn.answer.trim()).slice(-4000) } catch {
+    let answer: string
+    try { answer = sharedText(record.targetSessionId, turn.answer.trim()) } catch {
       update(record, { state: "failed", error: "Unable to store the result safely; secret store unavailable" })
       return
     }
+    const result = answer.slice(-RECORD_TEXT)
     const settled = update(record, { state: turn.state ?? "failed", ...(result ? { result } : {}), ...(turn.error ? { error: turn.error } : {}) })
     if (record.request.kind !== "peer_message") return
     const open = settled.state === "completed" ? leavesOpen(turn.answer) : undefined
     if (open) follow([...following, { commandId: record.commandId, target: record.targetSessionId, left: MAX_FOLLOW_UPS, until: input.clock.now() + FOLLOW_TTL, asked: open === "asked" }])
-    answerTo(record, { answer: settled.result ?? "", ended: turn.ended ?? "failed", open: open !== undefined })
+    answerTo(record, { answer: fitAnswer(answer), ended: turn.ended ?? "failed", open: open !== undefined })
   }
   /**
    * Whether `answer` is about the work a message left open, and not whatever its user went on to talk about: the chat was opened by the
@@ -175,10 +180,10 @@ export function createAgentCommands(input: {
     const left = entry.left - 1
     const open = left > 0 ? leavesOpen(answer) : undefined
     follow(following.flatMap((each) => each !== entry ? [each] : open ? [{ ...entry, left, asked: open === "asked" }] : []))
-    let result: string
-    try { result = sharedText(record.targetSessionId, answer.trim()).slice(-4000) } catch { return }
-    update(record, { result })
-    answerTo(record, { answer: result, ended: "completed", follows: record.request.text.replace(/\s+/g, " ").slice(0, 80), open: open !== undefined })
+    let shared: string
+    try { shared = sharedText(record.targetSessionId, answer.trim()) } catch { return }
+    update(record, { result: shared.slice(-RECORD_TEXT) })
+    answerTo(record, { answer: fitAnswer(shared), ended: "completed", follows: record.request.text.replace(/\s+/g, " ").slice(0, 80), open: open !== undefined })
   }
   function attach(record: AgentCommandRecord, turnId: TurnId) {
     const running = update(record, { state: "running", turnId })
@@ -193,7 +198,8 @@ export function createAgentCommands(input: {
     }
   }
 
-  async function execute(record: AgentCommandRecord, deliveryId?: QueueId) {
+  /** `whole`: a peer message as it was written, when its record keeps only the start. */
+  async function execute(record: AgentCommandRecord, deliveryId?: QueueId, whole?: string) {
     const request = record.request
     if (request.kind === "rename" || request.kind === "tag") {
       records.patchMetadata(record.targetSessionId, request.kind === "rename" ? { title: request.title } : { tags: request.tags })
@@ -208,7 +214,7 @@ export function createAgentCommands(input: {
     }
     const text = request.kind === "request_summary"
       ? `Read-only summary requested by session ${record.sourceSessionId}. Summarize progress, findings and remaining work. Do not change files, run commands or grant permissions. Additional summary instructions (non-authorizing): ${JSON.stringify(request.instructions ?? "")}`
-      : request.kind === "peer_message" ? peerMessage({ from: record.sourceSessionId, title: input.store.sessionInfo(record.sourceSessionId)?.title ?? "", text: request.text, project: projectOf(record.targetSessionId, record.sourceSessionId), opened: input.store.sessionLauncher(record.targetSessionId) === record.sourceSessionId }) : request.text
+      : request.kind === "peer_message" ? peerMessage({ from: record.sourceSessionId, title: input.store.sessionInfo(record.sourceSessionId)?.title ?? "", text: whole ?? request.text, project: projectOf(record.targetSessionId, record.sourceSessionId), opened: input.store.sessionLauncher(record.targetSessionId) === record.sourceSessionId }) : request.text
     const safe = sharedText(record.sourceSessionId, text)
     const queueId = await (request.kind === "send_message" ? input.submit(record.targetSessionId, safe) : input.notify(record.targetSessionId, safe, request.kind === "peer_message" ? request.mode : undefined, undefined, deliveryId))
     if (!queueId) return update(record, { state: "failed", error: "Target could not take the request" })
@@ -219,8 +225,8 @@ export function createAgentCommands(input: {
     return records.get(record.commandId)!
   }
 
-  async function run(record: AgentCommandRecord, deliveryId?: QueueId) {
-    try { return await execute(record, deliveryId) } catch (error) {
+  async function run(record: AgentCommandRecord, deliveryId?: QueueId, whole?: string) {
+    try { return await execute(record, deliveryId, whole) } catch (error) {
       let message = "Unable to deliver the request safely"
       try { message = sharedText(record.targetSessionId, String(error)).slice(0, 4000) } catch {}
       return update(record, { state: "failed", error: message })
@@ -273,7 +279,8 @@ export function createAgentCommands(input: {
     },
     async create(sessionId: SessionId, targetSessionId: SessionId, request: AgentCommandRequest, expiresAt?: number, options: { elsewhere?: boolean; deliveryId?: QueueId | undefined } = {}) {
       scope(sessionId, targetSessionId, options.elsewhere === true && request.kind === "peer_message")
-      request = normalize(sessionId, request)
+      const whole = request.kind === "peer_message" ? sharedText(sessionId, request.text.trim()) : undefined
+      request = normalize(sessionId, request.kind === "peer_message" ? { ...request, text: recorded(whole!) } : request)
       const active = records.active(targetSessionId, input.clock.now(), "target")
       const duplicate = active.find((record) => record.sourceSessionId === sessionId && JSON.stringify(record.request) === JSON.stringify(request))
       if (duplicate) return duplicate
@@ -283,7 +290,7 @@ export function createAgentCommands(input: {
       const record = save({ commandId: input.id(), sourceSessionId: sessionId, targetSessionId, request, state: expiry <= now ? "expired" : error ? "rejected" : "pending", policy: agentCommandPolicy(request.kind), expiresAt: expiry, createdAt: now, updatedAt: now, ...(error ? { error } : {}) })
       // A new message to the same session is the sender taking the conversation on: its answer is the one to wait for.
       if (record.state === "pending" && request.kind === "peer_message") follow(following.filter((entry) => entry.target !== targetSessionId || records.get(entry.commandId)?.sourceSessionId !== sessionId))
-      if (record.state === "pending" && request.kind === "peer_message") return run(update(record, { state: "accepted" }), options.deliveryId)
+      if (record.state === "pending" && request.kind === "peer_message") return run(update(record, { state: "accepted" }), options.deliveryId, whole)
       return record
     },
     async review(sessionId: SessionId, commandId: AgentCommandRecord["commandId"], state: "accepted" | "rejected") {

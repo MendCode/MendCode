@@ -1,7 +1,7 @@
 import { defineTool, fail, type ToolPermission, type ToolResult } from "@mendcode/tools"
 import { z } from "zod"
 
-/** What a delivery between sessions keeps of its text (docs/peers.md, "Limits and recovery"). */
+/** The longest first message of a new chat: the user reads it on the approval card (docs/peers.md, "Limits and recovery"). */
 const MAX_START_TEXT = 4_000
 const ACTIONS = ["list", "stats", "read", "search", "message", "wait", "interrupt", "merge_back", "start", "notes"] as const
 /** What a bot gets from this tool while `experimental.thread_tools` is off (its own recall, docs/agents.md). */
@@ -33,7 +33,7 @@ export const threadsTool = defineTool({
   args: z.object({
     action: z.enum(ACTIONS),
     sessionId: z.string().min(4).max(64).optional().describe("Id from list (not needed for list; stats without it is this session)"),
-    text: z.string().min(1).max(8_000).optional().describe("message, start: text to send; search, notes: text to find"),
+    text: z.string().min(1).max(8_000).optional().describe("message (max 8000 characters), start (max 4000): text to send, whole or refused, never cut; search, notes: text to find"),
     mine: z.boolean().optional().describe("list: a bot's own chats in every folder"),
     scope: z.enum(["project", "all"]).optional().describe("list: project (default) or all"),
     directory: z.string().min(1).max(1_024).optional().describe("start: another project's absolute folder (default: this project); list: only that folder"),
@@ -95,8 +95,8 @@ export const threadsTool = defineTool({
     const need = (field: "sessionId" | "text") => fail({ title, message: `${args.action} needs ${field}` })
     if (args.action !== "list" && args.action !== "stats" && args.action !== "start" && !args.sessionId) return need("sessionId")
     if ((args.action === "message" || args.action === "search" || args.action === "start") && !args.text) return need("text")
-    // Delivery keeps this much of a message: an assignment cut in half must not start work.
-    if (args.action === "start" && args.text!.length > MAX_START_TEXT) return fail({ title, message: `text has ${args.text!.length} characters and at most ${MAX_START_TEXT} arrive; shorten it, or put the details in a file and name its path. No chat was opened` })
+    // An assignment cut in half must not start work.
+    if (args.action === "start" && args.text!.length > MAX_START_TEXT) return fail({ title, message: `text has ${args.text!.length} characters and at most ${MAX_START_TEXT} fit; shorten it, or put the details in a file and name its path. No chat was opened` })
     if (args.action === "start" && args.effort && !args.model) return fail({ title, message: "effort needs model" })
     const sessionId = args.sessionId ?? ""
     const text = args.text ?? ""
