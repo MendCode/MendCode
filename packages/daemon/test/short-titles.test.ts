@@ -17,15 +17,16 @@ test("an answer that is a short title is kept as it is", () => {
 })
 
 test("reasoning written in front of the title is asked about again, and dropped from the second answer", async () => {
-  expect(shortTitle("We need inspect spec diff.Review test isolation", true)).toBe("Review test isolation")
-  expect(shortTitle("We need inspect the specified spec and patch, then review only relevant changed files.Review idempotency change", true)).toBe("Review idempotency change")
-  // In a first answer it cannot be told from a dotted code name in the middle of the model's notes.
-  for (const said of ["We need inspect spec diff.Review test isolation", "We need inspect node.Buffer before proceeding"]) expect(shortTitle(said)).toBeUndefined()
-  for (const said of ["We need inspect System.IO before proceeding", "We need inspect fs.Stats before proceeding", "Let me read Foo.Bar and more"]) for (const last of [false, true]) expect(shortTitle(said, last)).toBeUndefined()
-  const t = await service(["We need inspect System.IO before proceeding", "We need name the chat.Buffered file reads"])
+  expect(shortTitle("We need inspect spec diff.Title: Review test isolation", true)).toBe("Review test isolation")
+  expect(shortTitle("The last answer was long, so a Title: line it is.\nTitle: **Review idempotency change**", true)).toBe("Review idempotency change")
+  for (const last of [false, true]) expect(shortTitle("Title: Universal planning", last)).toBe("Universal planning")
+  // Without the mark nothing is cut out of the model's notes: a dotted code name looks like the end of a sentence.
+  for (const said of ["We need inspect spec diff.Review test isolation", "We need inspect node.Buffer before proceeding", "We need inspect System.IO before proceeding", "We need inspect fs.Stats before proceeding", "Title: I can't see it", "Title:", "Let me read Foo.Bar and more"]) for (const last of [false, true]) expect(shortTitle(said, last)).toBeUndefined()
+  const t = await service(["We need inspect System.IO before proceeding", "We need name the chat.Title: Buffered file reads"])
   expect(await t.regenerate()).toBe(true)
   expect(t.title()).toBe("Buffered file reads")
   expect(t.asked).toHaveLength(2)
+  expect(t.asked[1]!.prompt).toContain("Title: and 2 to 4 words")
 })
 
 test("JSON, a sentence and a title too long for the list are no titles", () => {
@@ -34,12 +35,12 @@ test("JSON, a sentence and a title too long for the list are no titles", () => {
   expect(shortTitle("Diseñar un modo universal de planificación para CLI y MendCode Space")).toBeUndefined()
   expect(shortTitle("Todavía no tengo el resultado de las pruebas en los datos disponibles; te responderé cuando lo compruebe.")).toBeUndefined()
   expect(shortTitle("")).toBeUndefined()
-  for (const json of ['```json\n{"title":"Universal planning"}\n```', '["Universal planning"]', '[{"title":"x"}]', "<think>hm</think>\n```json\n[]\n```", "[1, 2]", "[true]", "[null]", "null"]) expect(shortTitle(json)).toBeUndefined()
+  for (const json of ['```json\n{"title":"Universal planning"}\n```', '["Universal planning"]', '[{"title":"x"}]', "<think>hm</think>\n```json\n[]\n```", "[1, 2]", "[true]", "[null]", "null", "true", "false"]) expect(shortTitle(json)).toBeUndefined()
 })
 
 test("a short sentence of the model's own, or more words than a list row reads, is no title", () => {
   for (const said of ["I can't see the image.", "I can’t see the image", "Let me inspect the code.", "I'll check the logs", "Sorry, no context", "No puedo ver la imagen.", "Voy a revisar el código", "One two three four five six seven"]) expect(shortTitle(said)).toBeUndefined()
-  expect(shortTitle("I can't see the image.Review hold expiry", true)).toBe("Review hold expiry")
+  expect(shortTitle("I can't see the image.Title: Review hold expiry", true)).toBe("Review hold expiry")
   // More of the same answer, or the end of a dotted name, is no title either.
   for (const said of ["I can't see the image. Please upload it.", "I can't see the image. Upload it again", "We need look at how the reader uses System.IO", "Rewrite how every reader of the project uses System.IO"]) for (const last of [false, true]) expect(shortTitle(said, last)).toBeUndefined()
   for (const title of ["Let's Encrypt renewal", "I/O errors", "iOS build", "[WIP] tag filter", "Sorting chats", "Needs you page"]) expect(shortTitle(title)).toBe(title)
