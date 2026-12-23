@@ -141,6 +141,7 @@ import { createExtensionDialogs, DIALOGS_CAPABILITY } from "./extension-dialogs"
 import type { createChildElevation as CreateChildElevation } from "./child-elevation"
 import type { createChildApprovals as CreateChildApprovals } from "./child-approvals"
 import type { createUnattendedRequests as CreateUnattendedRequests } from "./unattended-requests"
+import { createAskedRequests } from "./asked-requests"
 import { createStatusScripts } from "./status-scripts"
 import { approvalRulePatch, offerFor } from "./approval-rules"
 import { createShellHooks } from "./shell-hooks"
@@ -441,7 +442,7 @@ type Connection = {
   /** The images this client just attached, by hash: it may read them back for the prompt's preview before any message carries them. */
   attached?: Map<string, { bytes: number; mime: string }>
   remoteAddress?: string
-  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean }
+  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean; author?: "message" | "command"; request?: string }
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
@@ -800,7 +801,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const directory = "sessionId" in event ? store.sessionDirectory(event.sessionId) : "directory" in event ? event.directory : undefined
     let projectedType: string = type
     if (event.type === "server.lifecycle") projectedType = event.change === "upgraded" ? "installation.updated" : event.directory ? "server.instance.disposed" : "server.disposed"
-    const value = JSON.parse(redactSecrets(JSON.stringify({ directory: directory ?? "global", payload: { id: "seq" in event ? `${event.sessionId}:${event.seq}` : `global:${event.gseq}`, type: projectedType, properties } })).text) as import("@mendcode/protocol").RestServerEvent
+    const value = JSON.parse(redactSecrets(JSON.stringify({ directory: directory ?? "global", payload: { id: "seq" in event ? `${event.sessionId}:${event.seq}` : event.type === "quick.reply" ? `quick:${event.queueId}` : `global:${event.gseq}`, type: projectedType, properties } })).text) as import("@mendcode/protocol").RestServerEvent
     for (const observe of serverEventObservers) try { observe(value) } catch { serverEventObservers.delete(observe) }
   }
   let nextConnection = 1
@@ -2605,6 +2606,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
   }
   /** Short answers to messages typed while a turn runs (feature `quick_replies`, docs/sessions.md): the module loads with the first such message. */
+  /** Messages being stored now that hold a custom command's text, run by a person in their own app over HTTP. */
+  /** By chat and message: two apps may name a message alike in two chats. */
+  const authored = new Map<string, "message" | "command">()
+  const authoredKey = (sessionId: SessionId, messageId: string) => `${sessionId}\0${messageId}`
+  /** The request of a message being stored now that came with more around it (`HttpPeer.request`). */
+  const requestOf = new Map<string, string>()
+  const asked = createAskedRequests({ chat: (id) => actors.get(id)?.snapshot() })
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
   const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
   /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
@@ -2616,13 +2624,26 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return clock.now() - at >= (lifetime?.ms ?? UNKNOWN_CACHE_LIFETIME_MS) ? "cold" : lifetime ? "warm" : "unknown"
   }
   function observeQuickReplies(event: SessionEvent) {
+    asked.observe(event)
+    if (event.type === "queue.added" && event.messageId) {
+      const request = requestOf.get(authoredKey(event.sessionId, event.messageId))
+      if (request) asked.add(event.sessionId, event.messageId, { queueId: event.queueId, request })
+    }
     // An undone message takes with it what was said about it.
     if (event.type === "turn.reverted") return sideNotes.forget(event.sessionId)
     if (event.type === "queue.edited") return sideNotes.withdraw(event.sessionId, event.queueId)
     if (event.type !== "queue.added" || event.origin !== "tui" || event.program || event.notice || event.shell || event.compact) return
     // A custom command is no question to answer: its text was written by whoever made it.
-    if (event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
-    if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
+    const author = event.messageId ? authored.get(authoredKey(event.sessionId, event.messageId)) : undefined
+    if (author === "command") return
+    // Recorded without a model call: a quick answer would be one.
+    if (event.turnOptions?.noReply) return
+    // What an app says a person typed is no command, also when it starts with a path.
+    if (author !== "message" && event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
+    const turnId = actors.get(event.sessionId)?.snapshot().turnId
+    if (!turnId || !quickRepliesOn()) return
+    // Meant for another model or agent than the ones at work: it waits for its own turn, and these never read it.
+    if (event.selection && !runsAs(event.sessionId, turnId, event.selection)) return
     quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
       now: () => clock.now(),
       enabled: quickRepliesOn,
@@ -2631,6 +2652,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       afterStep: (id) => queueModeOf(id) === "after-tools",
       queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
       told: sideNotes.pending,
+      asked: asked.of,
       ask: async ({ lastModelAt, ...request }) => {
         // The native engine checks the budget at its own call; another program's side question is checked here, as its turns are.
         const model = turnRuns.get(request.sessionId)?.model ?? modelOfTurn(request.sessionId, undefined)
@@ -2642,9 +2664,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         return answer?.text
       },
-      publish: (reply, full, queueIds) => {
-        sideNotes.add(reply.sessionId, { message: full, answer: reply.text, queueIds })
+      publish: (reply, note) => {
+        if (note) sideNotes.add(reply.sessionId, { ...note, answer: reply.text })
         const body: GlobalEvent = { type: "quick.reply", gseq: 0, at: clock.now(), ...reply }
+        publishServerEvent(body)
         for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
       },
     }))
@@ -4936,6 +4959,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   /** An HTTP client with a full token that reached the loopback port directly (not through a tunnel): the machine's own user, who may run ACP agents. */
   const directLocalPeer = (connection: Connection) => connection.remoteAddress === "http" && connection.peer?.loopback === true && !connection.peer.readOnly && connection.peer.scope === undefined
+  /**
+   * Whether a message counts as a program's: an HTTP client's does, unless the user's own app says a person typed it (`x-mendcode-author`).
+   * That word moves the chat in the lists and gets a quick answer; approvals keep asking `isProgram`, which it does not change.
+   */
+  const programWrote = (connection: Connection) => isProgram(connection) && !(directLocalPeer(connection) && connection.peer?.author)
+  /** Hands a client's message or command to its chat, saying where it came from. */
+  async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean, request: string | undefined) {
+    const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
+    const key = author && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
+    if (author && key) authored.set(key, author)
+    const asks = request && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
+    if (asks && request) requestOf.set(asks, request)
+    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key); if (asks) requestOf.delete(asks) }
+  }
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
     const known = (candidate: string) => store.listSessions({ directory: candidate, limit: 1, roots: false, archived: true }).length > 0
@@ -6037,7 +6074,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // An extension may add text of its own (a file, an environment value): secrets in that are markers too.
           const rewritten = captured(safe.sessionId, routed.text)
           if ("ok" in rewritten) return reply(connection, command.id, rewritten)
-          const result = await actor.handle(rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, connectionOrigin(connection), atOwnTerminal(connection), isProgram(connection))
+          const result = await deliver(connection, actor, rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, atOwnTerminal(connection),
+            // One that replaced the text asks for something else than the person's words did; one that added to it does not.
+            routed.text.includes(safe.text) ? connection.peer?.request : undefined)
           if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
           const answer = result.ok && routed.notice ? { ok: true as const, result: { ...result.result, notice: routed.notice } } : result
           if (requestKey && answer.ok) rememberRequest(requestKey, answer)
@@ -6045,7 +6084,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         // `attended`: typed in the user's own local terminal; only such a turn may ask to run a command as admin (shell_admin).
         const local = safe.type === "user.submit" || (safe.type === "request.resolve" && interactions.get(safe.requestId)?.tool === "threads")
-        const result = await actor.handle(safe, safe.type === "user.submit" ? safe.displayText : undefined, connectionOrigin(connection), local && atOwnTerminal(connection), isProgram(connection))
+        const result = await deliver(connection, actor, safe, safe.type === "user.submit" ? safe.displayText : undefined, local && atOwnTerminal(connection), connection.peer?.request)
         if (requestKey && result.ok) rememberRequest(requestKey, result)
         if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
         if (result.ok && remembered) {
