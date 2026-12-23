@@ -57,32 +57,39 @@ export function messageState(events: readonly Event[], message: { queueId: strin
 const MODEL_ITEMS = new Set(["tool_call", "agent_message", "reasoning"])
 const minutesText = (ms: number) => (ms < 60_000 ? "less than a minute" : `${Math.round(ms / 60_000)} min`)
 
+/** Lines of a request compared with what the agent read; it is cut to `taskChars` afterwards. */
+const SHARED_LINES = 400
+
 /**
- * The lines of `shown` that stand in `sent`, both in one order, until they pass `chars`. Each is taken as often as it is shown, from where
- * most of the lines after it follow too: a file that repeats a line of the request does not stand for it.
+ * The lines of `shown` that stand in `sent`, both in one order, up to the one that passes `chars`: of every way to pair them, the one that
+ * keeps the most text. A line only the chat shows, or one a file repeats, never costs the rest of the request its place.
  */
 function sharedLines(shown: string, sent: string, chars: number) {
-  const wanted = shown.split("\n"), lines = sent.split("\n")
-  const places = new Map<string, number[]>()
-  lines.forEach((line, at) => { const known = places.get(line); if (known) known.push(at); else places.set(line, [at]) })
-  const found: string[] = []
-  let length = 0, from = 0
-  for (let at = 0; at < wanted.length && length <= chars;) {
-    let best = { start: 0, count: 0 }
-    const known = wanted[at]!.trim() ? places.get(wanted[at]!) ?? [] : []
-    // Nothing of it is left after what was taken: no need to look at each place.
-    if (known.length && known.at(-1)! >= from) for (const start of known) {
-      if (start < from) continue
-      let count = 1, size = wanted[at]!.length
-      while (size <= chars && at + count < wanted.length && wanted[at + count] === lines[start + count]) size += wanted[at + count++]!.length + 1
-      if (count > best.count) best = { start, count }
-      if (size > chars) break
+  type Chain = { line: string; size: number; before: Chain | undefined }
+  const read = new Set(sent.split("\n"))
+  const wanted = shown.split("\n").filter((line) => line.trim() && read.has(line)).slice(0, SHARED_LINES)
+  const known = new Set(wanted)
+  const lines = sent.split("\n").filter((line) => known.has(line))
+  /** The best pairing so far that ends on each line of `lines`. */
+  const ending: Array<Chain | undefined> = lines.map(() => undefined)
+  let best: Chain | undefined
+  for (const line of wanted) {
+    let before: Chain | undefined
+    for (let at = 0; at < lines.length; at++) {
+      const here = ending[at]
+      const size = (before?.size ?? 0) + line.length
+      if (lines[at] === line && size > (here?.size ?? 0)) {
+        ending[at] = { line, size, before }
+        if (size > (best?.size ?? 0)) best = ending[at]
+      }
+      if (here && here.size > (before?.size ?? 0)) before = here
     }
-    for (const line of wanted.slice(at, at + best.count)) if (line.trim()) { found.push(line); length += line.length + 1 }
-    from = best.count ? best.start + best.count : from
-    at += Math.max(1, best.count)
   }
-  return found.join("\n")
+  const found: string[] = []
+  for (let chain = best; chain; chain = chain.before) found.unshift(chain.line)
+  let length = 0
+  const end = found.findIndex((line) => (length += line.length + 1) > chars)
+  return found.slice(0, end < 0 ? found.length : end + 1).join("\n")
 }
 
 /** When the agent's model last wrote something: its call read or wrote the prompt cache then. */
