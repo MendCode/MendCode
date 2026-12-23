@@ -11,6 +11,11 @@ Enable own-thread metadata with `/tier session_meta on` (balanced); legacy setti
 | Command | Does |
 |---|---|
 | `/title regenerate` | uses the configured title model, a bounded redacted transcript and a 30-second deadline; an intervening rename wins |
+
+A generated title is 2 to 4 words, about 24 characters, in your language, and names the subject without the folder or the task's verb. An answer over 48 characters, or one that is not a title, is asked for once more and then dropped. With `agent.title.prompt` your own prompt decides, length included.
+
+| Command | Does |
+|---|---|
 | `/pr link [number|github.com URL]` | reads `gh pr view` in the saved working directory; without a reference, uses its branch |
 | `/pr refresh` | checks the saved link on demand, without polling |
 | `/pr unlink` | removes the saved link |

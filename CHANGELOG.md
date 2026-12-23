@@ -17,10 +17,12 @@ Long messages are sent instead of refused, and an attached file no longer takes 
 - An attached text file never counts toward the message's length, in the terminal and in the session API.
 - `run` and `session send` take prompts and text files of up to 4 MB each, up from 200 KB.
 - The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
+- Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
 
 ### Fixed
 
 - The session API names the field that is too long and its limit, instead of a general error.
+- A chat is no longer named with JSON, a sentence or the model's own notes.
 
 ## v0.0.23 - 2026-12-22
 

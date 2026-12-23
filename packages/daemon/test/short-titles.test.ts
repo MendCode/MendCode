@@ -1,0 +1,72 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { createClient } from "@mendcode/client"
+import { createFauxEngine } from "@mendcode/engine-faux"
+import type { SessionId, Settings } from "@mendcode/protocol"
+import { startDaemon } from "../src"
+import { createSessionMetadata, shortTitle, TITLE_MAX_CHARS } from "../src/session-metadata"
+
+const cleanup: Array<() => Promise<void> | void> = []
+afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn() })
+
+test("an answer that is a short title is kept as it is", () => {
+  for (const title of ["Planificación universal", "Postgres vs Convex", "Node.js upgrade", "v0.0.23 release", "C# migration plan"]) expect(shortTitle(title)).toBe(title)
+  expect(shortTitle("\"Facturas en PC de Ana.\"")).toBe("Facturas en PC de Ana")
+})
+
+test("reasoning written in front of the title is dropped", () => {
+  expect(shortTitle("We need inspect spec diff.Review test isolation")).toBe("Review test isolation")
+  expect(shortTitle("We need inspect the specified spec and patch, then review only relevant changed files.Review idempotency change")).toBe("Review idempotency change")
+})
+
+test("JSON, a sentence and a title too long for the list are no titles", () => {
+  expect(shortTitle('{"verdict":"merge","findings":[]}')).toBeUndefined()
+  expect(shortTitle("We need read files.{\"spec\":\"# Design\"}")).toBeUndefined()
+  expect(shortTitle("Diseñar un modo universal de planificación para CLI y MendCode Space")).toBeUndefined()
+  expect(shortTitle("Todavía no tengo el resultado de las pruebas en los datos disponibles; te responderé cuando lo compruebe.")).toBeUndefined()
+  expect(shortTitle("")).toBeUndefined()
+})
+
+async function service(answers: string[], settings: Settings = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), "mend-titles-"))
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "d.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }) })
+  cleanup.push(() => daemon.stop())
+  const client = createClient({ socketPath: daemon.socketPath, name: "titles-test" })
+  await client.connect()
+  cleanup.push(() => client.close())
+  const created = await client.send({ type: "session.create", directory: dir, title: "original" })
+  const id = (created.ok ? created.result?.sessionId : undefined) as SessionId
+  await client.send({ type: "user.submit", sessionId: id, text: "design a planning mode", attachments: [] })
+  const end = Date.now() + 3_000
+  while (daemon.store.lastTurnStatus(id) !== "completed") { if (Date.now() > end) throw new Error("timeout"); await Bun.sleep(5) }
+  const asked: Array<{ system: string; prompt: string }> = []
+  const metadata = createSessionMetadata({ store: daemon.store, settings: () => settings, model: () => ({ model: "fake-title" }), complete: async ({ system, prompt }) => { asked.push({ system, prompt }); return answers[asked.length - 1]! } })
+  cleanup.push(() => metadata.stop())
+  return { asked, regenerate: () => metadata.regenerate(id), title: () => daemon.store.sessionInfo(id)!.title, folder: path.basename(dir) }
+}
+
+test("a long answer is asked for once more, and the folder's name goes with the request", async () => {
+  const t = await service(["Design a universal planning mode for the terminal and the desktop app", "Universal planning"])
+  expect(await t.regenerate()).toBe(true)
+  expect(t.title()).toBe("Universal planning")
+  expect(t.asked).toHaveLength(2)
+  expect(t.asked[0]!.prompt).toStartWith(`Folder, already shown beside the title: ${t.folder}\n`)
+})
+
+test("two bad answers leave the title there was", async () => {
+  const t = await service(["x".repeat(TITLE_MAX_CHARS + 1), '{"title":1}'])
+  expect(await t.regenerate()).toBe(false)
+  expect(t.title()).toBe("original")
+  expect(t.asked).toHaveLength(2)
+})
+
+test("a title prompt of the user's own decides the length", async () => {
+  const long = "A long title because the person asked for one with every detail in it"
+  const t = await service([long], { agent: { title: { prompt: "Write long titles" } } } as Settings)
+  expect(await t.regenerate()).toBe(true)
+  expect(t.title()).toBe(long)
+  expect(t.asked).toEqual([{ system: "Write long titles", prompt: expect.not.stringContaining("Folder") }])
+})
