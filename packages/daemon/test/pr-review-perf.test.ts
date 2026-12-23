@@ -182,7 +182,8 @@ describe("measurePerf", () => {
     const measure = () => measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir: temp(), run } })
     const outcomes = await Promise.all([measure(), measure(), measure()])
     expect(most).toBe(1)
-    expect(outcomes.map((outcome) => outcome!.status)).toEqual(["not-measured", "measured", "measured"])
+    // Which of the three gets to run first is up to git's own timing.
+    expect(outcomes.map((outcome) => outcome!.status).sort()).toEqual(["measured", "measured", "not-measured"])
   })
 
   test("Linux: only a discharging battery of the computer itself counts", async () => {
