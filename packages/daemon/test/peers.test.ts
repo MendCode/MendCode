@@ -274,6 +274,15 @@ describe("peers", () => {
     expect(await tell("which port?")).toMatchObject({ ok: true })
   })
 
+  test("an answer the sender already read by itself holds nothing back; the next one does", async () => {
+    const { state, peers, tell } = pair()
+    state.unread = "que_answer"
+    peers.port("ses_asker" as SessionId).answerRead!("ses_worker")
+    expect(await tell("then restart it")).toMatchObject({ ok: true })
+    state.unread = "que_answer2"
+    expect(await tell("which port?")).toMatchObject({ ok: false })
+  })
+
   test("a busy sender is told that the answer already waits in its own queue, and the worker is not asked twice", async () => {
     const { client, create, of, port } = await boot()
     const a = await create("/work/app", "asker")

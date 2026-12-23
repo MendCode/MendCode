@@ -341,6 +341,7 @@ export function createThreads(input: ThreadsInput) {
         const entry = other ? wrote.get(from)?.get(other.id) : undefined
         if (!other || !entry) return undefined
         if (entry.reply === undefined) return { ok: true, output: `${head(other.id, other.title)}\n(no answer to your message yet)` }
+        input.peers(from).answerRead?.(other.id)
         return { ok: true, output: `${head(other.id, other.title)}\nlast answer:\n${redactSecrets(entry.reply).text}` }
       }
       /** A session of a connected device: only what it last answered to this hub's messages is here; its history stays on that machine. */
@@ -348,6 +349,7 @@ export function createThreads(input: ThreadsInput) {
         const device = input.peers(from).remote?.(expandRef(from, ref))
         if (!device) return undefined
         const answer = deviceAnswers.get(deviceKey(from, device.sessionId))
+        if (answer) input.peers(from).answerRead?.(device.sessionId)
         return { ok: true, output: `thread ${device.sessionId} ${JSON.stringify(oneLine(device.title, 160))} on ${JSON.stringify(device.device)} state=${device.state}\n${answer ? `last answer to a message from here:\n${redactSecrets(answer).text}` : "(no answer yet)"}\nIts history stays on ${device.device}; only its answers to your messages come back.` }
       }
       return {
@@ -488,11 +490,13 @@ export function createThreads(input: ThreadsInput) {
             if (now) return now
             // The device went away while this waited: what it answered before is still here, and the message stays with it.
             const kept = deviceAnswers.get(deviceKey(from, device.sessionId))
+            if (kept) input.peers(from).answerRead?.(device.sessionId)
             return { ok: true, output: `thread ${device.sessionId} on ${JSON.stringify(device.device)} is not connected now.\n${kept ? `last answer to a message from here:\n${redactSecrets(kept).text}` : "(no answer yet)"}\nA message it has not answered yet comes back here as a notice once it is connected again.` }
           }
           const written = writtenAnswer(resolved.id)
           if (written) return written
           const answer = lastAnswer(resolved.id)
+          if (answer) input.peers(from).answerRead?.(resolved.id)
           return { ok: true, output: `${head(resolved.id, resolved.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
         },
         mergeBack: (request) => target(request.sessionId, (id, title) => {
