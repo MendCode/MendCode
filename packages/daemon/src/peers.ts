@@ -29,12 +29,12 @@ const RECENT_TURNS = 200
 export const tooLong = (text: string) => text.length > MAX_PEER_MESSAGE ? `the message has ${text.length} characters and at most ${MAX_PEER_MESSAGE} fit. Nothing was sent: shorten it, or put the details in a file and name its path` : undefined
 
 /** An answer as it goes back to the sender: whole, or its end with a line that says how much of the start is missing. */
-export function fitAnswer(answer: string): string {
-  if (answer.length <= MAX_REPLY) return answer
-  let start = answer.length - (MAX_REPLY - 160)
+export function fitAnswer(answer: string, /** Characters before `answer` that are gone already. */ before = 0): string {
+  if (answer.length <= MAX_REPLY && !before) return answer
+  let start = Math.max(0, answer.length - (MAX_REPLY - 160))
   // Never in the middle of a character of two units (an emoji).
-  if (/[\uDC00-\uDFFF]/.test(answer[start]!) && /[\uD800-\uDBFF]/.test(answer[start - 1]!)) start++
-  return `[The first ${start} characters of this answer are left out; the whole answer is in that session.]\n\n${answer.slice(start)}`
+  if (/[\uDC00-\uDFFF]/.test(answer[start] ?? "") && /[\uD800-\uDBFF]/.test(answer[start - 1] ?? "")) start++
+  return `[The first ${before + start} characters of this answer are left out; the whole answer is in that session.]\n\n${answer.slice(start)}`
 }
 
 /** How the notice that carries `to`'s answer starts. */
