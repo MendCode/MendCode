@@ -50,17 +50,20 @@ const isJson = (text: string) => { try { return typeof JSON.parse(text) === "obj
 
 /**
  * `cleanTitle` for the built-in prompt, which must give a short name: undefined for an answer that is none (JSON, a sentence, a title
- * too long for the list). Reasoning written in front runs into the title with no space ("We need inspect the diff.Review hold expiry"):
- * what follows is kept when it is words; a sentence after a space is more of the answer ("I can't see it. Upload it again").
+ * too long for the list, reasoning). `last`: the model was already asked again. Some models always write their reasoning in front, and it
+ * runs into the title with no space ("We need inspect the diff.Review hold expiry"): then what follows is kept when it is words. A
+ * dotted code name looks much the same ("the reader uses System.IO"), so this is never done with a first answer, and a dot counts only
+ * after a plain lowercase word. A sentence after a space is more of the answer ("I can't see it. Upload it again").
  */
-export function shortTitle(raw: string): string | undefined {
+export function shortTitle(raw: string, last = false): string | undefined {
   // Looked at before the first line is taken: a fenced answer would leave its language ("json") as the title.
   const answer = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim()
   if (/^(?:```|\[\s*["{[\]])/.test(answer) || isJson(answer)) return undefined
   const spoken = (text: string) => NOT_A_NAME.test(text.replaceAll("’", "'"))
   let title = cleanTitle(raw)
   if (spoken(title)) {
-    title = title.split(/[.!?:](?=\p{Lu})/u).at(-1)!.trim()
+    if (!last) return undefined
+    title = title.split(/(?:(?<=\s\p{Ll}{3,})\.|[!?:])(?=\p{Lu})/u).at(-1)!.trim()
     if (!title.includes(" ")) return undefined
   }
   title = title.replace(/[.\s]+$/, "")
@@ -99,7 +102,7 @@ export function createSessionMetadata(input: {
     if (custom) return cleanTitle(first) || undefined
     const title = shortTitle(first)
     if (title || signal.aborted) return title
-    return shortTitle(await ask(`\nYour last answer was not a short title. Answer with 2 to 4 words that name the subject and nothing else.`))
+    return shortTitle(await ask(`\nYour last answer was not a short title. Answer with 2 to 4 words that name the subject and nothing else.`), true)
   }
   function observe(event: SessionEvent) {
     if (event.type !== "turn.completed" || !input.complete || stopped) return
@@ -128,7 +131,7 @@ export function createSessionMetadata(input: {
       const item = input.store.readAfter(id, turn.seq - 1, 10).find((event) => event.type === "item.completed" && event.itemId === turn.itemId)
       return item?.type === "item.completed" ? item.text ?? turn.preview : turn.preview
     })
-    const prompt = initial ? titleRequest((human[0] ?? transcriptOf(id)).slice(0, 23_000)) : titleRequest(human.join("\n").slice(-23_000), `Current title: ${titleBefore}\nName the topic these messages are about, not the opening greeting; return the current title unchanged if it still fits and is short.`)
+    const prompt = initial ? titleRequest((human[0] ?? transcriptOf(id)).slice(0, 23_000)) : titleRequest(human.join("\n").slice(-23_000), `Current title: ${titleBefore}\nName the topic these messages are about, not the opening greeting; return the current title unchanged if it still fits${config?.prompt ? "" : " and is short"}.`)
     const controller = new AbortController()
     pending.set(id, controller)
     const timer = setTimeout(() => controller.abort(), AUXILIARY_TIMEOUT_MS)
