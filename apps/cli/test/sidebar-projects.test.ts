@@ -217,6 +217,16 @@ describe("the list the sidebar draws", () => {
     expect(multiStops({ ...input, projects: { ...input.projects, hidden: new Set(["/p/near0"]) } }).filter(isGroupId).map(groupDirectory)).not.toContain("/p/near0")
   })
 
+  test("what a person wrote in a chat another one opened keeps the project of both", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const crowd = Array.from({ length: 9 }, (_, n) => row(`c${n}`, `/p/c${n}`, 3, { lastHumanAt: NOW - 3 * DAY }))
+    const family = (directory: string) => [row("mother", directory, 10, { origin: "auto" }), row("child", directory, 2, { launchedBy: "mother", origin: "agent", lastHumanAt: NOW - 2 * DAY })]
+    for (const directory of ["/p/family", "/work/family"]) for (const style of ["classic", "quiet"] as const) for (const from of ["all", "you"] as const) {
+      const input = { ...base, style, sessions: [sessions[0]!, ...crowd, ...family(directory)] as never, height: 12, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 0, from } }
+      expect(multiStops(input).filter(isGroupId).map(groupDirectory)).toContain(directory)
+    }
+  })
+
   test("the chats a person wrote in today show past the preview, up to a page", () => {
     const many = Array.from({ length: 12 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 5 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
     const shown = (list: unknown) => text({ sessions: [sessions[0]!, ...list as never[]] as never, previewCount: 3 }).filter((row) => row.includes("Mine")).length

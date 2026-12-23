@@ -277,11 +277,11 @@ function reveal(list: readonly MultiSession[], shown: readonly MultiSession[], e
 }
 
 /** The folders to list: the opened one first, then the busy ones, then the most recently used up to the cap; `rest` waits behind the more-projects row. */
-function directoriesOf(input: MultiInput, busy: (session: MultiSession) => boolean): ReturnType<typeof rankProjects> {
+function directoriesOf(input: MultiInput, busy: (session: MultiSession) => boolean, typed: (session: MultiSession) => boolean): ReturnType<typeof rankProjects> {
   if (input.scope === "folder") return { shown: [input.directory], rest: [], all: [input.directory], always: new Set([input.directory]) }
   // A sub-agent ranks no folder: it is never a row of one (see `projectSessions`).
   const listed = input.sessions.filter((session) => !session.parentId &&(session.sessionId === input.current || !hiddenEmpty(session, input)))
-  return rankProjects({ recentMs: recentWindow(input.recentDays), sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
+  return rankProjects({ typed: typed as never, sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
 }
 
 /** Every shown group starts open; a fold or an open by hand wins. */
@@ -448,6 +448,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const mark = (session: MultiSession) => sessionMark(session as never, unread.has(session.sessionId) && session.sessionId !== input.current && !session.parentId)
   const isBusy = (session: MultiSession) => busyMark(mark(session))
   const familyOf = (session: MultiSession): MultiSession[] => [session, ...families.under(session.sessionId)]
+  /** Whether a person wrote within `ms` in the session or in one under it: its row stands for all of them. */
+  const typedIn = (session: MultiSession, ms: number) => familyOf(session).some((member) => typedWithin(member, input.now, ms))
   /** The session is the open one, or the open one is under it. */
   const holds = (session: MultiSession) => session.sessionId === input.current || families.under(session.sessionId).some((member) => member.sessionId === input.current)
   const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
@@ -688,7 +690,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const keep = (directory: string) => directory !== input.directory
     return { ...ranked, shown: ranked.shown.filter(keep), rest: ranked.rest.filter(keep), all: ranked.all.filter(keep) }
   }
-  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, (session) => familyOf(session).some(isBusy))))
+  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, (session) => familyOf(session).some(isBusy), (session) => typedIn(session, recentWindow(input.recentDays)))))
   // The button row: New chat (it opens the folder picker, the open folder first) and whatever else the profile lists.
   if (!input.icons && sections.length) {
     const words = newChatWords(input.newChatLabel)
@@ -846,9 +848,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         // The opened, busy and used-today folders show past the height cut as they do past the count.
         const forced = input.activeOnly || directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
         // Quiet, automatic count: past a few folded projects the rest wait behind the more-projects row, so the list never ends in a wall of names.
-        const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS || typedWithin(session, input.now, Math.min(OPEN_MS, recentMs))))
+        const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS || typedIn(session, Math.min(OPEN_MS, recentMs))))
         // A project a person wrote in lately never leaves the list by itself: neither the height nor the number of folded ones hides it.
-        const stays = forced || list.some((session) => typedWithin(session, input.now, recentMs))
+        const stays = forced || list.some((session) => typedIn(session, recentMs))
         if (auto && quiet && cutAt < 0 && !stays && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS) cutAt = at
         if (auto && cutAt >= 0 && !stays) {
           if (spare <= 0) continue
@@ -866,7 +868,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         // Sessions older than the window wait behind the more row; the open and pinned ones show at any age.
         const keep = (session: MultiSession) => holds(session) || session.lifecycle?.pinnedAt !== undefined
         const recent = input.icons || recentMs === Number.POSITIVE_INFINITY ? list : list.filter((session) => keep(session) || input.now - Math.max(lastUsed(session), session.backAt ?? 0) <= recentMs)
-        const collapsed = input.icons || input.activeOnly ? list : preview(recent, limit, holds, (session) => typedWithin(session, input.now, FRESH_MS))
+        const collapsed = input.icons || input.activeOnly ? list : preview(recent, limit, holds, (session) => typedIn(session, FRESH_MS))
         const rows = !open ? [] : only ? list.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(list, collapsed, more) : collapsed
         const planned = plan(rows)
         if (!input.icons) {

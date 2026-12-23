@@ -102,12 +102,12 @@ export const SETTLE_MS = 60_000
  * folder hidden by hand never. A session in a folder it skips (a dot folder, a temp root, an old non-project) has no row, so it is not
  * counted as working nor moves the activity tick.
  */
-export function projectListsSession({ session, opened, now, isProject, eligible, hidden, recentMs = 0 }: { recentMs?: number | undefined; session: { directory: string; updatedAt: number; lastHumanAt?: number | undefined }; opened: string; now: number; isProject: (directory: string) => boolean; eligible?: ((directory: string) => boolean) | undefined; hidden?: ReadonlySet<string> | undefined }): boolean {
+export function projectListsSession({ session, opened, now, isProject, eligible, hidden, recentMs = 0, typed = () => typedWithin(session, now, recentMs) }: { recentMs?: number | undefined; /** Whether a person wrote lately in what this row stands for; by default, in the session itself. */ typed?: () => boolean; session: { directory: string; updatedAt: number; lastHumanAt?: number | undefined }; opened: string; now: number; isProject: (directory: string) => boolean; eligible?: ((directory: string) => boolean) | undefined; hidden?: ReadonlySet<string> | undefined }): boolean {
   const directory = session.directory
   if (directory === opened) return true
   if (hidden?.has(directory)) return false
   // A folder used in the last day is a project whether or not it is a git root, and stays listed after the opened folder moves on.
-  return isProject(directory) || (eligible?.(directory) === true && (now - session.updatedAt <= FRESH_MS || typedWithin(session, now, recentMs)))
+  return isProject(directory) || (eligible?.(directory) === true && (now - session.updatedAt <= FRESH_MS || typed()))
 }
 
 /**
@@ -117,11 +117,11 @@ export function projectListsSession({ session, opened, now, isProject, eligible,
  * projects" row. `stamps` remembers each folder's rank time between frames, so a folder takes a new place only when its latest
  * activity moved by `SETTLE_MS` or more. `sessions` are the listed, non-archived ones; `directory` is the canonical folder.
  */
-export function rankProjects({ sessions, opened, now, count, busy, isProject, eligible, stamps, from = "all", hidden, recentMs }: { /** How far back a folder that is no git root stays listed after a person wrote in it. */ recentMs?: number | undefined; /** `you`: a project with no session a person typed in (see `humanSession`) waits in `rest` unless it is opened or has a session working or waiting. Default `all`. */ from?: SidebarProjectsFrom; /** Folders the user hid by hand: never listed, `rest` included, except the opened one. */ hidden?: ReadonlySet<string>; sessions: readonly Ranked[]; opened: string; now: number; count: number; busy: (session: Ranked) => boolean; isProject: (directory: string) => boolean; /** Whether a folder may be a project by its path alone (see `eligibleDirectory`); with it, a folder used in the last day counts even when it is not a git root. */ eligible?: (directory: string) => boolean; stamps?: Map<string, number> }): { shown: string[]; rest: string[]; /** Every project in rank order, shown or not: the list opened by the more-projects row. */ all: string[]; /** The opened, busy and used-today folders, which show past any cap. */ always: ReadonlySet<string> } {
+export function rankProjects({ sessions, opened, now, count, busy, isProject, eligible, stamps, from = "all", hidden, typed = () => false }: { /** Whether a person wrote lately in a session or in one it opened: its folder stays listed without being a git root, and counts as theirs. */ typed?: (session: Ranked) => boolean; /** `you`: a project with no session a person typed in (see `humanSession`) waits in `rest` unless it is opened or has a session working or waiting. Default `all`. */ from?: SidebarProjectsFrom; /** Folders the user hid by hand: never listed, `rest` included, except the opened one. */ hidden?: ReadonlySet<string>; sessions: readonly Ranked[]; opened: string; now: number; count: number; busy: (session: Ranked) => boolean; isProject: (directory: string) => boolean; /** Whether a folder may be a project by its path alone (see `eligibleDirectory`); with it, a folder used in the last day counts even when it is not a git root. */ eligible?: (directory: string) => boolean; stamps?: Map<string, number> }): { shown: string[]; rest: string[]; /** Every project in rank order, shown or not: the list opened by the more-projects row. */ all: string[]; /** The opened, busy and used-today folders, which show past any cap. */ always: ReadonlySet<string> } {
   const facts = new Map<string, { latest: number; recent: number; busy: boolean; fresh: boolean; human: boolean }>()
   for (const session of sessions) {
     const directory = session.directory
-    if (!projectListsSession({ session, opened, now, isProject, eligible, hidden, recentMs })) continue
+    if (!projectListsSession({ session, opened, now, isProject, eligible, hidden, typed: () => typed(session) })) continue
     const at = session.updatedAt
     const fresh = directory !== opened && !isProject(directory) && eligible?.(directory) === true && now - at <= FRESH_MS
     const fact = facts.get(directory) ?? { latest: 0, recent: 0, busy: false, fresh: false, human: false }
@@ -129,7 +129,7 @@ export function rankProjects({ sessions, opened, now, count, busy, isProject, el
     fact.latest = Math.max(fact.latest, sessionOrderAt(session))
     if (now - at <= RECENT_MS) fact.recent++
     if (busy(session)) fact.busy = true
-    const human = humanSession(session)
+    const human = humanSession(session) || typed(session)
     if (human) fact.human = true
     // A folder used today only by tools is not forced onto the list of the projects you typed in.
     if (fresh && (from === "all" || human)) fact.fresh = true
