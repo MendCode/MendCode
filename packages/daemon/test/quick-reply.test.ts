@@ -71,21 +71,17 @@ describe("the request", () => {
   })
 
   test("the running turn's request is what the agent read, never the part of it that is only shown", () => {
-    const turn = (sent: string | undefined, shown: string) => quickReplyPrompt({ events: [
+    const turn = (sent: string | undefined, shown: string, request?: string) => quickReplyPrompt({ asked: (id) => (id === "u1" ? request : undefined), events: [
       ...(sent === undefined ? [] : [event({ type: "queue.added", queueId: "q0", messageId: "u1", text: sent, displayText: shown, attachments: [] })]), event({ type: "turn.started", turnId: "t", queueId: "q0" }),
       event({ type: "item.started", itemId: "u1", turnId: "t", kind: "user_message" }), event({ type: "item.completed", itemId: "u1", status: "ok", text: shown, authorityText: shown })], messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).toContain("Your task:\nfix the header\n\n")
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).not.toContain("SHOWN-ONLY")
-    // A file is shown by its name, before or after the request, and instructions stand between what is shown.
+    // Files and instructions stand around it: the app said which part is the request, whatever the files repeat.
     const file = `File notes [1].md:\n${"line of the file\n".repeat(100)}`
-    expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toContain("Your task:\nfix the header\n\n")
-    expect(turn(`${file}\nfix the header\n${file}`, "[file notes  1 .md]\nfix the header\n[file notes  1 .md]")).toContain("Your task:\nfix the header\n\n")
-    // A line of the request that a file repeats, before or after it, is taken once and never pushes the rest out.
-    const repeats = `File log.txt:\n${"OK\n".repeat(400)}`
-    expect(turn(`${repeats}\nOK\nExplain the failing deployment`, "[file log.txt]\nOK\nExplain the failing deployment")).toContain("Your task:\nOK\nExplain the failing deployment\n\n")
-    expect(turn(`OK\nExplain it\n${repeats}`, "OK\nExplain it\n[file log.txt]\nSHOWN-ONLY")).toContain("Your task:\nOK\nExplain it\n\n")
-    // A line only the chat shows is not the request, also when a file has that line.
-    expect(turn(`Explain the failure\n${repeats}`, "OK\nExplain the failure\n[file log.txt]")).toContain("Your task:\nExplain the failure\n\n")
+    expect(turn(`${file}\nBe brief.\nExplain it\n${file}`, "Explain it\n[file notes  1 .md]\nline of the file", "Explain it")).toContain("Your task:\nExplain it\n\n")
+    // It was not kept (the daemon restarted since): the beginning and the end of what the agent read, never what is only shown.
+    expect(turn(`${file}\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nfix the header\n\n/)
+    expect(turn(`${file}\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).not.toContain("SHOWN-ONLY")
     // Nothing of it is shown: its beginning and its end.
     expect(turn(`${file}\nsummarize it`, "/sum")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nsummarize it\n\n/)
     // Its lines are all in what the agent read, in another order: still not what it was asked.
@@ -207,7 +203,7 @@ async function boot(tier: "minimalist" | "balanced", side = true, http = false, 
     dir, socketPath: path.join(dir, "mendd.sock"), ...(http ? { http: { enabled: true, port: 0 }, defaultDirectory: dir } : {}), ...(native ? { info: { engine: "native", model: "engine default" } } : {}),
     engine: ({ clock }) => {
       const faux = createFauxEngine({ clock, deltaMs: 1, ...(side ? { side: (question) => { calls.push(question.question); images.push(...question.attachments); return "Going well." } } : {}) })
-      return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn) } }
+      return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn.text.split("\n").includes("/hang") ? { ...turn, text: "/hang" } : turn) } }
     },
     complete: async ({ prompt }) => { if (prompt.includes("how is it going?")) helper.push(prompt); return "From another model." },
   })
@@ -452,6 +448,20 @@ describe("in the daemon", () => {
     await until(() => calls.length === 1)
     expect(JSON.stringify(calls)).toContain("Your task")
     expect(JSON.stringify(calls)).not.toContain("SHOWN-ONLY")
+  }, 15_000)
+
+  test("the task of a quick answer is what the person wrote, not a line of the file sent with it or of a part only the chat shows", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    const line = "a longer line that the file and the chat share"
+    const file = { type: "file", mime: "text/plain", filename: "log.txt", url: `data:text/plain;base64,${Buffer.from(`${line}\n`.repeat(40)).toString("base64")}` }
+    expect(await post([file, { type: "text", text: "/hang" }, { type: "text", text: "HIDDEN", synthetic: true }, { type: "text", text: line, ignored: true }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "item.completed" && entry.text?.includes(line)))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    expect(JSON.stringify(calls)).toContain("Your task:\\n/hang\\n\\n")
+    expect(JSON.stringify(calls)).not.toContain(line)
   }, 15_000)
 
   test("the stream that carries every chat's text opens with a full token only, not with one made for sync", async () => {
