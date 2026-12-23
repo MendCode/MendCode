@@ -6,7 +6,7 @@ import { realClock } from "@mendcode/kernel"
 import { createIdFactory, type ItemId, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
 import { createAgentCommands } from "../src/agent-commands"
-import { peerMessage, peerReply } from "../src/peers"
+import { fitAnswer, peerMessage, peerReply } from "../src/peers"
 import { asks, leavesOpen, UNFINISHED } from "@mendcode/protocol/unfinished"
 
 const cleanups: Array<() => void> = []
@@ -242,6 +242,12 @@ describe("long messages and answers between chats", () => {
       expect(answer.includes("characters of this answer are left out")).toBe(!whole)
     }
   })
+})
+
+test("a cut answer never starts in the middle of an emoji, and counts what it leaves out", () => {
+  const answer = `${"a".repeat(200)}😀${"b".repeat(7_839)}`
+  expect(fitAnswer(answer)).toBe(`[The first 202 characters of this answer are left out; the whole answer is in that session.]\n\n${"b".repeat(7_839)}`)
+  expect(fitAnswer(`${"a".repeat(200)}😀${"b".repeat(7_838)}`)).toEndWith(`\n\n😀${"b".repeat(7_838)}`)
 })
 
 test("an answer is open when it says so or opens or closes with a question, not for a question inside it or in a link", () => {

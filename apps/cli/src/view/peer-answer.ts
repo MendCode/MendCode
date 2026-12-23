@@ -17,7 +17,11 @@ export function answeredChat(notice: string): { id: string; title: string } | un
   }
 }
 
-const oneLine = (text: string) => text.replace(/[*`#]+/g, "").replace(/\s+/g, " ").trim()
+/** The text on one row without the marks of Markdown: headings, fences, code spans and bold. The same signs in the text itself stay. */
+const oneLine = (text: string) => text
+  .replace(/^\s*(?:`{3,}.*|#{1,6}\s+)/gm, "")
+  .replace(/`([^`\n]+)`|(?<![\w*])\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*(?![\w*])/g, (_, code?: string, bold?: string) => code ?? bold ?? "")
+  .replace(/\s+/g, " ").trim()
 
 /** The row of an answer that went to another chat: who it went to and, while it is folded, how it starts. */
 export function peerAnswerRow(input: { title: string; text: string; open: boolean; width: number; glyphs: Glyphs }): Line {
