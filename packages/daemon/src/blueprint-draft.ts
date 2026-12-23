@@ -18,7 +18,7 @@ const HEADER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/
 
 const line = (text: string) => text.replace(/\s+/g, " ").trim()
 /** A paragraph line that would read back as a heading or the header's fence is indented by a backslash. */
-const paragraph = (text: string) => text.trim().split(/\r?\n/).map((row) => (/^(?:#|---)/.test(row) ? `\\${row}` : row)).join("\n")
+const paragraph = (text: string) => text.trim().split(/\r?\n/).map((row) => row.replace(/^(\s*)(?=#|---)/, "$1\\")).join("\n")
 
 const ownRows = (header: string | undefined) => (header ?? "").split(/\r?\n/).filter((row) => row.trim() && !/^(?:status|session):/.test(row))
 
@@ -48,12 +48,14 @@ export function parseBlueprint(text: string): { document: BlueprintDocument; sta
   let section: keyof typeof HEADINGS | "rest" | undefined
   let ended = true, group: string | undefined, name = ""
   const known = (row: string) => {
-    const title = /^#{1,6}\s+(.*?)[\s:#]*$/.exec(row)?.[1]?.toLowerCase()
+    const title = /^#{1,6}\s+(.*?)[\s:#]*$/.exec(row.trim())?.[1]?.toLowerCase()
     return (Object.keys(HEADINGS) as (keyof typeof HEADINGS)[]).find((key) => HEADINGS[key].slice(3).toLowerCase() === title)
   }
   // A heading inside a section names the entries under it; one with none under it is an entry itself.
   const closeGroup = () => { if (group !== undefined && section && section !== "rest") rows[section].push(group); group = undefined }
-  for (const row of text.slice(header?.[0].length ?? 0).split(/\r?\n/)) {
+  for (const raw of text.slice(header?.[0].length ?? 0).split(/\r?\n/)) {
+    // Up to three spaces before a heading are still a heading in Markdown.
+    const row = raw.replace(/^ {1,3}(?=#{1,6}\s)/, "")
     if (!document.title && /^# \S/.test(row)) { document.title = row.slice(2).trim(); continue }
     const heading = known(row)
     if (heading) { closeGroup(); section = heading; name = ""; ended = true; continue }
@@ -61,7 +63,7 @@ export function parseBlueprint(text: string): { document: BlueprintDocument; sta
     if (inner) { closeGroup(); group = inner; name = `${inner.replace(/:$/, "")}: `; ended = true; continue }
     if (/^#{1,6}\s+\S/.test(row)) { closeGroup(); section = "rest" }
     if (section === "rest") { rest.push(row); continue }
-    if (!section) { idea.push(row.replace(/^\\(?=#|---)/, "")); continue }
+    if (!section) { idea.push(row.replace(/^(\s*)\\(?=#|---)/, "$1")); continue }
     if (!row.trim()) { ended = true; continue }
     const entry = /^\s*(?:[-*+]|\d+[.)])\s+(.+)$/.exec(row)?.[1]?.trim()
     const list = rows[section]

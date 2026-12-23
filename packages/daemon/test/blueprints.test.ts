@@ -30,7 +30,7 @@ describe("what opens a draft", () => {
 
 describe("the document", () => {
   test("reads back what it wrote, also with text that looks like its own headings", () => {
-    const document = { ...idea, idea: "# not a title\n---\nsecond line" }
+    const document = { ...idea, idea: "# not a title\n---\nsecond line\n  ## Decided\n    # a comment" }
     expect(parseBlueprint(blueprintMarkdown({ document, status: "planned", sessionId: "ses_1" }))).toEqual({ document, status: "planned", sessionId: "ses_1" })
   })
   test("a file edited by hand never throws and keeps its text", () => {
@@ -55,6 +55,7 @@ describe("the document", () => {
     const read = (text: string) => parseBlueprint(`# A\n\n${text}`).document
     expect(read("## Left to decide\n\n### Deployment\n- Which region?\n- Who pays?\n\n### How often?\n\n## Links\n- a link\n")).toMatchObject({ open: ["Deployment: Which region?", "Deployment: Who pays?", "How often?"] })
     expect(read("### Left to decide:\n- One?\n## Decided\n- Two\n")).toMatchObject({ open: ["One?"], decided: ["Two"] })
+    expect(read("  ## Left to decide\n- Which region?\n   ### Cost\n- Who pays?\n\t## Decided\n- Two\n")).toMatchObject({ idea: "", open: ["Which region?", "Cost: Who pays?"], decided: ["Two"] })
   })
   test("two ideas with one title get a folder each, and saving again keeps the folder", () => {
     const directory = folder()
