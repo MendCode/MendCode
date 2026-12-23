@@ -292,6 +292,14 @@ describe("the list the sidebar draws", () => {
     expect(shown(3)).toEqual(["/p/family", "/p/third", "/p/fourth"])
   })
 
+  test("quiet: a folded project a person wrote in lately stays and counts among the six before the rest wait", () => {
+    const row = (name: string, days: number) => ({ sessionId: name, title: name, directory: `/p/${name}`, state: "idle", queued: 0, updatedAt: NOW - days * DAY, lastHumanAt: NOW - days * DAY })
+    const drawn = (recent: number) => multiStops({ ...base, style: "quiet", height: 80, recentDays: 7, current: "mine", directory: "/p/mine", sessions: [row("mine", 0), ...Array.from({ length: recent }, (_, n) => row(`new${n}`, 5)), ...Array.from({ length: 6 }, (_, n) => row(`old${n}`, 20 + n))] as never, projects: { isProject: () => true, count: 0 } }).filter(isGroupId).map((id) => groupDirectory(id).slice(3)).filter((name) => name !== "mine")
+    expect(drawn(6)).toEqual(["new0", "new1", "new2", "new3", "new4", "new5"])
+    expect(drawn(8)).toHaveLength(8)
+    expect(drawn(4)).toEqual(["new0", "new1", "new2", "new3", "old0", "old1"])
+  })
+
   test("the icons column shows the open chat, also when a chat of another folder opened it", () => {
     const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
     for (const mother of ["/work/family", "/p/family", "/p/other"]) {

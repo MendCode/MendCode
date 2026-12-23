@@ -860,7 +860,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS || typedIn(session, Math.min(OPEN_MS, recentMs))))
         // A project a person wrote in lately never leaves the list by itself: neither the height nor the number of folded ones hides it.
         const stays = forced || list.some((session) => typedIn(session, recentMs))
-        if (auto && quiet && cutAt < 0 && !stays && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS) cutAt = at
+        if (auto && quiet && cutAt < 0 && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS && !stays) cutAt = at
         if (auto && cutAt >= 0 && !stays) {
           if (spare <= 0) continue
           spare--

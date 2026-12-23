@@ -451,11 +451,10 @@ export function createSidebarBots(ctx: AppContext) {
    * Whether a row this list draws moves on the activity tick: a session of any folder it lists running (sub-agents included) or waiting
    * for you, or a bot's chat doing so. The other folders' sessions live only here, not in the terminal's own list.
    */
-  function moving(): boolean {
+  function moving(lists = listing()): boolean {
     if (!live() || !shown()) return false
     const works = (session: SessionSummary) => !restingWorkflow(session) && markAnimates(sessionMark(session as never, false))
-    let typed: Set<string> | undefined
-    if (allProjects() && others.some((session) => works(session) && lists(session, (typed ??= typedLately())))) return true
+    if (allProjects() && others.some((session) => works(session) && lists(session))) return true
     if (places.rows().some(works)) return true
     if (!botsOn() || !report) return false
     const chatWorks = (bot: { projects?: BotListReport["bots"][number]["projects"] | undefined }) => bot.projects?.some((project) => project.sessions.some((chat) => chat.status === "running" || chat.status === "waiting_approval" || chat.status === "waiting_for_input")) === true
@@ -465,17 +464,25 @@ export function createSidebarBots(ctx: AppContext) {
   /**
    * Whether the projects list draws this session's folder (view/sidebar-projects.ts `projectListsSession`): one it never lists (a dot
    * folder, a temp root, a hidden project) has no row, so its session does not keep the activity tick running. One another chat started
-   * stands under that one, whatever its own folder; one tucked away or in Later has no row among the projects.
+   * stands under that one, whatever its own folder; one tucked away or in Later has no row among the projects. One answer serves one
+   * look at the lists: it is asked again for the next.
    */
-  function lists(session: SessionSummary, typed: ReadonlySet<string> = typedLately(), depth = 0): boolean {
-    if (isAway(session)) return false
-    const above = session.launchedBy ?? session.parentId
-    const parent = above && depth < 32 ? sessions().find((candidate) => candidate.sessionId === above) : undefined
-    if (parent && lists(parent, typed, depth + 1)) return true
-    return projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typed.has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })
+  function listing(): (session: SessionSummary) => boolean {
+    // Read when a session's own folder does not settle it, once for all the sessions asked about.
+    let known: Map<string, SessionSummary> | undefined
+    const all = () => (known ??= new Map(sessions().map((session) => [session.sessionId, session])))
+    let typed: Set<string> | undefined
+    /** What a person wrote lately in any chat of a family counts for the ones above it, as the list draws them. */
+    const typedLately = () => (typed ??= typedFamilies({ sessions: [...all().values()], known: all(), typed: (session) => typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays)), away: isAway }))
+    const lists = (session: SessionSummary, depth = 0): boolean => {
+      if (isAway(session)) return false
+      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })) return true
+      const above = session.launchedBy ?? session.parentId
+      const parent = above && depth < 32 ? all().get(above) : undefined
+      return parent !== undefined && lists(parent, depth + 1)
+    }
+    return (session) => lists(session)
   }
-  /** What a person wrote lately in any chat of a family counts for the ones above it, as the list draws them. */
-  const typedLately = () => typedFamilies({ sessions: sessions(), typed: (session) => typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays)), away: isAway })
 
   /** The folder whose group starts open: the open session's, else the one this terminal was started in. */
   const openedDirectory = () => state.sessions.find((session) => session.sessionId === state.sessionId)?.directory ?? input.directory ?? ""
@@ -1110,5 +1117,5 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }
