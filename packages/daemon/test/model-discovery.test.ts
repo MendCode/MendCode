@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { ModelInfo } from "@mendcode/protocol"
@@ -134,6 +134,18 @@ describe("new models show by themselves", () => {
     later.flush()
     later.flush()
     expect(notices).toEqual(["New model available: GPT-6.3 Astra · /model to use it", "New model available: GPT-6.3 Astra · /model to use it"])
+  })
+
+  test("a notice left when the daemon stops is not said to it: the next start says it", () => {
+    const dir = temp(), notices: string[] = []
+    writeFileSync(path.join(dir, "known-models.json"), JSON.stringify({ providers: { openai: ["gpt-6.3-astra"] }, pending: [{ id: "gpt-6.3-astra", name: "GPT-6.3 Astra" }] }))
+    const discovery = () => createModelDiscovery({ dir, sources: () => [], models: () => [], notify: (text) => notices.push(text) })
+    const stopped = discovery()
+    stopped.stop()
+    stopped.flush()
+    expect(notices).toEqual([])
+    discovery().flush()
+    expect(notices).toEqual(["New model available: GPT-6.3 Astra · /model to use it"])
   })
 
   test("many new models at once are counted with the first names, so two releases of one size are two notices", () => {

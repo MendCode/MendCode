@@ -160,6 +160,8 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
      * start and on /model), so a model found while no terminal was open is still said once.
      */
     flush() {
+      // A refresh the daemon's stop cut short comes here too: what is unsaid stays for the next start.
+      if (stopped) return
       const known = read()
       if (!known?.pending.length) return
       save({ providers: known.providers, pending: [] })
