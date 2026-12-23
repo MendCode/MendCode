@@ -23,8 +23,9 @@ const fileLabel = (name: string) => {
 
 /**
  * The pieces as one message: what the model reads (`text`) and what the chat shows (`display`). What fits stays in the message.
- * Otherwise the largest files, then the largest texts, are stored as `text/plain` attachments until the rest fits; each leaves its
- * label (a text also its beginning) and the model reads it whole where the label stands. So no text limit counts an attached file.
+ * Otherwise files alone are stored when that is enough, else the largest files, then the largest texts, as `text/plain` attachments
+ * until the rest fits; each leaves its label (a text also its beginning) and the model reads it whole where the label stands. So no
+ * text limit counts an attached file.
  * One so short that its attachment takes more room than it leaves goes last.
  * Text only the chat shows is never moved, since the model would read its attachment: it fits whole or the prompt is refused before
  * anything is stored. `slots`: the attachments the message has left.
@@ -46,6 +47,12 @@ export async function fitPrompt(pieces: readonly PromptPiece[], put: (name: stri
   const gain = (piece: PromptPiece, { label, rest }: { label: string; rest: string }) =>
     (JSON.stringify(rest).length - JSON.stringify(label).length) * (piece.file === undefined && piece.shown ? copies : 1) - REF_CHARS
   const bySize = pieces.filter((piece) => piece.model).sort((a, b) => Number(b.file !== undefined) - Number(a.file !== undefined) || b.text.length - a.text.length)
+  // Files alone first, however small: once none is left in the text, the chat shows what the model reads and one copy is stored, not three.
+  for (const piece of bySize) {
+    if (piece.file === undefined || !piece.text || moved.size >= slots || fits()) break
+    const label = fileLabel(piece.file)
+    moved.set(piece, { inText: label, label, rest: piece.text })
+  }
   for (const chars of HEADS) {
     if (fits()) break
     moved.clear()

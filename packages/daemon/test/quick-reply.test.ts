@@ -168,7 +168,7 @@ describe("when it answers", () => {
   })
 })
 
-async function boot(tier: "minimalist" | "balanced", side = true, http = false) {
+async function boot(tier: "minimalist" | "balanced", side = true, http = false, native = false) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-quick-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const token = http ? remoteTokens(dir).create({ name: "app" }).token : ""
@@ -178,7 +178,7 @@ async function boot(tier: "minimalist" | "balanced", side = true, http = false) 
   const helper: string[] = []
   const taken: string[] = []
   const daemon = await startDaemon({
-    dir, socketPath: path.join(dir, "mendd.sock"), ...(http ? { http: { enabled: true, port: 0 }, defaultDirectory: dir } : {}),
+    dir, socketPath: path.join(dir, "mendd.sock"), ...(http ? { http: { enabled: true, port: 0 }, defaultDirectory: dir } : {}), ...(native ? { info: { engine: "native", model: "engine default" } } : {}),
     engine: ({ clock }) => {
       const faux = createFauxEngine({ clock, deltaMs: 1, ...(side ? { side: (question) => { calls.push(question.question); images.push(...question.attachments); return "Going well." } } : {}) })
       return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn) } }
@@ -331,6 +331,31 @@ describe("in the daemon", () => {
     expect(row("after")!.program).toBe(true)
     await pause(QUICK_REPLY.waitMs + 500)
     expect(calls.length).toBe(1)
+  }, 15_000)
+
+  test("a prompt a person records with noReply moves the chat up and calls no model", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (body: unknown, extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/hang" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ noReply: true, parts: [{ type: "text", text: "for the record" }] }, { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "for the record"))
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+  }, 15_000)
+
+  test("the stream that carries every chat's text opens with a full token only, not with one made for sync", async () => {
+    const { dir, token, daemon } = await boot("balanced", true, true)
+    const open = async (bearer: string) => {
+      const stream = new AbortController()
+      const response = await fetch(new URL("/global/event", daemon.httpUrl!), { headers: { authorization: `Bearer ${bearer}` }, signal: stream.signal })
+      stream.abort()
+      return response.status
+    }
+    expect(await open(token)).toBe(200)
+    for (const run of [false, true]) expect(await open(remoteTokens(dir).create({ sync: true, run }).token)).toBe(403)
   }, 15_000)
 
   test("a custom command run in the user's own app moves the chat up and is no question to answer", async () => {
