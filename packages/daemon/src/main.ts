@@ -460,7 +460,7 @@ function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void 
 let completionTrace: import("@mendcode/protocol").TracePort | undefined
 /** One Tree's memory of a session (set where it is built), dropped when the session is deleted. */
 /** The daemon once started; one tree asks it whether a writer was a finished workflow step. */
-let daemonReady: { workflowStepFinished(writer: import("@mendcode/protocol").SessionId, reader: import("@mendcode/protocol").SessionId): boolean } | undefined
+let daemonReady: { loadNote(sessionId: string): string | undefined; workflowStepFinished(writer: import("@mendcode/protocol").SessionId, reader: import("@mendcode/protocol").SessionId): boolean } | undefined
 let forgetOneTree: ((sessionId: import("@mendcode/protocol").SessionId) => void) | undefined
 async function completeWithUsage(input: { system: string; prompt: string; images?: import("@mendcode/engine-native").RequestImage[]; signal: AbortSignal; model?: ModelChoice | undefined; onText?(text: string): void }) {
   const span = completionTrace?.start("session.llm")
@@ -637,6 +637,8 @@ export const daemon = await startDaemon({
       const title = store.sessionInfo(sessionId)?.title?.trim()
       return agent ? `a sub-agent${title ? ` of «${title.slice(0, 30)}»` : ""}` : title
     } })
+    // The line under a tool result: files another session is changing, and an overloaded machine (docs/host-load.md).
+    const resultNote = (input: Parameters<typeof oneTree.note>[0]) => [oneTree.note(input), daemonReady?.loadNote(input.sessionId)].filter(Boolean).join("\n") || undefined
     completionTrace = trace
     forgetOneTree = oneTree.forget
     extractionSettings = () => store.settings.get()
@@ -813,7 +815,7 @@ export const daemon = await startDaemon({
               sessionArgs: (sessionId) => [...harness.args(sessionId), ...claudeRunLimits(runLimits.get(sessionId)).args, ...lean().args],
               waitingForMcp: harness.waiting,
               subagentContext: (sessionId) => harness.instructions(sessionId),
-              oneTree: oneTree.note,
+              oneTree: resultNote,
               overlap,
               // A Grep or a Bash grep/rg for identifiers the code graph knows gets its answer as the call's context (its sub-agents' calls too).
               ...(searchHint ? { searchHint } : {}),
@@ -1046,7 +1048,7 @@ export const daemon = await startDaemon({
           lateWriteNotes: afterWrite.late,
           // Feature `syntax_check` (docs/syntax-check.md): on in every tier; `/tier syntax_check off` turns it off.
           syntaxCheck: () => featureOn(store.settings.get(), "syntax_check", { safeMode }),
-          oneTree: oneTree.note,
+          oneTree: resultNote,
           overlap,
           // A `grep` or a shell grep/rg for identifiers the code graph knows carries its answer above the search's own output.
           ...(searchHint ? { searchHint } : {}),

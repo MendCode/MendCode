@@ -1,5 +1,5 @@
 {
- "revision": "c5d2a38f2132554e",
+ "revision": "4a415a0a545aa3cc",
  "cards": [
   {
    "topic": "agents",
@@ -377,6 +377,22 @@
    ],
    "text": "hooks.json in <data dir> (yours), in a profile, or <project>/.mendcode/hooks.json (needs /tools trust). Re-read every turn.\n  { \"hooks\": {\n      \"PreToolUse\": [ { \"matcher\": \"bash|write\", \"hooks\": [ { \"type\": \"command\", \"command\": \"./check.sh\", \"timeout\": 10 } ] } ],\n      \"Stop\": [ { \"hooks\": [ { \"command\": \"npm test --silent\" } ] } ] } }\n- command is a string (run by /bin/sh -c) or an argv array (./x is relative to the folder holding hooks.json); the cwd is the session's project. timeout is seconds (default 15, max 120); a timed-out hook is killed and ignored.\n- matcher is a case-insensitive regex tested against the whole tool name (and, for other events, the source, notification type or compaction trigger); empty or * matches all.\n- The hook gets the event as JSON on stdin. Exit 0 continues. Exit 2 blocks where the event can: PreToolUse refuses the call (stderr is the error the model reads), UserPromptSubmit stops the prompt, Stop starts one follow-up turn with stderr (at most 3 in a row), PreCompact cancels the compaction. Stdout of a UserPromptSubmit hook that exits 0 is added to the prompt as context.\nEvents: PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, SubagentStop, SessionStart, SessionEnd, PermissionRequest (can only refuse, never approve), Notification, PreCompact, PostCompact. Tool, permission and compaction events apply to the native engine.\nTypes: command (default); http (POSTs the same JSON; runs only for URLs matching the allowedHttpHookUrls setting, off by default); prompt.\nHooks run with the user's privileges: write only what the user asked for. Check: the user sees every hook in /hooks; a bad file, unknown event or invalid matcher is listed there as a problem. Hooks in TypeScript: {{program}} docs extensions.",
    "terms": "add against allow allowedhttphookurl apply approve argv array ask bad bash bin block call cancel case case-insensitive check command compaction context continue cwd data default dir doc empty engine error event exit extension file folder follow follow-up get hold hook http ignor insensitive invalid json kill list match matcher max mendcode model name native need never notification npm other permission permissionrequest post postcompact posttooluse posttoolusefailure precompact pretooluse privilege problem profile program project prompt re-read read refuse regex relative row run same second see session sessionend sessionstart sett shell silent source start stderr stdin stdout stop str subagentstop test tim timed-out timeout tool trigger trust turn type typescript unknown url user userpromptsubmit whole write your"
+  },
+  {
+   "topic": "host-load",
+   "summary": "an overloaded computer: who uses the most, lower priority, the [load] line",
+   "aliases": [
+    "load-watch",
+    "overloaded",
+    "slow-computer",
+    "cpu-load",
+    "memory-pressure",
+    "thermal",
+    "nice",
+    "priority"
+   ],
+   "text": "For: \"my computer is slow while the agents work\", \"what is using my CPU\", \"what is this [load] line\", \"the Mac freezes with many chats\".\n\nWhat it is ([[feature:load_watch]], every tier; /tier load_watch off|on): while chats work, MendCode reads the processor, memory, temperature (macOS) and free disk every 10 seconds. When one is at its limit:\n  The chats' heavy commands (half a core or more) get a lower priority (nice 10): other programs go first, and the commands still use every free core.\n  A tool result ends with one line, at most every 15 minutes per chat: [load] This computer is out of free processor time ...\n  When it is severe or the computer is slowed down by heat, a line above the user's prompt says what is short and which chat or program uses the most.\n\nWhen you see the line: nothing is blocked. Keep working; run builds, test suites and benchmarks one at a time and only the part you need. Do not stop other sessions' commands.\n\nNot covered: commands that Codex, pi or an ACP agent run; processor and memory on Windows.\nNot possible: a queue that makes commands wait; raising a command's priority again (only an administrator can).",
+   "terms": "above acp administrator again agent benchmark block build chat codex command computer core cover cpu disk down end feature first free freeze half heat heavy keep limit line load load_watch lower mac maco make many memory mendcode minute nice noth other overload part possible priority processor program prompt queue rais read result run say second see session severe short slow still stop suite temperature test tier time tool use user wait watch while window work"
   },
   {
    "topic": "key-actions",

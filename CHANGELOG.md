@@ -14,6 +14,15 @@ Ideas can be thought through in a chat before anything is built.
 ### New
 
 - Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
+- When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
+
+### Changed
+
+- The performance runs of the pull request reviewer use only the processor time your other work leaves free.
+
+### Fixed
+
+- Shell commands in Claude chats no longer crash or print "job table full or recursion limit exceeded" after the MendCode service was started from inside a chat.
 
 ## v0.0.23 - 2026-12-22
 

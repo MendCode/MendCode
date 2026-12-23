@@ -232,6 +232,11 @@ export function createEvents(ctx: AppContext, actions: {
       requestFrame()
       return
     }
+    if (event.type === "host.load") {
+      state.hostLoad = event.kinds.length ? event : undefined
+      requestFrame()
+      return
+    }
     // The code graph's counts for one project directory: kept for the footer's `codegraph` segment, which reads them only when it draws.
     if (event.type === "codegraph.status") {
       if (event.state === "none") codegraph.delete(event.directory)

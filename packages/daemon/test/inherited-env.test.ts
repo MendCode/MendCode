@@ -34,6 +34,14 @@ describe("the variables a Claude Code shell leaves behind", () => {
     expect(hostSessionEnvNames({ CLAUDECODE: "1", GIT_EDITOR: "true", TRACEPARENT: "00-abc-def-01" })).toEqual(["CLAUDECODE", "GIT_EDITOR", "TRACEPARENT"])
   })
 
+  test("CLAUDE_ENV_FILE goes when it is the script a MendCode daemon gave its own Claude Code, and a user's own stays", () => {
+    const own = path.join(tmpdir(), "mendcode-claude-env-1abc", "env.sh")
+    expect(hostSessionEnvNames({ CLAUDE_ENV_FILE: own })).toEqual(["CLAUDE_ENV_FILE"])
+    expect(withoutHostSessionEnv({ CLAUDECODE: "1", CLAUDE_ENV_FILE: own, PATH: "/bin" })).toEqual({ PATH: "/bin" })
+    expect(hostSessionEnvNames({ CLAUDECODE: "1", CLAUDE_ENV_FILE: "/home/u/.claude-env.sh" })).toEqual(["CLAUDECODE"])
+    expect(parseDroppedEnv("CLAUDE_ENV_FILE")).toEqual(["CLAUDE_ENV_FILE"])
+  })
+
   test("a daemon started from a tuios pane drops that pane's identity and token; a process that is the pane keeps them", () => {
     const pane = { TUIOS_ENV: "1", TUIOS_SOCKET: "/tmp/tuios.sock", TUIOS_SESSION: "session-0", TUIOS_PANE_ID: "f52f9980", TUIOS_PANE_TOKEN: "leaked-pane-token", TUIOS_PANE_GRANTS: "agent" }
     const environment: NodeJS.ProcessEnv = { ...pane, CLAUDECODE: "1", TERM_PROGRAM: "TUIOS", PATH: "/bin" }

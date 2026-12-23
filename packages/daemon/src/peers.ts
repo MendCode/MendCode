@@ -31,8 +31,10 @@ export const tooLong = (text: string) => text.length > MAX_PEER_MESSAGE ? `the m
 /** An answer as it goes back to the sender: whole, or its end with a line that says how much of the start is missing. */
 export function fitAnswer(answer: string): string {
   if (answer.length <= MAX_REPLY) return answer
-  const kept = MAX_REPLY - 160
-  return `[The first ${answer.length - kept} characters of this answer are left out; the whole answer is in that session.]\n\n${answer.slice(-kept)}`
+  let start = answer.length - (MAX_REPLY - 160)
+  // Never in the middle of a character of two units (an emoji).
+  if (/[\uDC00-\uDFFF]/.test(answer[start]!) && /[\uD800-\uDBFF]/.test(answer[start - 1]!)) start++
+  return `[The first ${start} characters of this answer are left out; the whole answer is in that session.]\n\n${answer.slice(start)}`
 }
 
 /** How the notice that carries `to`'s answer starts. */

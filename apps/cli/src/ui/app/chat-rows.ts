@@ -24,6 +24,7 @@ import { botsShown } from "./bots-gate"
 import { frameBottom as frameBottomEdge, frameSides, frameTop } from "../../view/agent-frame"
 import { DOCK_HEIGHT } from "../../view/dock"
 import { textWidth, truncateEnd } from "../../view/wrap"
+import { hostLoadLine } from "../../view/host-load"
 import { hubAwayLine, hubAwayOf } from "../../view/hub-away"
 import { graphemes } from "../../view/editor"
 import { leaderHint, LEADER_TIMEOUT_MS } from "../keymap"
@@ -332,6 +333,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // A daemon older than this terminal that is still in use: one standing line until it is restarted (`/daemon restart`).
     const daemonBuilt: Line[] = [
       ...(state.daemonNotice ? [fit([...inset, { text: state.daemonNotice, fg: "warning" }], width)] : []),
+      ...(state.hostLoad ? [fit([...inset, { text: hostLoadLine(state.hostLoad), fg: "warning" }], width)] : []),
       ...(hubAway() ? [fit([...inset, { text: hubAwayLine(hubAway()!), fg: "warning" }], width)] : []),
       ...(state.waitingFor ? [fit([...inset, { text: waitingNotice(state.waitingFor), fg: "warning" }], width)] : []),
       ...(updateText && !asking && !updateOnRule ? [fit([{ text: " ".repeat(Math.max(0, width - PROMPT_MARGIN - lineWidth([{ text: updateText }]))) }, { text: updateText, fg: "success" }], width)] : []),
