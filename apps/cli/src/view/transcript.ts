@@ -1335,6 +1335,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
    * the work open stays in view: it may be waiting for them.
    */
   function markPeerAnswer(turnId: TurnId) {
+    // Its start is on an older page: so may be what the user wrote in it. Judged when that page is read.
+    if (!turns.has(turnId) || seededTurns.has(turnId)) return
     let answer: Block | undefined
     let title: string | undefined
     let chat: string | undefined

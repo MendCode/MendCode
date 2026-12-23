@@ -127,7 +127,7 @@ There is no `restart`: a model never interrupts another session. `clientRequestI
 | Message size | Up to 8,000 characters; a longer one is refused and nothing is sent |
 | First message of `threads start` | Up to 4,000 characters |
 | Reply size | Up to 8,000 characters; a longer one keeps its end and says how much of the start is missing |
-| An answer the sender has not read yet | The next message to that session is refused once, and the sender is told the answer waits in its queue; sending again goes through |
+| An answer the sender has not read yet | The next message to that session is refused once, and the sender is told the answer waits in its queue; sending again goes through. An answer it already read with `threads wait` refuses nothing |
 
 Deliveries have a durable command lifecycle. After a restart, queued commands keep their existing queue id and wait for the user to resume.
 

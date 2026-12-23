@@ -7,13 +7,14 @@ const other = "session_other" as SessionId
 
 function world() {
   const sessions: Record<string, { directory: string; title: string; updatedAt: number }> = { [from]: { directory: "/work/app", title: "here", updatedAt: 0 }, [other]: { directory: "/work/site", title: "there", updatedAt: 0 } }
-  const threads = createThreads({ clock: { now: () => 0 } as never, store: { sessionInfo: (id: string) => sessions[id], listSessions: () => [] } as never, peers: () => ({ list: () => [], tell: async () => ({ ok: true, message: "sent" }) }) as never, busy: () => false, state: () => "idle", interrupt: async () => false, merge: () => ({ ok: false, message: "n/a" }) })
+  const seen: string[] = []
+  const threads = createThreads({ clock: { now: () => 0 } as never, store: { sessionInfo: (id: string) => sessions[id], listSessions: () => [] } as never, peers: () => ({ list: () => [], tell: async () => ({ ok: true, message: "sent" }), answerRead: (target: string) => void seen.push(target) }) as never, busy: () => false, state: () => "idle", interrupt: async () => false, merge: () => ({ ok: false, message: "n/a" }) })
   let item = 0
   const emit = (event: Record<string, unknown>) => threads.observe({ sessionId: other, ...event } as unknown as SessionEvent)
   const turn = () => emit({ type: "turn.started" })
   const answer = (text: string) => { const itemId = `item_${item++}`; emit({ type: "item.started", itemId, kind: "agent_message" }); emit({ type: "item.completed", itemId, status: "ok", text }) }
   const read = async () => { const result = await threads.port(from).read({ sessionId: other }); return (result.ok ? result.output : result.message) ?? "" }
-  return { port: threads.port(from), turn, answer, read }
+  return { port: threads.port(from), turn, answer, read, seen }
 }
 
 test("the reply read back from a session of another project is the last answer of the turn the message started, never one of a later turn", async () => {
@@ -22,10 +23,13 @@ test("the reply read back from a session of another project is the last answer o
   w.answer("before the message")
   expect(await w.port.message({ sessionId: other, text: "a question", elsewhere: true } as never)).toMatchObject({ ok: true })
   expect(await w.read()).toContain("no answer to your message yet")
+  expect(w.seen).toEqual([])
   w.turn()
   w.answer("looking into it")
   w.answer("the real answer")
   expect(await w.read()).toContain("the real answer")
+  // Read here, its notice no longer holds back the next message.
+  expect(w.seen).toEqual([other])
   expect(await w.read()).not.toContain("looking into it")
   w.turn()
   w.answer("something private said later")
