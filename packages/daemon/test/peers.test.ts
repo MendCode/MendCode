@@ -9,7 +9,7 @@ import { runTool, type PeerPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
 import { sessionsTool, tellTool } from "../src/peer-tools"
 import { threadsTool } from "../src/thread-tool"
-import { answersFrom, createPeers, fitAnswer, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
+import { answersFrom, carriesAnswer, createPeers, fitAnswer, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -288,6 +288,25 @@ describe("peers", () => {
       port.answerRead!("ses_worker", answer)
       expect(await tell("then restart it")).toMatchObject({ ok: true })
     }
+    // The words a notice adds, written by the chat itself, belong to its answer.
+    state.unread = "que_own"
+    const own = "Done.\n\n(Not finished: documentation)"
+    state.notice = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: own, ended: "completed" })
+    port.answerRead!("ses_worker", "Done.")
+    expect(await tell("one")).toMatchObject({ ok: false })
+    expect(carriesAnswer(state.notice, own)).toBe(true)
+    // A secret of the other chat reads the same in both.
+    const secret = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: "The key is [redacted:peer-secret].", ended: "completed" })
+    expect(carriesAnswer(secret, "The key is ‹secret:3›.")).toBe(true)
+    // Two cuts of one long answer: how much each says is missing does not matter, how they end does.
+    const ending = (end: string) => fitAnswer(`${"some words ".repeat(3_000)}${end}`)
+    const cut = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: ending("ends here."), ended: "completed" })
+    expect(carriesAnswer(cut, ending("ends here.").replace(/first \d+/, "first 12"))).toBe(true)
+    expect(carriesAnswer(cut, ending("ends there."))).toBe(false)
+    // Another result near the start of what is kept, with the same log after it: another answer.
+    const result = (value: string) => fitAnswer(`${"a".repeat(1_500)}${value}${"b".repeat(7_496)}`)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("PASS"))).toBe(true)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("FAIL"))).toBe(false)
     state.unread = "que_answer2"
     expect(await tell("which port?")).toMatchObject({ ok: false })
   })

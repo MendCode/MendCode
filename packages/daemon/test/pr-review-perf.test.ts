@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { gitRun } from "../src/pr-review/context"
+import { linuxOnBattery } from "../src/on-battery"
 import type { ReviewSessionFactory } from "../src/pr-review/engine"
-import { canAffectCost, measurePerf, perfOutcome, pruneCache, type PerfRunInput, type PerfRunResult } from "../src/pr-review/perf"
+import { canAffectCost, measurePerf, perfNote, perfOutcome, perfPrompt, pruneCache, type PerfRunInput, type PerfRunResult } from "../src/pr-review/perf"
 import { runPrReview } from "../src/pr-review/run"
 
 /**
@@ -138,6 +139,62 @@ describe("measurePerf", () => {
       expect(readFileSync(log, "utf8").split("\n").filter((line) => line.startsWith("install"))).toHaveLength(1)
       expect(existsSync(path.join(checkout, "node_modules"))).toBe(true)
     } finally { process.env.PATH = saved }
+  })
+
+  test("on battery nothing is measured, and the pull request is not asked for numbers", async () => {
+    const repo = await pullRequest({ changed: { "apps/cli/src/a.ts": "export const a = 1\n" } })
+    const fake = runner({ out: TABLE(SAME) })
+    const outcome = await measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir: temp(), run: fake.run, onBattery: async () => true } })
+    expect(fake.calls).toHaveLength(0)
+    expect(perfNote(outcome!)).toBe("Performance was not measured: the computer that reviews was running on battery.")
+    expect(perfPrompt(outcome!)).toContain("do not report the missing measurement")
+    expect(perfPrompt({ status: "not-measured", reason: "x" })).toContain("report a major performance finding")
+  })
+
+  test("unplugging the charger stops the measurement with everything it started, and the next one runs", async () => {
+    const { perfAttribProcess } = await import("../src/pr-review/perf")
+    const repo = await pullRequest({ changed: { "apps/cli/src/a.ts": "export const a = 1\n" } })
+    const bin = temp(), pids = path.join(bin, "pids")
+    writeFileSync(path.join(bin, "bun"), `#!/bin/sh\n[ "$1" = install ] && exit 0\nsleep 60 &\necho "$$ $!" > "${pids}"\nwait\n`, { mode: 0o755 })
+    const saved = process.env.PATH
+    process.env.PATH = `${bin}:${saved}`
+    const dir = temp()
+    try {
+      const outcome = await measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir, run: perfAttribProcess, powerCheckMs: 20, onBattery: async () => existsSync(pids) && readFileSync(pids, "utf8").includes("\n") } })
+      expect(outcome).toMatchObject({ status: "not-measured", paused: true })
+    } finally { process.env.PATH = saved }
+    await Bun.sleep(50)
+    for (const pid of readFileSync(pids, "utf8").trim().split(" ")) expect(() => process.kill(Number(pid), 0)).toThrow()
+    expect(readdirSync(path.join(dir, "tmp"))).toEqual([])
+    expect(await measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir, run: runner({ out: TABLE(SAME) }).run } })).toMatchObject({ status: "measured" })
+  })
+
+  test("two reviews never measure at the same time, also when the first one fails", async () => {
+    const repo = await pullRequest({ changed: { "apps/cli/src/a.ts": "export const a = 1\n" } })
+    let running = 0, most = 0, calls = 0
+    const run = async (): Promise<PerfRunResult> => {
+      most = Math.max(most, ++running)
+      await Bun.sleep(20)
+      running--
+      if (++calls === 1) throw new Error("broken")
+      return { code: 0, out: TABLE(SAME), err: "", timedOut: false }
+    }
+    const measure = () => measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir: temp(), run } })
+    const outcomes = await Promise.all([measure(), measure(), measure()])
+    expect(most).toBe(1)
+    expect(outcomes.map((outcome) => outcome!.status)).toEqual(["not-measured", "measured", "measured"])
+  })
+
+  test("Linux: only a discharging battery of the computer itself counts", async () => {
+    const root = temp()
+    const supply = (name: string, files: Record<string, string>) => { mkdirSync(path.join(root, name), { recursive: true }); for (const [file, text] of Object.entries(files)) writeFileSync(path.join(root, name, file), `${text}\n`) }
+    expect(await linuxOnBattery(path.join(root, "none"))).toBe(false)
+    supply("AC", { type: "Mains", online: "0" })
+    supply("mouse", { type: "Battery", scope: "Device", status: "Discharging" })
+    supply("BAT0", { type: "Battery", status: "Charging" })
+    expect(await linuxOnBattery(root)).toBe(false)
+    supply("BAT0", { status: "Discharging" })
+    expect(await linuxOnBattery(root)).toBe(true)
   })
 
   test("without bun the phase says so", async () => {

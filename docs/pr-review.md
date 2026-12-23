@@ -1254,6 +1254,9 @@ reported by its error line.
   `scripts/build*`); a diff of docs, tests and fixtures alone is skipped. A head in a fork is never built; the review says so.
 - It never blocks or fails a review. A timeout (20 minutes), a failed build or a missing `bun` leaves a note in the review:
   "Performance was not measured: <why>".
+- One measurement runs at a time; a review that needs another waits for it. None runs while the computer is on battery, and one that is
+  running when the charger is unplugged stops within half a minute. The review goes on, says so in that note, and does not ask the
+  pull request for numbers. (Battery is read on macOS and Linux.)
 - Built binaries are cached per full commit id, platform and arch in `<data dir>/pr-review/perf/cache`: the newest two (a base and a head) are kept,
   anything older than three days or left half-written is removed after every run, and scratch directories are deleted at the end.
 - `prReview.perfAttrib: false` (`settings.set`, on when unset) turns the phase off. Other repositories are never measured.
