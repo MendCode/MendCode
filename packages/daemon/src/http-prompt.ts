@@ -72,11 +72,16 @@ export async function fitPrompt(pieces: readonly PromptPiece[], put: (name: stri
     ? "The message is too long: ignored text cannot be shortened, so send less of it"
     : "The message is too long: it has too many parts to shorten, so send fewer or join them")
   const attachments: BlobRef[] = []
+  /** Where the text of the pieces before ends. */
+  let start = 0
   for (const piece of pieces) {
+    if (!piece.model) continue
+    const at = start + inText(piece).length
+    start = at + 1
     const long = moved.get(piece)
     if (!long) continue
     const name = piece.file === undefined ? `message-${attachments.length + 1}.txt` : piece.file.endsWith(".txt") ? piece.file : `${piece.file.slice(0, 250)}.txt`
-    attachments.push({ ...await put(name, new TextEncoder().encode(long.rest)), name, label: long.label })
+    attachments.push({ ...await put(name, new TextEncoder().encode(long.rest)), name, label: long.label, /* Its own label, not the same words somewhere in the message. */ at })
   }
   return { text: text(), display: display(), attachments }
 }
