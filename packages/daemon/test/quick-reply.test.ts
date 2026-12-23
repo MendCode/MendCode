@@ -76,6 +76,10 @@ describe("the request", () => {
       event({ type: "item.started", itemId: "u1", turnId: "t", kind: "user_message" }), event({ type: "item.completed", itemId: "u1", status: "ok", text: shown, authorityText: shown })], messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).toContain("Your task:\nfix the header\n\n")
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).not.toContain("SHOWN-ONLY")
+    // A file is shown by its name, before or after the request, and instructions stand between what is shown.
+    const file = `File notes [1].md:\n${"line of the file\n".repeat(100)}`
+    expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toContain("Your task:\n[file notes  1 .md]\nfix the header\n\n")
+    expect(turn("Review the diff of this branch", "/review")).toContain("Your task:\nReview the diff of this branch\n\n")
     // Its record is older than the events read: named by the chat's title.
     expect(turn(undefined, "SHOWN-ONLY")).toContain("Your task:\nHomepage")
     expect(turn("[Instructions for this turn]\nBe brief.\nfix the header", "fix the header")).toContain("Your task:\nfix the header\n\n")

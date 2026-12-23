@@ -9,7 +9,7 @@ import { runTool, type PeerPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
 import { sessionsTool, tellTool } from "../src/peer-tools"
 import { threadsTool } from "../src/thread-tool"
-import { answersFrom, createPeers, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
+import { answersFrom, createPeers, fitAnswer, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -212,14 +212,14 @@ describe("peers", () => {
 
   /** Two chats of one project, the first writing to the second; `unread` is the answer that waits in its queue. */
   function pair() {
-    const state: { unread?: string | undefined; sent: string[] } = { sent: [] }
+    const state: { unread?: string | undefined; notice?: string; sent: string[] } = { sent: [] }
     const peers = createPeers({
       clock: { now: () => 0 } as never,
       sessions: () => [],
       info: (sessionId) => ({ title: sessionId, directory: "/work/app" }),
       state: () => "idle",
       authority: () => "ask",
-      unread: () => state.unread as never,
+      unread: () => state.unread === undefined ? undefined : { queueId: state.unread as never, text: state.notice ?? "" },
       notify: async (_to, text) => { state.sent.push(text); return `que_${state.sent.length}` as never },
     })
     return { state, peers, tell: (text: string) => peers.port("ses_asker" as SessionId).tell("ses_worker", text) }
@@ -276,9 +276,18 @@ describe("peers", () => {
 
   test("an answer the sender already read by itself holds nothing back; the next one does", async () => {
     const { state, peers, tell } = pair()
-    state.unread = "que_answer"
-    peers.port("ses_asker" as SessionId).answerRead!("ses_worker")
-    expect(await tell("then restart it")).toMatchObject({ ok: true })
+    const port = peers.port("ses_asker" as SessionId)
+    const long = "x".repeat(9_000)
+    for (const [index, [answer, more]] of ([["It is done.", {}], ["Half.\n\n[not finished]", { open: true, project: "site" }], [fitAnswer(long), { machine: "mac" }]] as const).entries()) {
+      state.unread = `que_${index}`
+      state.notice = peerReply({ to: "ses_worker" as SessionId, title: "w", answer, ended: "completed", ...more })
+      // An older answer, or only the start of this one, is not what waits.
+      for (const other of ["It is", "Another answer", long.slice(0, 4_000)]) port.answerRead!("ses_worker", other)
+      expect(await tell("which port?")).toMatchObject({ ok: false })
+      state.unread = `que_${index}b`
+      port.answerRead!("ses_worker", answer)
+      expect(await tell("then restart it")).toMatchObject({ ok: true })
+    }
     state.unread = "que_answer2"
     expect(await tell("which port?")).toMatchObject({ ok: false })
   })

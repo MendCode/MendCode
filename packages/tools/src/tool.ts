@@ -261,8 +261,8 @@ export type PeerPort = {
   projectOf?(target: string): string | undefined
   /** Why a message to `target` (another project's session) would be refused for authority, or undefined. */
   refusal?(target: string): string | undefined
-  /** This session just read that one's answer (`threads wait` or `read`): the notice that carries it holds no message back. */
-  answerRead?(target: string): void
+  /** This session just read `answer` of that one (`threads wait` or `read`): the notice that carries the same answer holds no message back. */
+  answerRead?(target: string, answer: string): void
   /** Opens a session in `directory` (any project) and sends it the first message as a peer message; it never starts above this session's own permission mode. */
   start?(input: PeerStart): Promise<PeerStartResult>
   /** `mode`: auto and queue never interrupt; steer joins the target's running turn after its next tool result (queued where the engine cannot). `clientRequestId` makes a retry return the first answer. */
