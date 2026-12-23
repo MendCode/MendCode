@@ -62,11 +62,14 @@ function sameAnswer(a: string, b: string) {
   return one !== "" && two !== "" && (one.endsWith(two) || two.endsWith(one))
 }
 
+/** What the sender reads of an answer: without the line that leaves it open, and never nothing. */
+const sentText = (answer: string) => withoutUnfinished(answer).trim() || "(no answer text)"
+
 /** Whether a notice (`peerReply`) carries exactly this answer: another one of the same session is still unread. Only what `peerReply` itself adds may differ. */
 export function carriesAnswer(notice: string, answer: string) {
   const same = (text: string) => redactSecrets(withoutMarkers(text)).text
   const rest = same(notice.slice(notice.indexOf("\n") + 1))
-  const body = same(withoutUnfinished(answer).trim())
+  const body = same(sentText(answer))
   return ["", foreign("machine"), foreign("project")].some((before) => ["", pending(true), pending(false)].some((after) => rest.length >= before.length + after.length && rest.startsWith(before) && rest.endsWith(after) && sameAnswer(rest.slice(before.length, rest.length - after.length), body)))
 }
 
@@ -107,7 +110,7 @@ export const messageBody = (notice: string) => notice.split("\n").filter((line) 
 export function peerReply(input: { to: SessionId; title: string; answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused"; project?: string | undefined; machine?: string | undefined; /** What this answer continues: the message it belongs to, when an earlier answer left the work open. */ follows?: string | undefined; /** More is coming by itself. */ open?: boolean | undefined; assigned?: boolean }) {
   const place = input.machine !== undefined ? ` on another machine (${JSON.stringify(input.machine)})` : input.project === undefined ? "" : ` in another project (${JSON.stringify(input.project)})`
   const head = `${replyHead(input.to)}"${input.title || "untitled"}"${place}${input.ended === "completed" ? "" : input.ended === "refused" ? " · not delivered" : ` · its turn ${input.ended}`}${input.follows === undefined ? "" : ` · more on your message ${JSON.stringify(input.follows)}`}]`
-  return `${head}\n${place === "" ? "" : foreign(input.machine !== undefined ? "machine" : "project")}${withoutUnfinished(input.answer).trim() || "(no answer text)"}${input.open ? pending(input.assigned === true) : ""}`
+  return `${head}\n${place === "" ? "" : foreign(input.machine !== undefined ? "machine" : "project")}${sentText(input.answer)}${input.open ? pending(input.assigned === true) : ""}`
 }
 
 /**

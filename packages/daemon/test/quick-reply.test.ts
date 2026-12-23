@@ -406,6 +406,24 @@ describe("in the daemon", () => {
     expect(calls).toEqual([])
   }, 15_000)
 
+  test("a prompt without words the person typed gets no quick answer: the transcript only shows a stand-in for them", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (parts: unknown[], extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify({ parts }) })).status
+    expect(await post([{ type: "text", text: "/hang" }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?", synthetic: true }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "how is it going?" && entry.displayText === "(context)"))
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+    // Hidden words beside typed ones: the typed ones are the question.
+    expect(await post([{ type: "text", text: "HIDDEN", synthetic: true }, { type: "text", text: "are you done?" }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(JSON.stringify(calls)).toContain("are you done?")
+    expect(JSON.stringify(calls)).not.toContain("(context)")
+  }, 15_000)
+
   test("a part marked ignored in the prompt that runs is not in the question of a later quick answer", async () => {
     const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
     const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
