@@ -141,6 +141,7 @@ import { createExtensionDialogs, DIALOGS_CAPABILITY } from "./extension-dialogs"
 import type { createChildElevation as CreateChildElevation } from "./child-elevation"
 import type { createChildApprovals as CreateChildApprovals } from "./child-approvals"
 import type { createUnattendedRequests as CreateUnattendedRequests } from "./unattended-requests"
+import { createAskedRequests } from "./asked-requests"
 import { createStatusScripts } from "./status-scripts"
 import { approvalRulePatch, offerFor } from "./approval-rules"
 import { createShellHooks } from "./shell-hooks"
@@ -2611,8 +2612,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const authoredKey = (sessionId: SessionId, messageId: string) => `${sessionId}\0${messageId}`
   /** The request of a message being stored now that came with more around it (`HttpPeer.request`). */
   const requestOf = new Map<string, string>()
-  /** By chat, the requests of the messages that run or wait, for quick answers; in memory only, gone when the chat's turn ends with none waiting. */
-  const asked = new Map<SessionId, Map<string, string>>()
+  const asked = createAskedRequests({ chat: (id) => actors.get(id)?.snapshot() })
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
   const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
   /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
@@ -2624,10 +2624,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return clock.now() - at >= (lifetime?.ms ?? UNKNOWN_CACHE_LIFETIME_MS) ? "cold" : lifetime ? "warm" : "unknown"
   }
   function observeQuickReplies(event: SessionEvent) {
-    if (event.type in TURN_ENDS && asked.has(event.sessionId) && !actors.get(event.sessionId)?.snapshot().queue.length) asked.delete(event.sessionId)
-    if (event.type === "queue.added" && event.messageId) {
+    asked.observe(event)
+    if (event.type === "queue.added" && event.messageId && quickRepliesOn()) {
       const request = requestOf.get(authoredKey(event.sessionId, event.messageId))
-      if (request) asked.set(event.sessionId, (asked.get(event.sessionId) ?? new Map<string, string>()).set(event.messageId, request))
+      if (request) asked.add(event.sessionId, event.messageId, { queueId: event.queueId, request })
     }
     // An undone message takes with it what was said about it.
     if (event.type === "turn.reverted") return sideNotes.forget(event.sessionId)
@@ -2652,7 +2652,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       afterStep: (id) => queueModeOf(id) === "after-tools",
       queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
       told: sideNotes.pending,
-      asked: (id, messageId) => asked.get(id)?.get(messageId),
+      asked: asked.of,
       ask: async ({ lastModelAt, ...request }) => {
         // The native engine checks the budget at its own call; another program's side question is checked here, as its turns are.
         const model = turnRuns.get(request.sessionId)?.model ?? modelOfTurn(request.sessionId, undefined)
