@@ -5,9 +5,10 @@ import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
-import type { PeerPort } from "@mendcode/tools"
+import { runTool, type PeerPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
-import { sessionsTool } from "../src/peer-tools"
+import { sessionsTool, tellTool } from "../src/peer-tools"
+import { threadsTool } from "../src/thread-tool"
 import { createPeers, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -233,6 +234,15 @@ describe("peers", () => {
     expect(!long.ok && long.message).toContain("8001 characters and at most 8000 fit. Nothing was sent")
     expect(await peers.receive({ from: "ses_hub", title: "hub", permission: "full", machine: "hub", to: "ses_worker" as SessionId, text: "x".repeat(8_001) }, () => {})).toMatchObject({ ok: false })
     expect(state.sent).toHaveLength(1)
+  })
+
+  test("both tools say the size of a message that does not fit, and that nothing was sent", async () => {
+    const context = { cwd: "/", signal: new AbortController().signal }
+    for (const [tool, args] of [[tellTool, {}], [threadsTool, { action: "message" }]] as const) {
+      const result = await runTool(tool, { ...args, sessionId: "ses_worker", text: "x".repeat(8_001) }, context)
+      expect(result.isError).toBe(true)
+      expect(result.output).toContain("8001 characters and at most 8000 fit. Nothing was sent")
+    }
   })
 
   test("asking again while the answer waits unread is refused once per answer, then goes through", async () => {

@@ -19,7 +19,19 @@ import { createHttpConsole, consoleOpenApi } from "./http-console"
 import { DEV_VERSION } from "@mendcode/program"
 
 /** `loopback`: the request came straight from this machine (see `directLoopback`); it is set per request, never stored with the token. */
-export type HttpPeer = { name: string; hash: string; readOnly: boolean; loopback?: boolean }
+export type HttpPeer = { name: string; hash: string; readOnly: boolean; loopback?: boolean; /** The user's own app says a person wrote this request's message (see `personAuthor`); `command`: they ran a custom command, whose text is not theirs. */ author?: "message" | "command" }
+/** `person` in this header: the app's user typed the message, the app did not write it. */
+export const AUTHOR_HEADER = "x-mendcode-author"
+const AUTHORED_ROUTE = /^\/session\/[^/]+\/(prompt_async|command)$/
+/**
+ * What `AUTHOR_HEADER` says of this one request, on the two routes that take it. Only for a peer already known as `loopback` (a full
+ * token and this machine's local key); from anyone else it is ignored. It is the app's word: a process of the same user that reads
+ * both secrets can say it too, so it must never widen what a message may do, only how the chat is listed and answered.
+ */
+function personAuthor(request: Request, pathname: string): HttpPeer["author"] {
+  const route = request.method === "POST" && request.headers.get(AUTHOR_HEADER) === "person" ? AUTHORED_ROUTE.exec(pathname)?.[1] : undefined
+  return route === undefined ? undefined : route === "command" ? "command" : "message"
+}
 const FORWARDING_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "cf-connecting-ip", "cf-ray", "true-client-ip", "via", "tailscale-user-login"]
 /** The file in the data folder (owner-only) holding the key a local HTTP client sends in `LOCAL_KEY_HEADER`; a new one at each start. */
 export const LOCAL_KEY_FILE = "http-local.key"
@@ -239,7 +251,10 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
       peer = input.bridge.pty?.consume(selected, connect![1]!, ticket)
       if (!peer || !active(peer)) { backoff.fail(address); return json({ error: { code: "forbidden", message: "Invalid PTY ticket" } }, 403) }
     } else peer = authenticate(request, address)
-    if (peer && !peer.readOnly && directLoopback(request, address, localKey)) peer = { ...peer, loopback: true }
+    if (peer && !peer.readOnly && directLoopback(request, address, localKey)) {
+      const author = personAuthor(request, url.pathname)
+      peer = { ...peer, loopback: true, ...(author ? { author } : {}) }
+    }
     if (!peer) return new Response(JSON.stringify({ error: { code: "unauthorized", message: "token required" } }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="MendCode", charset="UTF-8"' } })
     if (url.pathname === "/" && request.method === "GET" && input.web) return new Response(input.web, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ${url.protocol === "https:" ? "wss" : "ws"}://${url.host}; base-uri 'none'; frame-ancestors 'none'` } })
     if (request.method === "GET" && (url.pathname === "/doc" || url.pathname === "/openapi.json")) return json(httpOpenApi())

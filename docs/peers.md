@@ -101,7 +101,7 @@ The target may have to ask its user first, or leave something running. Its first
 - After a question, only a turn the user starts continues it. After `[not finished]`, any turn does.
 - A turn the user starts continues it only when its answer is about that work: the sender opened the chat, or the answer shares words with the message or with what was answered before. What the user talks about besides it stays in that chat.
 - It ends with the first answer that leaves nothing open, after five more answers or 24 hours, or when the sender writes to that session again. It survives a daemon restart.
-- In the target's chat, the last answer of a turn that only other chats' messages started is one row, `Replied to <title>`, with its first words. A click or ctrl+o opens it. An answer that leaves the work open (`[not finished]`, or a question), or a turn the user also wrote in, is shown whole.
+- In the target's chat, the last answer of a turn that only other chats' messages started is one row, `Replied to <title>`, with its first words. A click or ctrl+o opens it. An answer that leaves the work open (`[not finished]`, or a question), or a turn that the user or a second chat also wrote in, is shown whole.
 - What the target says once the work has ended stays there. Sessions on other machines send back one answer.
 
 ### Delivery modes

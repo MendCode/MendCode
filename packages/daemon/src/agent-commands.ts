@@ -5,7 +5,7 @@ import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
 import { memoryStems } from "./memory-duplicates"
 import { asks, leavesOpen } from "@mendcode/protocol/unfinished"
-import { fitAnswer, peerMessage, peerProject, peerReply } from "./peers"
+import { fitAnswer, messageBody, peerMessage, peerProject, peerReply } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
@@ -157,6 +157,13 @@ export function createAgentCommands(input: {
     if (open) follow([...following, { commandId: record.commandId, target: record.targetSessionId, left: MAX_FOLLOW_UPS, until: input.clock.now() + FOLLOW_TTL, asked: open === "asked" }])
     answerTo(record, { answer: fitAnswer(answer), ended: turn.ended ?? "failed", open: open !== undefined })
   }
+  /** The words of the message a record is about: all that was delivered, also when the record kept only its start. */
+  function wordsOf(record: AgentCommandRecord): string {
+    if (record.request.kind !== "peer_message") return ""
+    const kept = ownWords(record.request.text)
+    if (kept === record.request.text || !record.queueId) return kept
+    return messageBody(input.store.queuedText(record.targetSessionId, record.queueId) ?? "") || kept
+  }
   /**
    * Whether `answer` is about the work a message left open, and not whatever its user went on to talk about: the chat was opened by the
    * sender for that work, the user's words are a bare reply (`bare`) to the only question left open, or what they and the answer say shares two
@@ -165,7 +172,7 @@ export function createAgentCommands(input: {
   function continuesWork(record: AgentCommandRecord, answer: string, said: string, bare: boolean) {
     if (input.store.meta.get(`session.started-by:${record.targetSessionId}`) === record.sourceSessionId) return true
     if (bare) return true
-    const topic = memoryStems(`${record.request.kind === "peer_message" ? ownWords(record.request.text) : ""} ${record.result ?? ""}`)
+    const topic = memoryStems(`${wordsOf(record)} ${record.result ?? ""}`)
     let shared = 0
     for (const word of memoryStems(`${said} ${answer}`)) if (topic.has(word) && ++shared === 2) return true
     return false

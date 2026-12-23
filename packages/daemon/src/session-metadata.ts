@@ -30,7 +30,7 @@ export const TITLE_MAX_CHARS = 48
 /** The most words kept. The prompt asks for 2 to 4; two more leave room for the small ones ("de la", "of the"). */
 const TITLE_MAX_WORDS = 6
 /** How a model starts when it answers or thinks aloud instead of naming the chat. */
-const NOT_A_NAME = /^(?:(?:we |i )?need |i (?:am|can|can't|cannot|could|couldn't|do|don't|will|would|have|see|think) |i'(?:m|ll|ve|d) |let me |sorry\b|here(?:'s| is| are) |no puedo |no tengo |lo siento\b|voy a |déjame |aquí (?:está|tienes)\b|necesito )/i
+const NOT_A_NAME = /^(?:(?:we |i )?need |i (?:am|can|can't|cannot|could|couldn't|do|don't|will|would|have|see|think) |i'(?:m|ll|ve|d) |let me |please |sorry\b|here(?:'s| is| are) |no puedo |no tengo |lo siento\b|voy a |déjame |aquí (?:está|tienes)\b|necesito )/i
 /** The text a title model reads: the messages inside tags, so they read as material to name. */
 export const titleRequest = (messages: string, lead = "") => `${lead}${lead ? "\n" : ""}<messages>\n${messages}\n</messages>`
 const AUXILIARY_TIMEOUT_MS = 30_000
@@ -46,16 +46,23 @@ export function cleanTitle(raw: string): string {
   return line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "").replace(/\*\*|__|`/g, "").trim().replace(/^["'“”]+|["'“”]+$/g, "").trim().slice(0, 200)
 }
 
+const isJson = (text: string) => { try { return typeof JSON.parse(text) === "object" } catch { return false } }
+
 /**
  * `cleanTitle` for the built-in prompt, which must give a short name: undefined for an answer that is none (JSON, a sentence, a title
- * too long for the list). A model that wrote its reasoning in front ("We need inspect the diff.Review hold expiry") keeps what follows.
+ * too long for the list). Reasoning written in front runs into the title with no space ("We need inspect the diff.Review hold expiry"):
+ * what follows is kept when it is words; a sentence after a space is more of the answer ("I can't see it. Upload it again").
  */
 export function shortTitle(raw: string): string | undefined {
   // Looked at before the first line is taken: a fenced answer would leave its language ("json") as the title.
-  if (/^(?:```|\[\s*["{[\]])/.test(raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim())) return undefined
+  const answer = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim()
+  if (/^(?:```|\[\s*["{[\]])/.test(answer) || isJson(answer)) return undefined
   const spoken = (text: string) => NOT_A_NAME.test(text.replaceAll("’", "'"))
   let title = cleanTitle(raw)
-  if (title.length > TITLE_MAX_CHARS || spoken(title)) title = title.split(/[.!?:]\s*(?=\p{Lu})/u).at(-1)!.trim()
+  if (spoken(title)) {
+    title = title.split(/[.!?:](?=\p{Lu})/u).at(-1)!.trim()
+    if (!title.includes(" ")) return undefined
+  }
   title = title.replace(/[.\s]+$/, "")
   return !title || title.length > TITLE_MAX_CHARS || title.split(/\s+/).length > TITLE_MAX_WORDS || /[{}]/.test(title) || spoken(title) ? undefined : title
 }
@@ -86,7 +93,7 @@ export function createSessionMetadata(input: {
   /** One title from the model. With the built-in prompt, an answer that is no short title is asked for once more; a prompt of the user's own decides its length. */
   async function titleFrom(id: SessionId, prompt: string, model: ModelChoice, custom: string | undefined, signal: AbortSignal): Promise<string | undefined> {
     const folder = input.store.sessionDirectory(id)?.split(/[\\/]/).at(-1)
-    const lead = custom || !folder ? "" : `Folder, already shown beside the title: ${folder}\n`
+    const lead = custom || !folder ? "" : `Folder, already shown beside the title: ${redactSecrets(folder).text}\n`
     const ask = async (extra = "") => redactSecrets(await input.complete!({ system: custom || TITLE_SYSTEM, prompt: `${lead}${prompt}${extra}`, model, signal, auxiliary: { role: "title", sessionId: id } })).text
     const first = await ask()
     if (custom) return cleanTitle(first) || undefined

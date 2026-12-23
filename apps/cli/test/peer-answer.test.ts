@@ -7,7 +7,8 @@ import { createTranscript } from "../src/view/transcript"
 
 const ids = createIdFactory()
 const sessionId = ids("session")
-const notice = (title = "Finance") => peerMessage({ from: ids("session"), title, text: "What is missing?" })
+const finance = ids("session")
+const notice = (title = "Finance", from = finance) => peerMessage({ from, title, text: "What is missing?" })
 const ANSWER = "The report is ready.\n\nSecond paragraph with the details."
 
 /** One finished turn: who wrote in it, and what the agent said, in order. */
@@ -75,12 +76,17 @@ describe("an answer that went to another chat", () => {
     expect(chat([{ notice: "[background task done] build" }, { say: ANSWER }]).text()).not.toContain("Replied to")
   })
 
+  test("stays whole when two chats wrote in that turn, also with one title; two messages of one chat fold", () => {
+    for (const other of ["Operations", "Finance"]) expect(chat([{ notice: notice() }, { notice: notice(other, ids("session")) }, { say: ANSWER }]).text()).not.toContain("Replied to")
+    expect(chat([{ notice: notice() }, { notice: notice() }, { say: ANSWER }]).text()).toContain("Replied to Finance")
+  })
+
   test("the row fits a narrow screen, and the title is read from the daemon's own notice", () => {
     const { t, said } = chat([{ notice: notice("A title that is much longer than a phone") }, { say: ANSWER }])
     expect(t.blockLines(said[0]!, 30).filter((line) => line.text.trim())).toHaveLength(1)
-    expect(answeredChat(notice('Say "hi"'))).toBe('Say "hi"')
-    expect(answeredChat(peerMessage({ from: ids("session"), title: "Ops", text: "x", machine: "studio" }))).toBe("Ops")
-    expect(answeredChat(peerMessage({ from: ids("session"), title: "Ops", text: "x", project: "/work/other" }))).toBe("Ops")
+    expect(answeredChat(notice('Say "hi"'))?.title).toBe('Say "hi"')
+    expect(answeredChat(peerMessage({ from: ids("session"), title: "Ops", text: "x", machine: "studio" }))?.title).toBe("Ops")
+    expect(answeredChat(peerMessage({ from: ids("session"), title: "Ops", text: "x", project: "/work/other" }))?.title).toBe("Ops")
     expect(answeredChat("[reply from session ses_1 \"Ops\"]\nhello")).toBeUndefined()
   })
 })
