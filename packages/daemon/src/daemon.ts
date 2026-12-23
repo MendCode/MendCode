@@ -2631,7 +2631,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (event.turnOptions?.noReply) return
     // What an app says a person typed is no command, also when it starts with a path.
     if (author !== "message" && event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
-    if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
+    const turnId = actors.get(event.sessionId)?.snapshot().turnId
+    if (!turnId || !quickRepliesOn()) return
+    // Meant for another model or agent than the ones at work: it waits for its own turn, and these never read it.
+    if (event.selection && !runsAs(event.sessionId, turnId, event.selection)) return
     quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
       now: () => clock.now(),
       enabled: quickRepliesOn,
