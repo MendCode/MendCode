@@ -364,6 +364,22 @@ describe("in the daemon", () => {
     expect(calls).toHaveLength(1)
   }, 15_000)
 
+  test("a prompt for another model or agent than the running turn's gets no quick answer from the running one", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (text: string, extra: Record<string, unknown> = {}, author: Record<string, string> = { [AUTHOR_HEADER]: "person" }) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...author }, body: JSON.stringify({ parts: [{ type: "text", text }], ...extra }) })).status
+    expect(await post("/hang", {}, {})).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post("only for the planner", { agent: "plan" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "only for the planner" && entry.selection?.agent === "plan"))
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+    // One that names what already runs is answered.
+    expect(await post("and how is it going?", { agent: "build" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(calls[0]).not.toContain("only for the planner")
+  }, 15_000)
+
   test("a prompt a person records with noReply moves the chat up and calls no model", async () => {
     const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
     const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
