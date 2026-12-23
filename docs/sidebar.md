@@ -95,7 +95,7 @@ The list follows other terminals live and cheaply. Every `session.activity` push
 
 An open project shows its first `sidebarPreviewCount` sessions (`/customize` › Top & side › Sessions per project, 1 to 50, default 3), the same number for every project and for a bot's chats. Pinned project sessions come first.
 
-The open session takes the last preview spot when it would be further down. Sessions working or waiting out of sight count in the header (`2 active 9`) instead of adding rows. Only a `more` row and folding change a group's height.
+The open session takes the last preview spot when it would be further down (one of another day adds a row instead where the rows are eight or fewer, all of today). Sessions working or waiting out of sight count in the header (`2 active 9`) instead of adding rows. Only a `more` row and folding change a group's height.
 
 - **Recent days** (`sidebarRecentDays` in Top & side) accepts 0 to 365. The default is 7, including for older profiles without this setting. Use 0 to list every age. Open, working, waiting and pinned sessions show at any age.
 - **Older chats:** a project with no recent chats keeps its place with a header and `+ N older`. The preview ends with `+ N more` or `+ N older` when only old chats are hidden.

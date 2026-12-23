@@ -227,6 +227,29 @@ describe("the list the sidebar draws", () => {
     }
   })
 
+  test("an old chat outside a repository holds the family of a chat it opened and a person wrote in, whichever folder that one is in", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const draw = (directory: string, hidden?: ReadonlySet<string>) => {
+      const list = [sessions[0]!, row("mother", "/work/family", 10), row("middle", directory, 9, { launchedBy: "mother" }), row("child", directory, 2, { launchedBy: "middle", lastHumanAt: NOW - 2 * DAY })]
+      return multiStops({ ...base, sessions: list as never, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 0, ...(hidden ? { hidden } : {}) } })
+    }
+    for (const directory of ["/p/other", "/work/family"]) {
+      const stops = draw(directory)
+      expect(stops.filter(isGroupId).map(groupDirectory)).toEqual(["/work/open", "/work/family"])
+      expect(stops).toContain("mother")
+    }
+    // A folder hidden by hand stays hidden: the chat it opened stands in its own project.
+    expect(draw("/p/other", new Set(["/work/family"])).filter(isGroupId).map(groupDirectory)).toEqual(["/work/open", "/p/other"])
+  })
+
+  test("opening an older chat never adds a row to a preview set above a page", () => {
+    const many = Array.from({ length: 15 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 12 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
+    const shown = (current: string) => text({ sessions: [sessions[0]!, ...many] as never, previewCount: 12, current }).filter((row) => row.includes("Mine"))
+    expect(shown("o1")).toHaveLength(12)
+    expect(shown("m13")).toHaveLength(12)
+    expect(shown("m13").at(-1)).toContain("Mine 13.")
+  })
+
   test("the chats a person wrote in today show past the preview, up to a page", () => {
     const many = Array.from({ length: 12 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 5 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
     const shown = (list: unknown) => text({ sessions: [sessions[0]!, ...list as never[]] as never, previewCount: 3 }).filter((row) => row.includes("Mine")).length

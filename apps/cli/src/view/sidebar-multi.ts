@@ -253,7 +253,7 @@ const hiddenEmpty = (session: MultiSession, input: Pick<MultiInput, "now" | "vis
 /**
  * The first `limit` sessions in the list's own order, and the ones a person wrote in today (`today`) past them, up to a page of
  * those in all. An open session further down takes the last place of its kind instead of adding a row, so the group is as tall
- * whichever session is open (one of another day adds a row only where every row is of today); a busy one further down adds none either (its header counts it). `holds`: the
+ * whichever session is open (one of another day adds a row only where every row is of today and they are a page at most); a busy one further down adds none either (its header counts it). `holds`: the
  * session is the open one, or the open one is under it.
  */
 function preview(list: readonly MultiSession[], limit: number, holds: (session: MultiSession) => boolean, today: (session: MultiSession) => boolean = () => false): MultiSession[] {
@@ -262,7 +262,7 @@ function preview(list: readonly MultiSession[], limit: number, holds: (session: 
   const chosen = [...first, ...list.slice(limit).filter(today).slice(0, Math.max(0, REVEAL_PAGE - first.filter(today).length))]
   const open = list.find(holds)
   if (!open || chosen.includes(open)) return chosen
-  const gives = chosen.findLast((session) => today(session) === today(open))
+  const gives = chosen.findLast((session) => today(session) === today(open)) ?? (chosen.length > REVEAL_PAGE ? chosen.at(-1) : undefined)
   return list.filter((session) => session === open || (session !== gives && chosen.includes(session)))
 }
 
@@ -416,12 +416,18 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const known = new Map(whole.sessions.map((session) => [session.sessionId, session]))
   const sections = shown(input)
   const botsShown = sections.includes("bots") && (botNames.size > 0 || externalHost.size > 0 || (input.chatBots?.size ?? 0) > 0)
+  /** The chats a person wrote in lately and every one above them: what is written in a chat counts for the ones that opened it. */
+  const typedUnder = new Set<string>()
+  for (const session of input.sessions) {
+    if (!typedWithin(session, input.now, recentWindow(input.recentDays))) continue
+    for (let at: MultiSession | undefined = session; at && !isAway(at) && !typedUnder.has(at.sessionId); at = known.get((at.launchedBy ?? at.parentId) as SessionId)) typedUnder.add(at.sessionId)
+  }
   /** Whether the list has a place for a session of its own: under its bot, or in a folder the list draws. */
   const stands = (session: MultiSession): boolean => {
     if (session.parentId || (session.sessionId !== input.current && hiddenEmpty(session, input))) return false
     if (botsShown && ofBot(session)) return true
     if (!sections.includes("projects")) return sections.includes("sessions") && session.directory === input.directory
-    return input.scope === "folder" ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden, recentMs: recentWindow(input.recentDays) })
+    return input.scope === "folder" ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden, typed: () => typedUnder.has(session.sessionId) })
   }
   /** Whether a family can hang from this session: it stands in the list, or under one that does. */
   const drawn = new Map<SessionId, boolean>()
