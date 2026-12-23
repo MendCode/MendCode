@@ -9,7 +9,17 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
-Long messages are sent instead of refused, and an attached file no longer takes room from what you write.
+## v0.0.23 - 2026-12-22
+
+The session list, memory and long chats get most of this release. Chats can be tucked away or left for later, one window opens any chat, bot, project or device, and what waits for you is in one place. A message you write while MendCode works gets a quick answer without stopping the task. Memory merges what repeats and connects by itself, DeepSeek runs through its API, `/context` shows what fills a chat, and every request carries less fixed text.
+
+### Upgrade notes
+
+- Same code as v0.0.23-beta.2.
+
+## v0.0.23-beta.2 - 2026-12-22
+
+Long messages are sent instead of refused, chat titles are short, and messages between chats arrive whole. Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
 
 ### Changed
 
@@ -22,27 +32,12 @@ Long messages are sent instead of refused, and an attached file no longer takes 
 
 ### Fixed
 
+- Taps, swipes and drags reach MendCode in terminals that do not report every pointer move, such as Termux on Android.
+- A terminal opened from Kitty is recognized as itself, so pictures are no longer printed as text over the screen.
 - The session API names the field that is too long and its limit, instead of a general error.
 - A chat is no longer named with JSON, a sentence or the model's own notes.
 - A message between chats arrives whole or is refused with its size, up to 8,000 characters. An answer that is too long says how much of it is missing.
 - An agent that asks again for something already answered is told that the answer waits in its queue.
-
-## v0.0.23 - 2026-12-22
-
-The session list, memory and long chats get most of this release. Chats can be tucked away or left for later, one window opens any chat, bot, project or device, and what waits for you is in one place. A message you write while MendCode works gets a quick answer without stopping the task. Memory merges what repeats and connects by itself, DeepSeek runs through its API, `/context` shows what fills a chat, and every request carries less fixed text.
-
-### Upgrade notes
-
-- Same code as v0.0.23-beta.2.
-
-## v0.0.23-beta.2 - 2026-12-22
-
-Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
-
-### Fixed
-
-- Taps, swipes and drags reach MendCode in terminals that do not report every pointer move, such as Termux on Android.
-- A terminal opened from Kitty is recognized as itself, so pictures are no longer printed as text over the screen.
 
 ## v0.0.23-beta.1 - 2026-12-22
 
