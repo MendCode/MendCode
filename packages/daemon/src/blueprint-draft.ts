@@ -46,22 +46,31 @@ export function parseBlueprint(text: string): { document: BlueprintDocument; sta
   const document: BlueprintDocument = { title: "", idea: "", decided: [], open: [], dropped: [] }
   const idea: string[] = [], rest: string[] = [], rows: Record<keyof typeof HEADINGS, string[]> = { decided: [], open: [], dropped: [] }
   let section: keyof typeof HEADINGS | "rest" | undefined
-  let ended = true
+  let ended = true, group: string | undefined, name = ""
+  const known = (row: string) => {
+    const title = /^#{1,6}\s+(.*?)[\s:#]*$/.exec(row)?.[1]?.toLowerCase()
+    return (Object.keys(HEADINGS) as (keyof typeof HEADINGS)[]).find((key) => HEADINGS[key].slice(3).toLowerCase() === title)
+  }
+  // A heading inside a section names the entries under it; one with none under it is an entry itself.
+  const closeGroup = () => { if (group !== undefined && section && section !== "rest") rows[section].push(group); group = undefined }
   for (const row of text.slice(header?.[0].length ?? 0).split(/\r?\n/)) {
     if (!document.title && /^# \S/.test(row)) { document.title = row.slice(2).trim(); continue }
-    const heading = (Object.keys(HEADINGS) as (keyof typeof HEADINGS)[]).find((key) => HEADINGS[key].toLowerCase() === row.trim().toLowerCase())
-    if (heading) { section = heading; ended = true; continue }
-    if (/^#{1,6}\s+\S/.test(row)) section = "rest"
+    const heading = known(row)
+    if (heading) { closeGroup(); section = heading; name = ""; ended = true; continue }
+    const inner = section && section !== "rest" ? /^#{3,6}\s+(\S.*?)[\s#]*$/.exec(row)?.[1] : undefined
+    if (inner) { closeGroup(); group = inner; name = `${inner.replace(/:$/, "")}: `; ended = true; continue }
+    if (/^#{1,6}\s+\S/.test(row)) { closeGroup(); section = "rest" }
     if (section === "rest") { rest.push(row); continue }
     if (!section) { idea.push(row.replace(/^\\(?=#|---)/, "")); continue }
     if (!row.trim()) { ended = true; continue }
     const entry = /^\s*(?:[-*+]|\d+[.)])\s+(.+)$/.exec(row)?.[1]?.trim()
     const list = rows[section]
     // A line that goes on from the entry above it is part of that entry.
-    if (entry || ended) list.push(entry ?? row.trim())
+    if (entry || ended) { list.push(name + (entry ?? row.trim())); group = undefined }
     else list[list.length - 1] += ` ${row.trim()}`
     ended = false
   }
+  closeGroup()
   document.decided = rows.decided
   document.open = rows.open
   document.dropped = rows.dropped.map((entry) => {

@@ -2677,6 +2677,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       limitCheckpoint.quota(event)
       publishServerEvent(event)
       for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
+      // Turning Blueprints off ends every open draft now, also of a chat that never runs a turn before they are on again.
+      if (event.type === "settings.changed" && !featureOn(store.settings.get(), "blueprints")) {
+        for (let rows = store.meta.list(blueprintKey("")); rows.length; rows = store.meta.list(blueprintKey(""))) for (const { key } of rows) store.meta.delete(key)
+      }
       if (event.type === "quota.snapshot" && quotaObservers.length) {
         const previous = latest.find((snapshot) => snapshot.provider === event.provider)
         // After the reading went out, and outside this append: a pause that resumes writes session events of its own.
@@ -3906,7 +3910,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** What the user typed asks to think an idea through: the draft opens as the turn starts, so the first answer already only reads. */
   const asksBlueprint = (input: import("@mendcode/kernel").TurnInput) => input.authority?.synthetic !== true && blueprintRequest(input.authority?.text ?? input.text) && !openBlueprint(input.sessionId) && blueprintChat(input.sessionId)
   engine.runTurn = async (input) => {
-    // Blueprints were turned off with a draft open: it ended there, so turning them on again does not bring it back in the middle of a chat.
+    // A record left behind (settings changed while MendCode was not running) does not bring a draft back in the middle of a chat.
     if (!openBlueprint(input.sessionId) && store.meta.get(blueprintKey(input.sessionId))) store.meta.delete(blueprintKey(input.sessionId))
     if (asksBlueprint(input)) await startBlueprint(input.sessionId)
     return runWorkflowTurn(markedRun(routedWorkflowInput(input))).finally(() => toolInheritance.endTurn(input.sessionId))
