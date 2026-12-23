@@ -268,6 +268,30 @@ describe("the list the sidebar draws", () => {
     expect(stops.filter(isGroupId).map(groupDirectory).sort()).toEqual(["/p/open", "/work/family"])
   })
 
+  test("a message that waits in the queue moves no project, whether its chat stands alone or under another folder's", () => {
+    const row = (id: string, directory: string, minutes: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "generating", queued: 0, updatedAt: NOW - minutes * MINUTE, lastHumanAt: NOW - minutes * MINUTE, ...extra })
+    for (const child of [undefined, "/p/other"]) {
+      const chatRanks = new Map<string, number>()
+      const order = (extra: Record<string, unknown> = {}) => {
+        const writes = child ? [row("mother", "/p/first", 70), row("writes", child, 60, { launchedBy: "mother", ...extra })] : [row("writes", "/p/first", 60, extra)]
+        return multiStops({ ...base, chatRanks, sessions: [row("mine", "/p/open", 90), row("second", "/p/second", 5), ...writes] as never, current: "mine", directory: "/p/open", projects: { isProject: () => true, count: 0 } }).filter(isGroupId).map(groupDirectory)
+      }
+      expect(order()).toEqual(["/p/second", "/p/first", "/p/open"])
+      expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(["/p/second", "/p/first", "/p/open"])
+      // Its turn began: now it moves.
+      expect(order({ since: NOW + 1, lastHumanAt: NOW })).toEqual(["/p/first", "/p/second", "/p/open"])
+    }
+  })
+
+  test("with a fixed number of projects, an opened folder without a row of its own leaves its place to the next project", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, lastHumanAt: NOW - days * DAY, ...extra })
+    const list = [row("mother", "/p/family", 3), row("child", "/p/other", 2, { launchedBy: "mother" }), row("third", "/p/third", 4), row("fourth", "/p/fourth", 5)]
+    const shown = (count: number) => multiStops({ ...base, sessions: list as never, current: "child", directory: "/p/other", projects: { isProject: () => true, count } }).filter(isGroupId).map(groupDirectory)
+    expect(shown(1)).toEqual(["/p/family"])
+    expect(shown(2)).toEqual(["/p/family", "/p/third"])
+    expect(shown(3)).toEqual(["/p/family", "/p/third", "/p/fourth"])
+  })
+
   test("the icons column shows the open chat, also when a chat of another folder opened it", () => {
     const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
     for (const mother of ["/work/family", "/p/family", "/p/other"]) {

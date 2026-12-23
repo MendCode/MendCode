@@ -680,22 +680,25 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
 
   // The projects in rank order, worked out once per build: the top row's numbers and the projects section read them.
   let rankedOnce: ReturnType<typeof directoriesOf> | undefined
+  /** Whether the opened folder gets no row: all its chats stand elsewhere, under a bot or under another folder's chat. */
+  const openedIsBare = () => !input.activeOnly && input.scope !== "folder" && (botsShown || input.sessions.some((session) => session.directory === input.directory && families.attached.has(session.sessionId))) && live(projectInput.sessions, input.directory, input).length === 0
+  /** The place a fixed number of projects keeps for the opened folder goes to the next one when that folder gets no row. */
+  const roomy = (): MultiInput => projectInput.projects?.count && openedIsBare() ? { ...projectInput, projects: { ...projectInput.projects, count: projectInput.projects.count + 1 } } : projectInput
   /** Beside the bots a project is listed for its own chats: one whose chats are all a bot's (the opened folder too) has no row. */
   const withChats = (ranked: ReturnType<typeof directoriesOf>): ReturnType<typeof directoriesOf> => {
     if (input.activeOnly) {
       const all = ranked.all.filter((directory) => live(projectInput.sessions, directory, input).length > 0)
       return { ...ranked, all, shown: all, rest: [] }
     }
-    if (input.scope === "folder" || (!botsShown && !input.sessions.some((session) => session.directory === input.directory && families.attached.has(session.sessionId)))) return ranked
-    const has = (directory: string) => live(projectInput.sessions, directory, input).length > 0
-    if (has(input.directory)) return ranked
+    if (!openedIsBare()) return ranked
     const keep = (directory: string) => directory !== input.directory
     return { ...ranked, shown: ranked.shown.filter(keep), rest: ranked.rest.filter(keep), all: ranked.all.filter(keep) }
   }
-  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, {
+  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(roomy(), {
     busy: (session) => holds(session) || familyOf(session).some(isBusy),
     typed: (session) => typedIn(session, recentWindow(input.recentDays)),
-    writtenAt: (session) => Math.max(...familyOf(session).map((member) => member.lastHumanAt ?? 0)),
+    // Each by its own place in the lists, which a message that only waits in the queue does not move.
+    writtenAt: (session) => Math.max(0, ...families.under(session.sessionId).map((member) => member.lastHumanAt !== undefined && !member.parentId ? sessionOrderAt(member) : 0)),
   })))
   // The button row: New chat (it opens the folder picker, the open folder first) and whatever else the profile lists.
   if (!input.icons && sections.length) {
