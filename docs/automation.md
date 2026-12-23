@@ -224,7 +224,7 @@ The check uses the command's project (`--cwd`/`--project`, otherwise the shell's
 
 | Attachment limit | Value |
 |---|---|
-| Text file or prompt | 200 KiB each |
+| Text file or prompt | 4 MiB each |
 | Images | 20 MiB |
 | Attachment count | 32 |
 | Directory listing | 1,000 entries |

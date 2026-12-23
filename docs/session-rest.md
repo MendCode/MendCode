@@ -109,7 +109,17 @@ Prompt bodies (`message`, `prompt_async`) also take `messageID`, `variant`, `sys
 | `file` | Must be a `data:` URL, never a path or remote URL (501) |
 | `agent`, `subtask` | Become an instruction to use the task tool |
 
-PNG/JPEG/GIF/WebP/PDF bytes are stored as attachments by their real type through `attachment.put` (about 140 KB). `text/*` or JSON files are inlined into the prompt (64 KB).
+PNG/JPEG/GIF/WebP/PDF bytes are stored as attachments by their real type (4 MiB each). `text/*` or JSON files are read by the model whole.
+
+| Limit of a prompt body | Value |
+|---|---|
+| Each text part, `prompt.text` in v2, and each text file | 4 MiB |
+| Whole request (`message`, `prompt_async`, `command`, v2 `prompt`) | 16 MiB; every other route 256 KiB |
+| Attachments, texts stored apart included | 32 |
+
+About 62,000 characters stay in the message. Past that, the largest files and then the largest texts are stored as `text/plain` attachments. A file leaves `[file name]`; a text leaves its first 2,000 characters and `[Rest of the message · N chars]`. The model reads each one whole where its label stands, so a file never counts as message text. `system`, `subtask` prompts and command `arguments` keep 32,000 characters.
+
+A value over its limit is refused with the field and the limit: `parts.0.text is too long; the limit is 4,194,304`. A body over its limit is a 413. The [gateway](gateway.md) still takes 256 KiB per request.
 
 `system` becomes a leading block of that turn's prompt: user level, not the engine's system prompt. `noReply`, per-prompt `tools` and structured `format` are described under R9a below.
 
