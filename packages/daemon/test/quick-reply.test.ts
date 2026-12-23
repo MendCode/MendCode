@@ -346,6 +346,19 @@ describe("in the daemon", () => {
     expect(calls).toEqual([])
   }, 15_000)
 
+  test("a prompt with a part marked ignored gets no quick answer: that part is shown and never reaches a model", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (parts: unknown[], extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify({ parts }) })).status
+    expect(await post([{ type: "text", text: "/hang" }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?" }, { type: "text", text: "only for the transcript", ignored: true }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "how is it going?"))
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+  }, 15_000)
+
   test("the stream that carries every chat's text opens with a full token only, not with one made for sync", async () => {
     const { dir, token, daemon } = await boot("balanced", true, true)
     const open = async (bearer: string) => {
