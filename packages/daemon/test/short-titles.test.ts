@@ -16,9 +16,16 @@ test("an answer that is a short title is kept as it is", () => {
   expect(shortTitle("\"Facturas en PC de Ana.\"")).toBe("Facturas en PC de Ana")
 })
 
-test("reasoning written in front of the title is dropped", () => {
-  expect(shortTitle("We need inspect spec diff.Review test isolation")).toBe("Review test isolation")
-  expect(shortTitle("We need inspect the specified spec and patch, then review only relevant changed files.Review idempotency change")).toBe("Review idempotency change")
+test("reasoning written in front of the title is asked about again, and dropped from the second answer", async () => {
+  expect(shortTitle("We need inspect spec diff.Review test isolation", true)).toBe("Review test isolation")
+  expect(shortTitle("We need inspect the specified spec and patch, then review only relevant changed files.Review idempotency change", true)).toBe("Review idempotency change")
+  // In a first answer it cannot be told from a dotted code name in the middle of the model's notes.
+  for (const said of ["We need inspect spec diff.Review test isolation", "We need inspect node.Buffer before proceeding"]) expect(shortTitle(said)).toBeUndefined()
+  for (const said of ["We need inspect System.IO before proceeding", "We need inspect fs.Stats before proceeding", "Let me read Foo.Bar and more"]) for (const last of [false, true]) expect(shortTitle(said, last)).toBeUndefined()
+  const t = await service(["We need inspect System.IO before proceeding", "We need name the chat.Buffered file reads"])
+  expect(await t.regenerate()).toBe(true)
+  expect(t.title()).toBe("Buffered file reads")
+  expect(t.asked).toHaveLength(2)
 })
 
 test("JSON, a sentence and a title too long for the list are no titles", () => {
@@ -32,13 +39,13 @@ test("JSON, a sentence and a title too long for the list are no titles", () => {
 
 test("a short sentence of the model's own, or more words than a list row reads, is no title", () => {
   for (const said of ["I can't see the image.", "I can’t see the image", "Let me inspect the code.", "I'll check the logs", "Sorry, no context", "No puedo ver la imagen.", "Voy a revisar el código", "One two three four five six seven"]) expect(shortTitle(said)).toBeUndefined()
-  expect(shortTitle("I can't see the image.Review hold expiry")).toBe("Review hold expiry")
+  expect(shortTitle("I can't see the image.Review hold expiry", true)).toBe("Review hold expiry")
   // More of the same answer, or the end of a dotted name, is no title either.
-  for (const said of ["I can't see the image. Please upload it.", "I can't see the image. Upload it again", "We need look at how the reader uses System.IO", "Rewrite how every reader of the project uses System.IO"]) expect(shortTitle(said)).toBeUndefined()
+  for (const said of ["I can't see the image. Please upload it.", "I can't see the image. Upload it again", "We need look at how the reader uses System.IO", "Rewrite how every reader of the project uses System.IO"]) for (const last of [false, true]) expect(shortTitle(said, last)).toBeUndefined()
   for (const title of ["Let's Encrypt renewal", "I/O errors", "iOS build", "[WIP] tag filter", "Sorting chats", "Needs you page"]) expect(shortTitle(title)).toBe(title)
 })
 
-async function service(answers: string[], settings: Settings = {}, name = "mend-titles-") {
+async function service(answers: string[], settings: Settings = {}, name = "mend-titles-", turns = 1) {
   const dir = mkdtempSync(path.join(tmpdir(), name))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
   const daemon = await startDaemon({ dir, socketPath: path.join(dir, "d.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }) })
@@ -48,13 +55,16 @@ async function service(answers: string[], settings: Settings = {}, name = "mend-
   cleanup.push(() => client.close())
   const created = await client.send({ type: "session.create", directory: dir, title: "original" })
   const id = (created.ok ? created.result?.sessionId : undefined) as SessionId
-  await client.send({ type: "user.submit", sessionId: id, text: "design a planning mode", attachments: [] })
-  const end = Date.now() + 3_000
-  while (daemon.store.lastTurnStatus(id) !== "completed") { if (Date.now() > end) throw new Error("timeout"); await Bun.sleep(5) }
+  const until = async (check: () => boolean) => { const end = Date.now() + 3_000; while (!check()) { if (Date.now() > end) throw new Error("timeout"); await Bun.sleep(5) } }
+  for (let turn = 1; turn <= turns; turn++) {
+    await client.send({ type: "user.submit", sessionId: id, text: "design a planning mode", attachments: [] })
+    await until(() => daemon.store.turns.answeredCount(id) === turn && daemon.store.lastTurnStatus(id) === "completed")
+  }
   const asked: Array<{ system: string; prompt: string }> = []
   const metadata = createSessionMetadata({ store: daemon.store, settings: () => settings, model: () => ({ model: "fake-title" }), complete: async ({ system, prompt }) => { asked.push({ system, prompt }); return answers[asked.length - 1]! } })
   cleanup.push(() => metadata.stop())
-  return { asked, regenerate: () => metadata.regenerate(id), title: () => daemon.store.sessionInfo(id)!.title, folder: path.basename(dir) }
+  return { asked, until, /** A turn ended in a chat nobody named: this one was opened with a title. */
+    turnEnded: () => { daemon.store.meta.set(`session.title.manual:${id}`, ""); metadata.observe({ type: "turn.completed", sessionId: id } as never) }, regenerate: () => metadata.regenerate(id), title: () => daemon.store.sessionInfo(id)!.title, folder: path.basename(dir) }
 }
 
 test("a long answer is asked for once more, and the folder's name goes with the request", async () => {
@@ -86,4 +96,13 @@ test("a title prompt of the user's own decides the length", async () => {
   expect(await t.regenerate()).toBe(true)
   expect(t.title()).toBe(long)
   expect(t.asked).toEqual([{ system: "Write long titles", prompt: expect.not.stringContaining("Folder") }])
+})
+
+test("a later look at the title asks for a short one, and not when the user wrote the prompt", async () => {
+  for (const prompt of [undefined, "Write long titles"]) {
+    const t = await service(["Universal planning"], prompt ? { agent: { title: { prompt } } } as Settings : {}, "mend-titles-", 3)
+    t.turnEnded()
+    await t.until(() => t.asked.length === 1)
+    expect(t.asked[0]!.prompt).toContain(prompt ? "if it still fits.\n" : "if it still fits and is short.\n")
+  }
 })
