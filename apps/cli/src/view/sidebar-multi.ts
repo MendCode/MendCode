@@ -1,5 +1,5 @@
-import type { BotListReport, BotState, ExternalBotInfo, SessionSummary } from "@mendcode/protocol"
-import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
+import type { BotListReport, BotState, ExternalBotInfo, SessionId, SessionSummary } from "@mendcode/protocol"
+import { glyphModeOf, glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import type { ImagePlacement } from "../ui/image-layer"
 import type { SidebarTopModel } from "@mendcode/extension-api/views"
 import type { SidebarButtonModel } from "@mendcode/extension-api"
@@ -9,14 +9,16 @@ import { botIcon, type BotIcon, type IconFaces } from "./bot-icon"
 import { fit, spread } from "./deck"
 import { onColor } from "./panel-box"
 import { relativeTime, truncateEnd } from "./session-list"
-import { botStateMark } from "./bot-state-mark"
+import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { hubBadge, hubSign, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
-import { ACTIVE_TOGGLE_ID, buttonId, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
+import { buttonId, isAway, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, untilLabel, waitsOnYou, type SessionMark } from "./sidebar"
 import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
-import { FRESH_MS, rankProjects, type SidebarProjectsFrom } from "./sidebar-projects"
+import { familiesOf, familyKey, FAMILY_PREVIEW, type Families } from "./sidebar-family"
+import { FRESH_MS, projectListsSession, rankProjects, type SidebarProjectsFrom } from "./sidebar-projects"
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
-import { QUIET_FOLDED_PROJECTS, truncateName, truncateWords, type SidebarStyle } from "./sidebar-quiet"
+import { QUIET_FOLDED_PROJECTS, truncateName, truncateWords, wholeParts, type SidebarStyle } from "./sidebar-quiet"
 import type { SidebarSection } from "./tui-profile"
+import { sidebarTabs } from "./sidebar-tabs"
 import { lineWidth, textWidth, wrap } from "./wrap"
 
 /**
@@ -26,7 +28,7 @@ import { lineWidth, textWidth, wrap } from "./wrap"
  *
  * Every row that can be picked has an id: a session's own id, `group:<directory>` or `bot:<name>`.
  */
-export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
+export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub" | "launchedBy" | "later" | "backAt">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
 
 /**
  * The rows held still while the pointer or the selection is in the list (docs/sidebar.md "A list that holds still"). The first
@@ -43,6 +45,8 @@ export type MultiInput = {
   selected?: string
   focused: boolean
   height: number
+  /** The cells the full list is drawn in, its rule included; absent, `SIDEBAR_WIDTH`. */
+  width?: number
   now: number
   /** The bots, once asked for; undefined draws no bots section and no icon column. */
   bots?: BotListReport | undefined
@@ -60,6 +64,7 @@ export type MultiInput = {
   recentDays?: number
   /** Each project's rank time, kept between frames (see `rankProjects`); absent, every frame ranks from scratch. */
   rankStamps?: Map<string, number>
+  chatRanks?: Map<string, number>
   /** Sessions this terminal opened, by id: when, and the activity time the session had then. */
   visits?: ReadonlyMap<string, { at: number; updatedAt: number }>
   /** The `+ N more projects` row was opened: the whole ranked list shows, ending in `show fewer`. */
@@ -81,14 +86,18 @@ export type MultiInput = {
   header?: boolean
   /** How New chat draws: a filled `button` (the default) or the plain `row`. */
   newChat?: "button" | "row"
-  /** The Active button's live count and its colored mark (`sidebarWorking`); false keeps it a muted dot with no number. */
+  /** Show the working and waiting count on Active and pass it to the custom top row (`sidebarWorking`). */
   working?: boolean
+  /** Keep the current chat and families that work or wait for you. */
+  activeOnly?: boolean
+  tabStyle?: Parameters<typeof sidebarTabs>[1]
+  recent?: boolean
   /** The buttons on the top row, as the profile's `sidebarButtons` text; absent, `newChat,active`. */
   buttons?: string
+  /** The chats out of the list, by place: how many there are, and the ones asked for so far (none while the group is closed). */
+  places?: Partial<Record<PlaceName, { count: number; rows: readonly MultiSession[] }>> | undefined
   /** What an extension's `ext:<id>` button shows now (`api.sidebarButton`); undefined while none is registered, so the button is left out. */
   button?: ((id: string) => SidebarButtonModel | undefined) | undefined
-  /** The list shows only the active sessions (the caller already narrowed `sessions` to them); the Active button is lit. Absent, it is not. */
-  activeOnly?: boolean
   /** The words on New chat (`sidebarNewChatLabel`); absent or empty, `New chat`. */
   newChatLabel?: string
   /** The rows of a section an extension draws (`sidebar:<id>`, `sidebarSections`), fitted to the list's width; undefined draws nothing. The rows are not pickable. */
@@ -140,11 +149,12 @@ const GROUP = "group:"
 const BOT = "bot:"
 const MORE = "more:"
 const MORE_PROJECTS = "projects:"
-const BOT_CHATS = "botchats:"
 const BOT_MORE = "botmore:"
 /** A bot of another app (`bot.list` `external`) that a connector can chat with: `xbot:<origin>:<id>`. */
 const EXTERNAL_BOT = "xbot:"
-/** The foldable row of the bots of one other app: `xgroup:<origin>` (also its key in `open`). */
+/** Folded, an app's group shows the bots at work and then the ones used last, this many in all. */
+const FOLDED_BOTS = 8
+/** The foldable row of the bots of one other app: `xgroup:<origin>` (also its key in `open`), with `:cloud` for the ones in the user's cloud account. */
 const XGROUP = "xgroup:"
 export const isExternalGroupId = (id: string) => id.startsWith(XGROUP)
 export const isExternalBotId = (id: string) => id.startsWith(EXTERNAL_BOT)
@@ -165,17 +175,25 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const AUTO_MIN_PROJECTS = 6
 /** An untitled session whose log holds no more than this many events (created, permission mode) was opened and left alone. */
 const UNUSED_EVENTS = 2
-const STATE_WORD: Record<BotState, string> = { working: "working", idle: "idle", waiting: "waiting", problem: "problem" }
-const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
 /** A row that works or waits for you: its header counts it while it is not drawn, and it keeps its project listed. */
 const busyMark = (value: SessionMark) => value === "running" || waitsOnYou(value)
-/** How long a session that stopped working stays in the Active view, drawn idle: a chat that just answered is still one you are using. */
-export const ACTIVE_RECENT_MS = 2 * 60 * 60 * 1000
-/** A session the Active view lists: working, waiting for you to approve, answer or review, or active within the last ACTIVE_RECENT_MS. */
-export const isActiveSession = (session: { archivedAt?: number | undefined; updatedAt?: number | undefined }, now = Date.now()) =>
-  session.archivedAt === undefined && (busyMark(sessionMark(session as never, false)) || (session.updatedAt !== undefined && now - session.updatedAt < ACTIVE_RECENT_MS))
-/** The most sessions a project shows in the Active view: every active session lists, the preview cut is for the full list. */
-export const ACTIVE_PREVIEW = 200
+
+/** The groups at the end of the list: the chats left for later and the ones tucked away (docs/sidebar.md "Later and Tucked away"). */
+export const PLACES = [{ place: "later", title: "Later" }, { place: "tucked", title: "Tucked away" }] as const
+export type PlaceName = (typeof PLACES)[number]["place"]
+const PLACE = "place:"
+/** The folding row of a place (also its key in `open`), and the place it names. */
+export const placeId = (place: PlaceName) => `${PLACE}${place}`
+export const placeOfId = (id: string): PlaceName | undefined => PLACES.find(({ place }) => id === placeId(place))?.place
+/** Which of them holds this chat now; undefined while it stands in the list. */
+export const awayIn = (session: { archivedAt?: number | null | undefined; later?: unknown }): PlaceName | undefined => (session.archivedAt ?? undefined) !== undefined ? "tucked" : session.later ? "later" : undefined
+
+/** One row of a chat list as it will be drawn: a chat with its place in its family, or the `+ N more` row of a family. */
+type ChatRow =
+  | { session: MultiSession; depth: number; last: boolean; /** The chats under it at any depth. */ under: readonly MultiSession[]; fold?: "open" | "folded" }
+  | { more: string; depth: number; hidden: number; busy: number }
+/** Below a chat, a family is at most this deep: what is deeper stands in the last level. */
+const FAMILY_LEVELS = 2
 
 type Entry = { line: Line; lead?: Line; id?: string; /** A group heading's title: a held list takes the heading drawn now (its count, its stale mark) instead of the held one. */ heading?: string; fill?: boolean; /** A bot's picture over the cells `col` in from the line's start. */ picture?: { col: number; at: NonNullable<BotIcon["image"]> }; /** A folding header: its ▸/▾ glyph starts `col` cells in from the line's start. */ fold?: { col: number; open: boolean }; /** The row ends in a `+` that starts a chat. */ plus?: boolean; /** The working-sessions chip that ends the row an extension's `sidebar.top` view draws: `col` cells in from the line's start. */ work?: { col: number; width: number }; /** The buttons of the top row, each one a row stop of its own (`id` is the first). */ buttons?: ButtonSpan[] }
 type Push = (line: Line, id?: string, picture?: { col: number; at: NonNullable<BotIcon["image"]> }, fold?: { col: number; open: boolean }, extra?: { /** A folded header that holds the open session carries its bar. */ holds?: boolean; plus?: boolean }) => void
@@ -190,9 +208,7 @@ export const moreDirectory = (id: string) => id.slice(MORE.length)
 export const MORE_PROJECTS_ID = MORE_PROJECTS
 export const isMoreProjectsId = (id: string) => id === MORE_PROJECTS
 export const botName = (id: string) => id.slice(BOT.length)
-/** The row under a bot that folds or opens its chats, and the `+ N more` row under its preview. */
-export const isBotChatsId = (id: string) => id.startsWith(BOT_CHATS)
-export const botChatsName = (id: string) => id.slice(BOT_CHATS.length)
+/** The `+ N more` row under the preview of a bot's chats. */
 export const isBotMoreId = (id: string) => id.startsWith(BOT_MORE)
 export const botMoreName = (id: string) => id.slice(BOT_MORE.length)
 /** The key a bot's chats use in `open` (folded or opened by hand) and `expanded` (whole list); a folder path never starts with it. */
@@ -200,6 +216,7 @@ export const botKey = (name: string) => `${BOT}${name}`
 /** The same key for a chat host: a bot's name, or the row id of a bot of another app (which already starts with `xbot:`). */
 export const hostKey = (host: string) => host.startsWith(EXTERNAL_BOT) ? host : botKey(host)
 
+const plainText = (line: Line) => line.map((span) => span.text).join("")
 const baseName = (directory: string) => directory.replace(/\/+$/, "").split("/").pop() || directory
 /** The folder's own name, with its parent's when two listed folders share it. */
 function groupLabels(directories: readonly string[]): Map<string, string> {
@@ -218,7 +235,7 @@ function groupLabels(directories: readonly string[]): Map<string, string> {
 const unused = (session: MultiSession) => !session.title.trim() && !session.draft && session.queued === 0 && session.state === "idle" && !session.paused && session.lifecycle === undefined && session.lastSeq !== undefined && session.lastSeq <= UNUSED_EVENTS
 
 /** The folder's listed sessions in drawing order, without the unused ones (the open session is always kept). */
-const live = (sessions: readonly MultiSession[], directory: string, input: MultiInput) => (projectSessions(sessions as readonly SessionSummary[], directory, input.current) as MultiSession[]).filter((session) => session.archivedAt === undefined && (session.sessionId === input.current || !hiddenEmpty(session, input)))
+const live = (sessions: readonly MultiSession[], directory: string, input: MultiInput) => (projectSessions(sessions as readonly SessionSummary[], directory, input.current) as MultiSession[]).filter((session) => session.sessionId === input.current || !hiddenEmpty(session, input))
 
 /**
  * A session this terminal opened within the last day that has taken part since (its activity moved past the one it had when first
@@ -233,11 +250,12 @@ const hiddenEmpty = (session: MultiSession, input: Pick<MultiInput, "now" | "vis
 
 /**
  * The first `limit` sessions in the list's own order. An open session further down takes the last place instead of adding a row,
- * so the group is as tall whichever session is open; a busy one further down adds none either (its header counts it).
+ * so the group is as tall whichever session is open; a busy one further down adds none either (its header counts it). `holds`: the
+ * session is the open one, or the open one is under it.
  */
-function preview(list: readonly MultiSession[], limit: number, current: string): MultiSession[] {
+function preview(list: readonly MultiSession[], limit: number, holds: (session: MultiSession) => boolean): MultiSession[] {
   const first = list.slice(0, limit)
-  const open = list.find((session) => session.sessionId === current)
+  const open = list.find(holds)
   return !open || limit < 1 || first.includes(open) ? first : [...first.slice(0, -1), open]
 }
 
@@ -255,24 +273,17 @@ function reveal(list: readonly MultiSession[], shown: readonly MultiSession[], e
 function directoriesOf(input: MultiInput, busy: (session: MultiSession) => boolean): ReturnType<typeof rankProjects> {
   if (input.scope === "folder") return { shown: [input.directory], rest: [], all: [input.directory], always: new Set([input.directory]) }
   // A sub-agent ranks no folder: it is never a row of one (see `projectSessions`).
-  const listed = input.sessions.filter((session) => session.archivedAt === undefined && !session.parentId && (session.sessionId === input.current || !hiddenEmpty(session, input)))
+  const listed = input.sessions.filter((session) => !session.parentId &&(session.sessionId === input.current || !hiddenEmpty(session, input)))
   return rankProjects({ sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
-}
-
-/**
- * The sessions the drawn sections can show, folded or not: the projects' (only the folders the list ranks, each without the children
- * listed under a parent), the one folder's, and the bots' chats. The Active button counts these, so its number is the rows Active lists.
- */
-function listedSessions({ input, projectInput, sections, ranked, ofBot }: { input: MultiInput; projectInput: MultiInput; sections: readonly SidebarSection[]; ranked: () => ReturnType<typeof directoriesOf>; ofBot: (session: MultiSession) => boolean }): MultiSession[] {
-  const listed: MultiSession[] = []
-  if (sections.includes("projects")) for (const directory of ranked().all) listed.push(...live(projectInput.sessions, directory, input))
-  else if (sections.includes("sessions")) listed.push(...live(projectInput.sessions, input.directory, input))
-  if (sections.includes("bots") && projectInput !== input) for (const session of input.sessions) if (session.archivedAt === undefined && ofBot(session)) listed.push(session)
-  return listed
 }
 
 /** Every shown group starts open; a fold or an open by hand wins. */
 const isOpen = (input: MultiInput, directory: string) => input.open.get(directory) ?? true
+
+/** The agent a chat's model names, whichever of the agent's own models follows it: `acp:hermes-ana/openai:x` is `acp:hermes-ana`. */
+const chatModel = (model: string) => model.startsWith("acp:") ? model.split("/", 1)[0]! : model
+/** Whether a session's model reaches this external bot: the model its connector offers, or an agent the user set up that runs the same bot. */
+export const reachesBot = (bot: { chat?: string | undefined; also?: readonly string[] | undefined }, model: string) => bot.chat === chatModel(model) || bot.also?.includes(chatModel(model)) === true
 
 /** Which sections draw: the sessions without a bot only stand in for the projects, which hold them already. */
 const shown = (input: MultiInput): SidebarSection[] => input.sections.filter((section) => section !== "sessions" || !input.sections.includes("projects")).filter((section) => section !== "bots" || input.bots !== undefined)
@@ -292,7 +303,7 @@ function canonicalized(input: MultiInput): MultiInput {
   return changed ? { ...input, directory, sessions } : input
 }
 
-type Built = { entries: Entry[]; names: Map<string, string>; starts: Array<{ section: SidebarSection; id: string }> }
+type Built = { entries: Entry[]; names: Map<string, string>; starts: Array<{ section: SidebarSection | typeof PLACE; id: string }> }
 
 /** The list as drawn: as it is now, or, while `hold` is given, the rows it held with what each shows now. */
 function build(raw: MultiInput): Built {
@@ -324,40 +335,129 @@ function build(raw: MultiInput): Built {
 }
 
 /** `only`: the sessions a held list draws; every group lists those instead of its own preview. */
+/**
+ * Per kept order, what each chat last showed: the time of its last message, how many wait in the queue, and until when (`until`) a message
+ * may be one that waited there. Taken back, it started no turn; one that did start is ranked by its turn (`since`). A push tells the queue
+ * without the message's time, so that time is then the moment it was seen; the slack covers the daemon noting it just after this terminal.
+ */
+const QUEUE_SLACK_MS = 1_000
+type Held = { human: number; queued: number; until: number }
+const heldChats = new WeakMap<Map<string, number>, Map<string, Held>>()
+function holdChat(before: Held | undefined, human: number, queued: number, now: number): Held {
+  const told = before !== undefined && human !== before.human
+  let until = before?.until ?? 0
+  if (queued) until = told ? Math.max(until, human + QUEUE_SLACK_MS) : queued > (before?.queued ?? 0) ? now + QUEUE_SLACK_MS : until
+  else if (told && human <= until) until = Math.min(until, human + QUEUE_SLACK_MS)
+  return { human, queued, until }
+}
+// A bot-only row can become a full summary (or a partial activity push) on click.
+// Keep its original position across those sources until a real turn starts.
+function rankedChats(input: MultiInput): MultiInput {
+  const ranks = input.chatRanks
+  if (!ranks) return input
+  const held = heldChats.get(ranks) ?? new Map<string, Held>()
+  heldChats.set(ranks, held)
+  const present = new Set<string>()
+  for (const bot of [...(input.bots?.bots ?? []), ...(input.bots?.external ?? [])]) {
+    for (const project of bot.projects ?? []) for (const member of project.sessions) {
+      present.add(member.sessionId)
+      if (member.orderAt === undefined) continue
+      const rank = ranks.get(member.sessionId)
+      // At rest, a newer message than the kept place is of a turn whose start was never told here (a lost connection).
+      if (rank === undefined || (member.status === "idle" && member.orderAt > Math.max(rank, held.get(member.sessionId)?.until ?? 0))) ranks.set(member.sessionId, member.orderAt)
+    }
+  }
+  const sessions = input.sessions.map(session => {
+    if (session.parentId) return session
+    const id = session.sessionId
+    present.add(id)
+    const human = session.lastHumanAt ?? 0
+    const before = held.get(id)
+    const missed = session.state === "idle" && !session.queued && human > (before?.until ?? 0)
+    held.set(id, holdChat(before, human, session.queued ?? 0, input.now))
+    const rank = Math.max(ranks.get(id) ?? sessionOrderAt(session), session.since ?? 0, session.backAt ?? 0, missed ? human : 0)
+    ranks.set(id, rank)
+    return rank === sessionOrderAt(session) ? session : { ...session, orderAt: rank }
+  })
+  if (ranks.size > 2000) for (const id of ranks.keys()) if (!present.has(id)) { ranks.delete(id); held.delete(id) }
+  return { ...input, sessions }
+}
+
 function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
-  const input = canonicalized(raw)
+  const recentView = !!(raw.recent && raw.tabStyle && !raw.icons && !raw.activeOnly && !raw.newChatLabel && raw.newChat !== "row" && (raw.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT)
+  const whole = rankedChats(canonicalized(recentView ? { ...raw, activeOnly: true } : raw))
+  // What is tucked away or waits in Later stands in its group at the end, nowhere else.
+  const input: MultiInput = whole.sessions.some(isAway) ? { ...whole, sessions: whole.sessions.filter((session) => !isAway(session)) } : whole
   const g = input.glyphs ?? glyphs()
   const mk = marksFor(input.ascii)
-  const inner = (input.icons ? ICON_SIDEBAR_WIDTH : SIDEBAR_WIDTH) - 1 - PAD_X - 2
+  const inner = (input.icons ? ICON_SIDEBAR_WIDTH : input.width ?? SIDEBAR_WIDTH) - 1 - PAD_X - 2
   const picked = input.focused ? input.selected ?? input.current : undefined
   const unread = new Set(input.unread ?? [])
-  const botOf = new Map<string, { name: string; state: BotState; identity: BotListReport["bots"][number]["identity"] }>()
-  for (const bot of input.bots?.bots ?? []) for (const project of bot.projects) for (const member of project.sessions) botOf.set(member.sessionId, { name: bot.name, state: bot.state, identity: bot.identity })
-  // The chats of a bot of another app are sessions on its chat model: the row id names the host, as a bot's name does for its own.
+  const botOf = new Map<string, string>()
+  for (const bot of input.bots?.bots ?? []) for (const project of bot.projects) for (const member of project.sessions) botOf.set(member.sessionId, bot.name)
+  // The chats of a bot of another app are sessions on a model that reaches it: the row id names the host, as a bot's name does for its own.
   const externalHost = new Map<string, string>()
   for (const external of input.bots?.external ?? []) {
-    if (external.chat) externalHost.set(external.chat, externalBotId(external))
-    for (const project of external.projects ?? []) for (const member of project.sessions) botOf.set(member.sessionId, { name: externalBotId(external), state: external.state, identity: external.identity ?? { origin: external.origin } })
+    for (const model of [external.chat, ...(external.also ?? [])]) if (model) externalHost.set(model, externalBotId(external))
+    for (const project of external.projects ?? []) for (const member of project.sessions) botOf.set(member.sessionId, externalBotId(external))
   }
   // A chat of a bot lives under its bot: the project lists, their counts and their ranking leave it out (/sessions still lists it).
   const botNames = new Set((input.bots?.bots ?? []).map((bot) => bot.name))
   /** The host of a chat: a bot's name or an external bot's row id, from the report, the terminal's own note, the agent, or the chat model. */
-  const hostOf = (session: MultiSession): string | undefined => botOf.get(session.sessionId)?.name ?? input.chatBots?.get(session.sessionId) ?? (session.agent !== undefined && botNames.has(session.agent) ? session.agent : undefined) ?? (session.model ? externalHost.get(session.model.model) : undefined)
+  const hostOf = (session: MultiSession): string | undefined => botOf.get(session.sessionId) ?? input.chatBots?.get(session.sessionId) ?? (session.agent !== undefined && botNames.has(session.agent) ? session.agent : undefined) ?? (session.model ? externalHost.get(chatModel(session.model.model)) : undefined)
   const ofBot = (session: MultiSession) => hostOf(session) !== undefined
-  const known = new Map(input.sessions.map((session) => [session.sessionId, session]))
+  const known = new Map(whole.sessions.map((session) => [session.sessionId, session]))
+  const sections = shown(input)
+  const botsShown = sections.includes("bots") && (botNames.size > 0 || externalHost.size > 0 || (input.chatBots?.size ?? 0) > 0)
+  /** Whether the list has a place for a session of its own: under its bot, or in a folder the list draws. */
+  const stands = (session: MultiSession): boolean => {
+    if (session.parentId || (session.sessionId !== input.current && hiddenEmpty(session, input))) return false
+    if (botsShown && ofBot(session)) return true
+    if (!sections.includes("projects")) return sections.includes("sessions") && session.directory === input.directory
+    return input.scope === "folder" ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden })
+  }
+  /** Whether a family can hang from this session: it stands in the list, or under one that does. */
+  const drawn = new Map<SessionId, boolean>()
+  const canHold = (id: SessionId): boolean => {
+    const asked = drawn.get(id)
+    if (asked !== undefined) return asked
+    // A cycle answers for itself: no.
+    drawn.set(id, false)
+    const session = known.get(id)
+    const above = session?.launchedBy ?? session?.parentId
+    const holds = session === undefined ? botsShown && botOf.has(id) : !isAway(session) && (stands(session) || (above !== undefined && canHold(above)))
+    drawn.set(id, holds)
+    return holds
+  }
+  // The icons column has no families: a chat started from another one is told on that one's icon.
+  const families = familiesOf(input.sessions, canHold)
   const byHost = new Map<string, MultiSession[]>()
   for (const session of input.sessions) {
+    if (families.attached.has(session.sessionId)) continue
     const host = hostOf(session)
     if (host !== undefined) byHost.set(host, [...(byHost.get(host) ?? []), session])
   }
-  const projectInput: MultiInput = botNames.size || externalHost.size || input.chatBots?.size ? { ...input, sessions: input.sessions.filter((session) => !ofBot(session)) } : input
-  const mark = (session: MultiSession) => sessionMark(session as never, unread.has(session.sessionId) && session.sessionId !== input.current)
+  // What a sub-agent answers is for the chat that started it, so its end is never a reply to read.
+  const mark = (session: MultiSession) => sessionMark(session as never, unread.has(session.sessionId) && session.sessionId !== input.current && !session.parentId)
+  const isBusy = (session: MultiSession) => busyMark(mark(session))
+  const familyOf = (session: MultiSession): MultiSession[] => [session, ...families.under(session.sessionId)]
+  /** The session is the open one, or the open one is under it. */
+  const holds = (session: MultiSession) => session.sessionId === input.current || families.under(session.sessionId).some((member) => member.sessionId === input.current)
+  const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
+    const state = mark(member)
+    const visit = input.visits?.get(member.sessionId)
+    const conversation = !recentView && member.lastHumanAt !== undefined && !member.parentId ? sessionActivityAt(member) : 0
+    const recent = Math.max(visit?.at ?? 0, conversation)
+    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < 60 * 60_000)
+  })
+  const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
+  const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
   const symbol = (value: SessionMark): Span => markSymbol(value, { g, spinner: input.spinner, blink: input.blink, ascii: input.ascii })
   const names = new Map<string, string>()
   const entries: Entry[] = []
   const lead = (id: string): Line => id === input.current ? [{ text: "▌", fg: "primary" }, { text: " " }] : id === picked ? [{ text: mk.pick, fg: "muted" }, { text: " " }] : [{ text: "  " }]
-  const starts: Array<{ section: SidebarSection; id: string }> = []
-  let inSection: SidebarSection | undefined
+  const starts: Built["starts"] = []
+  let inSection: Built["starts"][number]["section"] | undefined
   const quiet = input.style === "quiet" && !input.icons
   const push: Push = (line, id, picture, fold, extra) => {
     if (id !== undefined && inSection && !starts.some((start) => start.section === inSection)) starts.push({ section: inSection, id })
@@ -368,138 +468,263 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   /** The `+` that ends a row a chat can be started from; its cells (and the blank before the rule) are the row's own hit zone. */
   const plus: Line = [{ text: " +", fg: "muted" }]
   /** Quiet: a bot's or external bot's `+` shows (and takes clicks) only while the keyboard is on it, a project's always; classic: on every row that can start a chat. */
-  const plusFor = (id: string): { line: Line; on: boolean } => !quiet || id === picked ? { line: plus, on: true } : { line: [], on: false }
-  const blankBetween = () => { if (entries.length) entries.push({ line: [] }) }
-  const heading = (title: string, count: number, stale = false) => { push(spread([{ text: title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
+  const plusFor = (_id: string): { line: Line; on: boolean } => ({ line: plus, on: true })
+  let tabRule: Line | undefined
+  const blankBetween = () => { if (entries.length && entries.at(-1)?.line !== tabRule) entries.push({ line: [] }) }
+  const nerd = !input.ascii && glyphModeOf(g) === "nerd"
+  const heading = (title: string, count: number, stale = false) => {
+    const prefix = !nerd ? "" : title === "Bots" ? "\u{f06a9} " : title === "Projects" ? "\uf07b " : ""
+    push(spread([{ text: prefix + title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
     entries.at(-1)!.heading = title
   }
   /** `slot` names the picture for the image layer when the terminal draws images: one per row. */
   const icon = (bot: { name: string; state?: BotState; identity: { shape?: never; color?: never } | BotListReport["bots"][number]["identity"] }, slot: string) => botIcon({ name: bot.name, shape: bot.identity.shape, color: bot.identity.color, ascii: input.ascii, state: bot.state, ...(input.faces ? { faces: { ...input.faces, slot: `${input.faces.slot}:${slot}` } } : {}) })
-  /** The icon cells of a session row: the bot's icon, else blanks of the same width. */
-  // The icon, then exactly one space: a glyph is its cell and the space, a picture its two cells and the space.
-  const pictured = Boolean(input.faces && !input.ascii && input.faces.capability.images && !input.faces.capability.ascii)
-  const gap = input.ascii || pictured ? 3 : 2
-  const iconSpan = (bot: { name: string; state?: BotState; identity: BotListReport["bots"][number]["identity"] } | undefined, slot: string): { span: Span; image?: NonNullable<BotIcon["image"]> } => {
-    if (!bot) return { span: { text: " ".repeat(gap) } }
-    const made = icon(bot, slot)
-    return { span: { text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }, ...(made.image ? { image: made.image } : {}) }
-  }
-
-  /** `iconed` false is a bot's own chat list: every row there is that bot's, so none repeats the icon and none leaves a blank for it. */
-  const sessionRows = (list: readonly MultiSession[], indent: string, iconed = true) => {
-    // Quiet: the icon column is kept only when a row of this list has a bot's icon. The remote mark goes on every remote chat's row and never on a project's header.
-    const roomed = !quiet || (iconed && list.some((session) => botOf.has(session.sessionId)))
-    for (const session of list) {
-      const value = mark(session)
-      const bot = iconed ? botOf.get(session.sessionId) : undefined
-      const room = iconed && input.bots && roomed ? gap : 0
-      names.set(session.sessionId, session.title || "Untitled session")
-      const made = iconSpan(bot, session.sessionId)
-      if (input.icons) {
-        const mark: Span = { ...symbol(value), text: `${symbol(value).text} ` }
-        push([mark, ...(bot ? [made.span] : [])], session.sessionId, made.image ? { col: lineWidth([mark]), at: made.image } : undefined)
+  /**
+   * The one shape of a chat's row, under a project or under a bot: its mark, its title and its time, each in the same column in both
+   * sections. `placed` is a bot's list, whose chats come from every folder: the folder's name stands muted before the time, only when
+   * it and the title both fit whole.
+   */
+  const sessionRows = (list: readonly ChatRow[], indent: string, placed = false) => {
+    const directories: string[] = []
+    for (const row of list) {
+      // A child hangs from its chat by a short branch; its own children, one step further in.
+      const branch = row.depth === 0 ? indent : `${indent}${"  ".repeat(row.depth - 1)}${"more" in row || row.last ? mk.branchLast : mk.branch} `
+      if ("more" in row) {
+        push(spread([{ text: branch, fg: "muted" }, { text: row.hidden > 0 ? `${quiet ? "" : "+ "}${row.hidden} more` : "show less", fg: "muted", bold: row.more === picked }], row.busy ? [{ text: `${row.busy} active`, fg: "warning" }] : [], inner), row.more)
         continue
       }
+      const { session, depth, fold } = row
+      const own = mark(session)
+      // A folded family is told on its chat's row: its mark moves while one of them works.
+      let value = own
+      let count = 0
+      if (input.icons || fold === "folded") {
+        const priority = (m: SessionMark) => waitsOnYou(m) ? 4 : m === "error" ? 3 : m === "running" ? 2 : m === "unread" ? 1 : 0
+        if (priority(own)) count++
+        for (const member of row.under) {
+          const next = mark(member)
+          if (priority(next) > priority(value)) { value = next; count = 1 }
+          else if (priority(next) && priority(next) === priority(value)) count++
+        }
+      }
+      names.set(session.sessionId, session.title || "Untitled session")
+      if (input.icons) {
+        push([{ ...symbol(value), text: `${symbol(value).text} ` }], session.sessionId)
+        continue
+      }
+      directories[depth] = session.directory
       const current = session.sessionId === input.current
       const idle = value === "idle" || value === "settled" || value === "queued"
       // A running row counts up from its turn's start (the tick that moves its spinner redraws it); the others show their age.
-      const age = value === "running" && session.since !== undefined && input.now >= session.since ? elapsedLabel(input.now - session.since) : relativeTime(input.now, sessionActivityAt(session))
-      const pr = session.lifecycle?.pr
+      // One in Later shows when it comes back.
+      const age = session.later ? untilLabel(input.now, session.later.until) : own === "running" && session.since !== undefined && input.now >= session.since ? elapsedLabel(input.now - session.since) : relativeTime(input.now, sessionActivityAt(session))
+      const linked = (chat: MultiSession) => (chat as SessionSummary).pr ?? chat.lifecycle?.pr
+      let pr = linked(session)
+      if (!pr && fold === "folded") for (const child of row.under) {
+        pr = linked(child)
+        if (pr) break
+      }
       // Compacting takes the time's place, and the sub-agents at work follow it (`↳2`), as in the one-folder list.
       const clock: Span = isCompacting(session) ? { text: "compacting", fg: "info" } : { text: age, fg: "muted" }
       // Quiet: a remote chat is one `@` before its age; its hub's name is in the top bar once it is open.
       const remote: Line = !quiet ? hubBadge(session) : session.hub ? [hubSign(input.ascii)] : []
-      const metaOf = (withNumber: boolean): Line => quiet ? [...remote, clock, ...agentsSpans(session, input.ascii), ...(pr ? prSpans(pr, withNumber) : [])] : [clock, ...remote, ...agentsSpans(session, input.ascii), ...(pr ? prSpans(pr, withNumber) : [])]
-      const used = indent.length + 2 + room
+      // Folded, the row counts the chats under it, in the color of the most urgent; open, they are right there. With no row of theirs, the count of its sub-agents at work stands.
+      const kids: Line = fold === "folded" ? [{ text: ` ${mk.child}${row.under.length}`, fg: row.under.some((member) => waitsOnYou(mark(member))) ? "warning" : row.under.some(isBusy) ? "primary" : "muted" }] : fold === "open" ? [] : agentsSpans(session, input.ascii)
+      if (count > 1) kids.unshift({ text: ` ${count}`, fg: symbol(value).fg ?? "muted" })
+      const metaOf = (withNumber: boolean): Line => quiet ? [...remote, clock, ...kids, ...(pr ? prSpans(pr, withNumber) : [])] : [clock, ...remote, ...kids, ...(pr ? prSpans(pr, withNumber) : [])]
+      const used = textWidth(branch) + 2
       // The PR state word keeps its place; when the title would be left with under ten cells the number goes first.
       const meta = pr && inner - used - lineWidth(metaOf(true)) - 2 < 10 ? metaOf(false) : metaOf(true)
-      const titleRoom = Math.max(4, inner - used - lineWidth(meta) - 2)
+      // A chat started in another folder than the one it hangs from says which; its title gives way for it.
+      const elsewhere = depth > 0 && session.directory !== directories[depth - 1] ? truncateName(baseName(session.directory), 12) : ""
+      const free = Math.max(4, inner - used - lineWidth(meta) - 2)
+      const away = elsewhere && free - textWidth(elsewhere) - 2 >= 8 ? elsewhere : ""
+      const titleRoom = away ? free - textWidth(away) - 2 : free
       const strong = current || session.sessionId === picked
       const label = rowLabel(session, { untitled: "Untitled session", marker: "Draft", ascii: input.ascii })
       // Quiet: titles read in the body color and break at a word; classic: idle titles are muted and cut at the cell.
       const title = quiet
         ? labelSpans({ ...label, text: truncateWords(label.text, titleRoom - (label.glyph ? textWidth(`${label.glyph} `) : label.marker ? textWidth(`${label.marker} · `) : 0)) }, titleRoom, { fg: strong || !idle ? "text" : "body", bold: strong })
         : labelSpans(label, titleRoom, { fg: strong || !idle ? "text" : "muted", bold: strong })
+      const folder = placed && depth === 0 && (input.projects?.eligible?.(session.directory) ?? true) ? baseName(session.directory) : ""
+      const named: Line = away ? [{ text: `${away}  `, fg: "muted" }] : folder && lineWidth(title) + textWidth(folder) + 2 <= titleRoom && !plainText(title).endsWith("…") ? [{ text: `${folder}  `, fg: "muted" }] : []
       // Quiet: an idle row has no mark at all; only a state worth seeing (working, waiting, unread, failed) takes the cell.
-      const markCells: Span = quiet && value === "idle" ? { text: "  " } : { ...symbol(value), text: `${symbol(value).text} ` }
-      const before: Line = [{ text: indent }, markCells]
-      push(spread([...before, ...(room ? [made.span] : []), ...title], meta, inner), session.sessionId, made.image ? { col: lineWidth(before), at: made.image } : undefined)
+      const markCells: Span = quiet && (value === "idle" || value === "settled") ? { text: "  " } : { ...symbol(value), text: `${symbol(value).text} ` }
+      // The arrow of a folded family takes the cells before the mark, which an open one leaves blank (a click there folds it).
+      const before: Span = fold === "folded" && depth === 0 && indent ? { text: `${mk.fold} ${indent.slice(2)}`, fg: "muted" } : { text: branch, fg: "muted" }
+      push(spread([before, markCells, ...title], [...named, ...meta], inner), session.sessionId, undefined, fold ? { col: Math.max(0, textWidth(branch) - 2), open: fold === "open" } : undefined, { holds: fold === "folded" && !current && row.under.some((member) => member.sessionId === input.current) })
     }
+  }
+
+  /**
+   * The rows of a list of chats with their families: the children of each under it, newest first, the first few and any that waits for
+   * you or holds the open session, then one `+ N more`. Sub-agents contribute to parent activity, not navigation rows.
+   */
+  const plan = (list: readonly MultiSession[], from: Families<MultiSession> = families): ChatRow[] => {
+    const rows: ChatRow[] = []
+    const add = (session: MultiSession, depth: number, last: boolean, inFolded: boolean) => {
+      const id = session.sessionId
+      const under = from.under(id)
+      const active = input.activeOnly && from === families
+      const children = input.icons || depth === FAMILY_LEVELS ? [] : depth === FAMILY_LEVELS - 1 ? under : from.childrenOf(id)
+      // A sub-agent has no row; the chats it started take its place.
+      const chats = (list: readonly MultiSession[]): MultiSession[] => list.flatMap((kid) => kid.parentId ? (children === under ? [] : chats(from.childrenOf(kid.sessionId))) : [kid])
+      const kids = chats(children).filter((kid) => !active || keep(kid))
+      const key = familyKey(id)
+      const any = (kid: MultiSession, match: (member: MultiSession) => boolean) => match(kid) || from.under(kid.sessionId).some(match)
+      const asks = (kid: MultiSession) => any(kid, (member) => waitsOnYou(mark(member)))
+      const open = !inFolded && (input.open.get(key) ?? (active || under.some((member) => !member.parentId || isBusy(member))))
+      const extra = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
+      const seen = kids.filter((kid, at) => only ? any(kid, (member) => only.has(member.sessionId)) : open ? active || at < FAMILY_PREVIEW + extra || asks(kid) || any(kid, (member) => member.sessionId === input.current) : asks(kid))
+      rows.push({ session, depth, last, under, ...(kids.length && !inFolded ? { fold: open ? "open" as const : "folded" as const } : {}) })
+      const hidden = kids.length - seen.length
+      const more = open && (hidden > 0 || (!active && extra > 0 && kids.length > FAMILY_PREVIEW))
+      for (const [at, kid] of seen.entries()) add(kid, depth + 1, at === seen.length - 1 && !more, !open)
+      if (more) {
+        const drawnKids = new Set(seen)
+        rows.push({ more: `${MORE}${key}`, depth: depth + 1, hidden, busy: kids.filter((kid) => !drawnKids.has(kid) && any(kid, isBusy)).length })
+      }
+    }
+    for (const session of list) add(session, 0, false, false)
+    return rows
   }
 
   /** A bot's chats in every folder, newest first: what the daemon reports for it, plus the listed sessions that belong to it. `host` is the bot's name or the external bot's row id. */
   const chatsOf = (host: string, projects: BotListReport["bots"][number]["projects"]): MultiSession[] => {
     const found = new Map<string, MultiSession>()
-    for (const project of projects) for (const member of project.sessions) found.set(member.sessionId, known.get(member.sessionId) ?? { sessionId: member.sessionId, title: member.title, state: (member.status === "running" ? "generating" : "idle") as MultiSession["state"], queued: 0, updatedAt: member.updatedAt, ...(member.orderAt !== undefined ? { orderAt: member.orderAt } : {}), directory: project.directory })
+    for (const project of projects) for (const member of project.sessions) found.set(member.sessionId, known.get(member.sessionId) ?? { sessionId: member.sessionId, title: member.title, state: (member.status === "running" ? "generating" : member.status.startsWith("waiting_") ? "waiting_approval" : "idle") as MultiSession["state"], queued: 0, updatedAt: member.updatedAt, ...(member.orderAt !== undefined ? { orderAt: member.orderAt } : {}), directory: input.projects?.canonical?.(project.directory) ?? project.directory })
     for (const session of byHost.get(host) ?? []) if (!found.has(session.sessionId)) found.set(session.sessionId, session)
-    return [...found.values()].filter((session) => session.archivedAt === undefined && (session.sessionId === input.current || !hiddenEmpty(session, input))).sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
+    if (input.chatRanks) for (const [id, row] of found) {
+      const rank = input.chatRanks.get(id) ?? sessionOrderAt(row)
+      input.chatRanks.set(id, rank)
+      if (rank !== sessionOrderAt(row)) found.set(id, { ...row, orderAt: rank })
+    }
+    return [...found.values()].filter((session) => !isAway(session) && !families.attached.has(session.sessionId) && (session.sessionId === input.current || !hiddenEmpty(session, input)) && keep(session)).sort((a, b) => sessionOrderAt(b) - sessionOrderAt(a) || a.sessionId.localeCompare(b.sessionId))
   }
   /**
-   * The folding row under a bot and, when open, its chats: the same preview and `+ N more` row as a project's group. It starts
-   * open for a MendCode bot and folded for a bot of another app (`startsOpen`), and only a fold by hand changes that: which chat
-   * is open never does.
+   * A bot's own row, shaped as a project's: the fold arrow, its icon and name, then its state, how many chats it has here and the `+`.
+   * The name is never cut while the state's word can give way to its mark alone.
    */
-  const botChats = (host: string, label: string, projects: BotListReport["bots"][number]["projects"], indent = "", startsOpen = true) => {
-    if (input.icons) return
-    const chats = chatsOf(host, projects)
-    if (!chats.length) return
+  const botRow = ({ id, name, made, state, origin = "", total, open, holds, pickable }: { id: string; name: string; made: BotIcon; state: ShownState; origin?: string; total: number; /** Absent, the bot has nothing to fold. */ open?: boolean | undefined; holds?: boolean; /** False for a bot that cannot be chatted with: a plain line. */ pickable: boolean }) => {
+    const fold: Span = { text: open === undefined ? "  " : `${open ? mk.unfold : mk.fold} `, fg: "muted" }
+    const iconCells: Span = { text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }
+    const ends = pickable ? plusFor(id) : { line: [], on: false }
+    const rightOf = (word: boolean): Line => [{ text: `${botStateMark(state, mk)}${word ? ` ${STATE_WORD[state]}` : ""}`, fg: STATE_FG[state] }, ...(total ? [{ text: `  ${total}`, fg: "muted" as const }] : []), ...ends.line]
+    const roomOf = (right: Line) => inner - lineWidth([fold, iconCells]) - lineWidth(right) - 2
+    const compact: Line = [...(state === "idle" ? [] : [{ text: STATE_WORD[state], fg: STATE_FG[state] }]), ...ends.line]
+    const right = quiet ? compact : textWidth(name) <= roomOf(rightOf(true)) ? rightOf(true) : rightOf(false)
+    const room = roomOf(right)
+    const from = origin && textWidth(name) + textWidth(origin) + 2 <= room ? [{ text: `  ${origin}`, fg: "muted" as const }] : []
+    push(spread([fold, iconCells, { text: wholeParts(name, Math.max(3, room)), fg: pickable ? "text" : "muted", bold: pickable && (quiet || open === true || id === picked) }, ...from], right, inner), pickable ? id : undefined, made.image ? { col: 2, at: made.image } : undefined, open === undefined ? undefined : { col: 0, open }, { holds: holds === true, plus: ends.on })
+  }
+  /** The chats under a bot's open row: the same preview and `+ N more` row as a project's group. */
+  const botChats = (host: string, chats: readonly MultiSession[]) => {
     const key = hostKey(host)
-    const id = `${BOT_CHATS}${host}`
-    const busy = (session: MultiSession) => busyMark(mark(session))
-    const open = input.open.get(key) ?? startsOpen
-    const limit = input.previewCount ?? DEFAULT_PREVIEW
-    const expanded = input.expanded?.has(key) === true
-    const more = expanded ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
-    const collapsed = preview(chats, limit, input.current)
-    const rows = !open ? [] : only ? chats.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(chats, collapsed, more) : collapsed
-    const drawn = new Set(rows.map((session) => session.sessionId))
-    names.set(id, `${label} chats`)
-    push(spread([{ text: `  ${indent}` }, { text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: "chats", fg: "muted", bold: id === picked }], headerCount(chats.filter((session) => busy(session) && !drawn.has(session.sessionId)).length, chats.length), inner), id, undefined, { col: 2 + indent.length, open }, { holds: !open && chats.some((session) => session.sessionId === input.current) })
-    if (!open) return
-    sessionRows(rows, `    ${indent}`, false)
+    const limit = input.activeOnly ? chats.length : input.previewCount ?? DEFAULT_PREVIEW
+    const more = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
+    const collapsed = preview(chats, limit, holds)
+    const rows = only ? chats.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(chats, collapsed, more) : collapsed
+    sessionRows(plan(rows), "  ", true)
     const hidden = chats.length - rows.length
     if (hidden > 0 || (more > 0 && chats.length > limit)) {
-      const more = `${BOT_MORE}${host}`
-      push([{ text: `      ${indent}` }, { text: hidden > 0 ? `${quiet ? "" : "+ "}${hidden} more` : "show less", fg: "muted", bold: more === picked }], more)
+      const id = `${BOT_MORE}${host}`
+      push([{ text: "    " }, { text: hidden > 0 ? `${quiet ? "" : "+ "}${hidden} more` : "show less", fg: "muted", bold: id === picked }], id)
     }
   }
+  const holdsOpen = (chats: readonly MultiSession[]) => chats.some(holds)
 
-  const sections = shown(input)
-  // The projects in rank order, worked out once per build: the button row counts their sessions and the projects section draws them.
+  /**
+   * A bot of another app. It starts open when it works or was used in the last day, folded otherwise. Its rows are what it does in its own
+   * app (read-only, the running ones first, then the newest it finished while there is room) and its chats here.
+   */
+  const externalBot = (external: ExternalBotInfo, startsOpen: boolean) => {
+    const id = externalBotId(external)
+    const identity = external.identity ?? { origin: external.origin }
+    const chats = chatsOf(id, external.projects ?? [])
+    // The task its app says it is on comes first when no running session carries its name.
+    const doing = external.doing?.title && !external.activity?.some((session) => session.title?.trim() === external.doing!.title) ? external.doing : undefined
+    const running = (external.activity ?? []).slice(0, doing ? ACTIVITY_ROWS - 1 : ACTIVITY_ROWS)
+    const left = ACTIVITY_ROWS - running.length - (doing ? 1 : 0) - chats.length
+    const rows = [...running.map((session) => ({ session, live: true })), ...(input.activeOnly || left <= 0 ? [] : (external.recent ?? []).slice(0, left)).map((session) => ({ session, live: false }))]
+    const open = chats.length || rows.length || doing ? input.open.get(id) ?? startsOpen : undefined
+    names.set(id, external.name)
+    // An imported bot keeps its glyph: no picture is made for it.
+    botRow({ id, name: external.name, made: botIcon({ name: external.name, shape: identity.shape, color: identity.color, ascii: input.ascii }), state: shownState(external), total: chats.length, open, holds: open === false && holdsOpen(chats), pickable: external.chat !== undefined })
+    if (!open) return
+    const appRow = (lead: Span, title: string, at: number | undefined, id?: string) => {
+      const age: Line = at !== undefined ? [{ text: relativeTime(input.now, at), fg: "muted" }] : []
+      const room = Math.max(4, inner - 4 - lineWidth(age) - 2)
+      push(spread([{ text: "  " }, lead, { text: quiet ? truncateWords(title, room) : truncateEnd(title, room), fg: lead.fg === "primary" || id !== undefined && id === picked ? "text" : "muted", bold: id !== undefined && id === picked }], age, inner), id)
+    }
+    const spinning: Span = { text: `${input.spinner || g.running} `, fg: "primary" }
+    if (doing) appRow(spinning, doing.title!, doing.since)
+    for (const { session, live } of rows) {
+      const title = session.title?.trim() || (session.source ? `${session.source} session` : "session")
+      const rowId = externalActivityId(external, session.id)
+      names.set(rowId, title)
+      appRow(live ? spinning : { text: `${mk.bullet} `, fg: "muted" }, title, session.activeAt ?? session.startedAt ?? input.now, rowId)
+    }
+    if (chats.length) botChats(id, chats)
+  }
+
+  // The projects in rank order, worked out once per build: the top row's numbers and the projects section read them.
   let rankedOnce: ReturnType<typeof directoriesOf> | undefined
-  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : directoriesOf(projectInput, (session) => busyMark(mark(session))))
-  // The button row: New chat (it opens the folder picker, the open folder first), the Active switch, and whatever else the profile lists.
+  /** Beside the bots a project is listed for its own chats: one whose chats are all a bot's (the opened folder too) has no row. */
+  const withChats = (ranked: ReturnType<typeof directoriesOf>): ReturnType<typeof directoriesOf> => {
+    if (input.activeOnly) {
+      const all = ranked.all.filter((directory) => live(projectInput.sessions, directory, input).length > 0)
+      return { ...ranked, all, shown: all, rest: [] }
+    }
+    if (input.scope === "folder" || (!botsShown && !input.sessions.some((session) => session.directory === input.directory && families.attached.has(session.sessionId)))) return ranked
+    const has = (directory: string) => live(projectInput.sessions, directory, input).length > 0
+    if (has(input.directory)) return ranked
+    const keep = (directory: string) => directory !== input.directory
+    return { ...ranked, shown: ranked.shown.filter(keep), rest: ranked.rest.filter(keep), all: ranked.all.filter(keep) }
+  }
+  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, (session) => familyOf(session).some(isBusy))))
+  // The button row: New chat (it opens the folder picker, the open folder first) and whatever else the profile lists.
   if (!input.icons && sections.length) {
     const words = newChatWords(input.newChatLabel)
     names.set(NEW_CHAT_ID, words)
-    // What works and what waits for you now, among the sessions the list can show (a folder it never lists, a child under its parent
-    // or a resting workflow has no row to find): the Active button's number, or the numbers an extension's `sidebar.top` view is given.
-    let working = 0
-    let asking = 0
-    for (const session of listedSessions({ input, projectInput, sections, ranked: rankedNow, ofBot })) {
-      const mark = sessionMark(session as never, false)
-      if (mark === "running") working++
-      else if (waitsOnYou(mark)) asking++
+    /** What works and what waits for you now among the sessions the list can show, folded or not: the numbers an extension's `sidebar.top` view is given. */
+    const numbers = () => {
+      const roots = [
+        ...(sections.includes("projects") ? rankedNow().all.flatMap((directory) => live(projectInput.sessions, directory, input)) : sections.includes("sessions") ? live(projectInput.sessions, input.directory, input) : []),
+        ...(botsShown ? input.sessions.filter((session) => ofBot(session) && !families.attached.has(session.sessionId)) : []),
+      ]
+      const marks = roots.flatMap(familyOf).map(mark)
+      return { working: marks.filter((value) => value === "running").length, asking: marks.filter(waitsOnYou).length }
     }
-    const live = input.working !== false
-    const spinner = input.spinner || g.running
-    const on = NEW_CHAT_ID === picked
     // An extension's `sidebar.top` view draws the whole row; the first stop stays the one that opens the folder picker.
-    const custom = input.top?.({ label: words, style: input.newChat === "row" ? "row" : "button", working: live ? working : 0, waiting: live ? asking : 0, spinner, selected: on, showWorking: live, active: working + asking, activeOnly: input.activeOnly === true }, { width: inner })
+    const custom = input.top ? (() => {
+      const { working, asking } = numbers()
+      const told = input.working !== false
+      return input.top({ label: words, style: input.newChat === "row" ? "row" : "button", working: told ? working : 0, waiting: told ? asking : 0, spinner: input.spinner || g.running, selected: NEW_CHAT_ID === picked, showWorking: told, active: working + asking, activeOnly: input.activeOnly === true }, { width: inner })
+    })() : undefined
     if (custom) {
       push(custom.line, NEW_CHAT_ID)
       if (custom.work) entries.at(-1)!.work = { col: custom.work.from, width: custom.work.to - custom.work.from }
+    } else if (input.tabStyle && !raw.activeOnly && !input.newChatLabel && input.newChat !== "row" && (input.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT) {
+      const tabs = sidebarTabs(inner, input.tabStyle, !!input.recent, picked, input.ascii)
+      push(tabs.line, tabs.spans[0]!.id)
+      const row = entries.at(-1)!
+      row.buttons = tabs.spans
+      delete row.fill
+      if (picked && tabs.spans.some(span => span.id === picked)) row.lead = lead(picked)
+      tabRule = tabs.rule
+      push(tabRule)
     } else {
       const views: ButtonView[] = []
       for (const spec of buttonSpecs(input.buttons ?? SIDEBAR_BUTTONS_DEFAULT)) {
         const icon = (name: string | undefined, fallback: string) => resolveButtonIcon(name ?? fallback, mk, input.ascii)
         if (spec.token === "newChat") views.push({ id: NEW_CHAT_ID, icon: icon(spec.icon, "+"), label: `${spec.label ?? words}${input.newChat === "row" ? "…" : ""}`, lit: false })
         else if (spec.token === "active") {
-          // A still icon: a primary dot while something works, a `?` while something only waits for you, a muted dot otherwise (the rows'
-          // own marks show what moves); the lit button also says its name.
+          const id = buttonId(spec.token)
+          const label = spec.label ?? "Active"
+          const { working, asking } = numbers()
           const count = working + asking
-          views.push({ id: ACTIVE_TOGGLE_ID, icon: spec.icon ? icon(spec.icon, "dot") : live && !working && asking ? g.ask : mk.dot, iconFg: spec.icon || !live ? undefined : working ? "primary" : asking ? "warning" : "muted", ...(spec.label ? { label: spec.label } : { litLabel: "Active" }), ...(live && count ? { count } : {}), lit: input.activeOnly === true })
-          names.set(ACTIVE_TOGGLE_ID, input.activeOnly ? "Active sessions" : "All sessions")
+          views.push({ id, icon: icon(spec.icon, "dot"), label, ...(input.working !== false && count ? { count } : {}), lit: input.activeOnly === true })
+          names.set(id, label)
         } else {
           const id = buttonId(spec.token)
           const extension = sidebarButtonExtension(spec.token)
@@ -521,6 +746,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       }
     }
   }
+  const groups = input.icons || (tabRule && input.recent) ? [] : PLACES.flatMap(({ place, title }) => {
+    const group = input.places?.[place]
+    return group?.count ? [{ place, title, count: group.count, rows: group.rows }] : []
+  })
   for (const section of sections) {
     inSection = section
     if (section.startsWith("sidebar:")) {
@@ -531,63 +760,56 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         for (const row of rows) push([...row])
       }
     } else if (section === "bots") {
-      const bots = input.bots!
-      if (!input.icons) { blankBetween(); heading("Bots", bots.bots.length + bots.external.length, input.stale?.bots === true || bots.external.some((bot) => bot.stale === true)) }
-      else blankBetween()
+      const chatsOfBot = (external: ExternalBotInfo) => chatsOf(externalBotId(external), external.projects ?? [])
+      const report = input.bots!
+      const busyState = (bot: { state: ShownState }) => bot.state === "working" || bot.state === "waiting"
+      const liveExternal = (bot: ExternalBotInfo) => busyState(bot) || !!bot.doing?.title || !!bot.activity?.length
+      const bots = input.activeOnly ? {
+        bots: report.bots.filter((bot) => busyState(bot) || chatsOf(bot.name, bot.projects).length),
+        external: report.external.filter((bot) => liveExternal(bot) || chatsOfBot(bot).length),
+      } : report
+      if (input.activeOnly && !bots.bots.length && !bots.external.length) continue
+      blankBetween()
+      if (!input.icons) heading("Bots", bots.bots.length + bots.external.length, input.stale?.bots === true || bots.external.some((bot) => bot.stale === true))
       if (!bots.bots.length && !bots.external.length && !input.icons) push([{ text: "No bots · /bot new <name>", fg: "muted" }])
       for (const bot of bots.bots) {
-        names.set(`${BOT}${bot.name}`, bot.name)
-        const made = icon(bot, `${BOT}${bot.name}`)
-        const stateMark = botStateMark(bot.state, mk)
-        const fg = STATE_FG[bot.state]
-        const iconCells: Span = { text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }
-        const picture = made.image ? { col: 0, at: made.image } : undefined
-        if (input.icons) { push([iconCells, { text: stateMark, fg }], `${BOT}${bot.name}`, picture); continue }
-        const botPlus = plusFor(`${BOT}${bot.name}`)
-        const right: Line = [{ text: `${stateMark} ${STATE_WORD[bot.state]}`, fg }, ...botPlus.line]
-        const room = inner - lineWidth(right) - 2 - lineWidth([iconCells])
-        const name = truncateEnd(bot.name, Math.max(3, room))
-        const originRoom = room - lineWidth([{ text: name }]) - 2
-        const origin = originRoom >= 3 ? [{ text: `  ${truncateEnd(bot.identity.origin, originRoom)}`, fg: "muted" as const }] : []
-        push(spread([iconCells, { text: name, fg: "text", bold: quiet || `${BOT}${bot.name}` === picked }, ...origin], right, inner), `${BOT}${bot.name}`, picture, undefined, { plus: botPlus.on })
-        botChats(bot.name, bot.name, bot.projects)
+        const id = `${BOT}${bot.name}`
+        const name = bot.identity.displayName ?? bot.name
+        names.set(id, name)
+        const made = icon(bot, id)
+        if (input.icons) { push([{ text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }, { text: botStateMark(bot.state, mk), fg: STATE_FG[bot.state] }], id, made.image ? { col: 0, at: made.image } : undefined); continue }
+        const chats = chatsOf(bot.name, bot.projects)
+        const autoOpen = !quiet || input.activeOnly || busyState(bot) || holdsOpen(chats) || chats.some(chat => isBusy(chat) || mark(chat) === "unread")
+        const open = chats.length ? input.open.get(hostKey(bot.name)) ?? autoOpen : undefined
+        botRow({ id, name, made, state: bot.state, origin: bot.identity.origin, total: chats.length, open, holds: open === false && holdsOpen(chats), pickable: true })
+        if (open) botChats(bot.name, chats)
       }
-      // The bots of another app list under one foldable row per origin: folded, only the ones with a chat that works or was active in the last day show.
+      // The bots of another app list under one foldable label per origin: folded, only the ones with a chat that works or was active in the last day show.
       const origins = new Map<string, ExternalBotInfo[]>()
-      for (const external of input.icons ? [] : bots.external) origins.set(external.origin, [...(origins.get(external.origin) ?? []), external])
-      for (const [origin, members] of origins) {
-        const groupId = `${XGROUP}${origin}`
-        const chatsOfBot = (external: ExternalBotInfo) => chatsOf(externalBotId(external), external.projects ?? [])
-        const lately = (external: ExternalBotInfo) => external.state !== "idle" || (external.recent ?? []).some((chat) => input.now - (chat.activeAt ?? chat.startedAt ?? 0) <= DAY_MS) || chatsOfBot(external).some((session) => busyMark(mark(session)) || input.now - sessionActivityAt(session as never) <= DAY_MS)
-        const recent = members.filter(lately)
+      for (const external of input.icons ? [] : bots.external) {
+        const key = external.place === "cloud" ? `${external.origin}:cloud` : external.origin
+        origins.set(key, [...(origins.get(key) ?? []), external])
+      }
+      for (const [key, members] of origins) {
+        const groupId = `${XGROUP}${key}`
+        const place = members.find((external) => external.place)?.place
+        const origin = `${members[0]!.origin}${place ? ` · ${place}` : ""}`
+        const lately = (external: ExternalBotInfo) => external.state !== "idle" || (external.recent ?? []).some((chat) => input.now - (chat.activeAt ?? chat.startedAt ?? 0) <= DAY_MS) || chatsOfBot(external).some((session) => familyOf(session).some(isBusy) || input.now - lastUsed(session) <= DAY_MS)
+        // The account of a whole team has most of its bots used today: those at work always show, the rest by their newest chat.
+        const busyBot = (external: ExternalBotInfo) => (input.activeOnly ? liveExternal(external) : external.state !== "idle") || chatsOfBot(external).some((session) => familyOf(session).some(isBusy))
+        const usedAt = (external: ExternalBotInfo) => Math.max(0, ...(external.recent ?? []).map((chat) => chat.activeAt ?? chat.startedAt ?? 0), ...chatsOfBot(external).map(lastUsed))
+        const used = input.activeOnly ? members : members.filter(lately)
+        const busyBots = used.filter(busyBot)
+        const recent = input.activeOnly || used.length <= FOLDED_BOTS ? used : [...busyBots, ...used.filter((external) => !busyBot(external)).sort((a, b) => usedAt(b) - usedAt(a)).slice(0, Math.max(0, FOLDED_BOTS - busyBots.length))]
         const open = input.open.get(groupId) ?? false
+        // The app is a label like the section's own; its bots are the rows that stand where projects do.
         names.set(groupId, `${origin} bots`)
-        const holds = { holds: !open && members.some((external) => !recent.includes(external) && chatsOfBot(external).some((session) => session.sessionId === input.current)) }
-        const activeNow: Line = !open && recent.length ? [{ text: `${recent.length} active`, fg: "warning" }] : []
-        // Quiet: the app's name reads like a project's, its count in the right column; classic: `relay · 39` in one muted run.
-        if (quiet) push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(origin, inner - 14), fg: "text", bold: true }], [...activeNow, ...(activeNow.length ? [{ text: " " }] : []), { text: String(members.length), fg: "muted" }], inner), groupId, undefined, { col: 0, open }, holds)
-        else push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: `${truncateEnd(origin, inner - 12)} · ${members.length}`, fg: "muted", bold: groupId === picked }], activeNow, inner), groupId, undefined, { col: 0, open }, holds)
+        const bar = { holds: !open && members.some((external) => !recent.includes(external) && holdsOpen(chatsOfBot(external))) }
+        const activeNow: Line = !open && busyBots.length ? [{ text: `${busyBots.length} active `, fg: "warning" }] : []
+        push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: truncateName(origin, inner - 14), fg: "muted", bold: groupId === picked }], [...activeNow, { text: String(members.length), fg: "muted" }], inner), groupId, undefined, { col: 0, open }, bar)
         for (const external of open ? members : recent) {
-          const stateMark = botStateMark(external.state, mk)
-          const identity = external.identity ?? { origin: external.origin }
-          // An imported bot keeps its glyph: it has no row to pick, so no picture is placed for it.
-          const made = botIcon({ name: external.name, shape: identity.shape, color: identity.color, ascii: input.ascii })
-          // One a connector can chat with is a row to pick (Enter chats, `o` opens its page); one it cannot stays a plain line.
-          const row = external.chat ? externalBotId(external) : undefined
-          const rowPlus = row ? plusFor(row) : { line: [], on: false }
-          push(spread([{ text: "  " }, { text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }, { text: truncateEnd(external.name, 14), fg: row ? "text" : "muted", bold: row !== undefined && row === picked }], [{ text: `${stateMark} ${STATE_WORD[external.state]}`, fg: STATE_FG[external.state] }, ...rowPlus.line], inner), row, undefined, undefined, rowPlus.on ? { plus: true } : undefined)
-          // What it does in its own app right now: one read-only row per session running there, newest first.
-          // Under the running ones, the newest it finished there (its page lists more), so its own chats are findable here too.
-          const running = (external.activity ?? []).slice(0, ACTIVITY_ROWS)
-          const rows = [...running.map((session) => ({ session, live: true })), ...(external.recent ?? []).slice(0, ACTIVITY_ROWS - running.length).map((session) => ({ session, live: false }))]
-          for (const { session, live } of rows) {
-            const id = externalActivityId(external, session.id)
-            const age: Line = [{ text: relativeTime(input.now, session.activeAt ?? session.startedAt ?? input.now), fg: "muted" }]
-            const title = session.title?.trim() || (session.source ? `${session.source} session` : "session")
-            names.set(id, title)
-            push(spread([{ text: "    " }, live ? { text: `${input.spinner || g.running} `, fg: "primary" } : { text: mk.bullet + " ", fg: "muted" }, { text: truncateEnd(title, Math.max(4, inner - 6 - lineWidth(age) - 2)), fg: id === picked ? "text" : "muted", bold: id === picked }], age, inner), id)
-          }
-          if (row) botChats(row, external.name, external.projects ?? [], "  ", false)
+          const chats = chatsOfBot(external)
+          externalBot(external, !!input.activeOnly || (quiet ? liveExternal(external) || holdsOpen(chats) || chats.some(chat => isBusy(chat) || mark(chat) === "unread") : lately(external)))
         }
       }
     } else if (section === "projects") {
@@ -596,16 +818,18 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // The list is the ranking, newest first: the shown ones and the revealed page of the rest in ranking order, so an old opened folder never goes ahead of newer ones.
       const visible = new Set([...ranked.shown, ...ranked.rest.slice(0, extra)])
       const directories = ranked.all.filter((directory) => visible.has(directory))
+      if (input.activeOnly && !directories.length) continue
       const labels = groupLabels(directories)
       if (!input.icons) { blankBetween(); heading("Projects", ranked.shown.length + ranked.rest.length, input.stale?.projects === true) }
       else blankBetween()
+      if (!directories.length && !input.icons) push([{ text: "No sessions yet", fg: "muted" }])
       // An automatic count fills the height: a group that would not fit is taken back, and with it every plain one after it.
       const auto = !input.icons && input.scope === "all" && input.projects?.count === 0
       // In the automatic count a page reveals projects past the height's cut: this many more are drawn after it.
       let spare = extra
       let revealedPast = 0
-      const room = input.height - (input.header === false ? 0 : 2) - 1
-      const ownBusy = (session: MultiSession) => busyMark(mark(session))
+      const room = input.height - (input.header === false ? 0 : 2) - 1 - (groups.length ? groups.length + 1 : 0)
+      const ownBusy = (session: MultiSession) => familyOf(session).some(isBusy)
       const recentMs = (input.recentDays ?? DEFAULT_RECENT_DAYS) > 0 ? (input.recentDays ?? DEFAULT_RECENT_DAYS) * DAY_MS : Number.POSITIVE_INFINITY
       let cutAt = -1
       let listed = 0
@@ -613,9 +837,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       for (const [at, directory] of directories.entries()) {
         const list = live(projectInput.sessions, directory, input)
         // The opened, busy and used-today folders show past the height cut as they do past the count.
-        const forced = directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
+        const forced = input.activeOnly || directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
         // Quiet, automatic count: past a few folded projects the rest wait behind the more-projects row, so the list never ends in a wall of names.
-        const lately = quiet && (forced || list.some((session) => session.sessionId === input.current || input.now - sessionActivityAt(session as never) <= FRESH_MS))
+        const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS))
         if (auto && quiet && cutAt < 0 && !forced && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS) cutAt = at
         if (auto && cutAt >= 0 && !forced) {
           if (spare <= 0) continue
@@ -631,18 +855,19 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         const expanded = !input.icons && input.expanded?.has(directory) === true
         const more = expanded ? Number.POSITIVE_INFINITY : input.icons ? 0 : input.revealed?.get(directory) ?? 0
         // Sessions older than the window wait behind the more row; the open and pinned ones show at any age.
-        const keep = (session: MultiSession) => session.sessionId === input.current || session.lifecycle?.pinnedAt !== undefined
-        const recent = input.icons || recentMs === Number.POSITIVE_INFINITY ? list : list.filter((session) => keep(session) || input.now - sessionActivityAt(session as never) <= recentMs)
-        const collapsed = input.icons ? list : preview(recent, limit, input.current)
+        const keep = (session: MultiSession) => holds(session) || session.lifecycle?.pinnedAt !== undefined
+        const recent = input.icons || recentMs === Number.POSITIVE_INFINITY ? list : list.filter((session) => keep(session) || input.now - Math.max(lastUsed(session), session.backAt ?? 0) <= recentMs)
+        const collapsed = input.icons || input.activeOnly ? list : preview(recent, limit, holds)
         const rows = !open ? [] : only ? list.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(list, collapsed, more) : collapsed
+        const planned = plan(rows)
         if (!input.icons) {
           const id = `${GROUP}${directory}`
           names.set(id, labels.get(directory) ?? baseName(directory))
-          const holdsCurrent = list.some((session) => session.sessionId === input.current)
-          const drawn = new Set(rows.map((session) => session.sessionId))
+          const holdsCurrent = holdsOpen(list)
+          const drawn = new Set(planned.flatMap((row) => "session" in row ? [row.session.sessionId] : []))
           // The sessions that work or wait without a row of their own (folded, or past the preview) are counted here, never added as rows.
           // A project's header never carries the remote mark: the folder is local even when some of its chats run on a hub, so only those chats' rows are marked.
-          const count = headerCount(list.filter((session) => ownBusy(session) && !drawn.has(session.sessionId)).length, list.length)
+          const count = headerCount(list.flatMap(familyOf).filter((session) => isBusy(session) && !drawn.has(session.sessionId)).length, list.length)
           const label = labels.get(directory) ?? baseName(directory)
           if (quiet) {
             // The name is the anchor (bold while its sessions show), cut at both ends; the count lines up with the ages under it.
@@ -656,7 +881,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         }
         if (open) {
           if (!list.length && !input.icons) push([{ text: "  No sessions yet", fg: "muted" }])
-          sessionRows(rows, input.icons ? "" : "  ")
+          sessionRows(planned, input.icons ? "" : "  ")
           const hidden = list.length - rows.length
           if (hidden > 0 || (more > 0 && list.length > collapsed.length)) {
             const id = `${MORE}${directory}`
@@ -681,17 +906,32 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         push([{ text: "  " }, { text: waiting > 0 ? `${quiet ? "" : "+ "}${waiting} more projects` : "show fewer", fg: "muted", bold: MORE_PROJECTS === picked }], MORE_PROJECTS)
       }
     } else {
-      blankBetween()
       const loose = live(projectInput.sessions, input.directory, input)
+      if (input.activeOnly && !loose.length) continue
+      blankBetween()
       if (!input.icons) heading("Sessions", loose.length)
       if (!loose.length && !input.icons) push([{ text: "No sessions yet", fg: "muted" }])
-      sessionRows(loose, "")
+      sessionRows(plan(loose), "")
     }
   }
-  if (input.activeOnly && !input.icons && !listedSessions({ input, projectInput, sections, ranked: rankedNow, ofBot }).some((session) => isActiveSession(session, input.now))) {
-    // Recent idle sessions count as active too, so this shows only when none worked lately either.
-    blankBetween()
-    push([{ text: "Nothing is working or waiting", fg: "muted" }])
+  // At the end, folded and counted: the chats left for later and the ones tucked away. A group's chats are asked for when it opens.
+  const opened = known.get(input.current as SessionId)
+  const openedIn = opened && awayIn(opened)
+  for (const [at, { place, title, count, rows }] of groups.entries()) {
+    inSection = PLACE
+    if (at === 0 || place === "tucked") blankBetween()
+    const id = placeId(place)
+    const open = input.open.get(id) ?? false
+    names.set(id, title)
+    const label = nerd && place === "tucked" ? `\uf187 ${title}` : title
+    push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: label, fg: "muted", bold: id === picked }], [{ text: String(count), fg: "muted" }], inner), id, undefined, { col: 0, open }, { holds: !open && openedIn === place })
+    if (!open) continue
+    const held = only ? rows.filter((session) => only.has(session.sessionId)) : rows
+    const ids = new Set(held.map((session) => session.sessionId as string))
+    const kin = familiesOf(held, (parent) => ids.has(parent))
+    sessionRows(plan(held.filter((session) => !kin.attached.has(session.sessionId)), kin), "  ", true)
+    const more = `${MORE}${id}`
+    if (count > rows.length) push([{ text: "    " }, { text: rows.length ? `${quiet ? "" : "+ "}${count - rows.length} more` : "loading", fg: "muted", bold: more === picked }], more)
   }
   if (!sections.length) {
     push([{ text: "Nothing shown", fg: "muted" }])
@@ -709,13 +949,9 @@ export function multiStops(input: MultiInput): string[] {
 export function multiSectionStarts(input: MultiInput): string[] {
   return build(input).starts.map((start) => start.id)
 }
-/**
- * Whether the row folds, as drawn now: `open` or `folded` for a project, a bot's chats or an origin's bots (a bot's own row answers
- * for its chats row), undefined for a row that does not fold.
- */
+/** Whether the row folds, as drawn now: `open` or `folded` for a project, a bot or an origin's bots; undefined for a row that does not fold. */
 export function multiFoldState(input: MultiInput, id: string): "open" | "folded" | undefined {
-  const target = isBotId(id) ? `${BOT_CHATS}${botName(id)}` : isExternalBotId(id) ? `${BOT_CHATS}${id}` : id
-  const fold = build(input).entries.find((entry) => entry.id === target)?.fold
+  const fold = build(input).entries.find((entry) => entry.id === id)?.fold
   return fold ? (fold.open ? "open" : "folded") : undefined
 }
 
@@ -723,7 +959,7 @@ export function multiFoldState(input: MultiInput, id: string): "open" | "folded"
 export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Array<{ row: number; id: string; /** The cells (from the sidebar's left edge) of the ▸/▾ glyph of a folding row. */ fold?: { from: number; to: number }; /** The cells of the `+` that ends a row a chat can be started from. */ plus?: { from: number; to: number }; /** The cells of the working-sessions chip an extension's `sidebar.top` row marks. */ work?: { from: number; to: number }; /** The cells of one button of the top row, from the sidebar's left edge. */ span?: { from: number; to: number } }>; /** The bots' pictures at the sidebar's own row and column; empty unless `faces` was given. */ images: ImagePlacement[] } {
   const g = input.glyphs ?? glyphs()
   const mk = marksFor(input.ascii)
-  const width = input.icons ? ICON_SIDEBAR_WIDTH : SIDEBAR_WIDTH
+  const width = input.icons ? ICON_SIDEBAR_WIDTH : input.width ?? SIDEBAR_WIDTH
   const inner = width - 1 - PAD_X - 2
   const { entries, names, starts } = build(input)
   const picked = input.focused ? input.selected ?? input.current : undefined
@@ -731,16 +967,19 @@ export function renderMultiSidebar(input: MultiInput): { rows: Line[]; hits: Arr
   // The header's right side counts what works and what waits, over the sessions listed.
   const counts = { running: 0, approval: 0 }
   for (const session of input.sessions) {
-    if (session.archivedAt !== undefined) continue
+    if (isAway(session)) continue
     const value = sessionMark(session as never, unread.has(session.sessionId) && session.sessionId !== input.current)
     if (value === "running") counts.running++
     else if (waitsOnYou(value)) counts.approval++
   }
-  const summary: Line = input.focused ? [{ text: picked !== undefined && (isBotId(picked) || isExternalBotId(picked)) ? "↵ fold n chat o page" : picked !== undefined && isBotChatsId(picked) ? "↵ fold  n chat" : picked !== undefined && isGroupId(picked) ? "↵ fold n new x hide" : picked !== undefined && isExternalGroupId(picked) ? "↵ fold  → prompt" : picked !== undefined && isNewChatId(picked) ? "↵ pick a folder" : picked === ACTIVE_TOGGLE_ID ? "↵ all/active  → prompt" : picked !== undefined && isButtonId(picked) ? "↵ run  → prompt" : picked !== undefined && isExternalActivityId(picked) ? "↵ read  → prompt" : starts.length > 1 ? "tab section  → prompt" : "→ prompt", fg: "muted" }] : counts.running || counts.approval
+  // The button row is the list's top row: a title row over it would only take a line.
+  const topRow = entries.some((entry) => entry.buttons !== undefined || entry.id === NEW_CHAT_ID)
+  // With the All, Recent and Search tabs drawn, Tab goes through them (ui/app/keys.ts).
+  const tabbed = entries.some((entry) => entry.buttons?.some((button) => button.id === buttonId("sidebar.all")))
+  const chat = picked === undefined ? undefined : [...input.sessions, ...(input.places?.later?.rows ?? []), ...(input.places?.tucked?.rows ?? [])].find((session) => session.sessionId === picked)
+  const summary: Line = input.focused ? [{ text: picked !== undefined && (isBotId(picked) || isExternalBotId(picked)) ? "↵ fold n chat o page" : picked !== undefined && isGroupId(picked) ? "↵ fold n new x hide" : picked !== undefined && isExternalGroupId(picked) ? "↵ fold  → prompt" : picked !== undefined && isNewChatId(picked) ? "↵ pick where" : picked !== undefined && placeOfId(picked) ? "↵ fold  → prompt" : picked !== undefined && isButtonId(picked) ? tabbed ? "tab view  ↵ run  → prompt" : "↵ run  → prompt" : picked !== undefined && isExternalActivityId(picked) ? "↵ read  → prompt" : chat ? `x ${isAway(chat) ? "back" : "tuck"} l later u undo${topRow && inner >= 30 ? " → prompt" : ""}` : tabbed ? "tab view  → prompt" : starts.length > 1 ? "tab section  → prompt" : "→ prompt", fg: "muted" }] : counts.running || counts.approval
     ? [...(counts.running ? [{ text: `${input.spinner || g.running} ${counts.running}`, fg: "primary" as const }] : []), ...(counts.running && counts.approval ? [{ text: "  " }] : []), ...(counts.approval ? [{ text: `${g.ask} ${counts.approval}`, fg: "warning" as const }] : [])]
     : [{ text: "← focus", fg: "muted" }]
-  // The button row (New chat, then the Active button with its count) is the list's top row: a title row over it would count the same sessions twice.
-  const topRow = entries.some((entry) => entry.buttons !== undefined || entry.id === NEW_CHAT_ID)
   const head: Entry[] = input.icons || input.header === false || topRow ? [] : [{ line: spread([{ text: "Sessions", fg: "primary", bold: true }], summary, inner) }, { line: [] }]
   // The icons column names the picked row under the list, since an icon alone does not say who it is.
   const caption = input.icons && picked && names.get(picked) ? wrap(names.get(picked)!, inner).slice(0, 2) : []

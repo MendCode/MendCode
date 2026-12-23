@@ -5,6 +5,8 @@ export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "edits", "ful
 export const SELECTABLE_PERMISSION_MODES: readonly PermissionMode[] = ["ask", "smart", "edits", "full", "plan"]
 export const BUSY = new Set<ForegroundState>(["generating", "tool", "compacting", "cancelling"])
 export const DOUBLE_ESC_MS = 5_000
+/** How long a first `ctrl+z` waits for the second, the one that suspends. */
+export const SUSPEND_AGAIN_MS = 3000
 /** How much the model may have said and Esc Esc still takes the message back (a line of narration, not an answer). */
 export const RETRACT_NARRATION_CHARS = 280
 /** How many steps (tool calls, reasoning, answer text) the model may have taken and Esc Esc still takes the message back; past them it only stops. */

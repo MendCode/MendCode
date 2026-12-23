@@ -1,6 +1,10 @@
 import type { AppContext } from "./context"
 import { asciiChrome } from "./glyph-mode"
-import type { SlashCommand } from "../../view/commands"
+import { commandAt, type SlashCommand } from "../../view/commands"
+import { userAliases } from "../../view/slash-aliases"
+import { FIELDS, type SlashKnown } from "../../view/slash-fields"
+import { sessionModelId } from "../../view/model-label"
+import { themeSelection } from "../theme"
 import type { ViewHit } from "../../view/views"
 import { createSlashMenuState, slashMenuModel, slashMenuWindow, type MenuModel } from "../../view/slash-menu"
 import { hasSlashLayout, noteSlashRecent, readSlashRecents, saveSlashRecent } from "../../view/slash-recents"
@@ -10,6 +14,8 @@ export function createSlashMenu(ctx: AppContext, actions: { suggestionPool(): Sl
   const { input, state, editor } = ctx
   let navigation = createSlashMenuState()
   let previous = ""
+  /** Whether the arrows have chosen a row of the argument words: until then none is marked and Enter sends the line as typed. */
+  let picked = false
   let recents = input.dataDir && !input.remote ? readSlashRecents(input.dataDir) : []
   let customDrawing = false
   /** Hit regions of the custom view last drawn (action `select`, `arg` the index in `items`). */
@@ -66,15 +72,19 @@ export function createSlashMenu(ctx: AppContext, actions: { suggestionPool(): Sl
    * and rides along in the model. A line with arguments (`/cd src/`) reads folders and is built every time.
    */
   let built: { key: string; profile: unknown; settings: unknown; recents: unknown; bindings: unknown; model: MenuModel | undefined } | undefined
+  /** A sentence after a free-text command (`/goal move the…`) that offers no words: nothing to build again until the line, its command, the goal or the settings change. */
+  let wordless: { text: string; command: SlashCommand; profile: unknown; settings: unknown; goal: unknown } | undefined
   function model(width = input.screen.size.width, height = Math.max(3, input.screen.size.height - 9)) {
     // A recalled line is walked past with ↑/↓ and sent with Enter as it was entered; the menu comes back with the first edit.
     if (state.recall.index >= 0) return undefined
     if (editor.text !== previous) {
       if (!previous.startsWith("/") || editor.text === "/" || previous.includes(" ") && !editor.text.includes(" ")) navigation = createSlashMenuState()
       state.suggestion = 0
+      picked = false
       previous = editor.text
     }
     const custom = actions.suggestionPool()
+    if (wordless && wordless.text === editor.text && wordless.profile === state.tuiProfile && wordless.settings === state.settingsNow && wordless.goal === state.transcript.goal && wordless.command === command()?.command) return undefined
     const ascii = state.tuiProfile.accessible || asciiChrome(state)
     const cacheable = /^\/[^\s/]*$/.test(editor.text)
     const narrow = state.tuiProfile.slashMenu === "columns" && width < 90
@@ -83,7 +93,14 @@ export function createSlashMenu(ctx: AppContext, actions: { suggestionPool(): Sl
       const kept = built.model
       return kept && (kept.width !== width || kept.height !== height) ? { ...kept, width, height } : kept
     }
-    const next = slashMenuModel({ text: editor.text, ...(input.directory && !input.remote ? { directory: input.directory } : {}), ...(runsOnHub() ? { hubFolders } : {}), custom, profile: state.tuiProfile, settings: state.settingsNow, recents, state: navigation, selected: state.suggestion, width, height, bindings: state.bindings, ascii })
+    const unpicked = !picked && state.suggestion === 0 && /^\/\S+\s/.test(editor.text)
+    const drawn = slashMenuModel({ text: editor.text, ...(cacheable ? {} : { known: known() }), ...(input.directory && !input.remote ? { directory: input.directory } : {}), ...(runsOnHub() ? { hubFolders } : {}), custom, profile: state.tuiProfile, settings: state.settingsNow, recents, state: navigation, selected: state.suggestion, width, height, bindings: state.bindings, ascii })
+    const first = drawn?.items[0]?.command?.argument
+    const next = drawn && unpicked && first && !first.path && (first.prose || /\s$/.test(editor.text)) ? { ...drawn, selection: -1 } : drawn
+    if (!next && !cacheable) {
+      const typed = command()?.command
+      if (typed && !typed.custom && !typed.ext && FIELDS[typed.name]?.prose) wordless = { text: editor.text, command: typed, profile: state.tuiProfile, settings: state.settingsNow, goal: state.transcript.goal }
+    }
     built = cacheable ? { key, profile: state.tuiProfile, settings: state.settingsNow, recents, bindings: state.bindings, model: next } : undefined
     return next
   }
@@ -106,7 +123,8 @@ export function createSlashMenu(ctx: AppContext, actions: { suggestionPool(): Sl
     const right = ["\x1b[C", "\x1bOC"].includes(key)
     const left = ["\x1b[D", "\x1bOD"].includes(key)
     if (up || down) {
-      state.suggestion = (view.selection + (down ? 1 : view.items.length - 1)) % Math.max(1, view.items.length)
+      state.suggestion = view.selection < 0 ? down ? 0 : view.items.length - 1 : (view.selection + (down ? 1 : view.items.length - 1)) % Math.max(1, view.items.length)
+      picked = true
       return true
     }
     if (view.query || view.layout === "flat") return false
@@ -143,5 +161,24 @@ export function createSlashMenu(ctx: AppContext, actions: { suggestionPool(): Sl
     const index = row - window.header + window.first
     return row >= window.header && row < window.header + window.rows && index < view.items.length ? index : undefined
   }
-  return { model, draw, key, record, hit, syncDefault }
+  /** The command the prompt holds, by its own name, an alias or one of the profile's. Asked on every frame: only lists already in memory. */
+  function command(text = editor.text) {
+    if (text.charCodeAt(0) !== 47) return undefined
+    const pool = actions.suggestionPool()
+    const prefs = state.tuiProfile.slashCommands
+    if (!prefs.some((entry) => entry.aliases?.length)) return commandAt(text, pool)
+    const word = /^\/(\S+)/.exec(text)?.[1]?.toLowerCase() ?? ""
+    const target = userAliases(prefs, pool).get(word)
+    const at = commandAt(target ? `/${target}${text.slice(word.length + 1)}` : text, pool)
+    return at && target ? { ...at, end: word.length + 1 } : at
+  }
+  function known(): SlashKnown {
+    const model = sessionModelId(state.effectiveModel?.model, state.transcript.lastUsage?.model, state.modelReport)
+    return {
+      profile: state.tuiProfile, settings: state.settingsNow, goal: state.transcript.goal, permission: state.transcript.permissionMode, view: state.mode, theme: themeSelection(),
+      ...(model ? { model } : {}), ...(state.modelReport ? { models: state.modelReport.models.map((entry) => entry.id) } : {}),
+      ...(state.agentReport ? { agents: state.agentReport.agents.map((entry) => ({ name: entry.name, summary: entry.description ?? "" })) } : {}),
+    }
+  }
+  return { model, draw, key, record, hit, syncDefault, command, picked: () => picked }
 }

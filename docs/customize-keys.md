@@ -17,7 +17,9 @@ Use this page to find the setting key behind every row in `/customize`. The sect
    mendcode control-plane terminal settings
    ```
 
-Every row is a terminal setting in `<data dir>/tui/profile.json`. Its key is also the name accepted by `customize_ui`, `api.settings.get/set` and a profile's `activate.tuiProfile`.
+Most rows are terminal settings in `<data dir>/tui/profile.json`. For those, use the same name with `customize_ui`, `api.settings.get/set` and a profile's `activate.tuiProfile`. Check the schema before scripting a row.
+
+Some rows are shortcuts, not profile keys. `footerPreset` and `toolLayout` change several settings. `replyLanguage` changes the daemon's [reply language](commands.md#reply-language). The Advanced section also has actions such as `exportLook` and `reset`.
 
 **Note:** A profile may not set keys that start things or touch the clipboard. See [customize](customize.md).
 
@@ -30,7 +32,7 @@ These rows remove a part outright:
 | `showTopbar` | the row above the session |
 | `panelHeader` | the right panel's first row |
 | `sidebarHeader` | the session list's title row |
-| `sidebarWorking` | the live count and colored mark on the Active button |
+| `sidebarWorking` | the counts an extension's own top row is given |
 | `showStatus` | the footer under the prompt |
 | `showTasks` | running sub-agents and background commands over the prompt |
 | `homeHeader` | the home screen's first row: folder, product, version |
@@ -130,6 +132,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | Key | Row label |
 |---|---|
 | `showStatus` | Footer |
+| `footerPack` | [Footer pack](customize.md#footer-packs) (default `clean`) |
 | `footerPreset` | Footer preset |
 | `footerRows` | Footer rows |
 | `footerText` | Footer text JSON |
@@ -296,7 +299,8 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `sidebarButtons` | List buttons |
 | `sidebarNewChat` | New chat look |
 | `sidebarNewChatLabel` | New chat label |
-| `sidebarWorking` | Active live count |
+| `sidebarNextChat` | Next chat |
+| `sidebarWorking` | Working count |
 | `sidebarWidth` | Right bar width |
 | `panelStart` | Panel at start |
 | `panelNarrow` | Panel when narrow |
@@ -323,6 +327,7 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 | `pasteSummaryMinChars` | Paste threshold |
 | `pasteBurst` | Paste burst detection |
 | `draftRetentionDays` | Draft retention, days |
+| `emojiShortcodes` | Emoji shortcodes |
 
 #### Esc
 
@@ -338,7 +343,6 @@ Also `imageWaitArt` and `imageWaitCanvas` are set in the file. See [web and imag
 |---|---|
 | `copyOnSelect` | Copy on select |
 | `rightClickPaste` | Right-click paste |
-| `emojiShortcodes` | Emoji shortcodes |
 | `wheelLines` | Wheel lines |
 | `altLabel` | Alt key label |
 | `keyProtocol` | Key reports |

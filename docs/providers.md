@@ -69,7 +69,7 @@ Retries use the engine's existing wait (`RetryableProviderError`): rate limits a
 
 ### Connect explicitly
 
-Providers stay opt-in: none of the providers below is enabled by an environment key alone. Connect with a credential using `/connect <provider>`, `providers login` or `providers.set`. Enabling without a credential is refused.
+The presets in [Provider defaults](#provider-defaults) need explicit enablement. Connect with `/connect <provider>`, `mendcode providers login` or `providers.set`. Some other presets, including OpenAI and Anthropic, [start from an environment key](#datadirprovidersjson) alone.
 
 Credentials live in the private mode-0600 provider store or an environment reference, never in settings files. They are scrubbed from errors, logs and events by value.
 
@@ -292,6 +292,10 @@ A ChatGPT subscription model offers `max` when the Codex catalog lists it; gpt-6
 | Messages | `max` is a 48k thinking budget and `none` is off; current Claude models take the level itself, as described below |
 | Gemini | `max` is 32,768 tokens; on Gemini 3 it is `high` |
 
+To use the API directly, open `/connect deepseek` or set `DEEPSEEK_API_KEY`. In `/model` choose `deepseek:deepseek-flash` or `deepseek:deepseek-v4-pro`. The catalog knows the one million token context of both and keeps the alias `deepseek-v4-flash`. Choose `none` to turn reasoning off, or `low`, `high` or `max` for the effort.
+
+With tools and reasoning on, DeepSeek requires the reasoning of every earlier answer, also of those that called no tool. MendCode keeps it only in memory, for the same session and model. When an answer came without reasoning, or its reasoning is gone after you reopen the chat, change the model or make a copy, the field goes empty and the chat goes on.
+
 models.dev's `null` fields (`interleaved`, `status`, `reasoning_options`) read as absent. An offline `models.dev.json` copied from models.dev therefore loads as it is.
 
 Checked live on 2026-10-17: chatgpt/gpt-6-luna answered a counting question with 220 reasoning tokens (right) at `max` and none (wrong) at `low`.
@@ -314,11 +318,11 @@ The choice stays when `/model` changes the model. Other terminals and sessions a
 
 | Engine or provider | Behavior | Toggle takes effect |
 |---|---|---|
-| `openai` API-key provider and ChatGPT sign-in models | Native engine adds `service_tier: "priority"` to Responses requests | Next call; read per request |
+| `openai` API-key provider and the Codex-style ChatGPT subscription backend | Native engine adds `service_tier: "priority"` to Responses requests | Next call; read per request |
 | Codex | `codex app-server` starts with `-c service_tier="fast"` (developers.openai.com/codex/speed); Codex asks for `priority` with the ChatGPT sign-in | Next process |
 | Claude Code on Opus 5.5, Opus 5 or Opus 4.8 | Process starts with its own fast mode: `--settings '{"fastMode": true}'` (docs/claude-code.md) | Next process |
 
-Other providers, including custom `openai`-typed endpoints, never receive the field. A model or variant `parameters.service_tier` still wins.
+The default Sign in with ChatGPT route does not support priority and drops `service_tier`. Other providers, including custom `openai`-typed endpoints, never receive the fast-mode field. On supported routes, a model or variant `parameters.service_tier` still wins.
 
 The setting does not reach pi, ACP, other Claude models or other providers. With `/fast` on, their mark reads `n/a` (`fast n/a` in muted text); `/fast` and `/fast status` name the model and say why.
 
@@ -336,11 +340,12 @@ The lightning shows for Codex and the supported Claude Code models as well.
 
 ## Model roles
 
-`MODEL_ROLES` is `main`, `plan`, `subagent`, `compaction`, `dream`, `aside`, `small`, `permissionReviewer`, `memoryExtractor`, `memoryAssistant`, `memoryConsolidator`, `title`, `summary`, `workflow`. Stored settings keep their meaning. `memoryConsolidator` has no fallback: unset, Dream consolidation is deterministic and calls no model.
+`MODEL_ROLES` is `main`, `plan`, `subagent`, `compaction`, `dream`, `aside`, `small`, `permissionReviewer`, `memoryExtractor`, `memoryAssistant`, `memoryConsolidator`, `title`, `summary`, `workflow`, `advisor`. Stored settings keep their meaning. `memoryConsolidator` has no fallback: unset, Dream consolidation is deterministic and calls no model.
 
 | Role | Consumer |
 |---|---|
 | `aside` | `/btw` side questions |
+| `advisor` | `/advisor <model>` selects the model to consult. Unset, no advisor runs. |
 | `small` | shared default for cheap auxiliary calls; today `aside` uses it when `aside` is unset |
 
 ### Role fallbacks
@@ -400,15 +405,25 @@ If the API refuses a signed thinking block because the conversation before it ch
 | Command or option | Does |
 |---|---|
 | `models [provider] --verbose` | Prints the daemon's available model metadata |
-| `--refresh` | Updates enabled API-provider lists |
+| `mendcode models [provider] --refresh` | Refresh one provider, or enabled API providers and ChatGPT. See [automatic discovery](connect.md#new-models). |
 | `providers list` | Shows credential presence and environment variable names, without key tails |
 | `providers login --provider OpenRouter --api-key-env TEAM_KEY` | Skips selection and stores the variable name |
 | Omit `--api-key-env` in a terminal | Opens a masked API-key prompt |
 | `--method` | Accepts the method id or label, case-insensitively |
 
-OpenAI offers ChatGPT browser/device OAuth and API key methods. `chatgpt` offers OAuth only.
+`mendcode auth` aliases `mendcode providers`. Use `ls` for `list` and `-m` for `--method`. Spell out `--provider`: the transport parser uses `-p` for an HTTP password. OpenAI offers ChatGPT OAuth and API keys. `chatgpt` offers OAuth only.
+
+For an endpoint outside the catalog, give both `--provider-type` and `--base-url`. For example:
+
+```sh
+mendcode providers login --provider team --provider-type openai-compatible --base-url https://api.example.com/v1 --api-key-env TEAM_KEY
+```
+
+The CLI accepts `openai-compatible`, `openai`, `anthropic`, `google`, `github-copilot`, `azure`, `amazon-bedrock`, `google-vertex`, `google-vertex-anthropic`, `xai`, `mistral` and `cohere` as types. Use the provider id, not its display name, for a custom endpoint.
 
 ### Remove credentials and test
+
+Run `mendcode providers logout ID` to remove a stored API key. Omit `ID` to choose a stored credential in the terminal. Use `mendcode control-plane auth logout chatgpt --execute` for the ChatGPT login.
 
 `providers.logout { provider }` removes only `apiKey`, preserving models, enabled state, environment references and unknown fields. Environment credentials continue to work until unset.
 
@@ -418,6 +433,10 @@ OpenAI offers ChatGPT browser/device OAuth and API key methods. `chatgpt` offers
 
 ### Set the main model
 
+1. Run `mendcode control-plane models status` for effective roles and warnings. `show` prints the full report; `plan` also exits 1 on configuration failures.
+2. Preview with `mendcode control-plane models set-default PROVIDER MODEL --dry-run`. If OpenAI offers both billing routes, pass `--auth-mode api-key` or `--auth-mode chatgpt-subscription-oauth`.
+3. Run it without `--dry-run` to save. To use a preset instead, list `mendcode control-plane models presets`, then run `mendcode control-plane models use-preset NAME` (also accepts `--dry-run`).
+
 `models.config.get { directory }` returns active-profile roles, effective choices and preset availability.
 
 `models.default.set { directory, provider, model, authMode?, dryRun? }` (or `{ directory, preset, dryRun? }`) changes only the main role. An unavailable preset or ambiguous billing route is rejected before writing.
@@ -426,13 +445,14 @@ OpenAI offers ChatGPT browser/device OAuth and API key methods. `chatgpt` offers
 
 ### Sign in explicitly
 
-1. Set the daemon's `MENDCODE_OPENAI_OAUTH_CLIENT_ID` (or `OPENAI_OAUTH_CLIENT_ID`) to a configured public OAuth client id. There is no embedded app id.
-2. Opt in with `providers login --provider ChatGPT --method browser` or `--method headless`.
+Run `mendcode providers login --provider ChatGPT --method browser` or `/connect chatgpt`. [Sign in with ChatGPT](setup.md#sign-in-with-chatgpt) registers a client for this install. You do not need to set a client id.
+
+Setting `MENDCODE_OPENAI_OAUTH_CLIENT_ID` (or `OPENAI_OAUTH_CLIENT_ID`) on the daemon selects a Codex-style public OAuth client instead. Only this route offers `--method headless`.
 
 | Login route | Behavior |
 |---|---|
-| Browser | Binds only `127.0.0.1:1455`, checks a random state and uses PKCE |
-| Device | Displays a code and polls with a five-minute deadline |
+| Browser | Binds `127.0.0.1:1455` or another free loopback port, checks a random state and uses PKCE. See [signing in from another machine](connect.md#oauth-controls). |
+| Device | Displays a code and polls. The login window for either method is 15 minutes. |
 | Open the browser | Opt in with `control-plane auth login chatgpt --execute --open` |
 
 ### Credential lifecycle
@@ -441,7 +461,9 @@ Credentials stay in `<dataDir>/chatgpt-auth.json`, mode 0600, atomically replace
 
 A refresh that gets no answer (no network, DNS failure, a dropped connection, its 15 s limit) or a 408, 429 or 5xx keeps the login: the turn shows `Offline` (or a retry) and tries again with the usual backoff. Only the token endpoint's refusal ends it: a 401 or 403, or a dead refresh token (`invalid_grant` and the like). The turn then fails and says to sign in again. GitHub Copilot's refresh follows the same rule.
 
-Logout clears only v2's credentials. The existing read-only Codex fallback remains, without copying or writing Codex data. A corrupt v2 store fails explicitly.
+Logout clears only MendCode's credentials. With `ownLogins` (new installs), MendCode's native engine never falls back to the Codex login. Older installs that allow the fallback read it without copying or writing Codex data. A corrupt v2 store fails explicitly.
+
+To run Codex itself instead, sign in with `codex login`, turn on `/tier codex_engine on` in any tier and select a `codex:` model. This uses the CLI's own login even with `ownLogins`. The full-tier [thread bridge](thread-mcp.md) for Codex also enables these models.
 
 `MENDCODE_OPENAI_OAUTH_ISSUER` may override the issuer with HTTPS or loopback HTTP for a local test service.
 
@@ -450,7 +472,8 @@ Logout clears only v2's credentials. The existing read-only Codex fallback remai
 | Commands | Authority |
 |---|---|
 | `providers.auth.methods`, `.status`, `.plan` | Read-only, offline reports without tokens, account ids, authorization URLs or codes |
-| `.authorize`, `.action` (`cancel|refresh|logout`) | Local-only mutations |
+| `.authorize`, `.action` (`cancel`, `complete`, `refresh`, `logout`) | Local or paired non-HTTP connection with a full token. `complete` finishes a pending ChatGPT browser login from a pasted callback. |
+| `providers.auth.metadata` | Local only, including when the remote has a full token. |
 
 Real account authorization requires the external OAuth service; tests inject local fakes.
 

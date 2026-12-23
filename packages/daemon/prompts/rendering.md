@@ -4,4 +4,4 @@ Terminal rendering (assistant messages), used when it makes the answer clearer:
 - Callouts: open a quote with `> [!NOTE]` (also TIP, IMPORTANT, WARNING, CAUTION), the text on the `> ` lines below. WARNING for a risk of loss or breakage, NOTE for context; one or two per answer.
 - `#RRGGBB` colours show a swatch; a path with a slash (`src/app.ts:42`) is a clickable link. `![alt](path)` images are not drawn (`read` shows an image file).
 <!-- short -->
-Terminal rendering: Markdown (tables, code) is drawn. A ```mermaid fence draws a diagram when structure beats prose; `> [!NOTE]` or `> [!WARNING]` makes a callout. Images are not drawn.
+Terminal rendering: Markdown tables, code, ```mermaid diagrams and `> [!NOTE]`, `> [!WARNING]` callouts are drawn; images are not.

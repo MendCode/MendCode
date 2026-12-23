@@ -59,9 +59,9 @@ test("prompt modes apply v1 boundaries, use full native capabilities, and refuse
   const control = createTuiControl(dir)
   const parts = [{ id: "base", label: "native", text: "native harness" }, { id: "instructions", label: "project", text: "keep project rules" }]
   control.run({ operation: "apply", profile: { promptContext: "minimal" } })
-  // The user's project instructions are in every mode, minimal and custom included; minimal also carries the one-line docs pointer.
-  expect(promptContextParts(dir, project, parts)).toMatchObject([{ text: expect.stringContaining("Read before editing") }, { id: "self-knowledge", text: expect.stringContaining("docs --search <words>") }, { id: "instructions", text: "keep project rules" }])
-  expect(promptContextParts(dir, project, parts)).toHaveLength(3)
+  // The user's project instructions are in every mode, minimal and custom included; minimal also carries the one-line docs pointer and its sentence on few steps.
+  expect(promptContextParts(dir, project, parts)).toMatchObject([{ text: expect.stringContaining("Read before editing") }, { id: "self-knowledge", text: expect.stringContaining("docs --search <words>") }, { id: "minimal-core" }, { id: "instructions", text: "keep project rules" }])
+  expect(promptContextParts(dir, project, parts)).toHaveLength(4)
   control.run({ operation: "apply", profile: { promptContext: "full" } })
   expect(promptContextParts(dir, project, parts).at(-1)?.id).toBe("capabilities")
   control.run({ operation: "apply", profile: { promptContext: "custom" } })

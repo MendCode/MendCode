@@ -1,6 +1,6 @@
-import type { BotListReport, BotState, SessionSummary } from "@mendcode/protocol"
+import type { BotListReport, SessionSummary } from "@mendcode/protocol"
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
-import { botStateMark } from "./bot-state-mark"
+import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { botIcon } from "./bot-icon"
 import { fit, spread } from "./deck"
 import { relativeTime } from "./session-list"
@@ -27,17 +27,24 @@ export type SearchSources = {
   tmpRoots: readonly string[]
   /** `sidebarHiddenProjects`: never offered. */
   hidden?: ReadonlySet<string> | undefined
+  /** The folders to offer, in order, instead of the ones the sessions name (the "Go to" window, which holds a hub's folders too). */
+  projects?: ReadonlyArray<{ id: string; label: string; path: string; at: number }> | undefined
+  /** The computers a chat can run on ("Go to" only). */
+  devices?: ReadonlyArray<{ id: string; label: string }> | undefined
 }
 
 export const KIND_SESSION = 0
 export const KIND_PROJECT = 1
 export const KIND_BOT = 2
+export const KIND_DEVICE = 3
 /** Results kept in rank order; the count says how many matched in all. */
 export const SEARCH_TOP = 64
 /** A session row id is its own id; these are the sidebar's own (view/sidebar-multi.ts). */
 const GROUP = "group:"
 const BOT = "bot:"
 const EXTERNAL = "xbot:"
+/** The real name of a MendCode bot's row, which its icon derives from; its label may be the name a person gave it. */
+export const botNameOf = (id: string): string | undefined => id.startsWith(BOT) ? id.slice(BOT.length) : undefined
 
 export type SearchIndex = {
   size: number
@@ -51,7 +58,7 @@ export type SearchIndex = {
   mask: Int32Array
   recency: Float64Array
   session: Array<SearchSession | undefined>
-  botState: Array<BotState | undefined>
+  botState: Array<ShownState | undefined>
   botLook: Array<Partial<BotListReport["bots"][number]["identity"]> | undefined>
   /** Origin of a bot, for the detail line. */
   note: string[]
@@ -103,14 +110,14 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const label: string[] = []
   const path: string[] = []
   const session: Array<SearchSession | undefined> = []
-  const botState: Array<BotState | undefined> = []
+  const botState: Array<ShownState | undefined> = []
   const botLook: SearchIndex["botLook"] = []
   const note: string[] = []
   const recency: number[] = []
   const kind: number[] = []
   const seen = new Set<string>()
   const projects = new Map<string, number>()
-  const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: BotState; look?: SearchIndex["botLook"][number]; note?: string }) => {
+  const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: ShownState; look?: SearchIndex["botLook"][number]; note?: string }) => {
     kind.push(item.kind); id.push(item.id); label.push(item.label); recency.push(item.recency); path.push(item.path ?? "")
     session.push(item.session); botState.push(item.state); botLook.push(item.look); note.push(item.note ?? "")
   }
@@ -130,14 +137,16 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
       latest = Math.max(latest, member.updatedAt)
       addSession({ sessionId: member.sessionId, title: member.title, directory: project.directory, updatedAt: member.updatedAt, state: (member.status === "running" ? "generating" : "idle") as SearchSession["state"], queued: 0 })
     }
-    add({ kind: KIND_BOT, id: `${BOT}${bot.name}`, label: bot.name, recency: latest, state: bot.state, look: bot.identity, note: bot.identity.origin })
+    add({ kind: KIND_BOT, id: `${BOT}${bot.name}`, label: bot.identity.displayName ?? bot.name, recency: latest, state: bot.state, look: bot.identity, note: bot.identity.origin })
   }
   for (const external of sources.bots?.external ?? []) {
     if (!external.chat) continue
-    add({ kind: KIND_BOT, id: `${EXTERNAL}${external.origin}:${external.id}`, label: external.name, recency: 0, state: external.state, look: external.identity ?? { origin: external.origin }, note: external.origin })
+    add({ kind: KIND_BOT, id: `${EXTERNAL}${external.origin}:${external.id}`, label: external.name, recency: Math.max(0, ...(external.projects ?? []).flatMap((project) => project.sessions.map((member) => member.updatedAt)), ...[...(external.activity ?? []), ...(external.recent ?? [])].map((chat) => chat.activeAt ?? chat.startedAt ?? 0)), state: shownState(external), look: external.identity ?? { origin: external.origin }, note: external.place ? `${external.origin} · ${external.place}` : external.origin })
   }
   const home = sources.home.replace(/\/+$/, "")
-  for (const [directory, at] of projects) {
+  for (const device of sources.devices ?? []) add({ kind: KIND_DEVICE, id: device.id, label: device.label, recency: 0 })
+  for (const project of sources.projects ?? []) add({ kind: KIND_PROJECT, id: project.id, label: project.label, recency: project.at, path: project.path })
+  if (!sources.projects) for (const [directory, at] of projects) {
     if (!eligibleDirectory({ directory, home: sources.home, tmpRoots: sources.tmpRoots })) continue
     const shown = home && (directory === home || directory.startsWith(`${home}/`)) ? `~${directory.slice(home.length)}` : directory
     add({ kind: KIND_PROJECT, id: `${GROUP}${directory}`, label: baseName(directory), recency: at, path: shown })
@@ -300,7 +309,7 @@ const PAD_X = 2
 const HIT: Pick<Span, "fg" | "bold" | "underline"> = { fg: "primary", bold: true, underline: true }
 
 /** `label` cut to `room` cells with the matched chars marked. */
-function marked(label: string, query: string, room: number, fg: ColorName, bold: boolean): Line {
+export function marked(label: string, query: string, room: number, fg: ColorName, bold: boolean): Line {
   const cut = truncateEnd(label, room)
   const kept = cut === label ? label.length : Math.max(0, cut.length - 1)
   const positions = matchPositions(label, query) ?? []
@@ -319,9 +328,6 @@ function marked(label: string, query: string, room: number, fg: ColorName, bold:
   if (kept < label.length) out.push({ text: "…", fg })
   return out
 }
-
-const STATE_WORD: Record<BotState, string> = { working: "working", idle: "idle", waiting: "waiting", problem: "problem" }
-const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
 
 /** One result row: its mark (a session's state, a project's fold glyph, a bot's icon), the marked label and what it is on the right. */
 function resultRow(input: SearchDraw, item: number, inner: number, picked: boolean): Line {
@@ -342,7 +348,7 @@ function resultRow(input: SearchDraw, item: number, inner: number, picked: boole
     right = [{ text: "project", fg: "muted" }]
   } else {
     const look = index.botLook[item] ?? {}
-    const icon = botIcon({ name: label, shape: look.shape, color: look.color, ascii })
+    const icon = botIcon({ name: botNameOf(index.id[item]!) ?? label, shape: look.shape, color: look.color, ascii })
     before = [{ text: ascii ? `${icon.text} ` : icon.text, fg: icon.fg }]
     const state = index.botState[item] ?? "idle"
     right = [{ text: `${botStateMark(state, marksFor(ascii))} ${STATE_WORD[state]}`, fg: STATE_FG[state] }]
@@ -369,7 +375,7 @@ export function renderSidebarSearch(input: SearchDraw): { rows: Line[]; hits: Ar
   const count = index.topCount < index.hitCount ? `${index.topCount}/${index.hitCount}` : String(index.hitCount)
   const field: Line = [{ text: "/ ", fg: "muted" }, { text: input.query, fg: "text" }, { text: " ", bg: "primary" }]
   body.push({ line: spread(field, [{ text: input.query && !index.hitCount ? "0" : count, fg: input.query && !index.hitCount ? "warning" : "muted" }], inner) })
-  body.push({ line: [{ text: "↑↓ move  ↵ open  esc back", fg: "muted" }] })
+  body.push({ line: [{ text: inner >= 31 ? "↑↓ move ↵ open tab all esc back" : "↑↓ move  ↵ open  esc back", fg: "muted" }] })
   body.push({ line: [] })
   const hits: Array<{ row: number; id: string }> = []
   const detailRows = 2

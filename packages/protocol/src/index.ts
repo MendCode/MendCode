@@ -67,6 +67,7 @@ export * from "./session-transfer"
 export * from "./session-recall"
 export * from "./session-background"
 export * from "./session-lifecycle"
+export * from "./session-place"
 export * from "./custom-commands"
 
 export { ModelMetadata, ModelHeaders, ProviderOptions, ProviderConfig, ReasoningOption, SapAIConfig } from "./model-config"

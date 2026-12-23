@@ -1,5 +1,5 @@
 import type { MemoryEntry, Settings } from "@mendcode/protocol"
-import { normalizeMemoryText } from "./memory-duplicates"
+import { normalizeMemoryText, saysAllOf } from "./memory-duplicates"
 
 /** Days an agent proposal waits in Pending before it expires (`memoryPendingDays`). */
 export const PENDING_EXPIRY_DAYS = 14
@@ -30,4 +30,28 @@ export function memoryMaintenance(entries: MemoryEntry[], policy: Settings["memo
     else if (!canonical) retained.set(key, entry)
   }
   return { policy: policy ?? "disabled", duplicates: policy === "disabled" || policy === undefined ? [] : duplicates }
+}
+
+/**
+ * Saved agent memories that another of the same scope, project, area and category says in full: no judgement about meaning, so only
+ * what loses no word goes. User and pinned ones are never archived, and the one kept is never archived in the same pass.
+ */
+export function clearRepeats(entries: readonly MemoryEntry[]): Array<{ memoryId: MemoryEntry["memoryId"]; keep: MemoryEntry["memoryId"] }> {
+  const groups = new Map<string, MemoryEntry[]>()
+  for (const entry of entries) {
+    if (entry.status !== "saved" || entry.scope === "session" || entry.kind === "update" || entry.kind === "archive" || entry.details?.action) continue
+    const key = JSON.stringify([entry.scope, entry.profile ?? "", entry.directory ?? "", entry.category])
+    groups.set(key, [...(groups.get(key) ?? []), entry])
+  }
+  const own = (entry: MemoryEntry) => entry.source !== "agent" || entry.pinned === true
+  const out: Array<{ memoryId: MemoryEntry["memoryId"]; keep: MemoryEntry["memoryId"] }> = []
+  for (const group of groups.values()) {
+    const kept: MemoryEntry[] = []
+    for (const entry of group.sort((a, b) => Number(own(b)) - Number(own(a)) || b.text.length - a.text.length || a.createdAt - b.createdAt || a.memoryId.localeCompare(b.memoryId))) {
+      const keeper = own(entry) ? undefined : kept.find((other) => saysAllOf(entry.text, other.text))
+      if (keeper) out.push({ memoryId: entry.memoryId, keep: keeper.memoryId })
+      else kept.push(entry)
+    }
+  }
+  return out
 }

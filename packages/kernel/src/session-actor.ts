@@ -82,7 +82,7 @@ type ActiveTurn = {
 const MAX_AGENT_ITEMS = 500
 
 type Message =
-  | { kind: "command"; command: ActorCommand; authorityText?: string; origin?: SessionOrigin; cancelledBy?: CancelAuthor; attended?: true; reply(result: ActorResult): void }
+  | { kind: "command"; command: ActorCommand; authorityText?: string; origin?: SessionOrigin; cancelledBy?: CancelAuthor; attended?: true; program?: true; reply(result: ActorResult): void }
   | { kind: "interrupt"; reason: InterruptReason; cause?: InterruptCause; reply(): void }
   | { kind: "pause"; paused: boolean; keepHeld?: boolean; reply(paused: boolean): void }
   | { kind: "restart.release"; reply(released: boolean): void }
@@ -91,7 +91,7 @@ type Message =
   | { kind: "engine.request"; turnId: TurnId; request: EngineRequest; resolve(resolution: EngineResolution): void }
   | { kind: "engine.done"; turnId: TurnId; phase: Phase; outcome: TurnOutcome }
   | { kind: "engine.permission"; turnId: TurnId; mode: PermissionMode }
-  | { kind: "notice"; text: string; queueId?: QueueId; idleOnly?: boolean; delivery?: "queue" | "steer"; rides?: boolean; unless?: () => boolean; recordOnly?: boolean; turnOptions?: TurnInput["turnOptions"]; reply(queueId: QueueId | undefined): void }
+  | { kind: "notice"; text: string; queueId?: QueueId; idleOnly?: boolean; delivery?: "queue" | "steer"; rides?: boolean; unless?: () => boolean; recordOnly?: boolean; peerReply?: true; turnOptions?: TurnInput["turnOptions"]; reply(queueId: QueueId | undefined): void }
   | { kind: "steer"; steering: Steering; reply(started: boolean): void }
   | { kind: "compact.idle"; reply(started: boolean): void }
   | { kind: "engine.queue"; turnId: TurnId; userOnly?: boolean; whileTools?: boolean; reply(entry: QueuedMessage | undefined): void }
@@ -123,6 +123,11 @@ export type SessionActorOptions = {
   permissionMode?: PermissionMode
   /** Read live: a settings change affects the next submission/tool boundary without recreating the actor. */
   queueMode?(): NonNullable<Settings["queue"]>["mode"]
+  /**
+   * Whether the running turn already has the model and agent a message names (the app names both in every message): it then joins the turn
+   * like one that names none. Without it, a message that names any waits for a turn of its own.
+   */
+  runsAs?(turnId: TurnId, selection: NonNullable<TurnInput["selection"]>): boolean
   /** False when this session's engine has no injection boundary (Claude Code, Codex, ACP): `steer` then queues. Default true. */
   canSteer?(): boolean
   /**
@@ -158,6 +163,21 @@ export function createSessionActor(options: SessionActorOptions) {
   const cancelGraceMs = options.cancelGraceMs ?? 5_000
   const mailbox: Message[] = []
   const queue: QueueEntry[] = [...(options.restoredQueue ?? [])]
+  // Only live, unpositioned notices yield. A restored queue already has a durable order.
+  let yielding: WeakMap<QueueEntry, { passes: number; reply: boolean }> | undefined
+  function enqueuePrompt(entry: QueueEntry, origin: SessionOrigin) {
+    let at = queue.length
+    if (yielding && origin === "tui") {
+      while (at > 0) {
+        const notice = queue[at - 1]!
+        const info = yielding.get(notice)
+        if (!info || info.passes >= 8 || notice.alone || notice.delivery === "steer") break
+        info.passes++
+        at--
+      }
+    }
+    queue.splice(at, 0, entry)
+  }
   /**
    * Messages the engine took while its tools run (`whileTools`): out of the queue, so nothing takes them again, and still shown
    * there (steering) until the model reads them; then they become the turn's user message.
@@ -171,6 +191,8 @@ export function createSessionActor(options: SessionActorOptions) {
   /** Pause after the running turn: nothing new starts until `resume`, whatever is queued or submitted meanwhile. */
   let paused = false
   let permissionMode: PermissionMode = options.permissionMode ?? "ask"
+  /** The user's own mode while a plan the agent opened for review keeps the turn read-only; the turn's end gives it back. */
+  let modeBeforeReview: PermissionMode | undefined
   let draining = false
   let disposed = false
 
@@ -281,10 +303,22 @@ export function createSessionActor(options: SessionActorOptions) {
 
   /**
    * Plain messages waiting right behind a plain message start in its turn, so the model reads them as one request
-   * instead of answering each in a turn of its own. Shells, notices, compactions, a different model/agent selection or
+   * instead of answering each in a turn of its own. Shells, notices other than one-way replies, compactions, a different model/agent selection or
    * turn options, and a message sent now on its own keep their boundary; order is never changed.
    */
   function joining(first: QueueEntry): QueueEntry[] {
+    // Only replies are one-way. Combining requests could send one sender's answer to another.
+    const reply = (part: QueueEntry) => yielding?.get(part)?.reply && !part.alone
+    if (reply(first)) {
+      const joined: QueueEntry[] = []
+      let size = first.text.length
+      while (queue[0] && reply(queue[0]) && joined.length < MAX_JOINED_QUEUE_ENTRIES) {
+        size += JOINED_SEPARATOR.length + queue[0].text.length
+        if (size > MAX_INLINE_TEXT) break
+        joined.push(queue.shift()!)
+      }
+      return joined
+    }
     if (first.alone || first.steer || kindOf(first) !== "message") return []
     const selection = JSON.stringify(first.selection ?? null)
     const turnOptions = JSON.stringify(first.turnOptions ?? null)
@@ -293,6 +327,9 @@ export function createSessionActor(options: SessionActorOptions) {
     while (joined.length < MAX_JOINED_QUEUE_ENTRIES && queue[0] && joins(queue[0])) joined.push(queue.shift()!)
     return joined
   }
+
+  /** Whether a message can be read inside `turn`: it has no turn options and asks for no other model or agent than the ones that run. */
+  const fits = (entry: QueueEntry, turn: ActiveTurn) => !entry.turnOptions && (!entry.selection || options.runsAs?.(turn.turnId, entry.selection) === true)
 
   function start(entry: QueueEntry, joined: QueueEntry[] = []) {
     const turnId = ids("turn")
@@ -338,7 +375,7 @@ export function createSessionActor(options: SessionActorOptions) {
     // Each joined message keeps its own transcript item; the engine receives them as one request, in order.
     for (const other of joined) {
       const itemId = other.messageId ?? ids("item")
-      emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message" })
+      emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message", ...(other.notice ? { meta: { notice: true } } : {}) })
       emit({
         type: "item.completed",
         sessionId,
@@ -354,6 +391,7 @@ export function createSessionActor(options: SessionActorOptions) {
     const input: TurnInput = {
       sessionId,
       turnId,
+      ...(entry.notice && !joined.length ? { deliveryId: entry.queueId } : {}),
       text: all.map((part) => part.text).join(JOINED_SEPARATOR),
       attachments: all.flatMap((part) => part.attachments),
       ...(entry.shell && entry.local ? { localShell: true as const } : {}),
@@ -434,6 +472,15 @@ export function createSessionActor(options: SessionActorOptions) {
     settleIdle()
   }
 
+  /** A plan review never leaves the session in a plan mode the user did not choose. */
+  function leaveReviewMode() {
+    const mode = modeBeforeReview
+    modeBeforeReview = undefined
+    if (!mode || permissionMode !== "plan") return
+    permissionMode = mode
+    emit({ type: "session.permission", sessionId, mode })
+  }
+
   function finish(turn: ActiveTurn) {
     turn.scope.dispose()
     active = undefined
@@ -451,7 +498,7 @@ export function createSessionActor(options: SessionActorOptions) {
   function showRead(each: (typeof sent)[number]) {
     sent.splice(sent.indexOf(each), 1)
     const { entry, turnId, itemId, text } = each
-    emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message" })
+    emit({ type: "item.started", sessionId, turnId, itemId, kind: "user_message", meta: { queueId: entry.queueId } })
     emit({ type: "item.completed", sessionId, itemId, status: "ok", text, ...(entry.authorityText !== undefined ? { authorityText: entry.authorityText } : {}), ...(entry.attachments.length ? { attachments: entry.attachments } : {}) })
   }
 
@@ -474,6 +521,7 @@ export function createSessionActor(options: SessionActorOptions) {
     }
     turn.grace?.cancel()
     abandonPending(turn)
+    leaveReviewMode()
     // Already announced at the cancel: the engine has now stopped, so what waits can start.
     if (turn.cancelBy) return finish(turn)
     if (turn.interruptReason) {
@@ -679,7 +727,7 @@ export function createSessionActor(options: SessionActorOptions) {
   const queueFull = (): ActorResult => ({ ok: false, code: "busy", message: `[ACTOR]: the queue already holds ${MAX_QUEUE_ENTRIES} messages; send this one after some of them ran` })
 
   /** `origin`: who sent the message, decided by the daemon from the connection; a caller that names none is the daemon's own work. */
-  function onCommand(command: ActorCommand, authorityText?: string, origin: SessionOrigin = "auto", cancelledBy?: CancelAuthor, attended?: true): ActorResult {
+  function onCommand(command: ActorCommand, authorityText?: string, origin: SessionOrigin = "auto", cancelledBy?: CancelAuthor, attended?: true, program?: true): ActorResult {
     if (command.sessionId !== sessionId) return { ok: false, code: "unknown_session", message: "[ACTOR]: command for another session" }
     switch (command.type) {
       case "user.submit": {
@@ -699,13 +747,13 @@ export function createSessionActor(options: SessionActorOptions) {
           ? { text: `[while the session was stopped, this happened]\n${waited.map((notice) => notice.text).join("\n\n")}\n\n[the user's message]\n${command.text}`, displayText: command.displayText ?? command.text, authorityText: authorityText ?? command.text }
           : {}
         // Stored first: a message the store refuses (too large once serialized) changes nothing and is answered as refused.
-        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin }))
+        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin, ...(program ? { program } : {}) }))
         if (stored) return stored
         for (const notice of waited) queue.splice(queue.indexOf(notice), 1)
         const entry: QueueEntry = { queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), ...(delivery ? { delivery } : {}), ...(attended ? { attended } : {}) }
         if (delivery === "steer") placeSteered(entry)
         else if (delivery === "restart") queue.unshift({ ...entry, alone: true })
-        else queue.push(entry)
+        else enqueuePrompt(entry, origin)
         held = false
         emitQueue()
         const interrupts = delivery === "restart" || (delivery === undefined && options.queueMode?.() === "immediate")
@@ -719,7 +767,7 @@ export function createSessionActor(options: SessionActorOptions) {
         if (waiting() >= MAX_QUEUE_ENTRIES) return queueFull()
         const queueId = ids("queue")
         const local = command.local ? { local: true as const } : {}
-        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.command, attachments: [], shell: true, ...local, ...(command.messageId ? { messageId: command.messageId } : {}), origin }))
+        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.command, attachments: [], shell: true, ...local, ...(command.messageId ? { messageId: command.messageId } : {}), origin, ...(program ? { program } : {}) }))
         if (stored) return stored
         queue.push({ queueId, text: command.command, attachments: [], shell: true, ...local, ...(command.messageId ? { messageId: command.messageId } : {}) })
         held = false
@@ -748,7 +796,7 @@ export function createSessionActor(options: SessionActorOptions) {
         emitQueue()
         if (active && !paused && !active.cancelBy && !active.interruptReason) {
           // An engine that takes the message mid-turn keeps what the turn started running; the message's own turn follows this one.
-          const plain = entry && !entry.shell && !entry.compact && !entry.selection && !entry.turnOptions && !entry.notice
+          const plain = entry && !entry.shell && !entry.compact && fits(entry, active) && !entry.notice
           if (active.handedOff) {} else if (plain && active.phase === "turn" && active.sendNow?.({ text: entry.text, attachments: entry.attachments })) active.handedOff = true
           else cancel(active, "promotion")
         } else settleIdle()
@@ -771,6 +819,7 @@ export function createSessionActor(options: SessionActorOptions) {
         if (to !== from) {
           const [entry] = queue.splice(from, 1)
           queue.splice(to, 0, entry!)
+          yielding = undefined
           emitQueue()
         }
         return { ok: true, result: { position: to } }
@@ -852,7 +901,9 @@ export function createSessionActor(options: SessionActorOptions) {
           ...(review ? { planReview: { ...review, destination: review.destination ?? plan!.destination } } : {}),
           byClientId: command.clientId,
         })
-        resolve(review ?? decision)
+        // Do not trust an attribute of the wire decision, even from an internal caller.
+        if (!review && decision.kind === "approve" && attended && decision.scope === "once") resolve({ ...decision, localDecision: true })
+        else resolve(review ?? decision)
         if (active.pending.size === 0) {
           setForeground("generating")
           // A message queued while the approval waited could not be taken then: the engine asks again now that the tool runs.
@@ -875,6 +926,8 @@ export function createSessionActor(options: SessionActorOptions) {
         return { ok: true, result: { queueId } }
       }
       case "session.permission.set": {
+        // The user's own choice stands, plan mode included.
+        modeBeforeReview = undefined
         if (command.mode === permissionMode) return { ok: true }
         permissionMode = command.mode
         emit({ type: "session.permission", sessionId, mode: command.mode, byClientId: command.clientId })
@@ -918,7 +971,7 @@ export function createSessionActor(options: SessionActorOptions) {
         // A command always gets its answer: one that throws is refused instead of leaving its caller waiting.
         let result: ActorResult
         try {
-          result = onCommand(message.command, message.authorityText, message.origin, message.cancelledBy, message.attended)
+          result = onCommand(message.command, message.authorityText, message.origin, message.cancelledBy, message.attended, message.program)
         } catch (error) {
           result = { ok: false, code: "internal", message: `[ACTOR]: ${error instanceof Error ? error.message : String(error)}` }
         }
@@ -938,6 +991,7 @@ export function createSessionActor(options: SessionActorOptions) {
       case "engine.permission":
         // Only the live turn may change the mode; a late request from a finished turn is dropped.
         if (!isLive(message.turnId) || message.mode === permissionMode) return
+        modeBeforeReview = message.mode === "plan" ? permissionMode : undefined
         permissionMode = message.mode
         emit({ type: "session.permission", sessionId, mode: message.mode })
         return
@@ -957,6 +1011,7 @@ export function createSessionActor(options: SessionActorOptions) {
         // The same notice again while it still waits (one per subject, rewritten as its subject changes): its text is replaced in place.
         const queuedNotice = message.queueId && !message.idleOnly && !message.recordOnly ? queue.find((entry) => entry.queueId === message.queueId && entry.notice) : undefined
         if (queuedNotice) {
+          yielding?.delete(queuedNotice)
           queuedNotice.text = message.text
           emit({ type: "queue.edited", sessionId, queueId: queuedNotice.queueId, text: message.text })
           emitQueue()
@@ -975,6 +1030,7 @@ export function createSessionActor(options: SessionActorOptions) {
         // A recorded notice is a turn with `noReply`: shown and kept like any notice, never answered by a model.
         const recorded = message.recordOnly ? { turnOptions: { noReply: true as const } } : ownTurn ? { turnOptions: message.turnOptions } : {}
         const entry: QueueEntry = { queueId, text: message.text, attachments: [], notice: true, ...recorded, ...(delivery ? { delivery } : {}), ...(message.rides ? { rides: true as const, at: options.clock.now() } : {}), ...(message.unless ? { unless: message.unless } : {}) }
+        if (!entry.rides && !entry.turnOptions && !entry.unless && message.delivery !== "steer") (yielding ??= new WeakMap()).set(entry, { passes: 0, reply: message.peerReply === true })
         if (delivery === "steer" && !joins) placeSteered(entry)
         else queue.push(entry)
         emit({ type: "queue.added", sessionId, queueId, text: message.text, attachments: [], notice: true, ...recorded })
@@ -1022,9 +1078,9 @@ export function createSessionActor(options: SessionActorOptions) {
         // A steered message goes first; otherwise the policy decides, and a message marked `queue` always waits for the response.
         const steered = queue.find((candidate) => candidate.delivery === "steer")
         const first = steered ?? (options.queueMode?.() === "after-tools" && queue[0]?.delivery !== "queue" ? queue[0] : undefined)
-        // Shell, compaction and explicit model/agent selections need their own turn.
+        // Shell, compaction and another model, agent or turn options need their own turn.
         // After an answer without tools (`userOnly`) only the user's own message joins: a notice then gets its own turn, once the answer ended.
-        const entry = first && !first.shell && !first.compact && !first.selection && !first.turnOptions && !(message.userOnly && (first.notice || first.rides)) ? first : undefined
+        const entry = first && !first.shell && !first.compact && fits(first, turn) && !(message.userOnly && (first.notice || first.rides)) ? first : undefined
         // A notice kept outside the queue joins when no message of the user's is due at this boundary (that one goes alone, first).
         const outside = !message.userOnly && (!entry || entry.rides) && steerable() ? options.waitingNotice?.() : undefined
         if (!entry && !outside) return message.reply(undefined)
@@ -1052,7 +1108,7 @@ export function createSessionActor(options: SessionActorOptions) {
         }
         // In the log under its own queue id first: whoever kept it finds it there after a crash and does not send it again.
         if (joined) emit({ type: "queue.added", sessionId, queueId: joined.queueId, text: joined.text, attachments: [], notice: true })
-        emit({ type: "item.started", sessionId, turnId: turn.turnId, itemId, kind: "user_message", ...(!entry || entry.notice ? { meta: { notice: true } } : {}) })
+        emit({ type: "item.started", sessionId, turnId: turn.turnId, itemId, kind: "user_message", meta: !entry || entry.notice ? { notice: true } : { queueId: entry.queueId } })
         emit({ type: "item.completed", sessionId, itemId, status: "ok", text, ...(entry?.authorityText !== undefined ? { authorityText: entry.authorityText } : {}), ...(entry?.attachments.length ? { attachments: entry.attachments } : {}) })
         for (const each of taken) if (each.queued) queue.splice(queue.indexOf(each.queued), 1)
         emitQueue()
@@ -1089,9 +1145,9 @@ export function createSessionActor(options: SessionActorOptions) {
 
   return {
     sessionId,
-    /** `attended`: the daemon saw it typed in the user's own local terminal (`TurnInput.authority.attended`). */
-    handle(command: ActorCommand, authorityText?: string, origin?: SessionOrigin, attended?: boolean) {
-      return new Promise<ActorResult>((reply) => post({ kind: "command", command, ...(authorityText !== undefined ? { authorityText } : {}), ...(origin ? { origin } : {}), ...(attended ? { attended: true as const } : {}), reply }))
+    /** `attended`: the daemon saw it typed in the user's own local terminal (`TurnInput.authority.attended`). `program`: sent with a token no person types with. */
+    handle(command: ActorCommand, authorityText?: string, origin?: SessionOrigin, attended?: boolean, program?: boolean) {
+      return new Promise<ActorResult>((reply) => post({ kind: "command", command, ...(authorityText !== undefined ? { authorityText } : {}), ...(origin ? { origin } : {}), ...(attended ? { attended: true as const } : {}), ...(program ? { program: true as const } : {}), reply }))
     },
     /** A `turn.cancel` another session asked for (`threads` interrupt): the same cancel and hold, and `turn.cancelled` names that session. */
     cancelFrom(command: Extract<ActorCommand, { type: "turn.cancel" }>, cancelledBy: CancelAuthor) {
@@ -1120,6 +1176,9 @@ export function createSessionActor(options: SessionActorOptions) {
      * `unless`: asked just before the notice would be read; true means the model already has its news (it read the task's exit itself), and the notice is dropped.
      * The `queueId` of a notice that still waits in the queue replaces that notice's text in place (its place and delivery stay).
      */
+    peerReply(text: string) {
+      return new Promise<QueueId | undefined>((reply) => post({ kind: "notice", text, delivery: "queue", peerReply: true, reply }))
+    },
     notify(text: string, queueId?: QueueId, idleOnly = false, delivery?: "queue" | "steer", rides = false, unless?: () => boolean, turnOptions?: TurnInput["turnOptions"]) {
       return new Promise<QueueId | undefined>((reply) => post({ kind: "notice", text, ...(queueId ? { queueId } : {}), ...(idleOnly ? { idleOnly } : {}), ...(delivery ? { delivery } : {}), ...(rides ? { rides } : {}), ...(unless ? { unless } : {}), ...(turnOptions ? { turnOptions } : {}), reply }))
     },

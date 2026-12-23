@@ -224,6 +224,11 @@ Stopping the turn sends `session/cancel`; the agent's `cancelled` answer ends th
 
 ### Process lifetime
 
+The process starts with the first text you write in the chat's prompt, not when the chat opens, so an agent that takes seconds to
+start (one reached over `ssh`, say) is ready or on its way when you send. No text goes to the agent before you send. If nothing is
+sent, the process ends two minutes after the last saved draft; an agent that fails to start this way is tried again by your message,
+which reports why. Chats with the thread bridge on, and chats another machine runs, start it with the turn as before.
+
 One process per MendCode session stays up between turns. It stops:
 
 - After 10 idle minutes.

@@ -4,14 +4,17 @@ The `full` message renderer draws Mermaid fences as themed Unicode diagrams. Ope
 
 ## Explore a diagram
 
+Use `/diagram` or `ctrl+x i` for the latest diagram. Numbers follow the order of the answers in the transcript: `/diagram 1` opens the first diagram. A number past the end shows the available range.
+
 | Key | Does |
 |---|---|
-| Arrows or `hjkl` | Pan. |
-| Shift | Moves a page. |
-| `+`/`-` | Zoom. |
-| `0` | Resets. |
-| `n`/`p` | Switch diagrams. |
-| Esc | Returns to chat. |
+| Arrows or `hjkl` | Pan six columns sideways or two rows vertically. |
+| Shift+arrows or `HJKL` | Move three quarters of the visible width or height. PgUp and PgDn do the same vertically. |
+| Home or `g`, End or `G` | Go to the top left or bottom right. |
+| `+` or `=`, `-` or `_` | Zoom in or out around the center. |
+| `0` or `r` | Reset zoom and position. |
+| `n` or `]`, `p` or `[` | Next or previous diagram. |
+| Esc or `q` | Return to chat. |
 
 Labels use the same grapheme and terminal-cell measurement as the rest of the CLI, including CJK, combining marks and emoji sequences.
 

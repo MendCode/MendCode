@@ -4,6 +4,7 @@ import { marksFor, type Line, type Span } from "../ui/theme"
 import type { TuiProfile } from "./tui-profile"
 import { commandOffered, gatedMatches, slashCatalog, slashSuggestions, tierListed, type SlashCommand } from "./commands"
 import { userAliases } from "./slash-aliases"
+import type { SlashKnown } from "./slash-fields"
 import { slashMatch } from "./slash-match"
 import type { SlashRecent } from "./slash-recents"
 import { clip, fit } from "./deck"
@@ -11,7 +12,7 @@ import { lineWidth, onColor } from "./panel-box"
 import { popupWindowStart, POPUP_ROWS } from "./popup"
 import { textWidth, truncateEnd } from "./wrap"
 import { fuzzyScore } from "./fuzzy"
-import { DEFAULT_BINDINGS, hintKey, keyName, type Bindings } from "../ui/keymap"
+import { DEFAULT_BINDINGS, hintKey, keptByTerminal, keyName, type Bindings } from "../ui/keymap"
 import { keyText } from "../ui/key-labels"
 
 const commandActions: Record<string, string> = {
@@ -23,11 +24,12 @@ const commandActions: Record<string, string> = {
   agent: "agent.picker", stash: "stash.list", drafts: "drafts.restore", scrollbar: "scrollbar.toggle",
   username: "username.toggle", "terminal-title": "terminal-title.toggle", tips: "tips.toggle",
   thinking: "thinking.toggle", "sticky-prompt": "sticky-prompt.toggle",
+  tuck: "session.tuck", snooze: "session.snooze",
 }
 
 function commandShortcut(command: SlashCommand, bindings: Bindings): string | undefined {
   const actions = new Set([command.name, commandActions[command.name], ...[command.name, ...command.aliases].map((name) => `command:${name}`)])
-  for (const [seq, bound] of bindings.direct) if ("action" in bound && actions.has(bound.action) && keyName(seq)) return hintKey(bindings, bound.action, keyName(seq))
+  for (const [seq, bound] of bindings.direct) if ("action" in bound && actions.has(bound.action) && keyName(seq) && !keptByTerminal(seq, bound)) return hintKey(bindings, bound.action, keyName(seq))
   for (const [key, bound] of bindings.leader) if ("action" in bound && actions.has(bound.action)) return `${keyName(bindings.leaderKey) ?? bindings.leaderKey} ${keyName(key) ?? key}`
   for (const [seq, action] of bindings.inline) if (!bindings.direct.has(seq) && actions.has(action)) return keyName(seq)
   return undefined
@@ -47,7 +49,7 @@ export function menuCatalog(custom: SlashCommand[], profile: TuiProfile, setting
   })
 }
 
-export function slashMenuModel(input: { text: string; /** The session directory a path argument (`/cd src/`) is read from; absent for a remote terminal. */ directory?: string; /** `/cd` completion for a chat that runs on the sync hub: the hub's subfolder names of a typed directory. */ hubFolders?: (head: string) => readonly string[] | undefined; custom: SlashCommand[]; profile: TuiProfile; settings: TierSettings; recents: readonly SlashRecent[]; state: SlashMenuState; selected: number; width: number; height: number; ascii: boolean; bindings?: Bindings }): MenuModel | undefined {
+export function slashMenuModel(input: { text: string; /** What the terminal holds in memory, for the words that depend on it and the one in force. */ known?: SlashKnown; /** The session directory a path argument (`/cd src/`) is read from; absent for a remote terminal. */ directory?: string; /** `/cd` completion for a chat that runs on the sync hub: the hub's subfolder names of a typed directory. */ hubFolders?: (head: string) => readonly string[] | undefined; custom: SlashCommand[]; profile: TuiProfile; settings: TierSettings; recents: readonly SlashRecent[]; state: SlashMenuState; selected: number; width: number; height: number; ascii: boolean; bindings?: Bindings }): MenuModel | undefined {
   const argumentWords = /^\/[^\s/]+\s/.test(input.text)
   if (!/^\/[^\s/]*$/.test(input.text) && !argumentWords) return undefined
   const { profile, state } = input
@@ -73,7 +75,7 @@ export function slashMenuModel(input: { text: string; /** The session directory 
   const commandItem = (command: SlashCommand): MenuModel["items"][number] => ({ kind: "command", label: `/${command.name}`, group: command.group, command })
   let items: MenuModel["items"]
   if (argumentWords) {
-    items = slashSuggestions(input.text, input.custom, catalog, input.recents, input.directory, input.hubFolders).filter((command) => commandOffered(command, input.settings)).map(commandItem)
+    items = slashSuggestions(input.text, input.custom, catalog, input.recents, input.directory, input.hubFolders, input.known).filter((command) => commandOffered(command, input.settings)).map(commandItem)
     if (!items.length) return undefined
   }
   else if (query) items = [...slashSuggestions(input.text, input.custom, catalog, input.recents).map(commandItem), ...gatedMatches(query, input.settings, input.custom).map(({ command, hint }) => ({ ...commandItem({ ...command, summary: hint }), gated: hint }))]
@@ -84,7 +86,7 @@ export function slashMenuModel(input: { text: string; /** The session directory 
     return [{ kind: "group", label: entry.label, group: entry.id, count: commands.length, expanded, preview: commands.slice(0, 3).map((command) => command.name).join(", ") }, ...(expanded ? commands.map((command) => ({ ...commandItem(command), indented: true })) : [])]
   })]
   else items = commandsFor(group).map(commandItem)
-  return { catalog, query, selection: Math.max(0, Math.min(input.selected, Math.max(0, items.length - 1))), group, groups: groups.map((entry) => ({ ...entry, count: commandsFor(entry.id).length })), suggested, items, layout, width: input.width, height: input.height, ascii: input.ascii }
+  return { catalog, query, selection: Math.max(argumentWords && input.selected < 0 ? -1 : 0, Math.min(input.selected, Math.max(0, items.length - 1))), group, groups: groups.map((entry) => ({ ...entry, count: commandsFor(entry.id).length })), suggested, items, layout, width: input.width, height: input.height, ascii: input.ascii }
 }
 
 /** Wrap whole tabs; on short screens scroll the header to the active tab's row. */
@@ -125,6 +127,12 @@ function matched(text: string, query: string, fg: NonNullable<Span["fg"]>): Line
   })
 }
 
+/** An argument row lights up the word being typed, not the command before it. */
+function matchedArgument(label: string, query: string): Line {
+  const at = label.lastIndexOf(" ") + 1
+  return [{ text: label.slice(0, at), fg: "muted" }, ...matched(label.slice(at), /\S*$/.exec(query)![0], "text")]
+}
+
 /** All built-in layouts implement the extension's slashMenu view contract. */
 export function renderSlashMenu(ctx: SlashMenuContext): Line[] {
   if (ctx.height <= 0 || ctx.width <= 0) return []
@@ -147,7 +155,8 @@ export function renderSlashMenu(ctx: SlashMenuContext): Line[] {
     const setting = item.command?.setting
     const groupName = ctx.groups.find((group) => group.id === item.group)?.label ?? item.group
     const source = item.command?.mcp ? "MCP" : item.command?.ext ? ":ext" : item.command?.custom ? ":custom" : ""
-    const right = setting ? `${groupName} / setting` : ctx.query ? `${groupName}${source ? " " + source : ""}` : source
+    const argument = (item.command as SlashCommand | undefined)?.argument
+    const right = argument ? argument.now ? `${ctx.ascii ? "*" : "✓"} now` : "" : setting ? `${groupName} / setting` : ctx.query ? `${groupName}${source ? " " + source : ""}` : source
     const suffixRoom = Math.max(0, bodyWidth - labelWidth - 5)
     const shortcut = cut(item.command?.shortcut ?? "", suffixRoom)
     const metadata = cut(right, Math.max(0, Math.min(24, suffixRoom - textWidth(shortcut) - (shortcut ? 3 : 0))))
@@ -156,7 +165,7 @@ export function renderSlashMenu(ctx: SlashMenuContext): Line[] {
     const gated = "gated" in item && typeof item.gated === "string"
     const alias = ctx.query && item.command && !gated ? slashMatch(ctx.query.toLowerCase(), item.command)?.via : undefined
     const note = item.kind === "group" ? `${item.count}  ${item.preview ?? ""}` : `${alias ? alias + " / " : ""}${item.command?.summary ?? ""}`
-    const spans: Line = [{ text: `${rail} `, fg: "border" }, ...matched(label, ctx.query, setting || gated ? "muted" : "text"), { text: " ".repeat(Math.max(1, labelWidth - textWidth(label))) }, ...matched(cut(note, Math.max(0, bodyWidth - labelWidth - textWidth(suffix) - 4)), ctx.query, "muted")]
+    const spans: Line = [{ text: `${rail} `, fg: "border" }, ...(argument ? matchedArgument(label, ctx.query) : matched(label, ctx.query, setting || gated ? "muted" : "text")), { text: " ".repeat(Math.max(1, labelWidth - textWidth(label))) }, ...matched(cut(note, Math.max(0, bodyWidth - labelWidth - textWidth(suffix) - 4)), argument ? "" : ctx.query, "muted")]
     if (suffix) spans.push({ text: " ".repeat(Math.max(1, bodyWidth - lineWidth(spans) - textWidth(suffix) - 1)) + suffix + " ", fg: "muted", dim: true })
     const fitted = fit(spans, bodyWidth).map((span): Span => ({ ...span, bg: "element", ...(on ? { ...onColor("primary"), bold: true, ...(setting ? { dim: true } : {}), ...(span.fg === "muted" ? { dim: true } : {}) } : {}) }))
     // Group metadata remains muted even on a selected search row.

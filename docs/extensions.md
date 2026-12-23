@@ -196,7 +196,7 @@ Local clients only; remote and peer terminals are refused.
 
 Each extension row shows its estimated context cost: the schemas of its tools that the user's tier offers (chars / 4, like `/context`), and a `+` when it also has `prompt.system`, `context` or `request.before` handlers, whose effect is not measured.
 
-`context.query` adds `extensions` (one section per extension, already counted inside `tools`) and `/context` lists them under Resources.
+`context.query` adds `extensions` (one section per extension, already counted inside `tools`) and `/context` lists them under Extensions.
 
 It also adds `rent` (each offered tool with its owner, schema tokens and calls still in the history); extension tools carry `extension:<name>` as owner, so a heavy extension nobody calls shows as unused ([layout](layout.md)).
 
@@ -239,13 +239,15 @@ Hooks on the engine apply to the native engine. Claude Code and Codex engines ru
 
 ## Tools
 
-`api.registerTool(tool)` adds a tool to the list of every session of the directory. The JSON schema in `parameters` goes to the model as-is; the daemon validates only that the arguments are an object. `execute(args, ctx)` gets `{ sessionId, cwd, signal, onOutput }`.
+`api.registerTool(tool)` adds a tool to the list of every session of the directory. The JSON schema in `parameters` goes to the model as-is. By default, the daemon checks only that the arguments are an object.
+
+For stricter checks, add `validateArgs(args)`. Return an error string to reject the input or `undefined` to accept it. A thrown exception also rejects the input. `execute(args, ctx)` gets `{ sessionId, cwd, signal, onOutput }`.
 
 A thrown error or an answer without `output: string` becomes a tool error; output is capped like any tool. The tool asks for approval like the built-ins according to `permission`.
 
 - A name clash with a built-in needs `override: true`, which replaces the built-in for sessions in that directory
   (and their sub-agents). A clash between extensions is an error for the later one unless it sets `override`.
-- Reserved: `plan_submit`, `task`, `tool_search`, `mendcode_tool_search`, and names starting `mcp__` or `custom__`. Names: letters, digits, `_`, `-`, max 64.
+- Reserved: `plan_submit`, `task`, `tool_search`, `mendcode_tool_search`, `code`, and names starting `mcp__` or `custom__`. Names: letters, digits, `_`, `-`, max 64.
 - `api.builtinTool(name)` returns the built-in as an `ExtensionTool` to wrap in an override. Called from an override it
   runs with the engine's full context (background tasks, workflows); images a built-in returns are dropped by the wrapper.
 
@@ -267,6 +269,32 @@ export default { name: "clock", daemon(api) {
 ```
 
 Native sessions can discover secondary extension schemas on demand with opt-in [tool discovery](tool-discovery.md). Discovery never changes extension trust or execution permissions.
+
+### Add a script tool without an extension
+
+Ask the agent to use `tool_define` to create a script and a JSON manifest. For example, this definition adds `custom__project_name`:
+
+```json
+{
+  "name": "project_name",
+  "description": "Show the project folder name",
+  "script": { "file": "project_name.sh", "content": "basename \"$MENDCODE_PROJECT_DIR\"" }
+}
+```
+
+1. Review the script and the manifest. `tool_define` has `execute` permission. An optional `test` object runs the script once with those arguments **during definition**, not just a syntax check.
+2. By default the files go in `.mendcode/tools/`. Trust the project in `/tools` before using the new tool in a later message. `scope: "user"` installs it in `<dataDir>/tools/` for all projects.
+3. Call `custom__project_name` with `{}`. To install by hand, put the script beside `project_name.json` with a `description` and `"command": ["/bin/sh", "./project_name.sh"]`.
+
+| Option | Behavior |
+|---|---|
+| `name`, `replace` | Use 1 to 40 letters, digits, `_` or `-`. Replacing an existing manifest requires `replace: true`. Choose a distinct script filename too. |
+| `runner` | Defaults to Bun for `.ts`, `.js`, `.mjs`, Python 3 for `.py`, `sh` for `.sh`, otherwise `direct` (requires a shebang). `node` is also available. Script limit: 64 KiB. |
+| `args`, `input` | `args` is the JSON schema. The script gets one JSON line on stdin, or the JSON as its last argument with `input: "argv"`. |
+| `timeoutMs` | 120,000 by default, at most 600,000. |
+| `render` | Optional result template. Bind `{{args.x}}` to an input and `{{result.y}}` to a field in JSON printed on stdout. |
+
+Custom tools run with your privileges, outside the shell sandbox. The working directory defaults to the project. A hand-written manifest can set `cwd: "tool"`. The script gets `MENDCODE_PROJECT_DIR`, `MENDCODE_TOOL_DIR` and `MENDCODE_TOOL_NAME`.
 
 ## Commands
 
@@ -392,7 +420,23 @@ export default { name: "example-package", daemon(api) {
 } }
 ```
 
-`api.memory.recall(sessionId, { task?, budgetTokens? })` answers the saved memories that apply to the task, best first, each with `reason`, within the budget, secrets redacted. `api.memory.contribute(sessionId, { text, evidence, confidence, scope?, category? })` proposes a learning: it is never saved, it waits in the user's Pending list marked as from this extension (its name is the package name), and a repeat of an existing memory answers `duplicate`. At most 10 per session and 30 waiting per extension; see [Memory for packages](memory.md#memory-for-packages).
+Both calls use the session's project and user profile. A project extension can act only on its own project's sessions. Invalid input, an unknown session or a scope violation returns `{ ok: false, error }`.
+
+`api.memory.recall(sessionId, { task?, budgetTokens? })` reads saved project and user memories, not session notes or Pending proposals. It returns matching memories with a `reason` for each, secrets redacted. Standing profile rules that fit come first.
+
+The budget defaults to 1,500 tokens. Request 1 to 8,000; `memoryMaxPromptTokens` can lower it. Check `budgetTokens`, `tokens` and `omitted` on the result. With memory disabled, `memories` is empty and `disabled` is true.
+
+`api.memory.contribute(sessionId, { text, evidence, confidence, scope?, category? })` proposes a learning under the extension's own name. Use up to 2,000 characters of text, 500 of evidence and confidence from 0 to 1. Scope is `project` by default or `user`.
+
+Check `outcome` even when `ok` is true:
+
+| Outcome | What happened |
+|---|---|
+| `pending` | The user must review it. `memoryId` identifies the proposal; `remaining` counts proposals left for this session. |
+| `duplicate` | Nothing added. `existing` gives the ID and status, including archived memories. |
+| `refused` | `reason` is `disabled`, `session-limit` (10 proposals per session) or `package-limit` (30 waiting per extension). |
+
+For the `memory.recall` and `memory.contribute` protocol commands and their CLI equivalents, see [Memory for packages](memory.md#memory-for-packages).
 
 ## Session entries and events between extensions
 
@@ -562,7 +606,7 @@ acme/
   like the project's own `.mendcode/extensions/`.
 - Profile installs, removals and activation changes reload user and project extension registrations and notify
   terminals. In-flight callbacks still finish; new calls use the new projection. Local catalogs and the marketplace
-  are documented in [packages.md](packages.md).
+  are documented in [Profiles](profiles.md#catalogs-installs-and-trust-reference).
 
 Extensions never see pasted secrets: `input`, `tool.before` and `tool.after` get `‹secret:N›` markers and masked output (see `docs/secrets.md`).
 

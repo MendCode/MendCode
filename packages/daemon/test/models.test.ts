@@ -6,7 +6,7 @@ import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, MODEL_ROLES, type ModelInfo, type ModelsReport } from "@mendcode/protocol"
 import { startDaemon, type DaemonOptions } from "../src"
-import { CLAUDE_COMPACT_WINDOW, claudeCompactEnv, claudeSubagentEnv } from "../src/claude-models"
+import { CLAUDE_COMPACT_WINDOW, claudeCompactEnv, claudeCompactPolicy, claudeSubagentEnv } from "../src/claude-models"
 import { CatalogRefreshError, invalidChoice, oncePerTurn, resolveModel, type ModelCatalog } from "../src/models"
 
 const MODELS: ModelInfo[] = [
@@ -99,12 +99,54 @@ describe("resolveModel", () => {
     expect(window({})).toBe(String(CLAUDE_COMPACT_WINDOW))
     expect(window({ settings: { compactAtTokens: 450_000 } })).toBe(String(CLAUDE_COMPACT_WINDOW))
     expect(window({ settings: { compaction: { token_limit: 300_000 } } })).toBe(String(CLAUDE_COMPACT_WINDOW))
-    expect(window({ settings: { compactAtTokens: 150_000 } })).toBe("150000")
+    expect(window({ settings: { compactAtTokens: 150_000 } })).toBe("164625")
     expect(window({ settings: { compactAtTokens: 450_000, modelContext: { "claude/claude-opus": { compactAt: 400_000 } } } })).toBe("400000")
     expect(window({ settings: { compactAtTokens: 100_000 }, environment: { MENDCODE_COMPACT_AT_TOKENS: "500000" } })).toBe("500000")
-    expect(window({ settings: { compactAtTokens: 450_000 }, environment: { MENDCODE_COMPACT_AT_TOKENS: "120000" } })).toBe("120000")
+    expect(window({ settings: { compactAtTokens: 450_000 }, environment: { MENDCODE_COMPACT_AT_TOKENS: "120000" } })).toBe("130875")
     expect(window({ on: false })).toBeUndefined()
     expect(window({ environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" } })).toBeUndefined()
+  })
+
+  test("Claude keeps the original point visible and gives only the process the extra room", () => {
+    const input = { model: "opus", settings: {}, environment: {}, on: true }
+    expect(claudeCompactPolicy(input)).toEqual({ point: 167_000, window: 200_000, auto: false })
+    expect(claudeCompactPolicy({ ...input, reportedWindow: 1_000_000 })).toEqual({ point: 167_000, window: 220_875, auto: true })
+    for (const window of [500_000, 1_000_000]) {
+      const settings = { modelContext: { "claude/claude-opus": { compactAt: 433_000, window } } }
+      expect(claudeCompactPolicy({ ...input, settings })).toEqual({ point: 400_000, window: 483_000, auto: true })
+      expect(claudeCompactEnv({ ...input, settings })).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "483000" })
+      expect(claudeCompactPolicy({ ...input, settings, sessionWindow: 430_000 })?.window).toBe(433_000)
+      expect(claudeCompactPolicy({ ...input, settings: { ...settings, compaction: { auto: false } } })).toEqual({ point: 433_000, window: 433_000, auto: false })
+    }
+  })
+
+  test("a pinned Claude version compacts where its family is set to, unless it has an entry of its own", () => {
+    const family = { window: 1_000_000, compactAt: 272_000 }
+    const input = { settings: { modelContext: { "claude/claude-opus": family } }, environment: {}, on: true }
+    const expected = claudeCompactPolicy({ ...input, model: "opus" })
+    expect(expected).toMatchObject({ point: 239_000, auto: true })
+    for (const model of ["claude-opus-5-6", "opus-5-6", "claude-opus-4-5-20251101", "claude-opus"]) expect(claudeCompactPolicy({ ...input, model })).toEqual(expected)
+    expect(claudeCompactPolicy({ ...input, model: "claude-sonnet-5-6" })?.point).toBe(167_000)
+    // Its own entry is taken whole: the family's window is not mixed into it.
+    const own = { modelContext: { "claude/claude-opus": family, "claude/claude-opus-5-6": { compactAt: 433_000, window: 500_000 } } }
+    expect(claudeCompactPolicy({ ...input, settings: own, model: "claude-opus-5-6" })).toEqual({ point: 400_000, window: 483_000, auto: true })
+    expect(claudeCompactPolicy({ ...input, settings: own, model: "opus" })).toEqual(expected)
+    // A version that serves less than its family is bounded by what Claude Code reported.
+    expect(claudeCompactPolicy({ ...input, model: "claude-opus-5-6", reportedWindow: 300_000 })!.window).toBeLessThanOrEqual(300_000)
+    expect(claudeCompactPolicy({ ...input, model: "claude-opus-5-6", reportedWindow: 200_000 })).toMatchObject({ point: 239_000, auto: false })
+  })
+
+  test("a conversation already over the point gets room to be answered, inside the real window, and the point does not move", () => {
+    const input = { model: "opus", settings: {}, environment: {}, on: true, reportedWindow: 1_000_000 }
+    const usual = claudeCompactPolicy(input)!
+    expect(claudeCompactPolicy({ ...input, context: 100_000 })).toEqual(usual)
+    const wide = claudeCompactPolicy({ ...input, context: 300_000 })!
+    expect(wide).toMatchObject({ point: usual.point, auto: true })
+    expect(wide.window - 33_000).toBeGreaterThan(300_000)
+    for (const context of [900_000, 960_000, 990_000, 1_200_000]) expect(claudeCompactPolicy({ ...input, context })!.window - 33_000).toBeLessThanOrEqual(965_000)
+    // No safe room left: it compacts first, as before.
+    expect(claudeCompactPolicy({ ...input, context: 990_000 })).toEqual(usual)
+    expect(claudeCompactPolicy({ ...input, reportedWindow: 200_000, context: 180_000 })).toEqual({ point: 167_000, window: 200_000, auto: false })
   })
 
   test("main: the session's choice, then the main setting, then the default", () => {

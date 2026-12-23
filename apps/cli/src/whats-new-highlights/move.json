@@ -1,0 +1,12 @@
+{
+  "id": "move",
+  "title": "Move a chat to the cloud",
+  "headline": "Take a chat to the cloud with its work",
+  "text": "The chat and the changes in its project travel together, in one step.",
+  "example": ["$ mendcode move", "✓ Improve the sign-in  → my-hub · 3 files", "✓ your branch and files here stay as they were", "✓ it keeps working there; close the laptop"],
+  "command": "mendcode move --dry-run",
+  "audience": "people with a sync hub",
+  "change": "moves a chat to the sync hub with its project",
+  "rank": 1,
+  "for": "hub"
+}

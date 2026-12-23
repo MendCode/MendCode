@@ -32,12 +32,14 @@ export async function retryDreamCall<T>(input: {
   call: () => Promise<T>
   signal: AbortSignal
   tries?: number
+  onAttempt?: (attempt: number, waitMs?: number) => void
   waitsMs?: readonly number[]
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }): Promise<T> {
   const { call, signal, tries = DREAM_CALL_TRIES, waitsMs = DREAM_CALL_WAITS_MS, sleep = abortableSleep } = input
   for (let attempt = 1; ; attempt++) {
     try {
+      input.onAttempt?.(attempt)
       return await call()
     } catch (error) {
       if (signal.aborted || !isTransientProviderError(error)) throw error
@@ -45,7 +47,9 @@ export async function retryDreamCall<T>(input: {
         const message = error instanceof Error ? error.message : String(error)
         throw tries > 1 ? new Error(`${message} (after ${tries} tries)`, { cause: error }) : error
       }
-      await sleep(waitsMs[Math.min(attempt - 1, waitsMs.length - 1)] ?? 0, signal)
+      const wait = waitsMs[Math.min(attempt - 1, waitsMs.length - 1)] ?? 0
+      input.onAttempt?.(attempt + 1, wait)
+      await sleep(wait, signal)
       if (signal.aborted) throw error
     }
   }

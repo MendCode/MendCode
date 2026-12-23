@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { MemoryEntry, MemoryGraphReport, MemoryLink } from "@mendcode/protocol"
 import type { Line } from "../src/ui/theme"
 import { nearestNode } from "../src/view/ascii-graph"
-import { categoryThreads, createMemoryGraphState, memoryGraphCategories, memoryGraphKey, memoryGraphLayout, memoryGraphMetrics, renderMemoryGraph, selectedMemoryId, type MemoryGraphState } from "../src/view/memory-graph-view"
+import { createMemoryGraphState, memoryGraphCategories, memoryGraphGroups, memoryGraphKey, memoryGraphLayout, memoryGraphMetrics, renderMemoryGraph, selectedMemoryId, type MemoryGraphState } from "../src/view/memory-graph-view"
 import { textWidth } from "../src/view/wrap"
 
 const NOW = Date.UTC(2026, 8, 26, 12)
@@ -37,7 +37,7 @@ const SAMPLE = report(
   [link("a", "b", "supports"), link("a", "c"), link("a", "d", "supports"), link("a", "e", "conflicts"), link("c", "e", "supersedes")],
 )
 
-const state = (patch: Partial<MemoryGraphState> = {}): MemoryGraphState => ({ ...createMemoryGraphState(), ...patch })
+const state = (patch: Partial<MemoryGraphState> = {}): MemoryGraphState => ({ mode: "ego", ...patch })
 const SIZE = { width: 60, height: 14 }
 
 function big(count: number): MemoryGraphReport {
@@ -47,8 +47,8 @@ function big(count: number): MemoryGraphReport {
 }
 
 describe("state and selection", () => {
-  test("starts in ego mode with nothing chosen", () => {
-    expect(createMemoryGraphState()).toEqual({ mode: "ego" })
+  test("starts on the whole graph with nothing chosen", () => {
+    expect(createMemoryGraphState()).toEqual({ mode: "all" })
   })
 
   test("the selection defaults to the first (most linked) memory and survives a stale id", () => {
@@ -81,9 +81,9 @@ describe("memoryGraphKey", () => {
   })
 
   test("application-mode arrows (ESC O A) also move", () => {
-    const moved = memoryGraphKey(state({ selected: "a", mode: "all" }), "\x1bOB", SAMPLE, SIZE)
-    expect(moved.state.selected).toBeDefined()
-    expect(moved.state.selected).not.toBe("a")
+    const to = (key: string) => memoryGraphKey(state({ selected: "a", mode: "all" }), key, SAMPLE, SIZE).state.selected
+    for (const letter of "ABCD") expect(to(`\x1bO${letter}`)).toBe(to(`\x1b[${letter}`))
+    expect([..."ABCD"].some((letter) => to(`\x1bO${letter}`) !== "a")).toBe(true)
   })
 
   test("a move with nowhere to go keeps the same state object", () => {
@@ -164,7 +164,7 @@ describe("renderMemoryGraph", () => {
   test("loading and empty states", () => {
     expect(plain(renderMemoryGraph({ report: undefined, state: state(), width: 60, height: 5 }))[0]).toBe("loading graph…")
     const empty = plain(renderMemoryGraph({ report: report([], []), state: state(), width: 80, height: 5 }))
-    expect(empty[0]).toBe("no saved memories yet — approve some in the Saved tab")
+    expect(empty[0]).toBe("no saved memories yet — approve some in the Pending tab")
     expect(empty).toHaveLength(5)
   })
 
@@ -245,19 +245,28 @@ describe("renderMemoryGraph", () => {
     expect(joined).toMatch(/Area\s+work/)
     expect(joined).toContain("Prefers terse answers without filler")
     expect(joined).toContain("Links 1")
-    expect(joined).toContain("supports ← Use pnpm, never npm, in this repository")
+    expect(joined).toMatch(/supported by +Use pnpm, never npm/)
   })
 
-  test("links are listed with arrows by kind and conflicts first", () => {
+  test("the Memory panel says when the memory is used and where it came from, with its age when the time is known", () => {
+    const graph = report([memory("x", { pinned: true, details: { originEngine: "dream", evidence: "the person said so" } } as Partial<MemoryEntry>)], [])
+    const rows = plain(renderMemoryGraph({ report: graph, state: state(), width: 140, height: 30, now: NOW + 2 * 3_600_000 })).join("\n")
+    expect(rows).toMatch(/Used +in every prompt \(pinned\)/)
+    expect(rows).toMatch(/From +Dream · 2h ago/)
+    expect(rows).toContain("the person said so")
+    expect(plain(renderMemoryGraph({ report: graph, state: state(), width: 140, height: 30 })).join("\n")).toMatch(/From +Dream +│/)
+  })
+
+  test("links read as sentences from the selected memory, conflicts first", () => {
     const rows = plain(renderMemoryGraph({ report: SAMPLE, state: state({ selected: "a" }), width: 140, height: 30 })).join("\n")
     expect(rows).toContain("Links 4")
-    expect(rows).toMatch(/conflicts ↔ Old rule: use npm everywhere/)
-    expect(rows).toMatch(/supports → Prefers terse answers without filler/)
-    expect(rows).toMatch(/supports → Deploys go through the release workflow/)
-    expect(rows).toMatch(/related ↔ Tests run with bun test/)
-    expect(rows.indexOf("conflicts ↔")).toBeLessThan(rows.indexOf("supports →"))
+    expect(rows).toMatch(/conflicts with +Old rule: use npm everywhere/)
+    expect(rows).toMatch(/supports +Prefers terse answers/)
+    expect(rows).toMatch(/supports +Deploys go through/)
+    expect(rows).toMatch(/related to +Tests run with bun test/)
+    expect(rows.search(/conflicts with +Old/)).toBeLessThan(rows.search(/supports +Prefers/))
     const e = plain(renderMemoryGraph({ report: SAMPLE, state: state({ selected: "e" }), width: 140, height: 30 })).join("\n")
-    expect(e).toMatch(/supersedes ← Tests run with bun test/)
+    expect(e).toMatch(/superseded by +Tests run with bun test/)
   })
 
   test("a memory without links says so", () => {
@@ -291,7 +300,7 @@ describe("renderMemoryGraph", () => {
 
   test("related links are dotted and conflicts dashed: fewer dots than a supports link of the same length", () => {
     const dots = (kind: MemoryLink["kind"]) => {
-      const rows = plain(renderMemoryGraph({ report: report([memory("x"), memory("y")], [link("x", "y", kind)]), state: state({ selected: "x", mode: "all" }), width: 100, height: 9 }))
+      const rows = plain(renderMemoryGraph({ report: report([memory("x"), memory("y")], [link("x", "y", kind)]), state: state({ selected: "x", mode: "all" }), width: 100, height: 18 }))
       return [...rows.join("")].reduce((sum, char) => sum + (/[⠁-⣿]/.test(char) ? [...char.codePointAt(0)!.toString(2)].filter((bit) => bit === "1").length : 0), 0)
     }
     expect(dots("related")).toBeGreaterThan(0)
@@ -345,7 +354,7 @@ describe("renderMemoryGraph", () => {
   })
 
   test("a short body still shows the selection as one line under the graph, inside the panel", () => {
-    const rows = plain(renderMemoryGraph({ report: SAMPLE, state: state({ selected: "a" }), width: 70, height: 9 }))
+    const rows = plain(renderMemoryGraph({ report: SAMPLE, state: state({ selected: "a" }), width: 70, height: 14 }))
     expect(rows.some((row) => row.includes("project · Use pnpm, never npm, in this repository"))).toBe(true)
     expect(rows[rows.length - 1]).toMatch(/^└─+┘$/)
   })
@@ -381,7 +390,44 @@ describe("renderMemoryGraph", () => {
   })
 })
 
-describe("memory graph category threads", () => {
+describe("the graph as text, where a canvas would have no readable names", () => {
+  const NARROW = { width: 44, height: 20 }
+  const render = (patch: Partial<MemoryGraphState>, height = 20) => plain(renderMemoryGraph({ report: SAMPLE, state: state({ mode: "all", ...patch }), width: 44, height }))
+  const size = memoryGraphMetrics(NARROW).canvas
+
+  test("lists every memory under its group and opens the selected one with its links", () => {
+    const text = render({ selected: "a" }).join("\n")
+    expect(text).toContain("About you 1")
+    expect(text).toContain("tooling 1")
+    expect(text).toContain("uncategorized 4")
+    expect(text).toContain("› ● Use pnpm, never npm")
+    expect(text).toMatch(/conflicts with +Old rule/)
+    expect(text).not.toMatch(/[⠁-⣿]/)
+  })
+
+  test("up and down walk the list as it is written, left and right the groups, and both stop at the ends", () => {
+    const order = memoryGraphGroups(SAMPLE).flatMap((group) => group.members)
+    let current = order[0]!
+    for (const next of order.slice(1)) {
+      current = memoryGraphKey(state({ mode: "all", selected: current }), "j", SAMPLE, size).state.selected!
+      expect(current).toBe(next)
+    }
+    const last = state({ mode: "all", selected: current })
+    expect(memoryGraphKey(last, "j", SAMPLE, size).state).toBe(last)
+    const [first, second] = memoryGraphGroups(SAMPLE)
+    expect(memoryGraphKey(state({ mode: "all", selected: first!.members.at(-1)! }), "l", SAMPLE, size).state.selected).toBe(second!.members[0]!)
+  })
+
+  test("the selected memory is on screen at any height; enter shows it alone", () => {
+    for (const height of [7, 9, 12]) for (const node of SAMPLE.nodes) expect(render({ selected: node.memoryId }, height).filter((row) => row.includes("› ●"))).toHaveLength(1)
+    const alone = render({ mode: "ego", selected: "e" }).join("\n")
+    expect(alone).toContain("Old rule: use npm everywhere")
+    expect(alone).toMatch(/superseded by +Tests run/)
+    expect(alone).not.toContain("An isolated note")
+  })
+})
+
+describe("memory graph groups", () => {
   const loose = report(
     [
       memory("r1", { text: "Beta goes through a reviewed PR", category: "release" }),
@@ -395,18 +441,28 @@ describe("memory graph category threads", () => {
     [link("r1", "r2")],
   )
 
-  test("the whole view joins each category into one group, only where no link already does", () => {
-    const threads = categoryThreads(loose, new Map())
-    expect(threads.map((edge) => [edge.from, edge.to])).toEqual([["r1", "r3"], ["p1", "p2"]])
-    expect(threads.every((edge) => edge.style === "dotted" && !edge.directed)).toBe(true)
+  test("one group per category, biggest first; memories about the person stand apart only when there are project ones too", () => {
+    expect(memoryGraphGroups(loose).map((group) => [group.label, group.members])).toEqual([["release 3", ["r1", "r2", "r3"]], ["preferences 2", ["p1", "p2"]], ["uncategorized 2", ["u1", "u2"]]])
+    const about = memory("me", { scope: "user", category: "preferences" })
+    expect(memoryGraphGroups(report([...loose.nodes, about], [])).map((group) => group.label)).toContain("About you 1")
+    expect(memoryGraphGroups(report([about], [])).map((group) => group.label)).toEqual(["preferences 1"])
   })
 
-  test("the whole view draws every memory of a category with its group and names the threads; the ego view and the saved links stay as they are", () => {
-    const all = plain(renderMemoryGraph({ report: loose, state: state({ mode: "all" }), width: 140, height: 30 })).join("\n")
-    expect(all).toContain("same category")
-    expect(memoryGraphLayout(loose, state({ mode: "all" }), { width: 100, height: 26 }).edges.length).toBe(3)
-    expect(memoryGraphLayout(loose, state({ mode: "ego", selected: "r1" }), { width: 100, height: 26 }).edges.length).toBe(1)
-    expect(plain(renderMemoryGraph({ report: loose, state: state({ mode: "ego" }), width: 140, height: 30 })).join("\n")).not.toContain("same category")
+  test("the whole view names every group and draws its memories around the name, which is never a memory you can select", () => {
+    const size = { width: 100, height: 26 }
+    const layout = memoryGraphLayout(loose, state({ mode: "all" }), size)
+    expect(layout.nodes.map((node) => node.id).sort()).toEqual(["p1", "p2", "r1", "r2", "r3", "u1", "u2"])
+    expect(layout.groups!.map((group) => group.label)).toEqual(["release 3", "preferences 2", "uncategorized 2"])
+    expect(layout.hidden).toBe(0)
+    const all = plain(renderMemoryGraph({ report: loose, state: state({ mode: "all" }), width: 140, height: 30 })).slice(0, -4).join("\n")
+    for (const name of ["release 3", "preferences 2", "uncategorized 2"]) expect(all).toContain(name)
     expect(loose.links).toHaveLength(1)
+  })
+
+  test("the focused view of a linked memory draws its links only; one without links shows its own group", () => {
+    const size = { width: 100, height: 26 }
+    expect(memoryGraphLayout(loose, state({ selected: "r1" }), size).edges).toHaveLength(1)
+    const alone = memoryGraphLayout(loose, state({ selected: "p1" }), size)
+    expect(alone.nodes.map((node) => node.id).sort()).toEqual(["p1", "p2"])
   })
 })

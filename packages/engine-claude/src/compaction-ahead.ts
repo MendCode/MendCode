@@ -52,8 +52,18 @@ export async function aheadPromptFile(dir: string, prompt: string): Promise<stri
   return file
 }
 
+/**
+ * The file a session's ready summary waits in between its `claude` processes (a bridged turn ends its own), under `dir`. The hooks
+ * module writes it and empties it once a compaction used it; the daemon removes it with the session.
+ */
+export async function aheadReadyFile(dir: string, sessionId: string): Promise<string> {
+  const folder = path.join(dir, "ready")
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  return path.join(folder, `${sessionId}.json`)
+}
+
 /** What a `claude` process is started with to compact ahead: the plugin folder and the module's settings. */
-export function aheadProcess(input: { plugin: string; promptFile: string; policy: ClaudeAheadPolicy; languageFile?: string | undefined }): { args: string[]; env: Record<string, string> } {
+export function aheadProcess(input: { plugin: string; promptFile: string; policy: ClaudeAheadPolicy; languageFile?: string | undefined; readyFile?: string | undefined }): { args: string[]; env: Record<string, string> } {
   return {
     args: ["--plugin-dir", input.plugin],
     env: {
@@ -62,6 +72,7 @@ export function aheadProcess(input: { plugin: string; promptFile: string; policy
       MENDCODE_AHEAD_MAX_TURNS: String(input.policy.maxTurns),
       MENDCODE_AHEAD_PROMPT_FILE: input.promptFile,
       ...(input.languageFile ? { MENDCODE_AHEAD_LANGUAGE_FILE: input.languageFile } : {}),
+      ...(input.readyFile ? { MENDCODE_AHEAD_READY_FILE: input.readyFile } : {}),
     },
   }
 }

@@ -61,7 +61,7 @@ async function until(h: App, needle: string) {
   throw new Error(`never drew ${needle}:\n${sidebarText(h)}`)
 }
 
-describe("sub-agents never stand as rows of the left list", () => {
+describe("sub-agents never stand at the top level of the left list", () => {
   for (const bots of [false, true]) {
     test(`${bots ? "projects and bots list" : "one-folder list"}: pushes of working, waiting and resting children leave the rows where they were`, async () => {
       const h = delegatingApp({ bots })

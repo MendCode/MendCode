@@ -6,6 +6,8 @@ import { createClient, type Client } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { AGENT_CALLER_CAPABILITY, type SessionId, type SessionOrigin } from "@mendcode/protocol"
 import { startDaemon, type Daemon } from "../src"
+import { createIdFactory } from "@mendcode/protocol"
+import { remoteTokens } from "../src/remote"
 import { connectionOrigin } from "../src/agent-origin"
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -77,6 +79,41 @@ describe("what the daemon records", () => {
       expect(originsOf(daemon, sessionId)).toEqual([kind.origin])
       expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt !== undefined).toBe(kind.origin === "tui")
     }
+  })
+
+  test("a message sent over HTTP is not a person typing, and one still in the queue was not read yet", async () => {
+    const dir = temp()
+    const { token } = remoteTokens(dir).create({ name: "script", readOnly: false })
+    const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), http: { enabled: true }, httpListen: false, defaultDirectory: dir, engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }) })
+    cleanups.push(() => daemon.stop())
+    const person = await connect(daemon, "mendcode", ["extension-dialogs"])
+    const made = await person.send({ type: "session.create", directory: realpathSync(dir), title: "t" })
+    const sessionId = (made.ok ? made.result?.sessionId : undefined) as SessionId
+    const ids = createIdFactory()
+    const response = await daemon.httpAdapter!.fetch(new Request("http://127.0.0.1/command", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ id: ids("command"), clientId: ids("client"), type: "user.submit", sessionId, text: "/hang", attachments: [] }) }))
+    expect(JSON.stringify(await response!.json())).toContain("queueId")
+    expect(daemon.store.readExactAfter(sessionId, 0, 1_000).find((event) => event.type === "queue.added")).toMatchObject({ origin: "tui", program: true })
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeUndefined()
+    await person.send({ type: "user.submit", sessionId, text: "always answer in Spanish", attachments: [] })
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    expect(daemon.store.userMessages(sessionId).map((message) => message.text)).toEqual(["/hang", "always answer in Spanish"])
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang"])
+    // Taken back, no turn ever has it; rewritten, a turn has only the new words.
+    const queued = () => daemon.store.queueOf(sessionId).at(-1)!.queueId
+    expect((await person.send({ type: "queue.remove", sessionId, queueId: queued() })).ok).toBe(true)
+    await person.send({ type: "user.submit", sessionId, text: "always answer in French", attachments: [] })
+    expect((await person.send({ type: "queue.edit", sessionId, queueId: queued(), text: "say hello" })).ok).toBe(true)
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang"])
+    expect((await person.send({ type: "queue.promote", sessionId, queueId: queued() })).ok).toBe(true)
+    for (let tries = 0; tries < 200 && daemon.store.queueOf(sessionId).length; tries++) await Bun.sleep(5)
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang", "say hello"])
+    // The words of one that was read, sent again and taken back, are not read twice.
+    const long = await person.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    expect(long.ok).toBe(true)
+    for (let tries = 0; tries < 200 && daemon.store.queueOf(sessionId).length; tries++) await Bun.sleep(5)
+    await person.send({ type: "user.submit", sessionId, text: "say hello", attachments: [] })
+    expect((await person.send({ type: "queue.remove", sessionId, queueId: queued() })).ok).toBe(true)
+    expect(daemon.store.userMessages(sessionId, { read: true }).map((message) => message.text)).toEqual(["/hang", "say hello", "/hang"])
   })
 
   test("session.list exposes origin and lastHumanAt, and a session made without a person has no lastHumanAt", async () => {

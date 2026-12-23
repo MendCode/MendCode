@@ -4,7 +4,7 @@ The Git page lets you review changes, commit selected files, pick a worktree and
 
 The page is available in balanced and above (`/tier git_hub`). Minimalist keeps `/changes` and `/warp` as they were.
 
-Changes, Commit and Worktrees are local: nothing leaves the machine. The PR tab and its push and pull request actions reach the network through `git` and `gh`; they have a separate switch, off by default ([The switch](#the-switch)).
+Changes, Commit and Worktrees are local: nothing leaves the machine. The PR tab uses `git` and `gh` over the network. Its [separate switch](#the-switch) defaults to off in balanced and on in full.
 
 | Tab | What it is |
 |---|---|
@@ -107,7 +107,7 @@ Argv, no shell, the environment of `git.commit`, output bounded, timeout, one ac
 
 ## The switch
 
-Push, publish and pull request creation are the only parts that use the network or publish anything. They are behind `experimental.git_actions` (`/experimental git_actions on`), with the same policy as [PR watch](pr-watch.md).
+Reading the PR, pushing, publishing and creating a pull request all use `experimental.git_actions` (`/experimental git_actions on`). This switch is independent of [PR watch](pr-watch.md).
 
 | Tier or setting | Effect |
 |---|---|

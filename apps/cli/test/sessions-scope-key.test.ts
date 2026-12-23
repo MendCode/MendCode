@@ -41,7 +41,7 @@ describe("sessions page scope toggle", () => {
     expect(toggleRow(h)).toMatch(/● this folder\s+· all projects/)
   })
 
-  test("the other keys the header hints work through the app: tab picks a folder, ^S sorts, ^E names only, ^O shows settled", async () => {
+  test("the other keys the header hints work through the app: tab picks a folder, ^S sorts, ^E names only, ^O shows tucked away", async () => {
     const h = sessionsHarness()
     await h.type("/sessions\r")
     await h.type("\t")
@@ -53,7 +53,7 @@ describe("sessions page scope toggle", () => {
     expect(toggleRow(h)).toContain("named only")
     await h.type("\x05")
     await h.type("\x0f")
-    expect(toggleRow(h)).toContain("settled shown")
+    expect(toggleRow(h)).toContain("tucked away shown")
   })
 
   test("the toggle hit areas are the two options, nothing else", () => {

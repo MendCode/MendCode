@@ -14,6 +14,7 @@ import { createSessionListState } from "../../view/session-list"
 import { preload } from "../lazy-pages"
 import type { AppContext } from "./context"
 import { followPet } from "./pet-follow"
+import { NO_VISITS, withStay } from "../../view/visits"
 import { familyOf, refreshLiveTasks } from "./live-tasks"
 import { createSessionCache, keepable, type KeptScroll, type KeptSession } from "./session-cache"
 
@@ -41,6 +42,7 @@ export function createSession(ctx: AppContext, actions: {
   /** Asks for a chat's opening window ahead of the open that takes it (paging.ts). */
   preloadWindow(sessionId: SessionId): void
   /** Asks for the open chat's sub-agents and holds its frame (capped) until they, `also` and its history are in (app.ts). */
+  chatPlace(): Promise<import("./chat-place").ChatPlace>
   openWithTasks(also?: Promise<void>): void
   /** Asks for the background work again when the list on hand is not the chat on screen's (a hub chat's is the hub's; agents.ts). */
   agentShellsForChat(): Promise<void> | undefined
@@ -275,6 +277,9 @@ export function createSession(ctx: AppContext, actions: {
     actions.keptPages.forget(sessionId)
   }
 
+  /** The stay in the open chat, as `withStay` counts it. */
+  const openStay = () => ({ id: state.sessionId, openedAt: state.openedAt, now: now(), lastHumanAt: state.sessions.find((session) => session.sessionId === state.sessionId)?.lastHumanAt })
+
   async function switchSession(next: SessionId) {
     if (next === state.sessionId) return
     // A comment being typed ends with the prompt back as it was, so the draft saved below holds the pending comments and the prompt.
@@ -316,6 +321,7 @@ export function createSession(ctx: AppContext, actions: {
     state.rightFocus = false
     actions.resetAudio()
     const previousSession = state.sessionId
+    state.visits = { ...withStay(state.visits ?? NO_VISITS, openStay()), walk: [] }
     leaveChat(ctx, previousSession)
     actions.keptPages.leave(previousSession)
     state.changesSource = undefined
@@ -458,16 +464,19 @@ export function createSession(ctx: AppContext, actions: {
   /** Sends a picker mutation, then reloads the daemon's list. */
   async function changeSession(action: { type: "rename"; sessionId: string; title: string } | { type: "delete"; sessionId: string } | { type: "archive"; sessionId: string; restore: boolean } | { type: "pin"; sessionId: string; pinned: boolean } | { type: "tag"; sessionId: string; tags: string[]; color: SessionColor | null | undefined }) {
     const target = action.sessionId as SessionId
+    if (action.type === "archive") {
+      const place = await actions.chatPlace()
+      await (action.restore ? place.bring(target) : place.tuck(target, { stay: true }))
+      await reloadSessions()
+      return true
+    }
     const command = action.type === "pin" ? { type: "session.meta" as const, sessionId: target, input: { action: "pin" as const, pinned: action.pinned } }
-      : action.type === "archive" && featureOn(state.settingsNow, "session_meta") ? { type: "session.meta" as const, sessionId: target, input: { action: action.restore ? "restore" as const : "settle" as const } }
       : action.type === "rename" ? { type: "session.rename" as const, sessionId: target, title: action.title }
-      : action.type === "archive" ? { type: "session.archive" as const, sessionId: target, ...(action.restore ? { restore: true } : {}) }
       : action.type === "tag" ? { type: "session.agent-view.metadata.patch" as const, sessionId: target, patch: { tags: action.tags, ...(action.color === undefined ? {} : { color: action.color }) } }
       : { type: "session.delete" as const, sessionId: target }
     const reply = await input.send(command)
     if (reply.ok && action.type === "delete") forget(target)
     if (!reply.ok) fail(reply.error.message)
-    else if (action.type === "archive" && !action.restore) say("settled · select it in /sessions, ctrl+o then ctrl+a to undo", "success")
     await reloadSessions()
     requestFrame()
     return reply.ok

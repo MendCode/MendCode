@@ -377,7 +377,7 @@ export function createResponsesProvider(options: {
           // A request without tools (a connection test, a side question) must not name a tool policy on an API-key host, which rejects it.
           // Parallel calls on: the engine runs every call of a step in order, and a model that may batch independent reads and
           // searches into one step needs a third of the round trips (each one re-sends the whole prompt).
-          ...(tools.length || !options.authHint ? { tool_choice: "auto", parallel_tool_calls: true } : {}),
+          ...(tools.length || !options.authHint ? { tool_choice: request.noTools ? "none" : "auto", parallel_tool_calls: true } : {}),
           ...(request.maxOutputTokens ? { max_output_tokens: Math.max(16, request.maxOutputTokens) } : {}),
           stream: true,
           store: false,

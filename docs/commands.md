@@ -2,13 +2,76 @@
 
 Use commands for feature setup, repository work and reusable prompts.
 
+Type `/` in the prompt and start typing a name. Tab completes it without running it. See [argument hints](#arguments) for what to type next and [aliases](#aliases) for shorter names.
+
+## Built-in commands by task
+
+This is the full list, not just the commands your [tier](tiers.md) shows. To pin, hide or regroup commands, use [Edit commands](customize.md) in `/customize`.
+
+### Chats and messages
+
+| To | Use |
+|---|---|
+| Start or switch chats | `ctrl+k` opens [Go to](sidebar.md#go-to) with the prompt and queue empty. `/new` starts on Projects, or creates a chat directly in minimalist and inline mode. `/sessions` lists sessions. `/today` opens [today's brief](today.md). |
+| Organize a chat | `/rename` sets its title, `/title` generates one, `/pin` pins or unpins it, `/settle` manages settling. |
+| Find earlier work | `/find` searches the transcript, `/history` shows session history, `/timeline` jumps to a message, `/label` bookmarks the latest one. |
+| Follow a branch | `/tree` shows messages, forks and children. `/fork` forks or merges a session. `/handoff` starts a focused session. |
+| Reuse a message | `/messages` selects one to copy, revert or fork. `/copy` copies an answer or transcript. `/backtrack` edits and resends an earlier prompt. |
+| Undo or redo | `/undo` reverts the last message and its file edits. `/redo` restores them. For unsent text, use [editor undo](editor.md#undo-and-redo). |
+| Recover unsent text | `/drafts` restores drafts, `/stash` manages parked prompts, `/prompt-history` searches earlier prompts in the project. |
+| Manage a turn | `/queue` manages waiting prompts. `/pause` pauses after this turn, `/unpause` resumes, `/limit` shows where the usage limit stands (`/limit resume` continues when it resets, `/limit now` tries at once), `/stop` stops the turn and sub-agents. |
+| Transfer or leave | `/export` saves a transcript. `/import` brings in a Claude Code or Codex session. `/quit` exits. |
+
+### Work in a project
+
+| To | Use |
+|---|---|
+| Set up a folder | `/pwd` shows the current folder, `/cd` changes it, `/add-dir` manages workspace folders, `/warp` chooses a workspace. `/init` prepares project instructions. |
+| Work with files | `/files` browses context files, `/open` opens the [viewer](file-viewer.md), `/attach` adds a file, `/ide` connects an editor, `/graph` controls indexing. |
+| Plan work | `/plan` toggles planning, `/plan-review` opens saved decisions, `/ultraplan` requests a plan and critique. `/scratch` edits a note, `/backlog` manages project work, `/wiki` maintains the wiki. |
+| Review and check | `/changes` opens [diffs and comments](changes.md), `/review` requests a child review, `/security-review` checks security, `/bughunter` looks for bugs, `/verify` builds and tests. |
+| Use Git | `/git` opens the Git page, `/worktrees` manages checkouts and previews, `/commit` commits or publishes. `/pr` manages pull requests, `/reviews` manages review jobs. |
+| Manage context | `/context` reports usage, `/context-window` sets the limit, `/recap` summarizes, `/compact` compacts now, `/compaction` shows compacted memory and notes. |
+| Manage memory | `/remember` saves a memory, `/memory` reviews memories, `/dream` proposes new ones. |
+| Run agents | `/agent` switches agent, `/agents` shows running agents, `/tasks` lists children, `/approvals` finds pending requests, `/relaunch` restarts sub-agents stopped by Esc. |
+| Work alongside a chat | `/btw` opens a [side chat](btw.md), `/bg` detaches to Agent View, `/bot` manages bots. `/ps` shows background commands, `/ports` forwards hub ports. |
+| Automate work | `/goal` sets an objective, `/loops` manages loops, `/fanout` compares isolated runs, `/compound` runs a bounded workflow, `/workflows` manages workflows, `/autoflow` controls automatic runs. |
+
+### Setup and connections
+
+| To | Use |
+|---|---|
+| Set up MendCode | `/setup` reopens setup, `/settings` edits [saved settings](customize.md#settings), `/tier` chooses features, `/experimental` controls flags, `/debug-config` shows configuration layers. |
+| Choose a model | `/connect` connects a provider, `/providers` manages providers, `/model` picks a model, `/variants` selects a variant, `/fast` toggles priority service, `/advisor` configures advice, `/ai-config` manages model recipes. |
+| Manage access | `/permissions` manages grants, `/approve` allows one retry, `/sandbox` selects a shell sandbox, `/trust` controls project integrations. `/env` connects credentials, `/secrets` manages pasted secrets, `/privacy` controls local chat encryption. |
+| Extend the terminal | `/marketplace` browses profiles, `/profiles` manages them, `/extensions` manages extensions, `/skills` loads skills, `/hooks` shows hooks and runs. `/reload` rereads extensions, profiles, keys and themes. |
+| Connect tools | `/tools` manages custom tools, `/mcps` manages MCP servers, `/acp` configures ACP agents, `/tsm` manages terminal sessions. |
+| Connect and share | `/mflow` coordinates work, `/remote-control` pairs a bridge, `/console` manages accounts, `/org` changes organization, `/share` creates or syncs a link, `/unshare` removes it. |
+| Inspect usage | `/usage` shows usage and quota, `/stats-project` shows project usage, `/storage` shows disk use and cleanup, `/fetch` shows [project and terminal details](fetch.md). |
+| Check or update | `/doctor` checks terminal capabilities, `/status` reports daemon and engine state, `/daemon` shows or restarts the daemon, `/restart` restarts this terminal, `/release-channel` manages updates, `/mend-assets` inspects runtime assets. |
+
+### Terminal and input
+
+| To | Use |
+|---|---|
+| Learn the terminal | `/help` shows keys and commands, `/intro` replays the intro, `/tutorial` starts the tour. `/changelog` lists changes, `/whatsnew` shows [examples to try](whats-new.md). |
+| Choose a look | `/customize` opens the [live preview](customize.md), `/view` changes view, `/theme` picks colors, `/sidebar` controls the session list, `/panel` the right panel, `/footer` the footer. |
+| Change the prompt | `/prompt-mode` changes model context, `/prompt-chrome` changes the prompt box, `/editor` opens your external editor, `/vim` and `/multiline` change editing. |
+| Set up input | `/shortcuts` shows keys, `/keymap` changes them, `/terminal-setup` configures key reporting, `/accessible` toggles [screen-reader mode](accessibility.md), `/voice` controls [dictation](voice.md). |
+| Read answers | `/presentation` changes the transcript layout, `/message-rendering` changes formatting, `/raw` toggles plain output, `/thinking` shows or hides reasoning, `/diagram` opens a diagram full screen, `/comments` controls reply comments. |
+| Choose how to reply | `/output-style` sets the tone, `/language` sets the reply language. |
+| Follow the conversation | `/submit-scroll` sets where you land after sending. `/scrollbar` and `/jump-to-latest` configure [scroll controls](customize.md#scrolling). `/sticky-prompt` pins the latest prompt. `/activity` places the [working status](customize.md#activity-status). |
+| Change labels and extras | `/username` sets the author label, `/timestamps` places times, `/terminal-title` toggles the window title, `/tips` toggles home tips, `/mascot` picks the home mascot, `/pet` picks a pet, `/emoji` lists [custom emoji](emoji.md). |
+
+Start with `mendcode --diagnostics` for two more commands. `/diagnostics` (`/diag`) shows terminal and daemon memory. Press `r` to refresh. `/snapshot` or `s` saves heap snapshots unless the terminal is read-only.
+
 ## Notices
 
 Every command reply, confirmation, warning, error and daemon notice is the same one-row notice. One shows at a time; a newer one replaces it.
 
 - **Shape:** a severity mark, an optional bold title, a short message in words and a muted hint for what to do next (`Minimalist: small prompt, 11 of 77 features on · /tier full to go back`). The mark has a glyph and the theme's colour: `✓` success, `•` info, `!` warning, `✗` error (`+`, `*`, `!`, `x` with ASCII glyphs).
-- **Place:** in a chat, the notice row above the prompt; it never covers the transcript. On a page, which has no prompt, the same row sits in the top right corner on the panel fill.
-- **How long:** info and success go after 5 s (a command can ask longer) and when you change page; a warning stays 8 s; an error stays until you send the next prompt or command, a newer notice replaces it, or you open it with F4.
+- **Place:** by default, on the prompt's top rule or in a row above the prompt if there is no rule. Pages use the top right corner. Set `toastPosition` to `corner` to use that spot in chat too.
+- **How long:** by default, info and success go after 5 s (a command can ask longer) and when you change page. A warning stays 8 s. Set `toastSeconds` to `0` to turn off the timer. Errors stay until the next prompt or command, a newer notice or F4.
 - **More:** when the row has to cut the message, or the message is a summary of a longer reply, it ends with `F4 details`. **F4** opens the latest notice's full text on the shared scrollable text page without interrupting the prompt or an open form.
 - **Actionable:** an extension's notice may carry one button (`api.toast(text, { action })`). The row then ends with `enter <label>`. **Enter** on an empty prompt while it shows, a **click** on its row, **F6** (the last actionable notice, also after its row went away) and **Enter** in the notice's F4 detail run it. F6 is fixed and not rebindable. Nothing runs when the notice appears, and a newer notice without a button leaves F6 on the last one that had a button.
 
@@ -85,9 +148,9 @@ Bundled prompts like `/init` and `/review`; they run in the current session, so 
 
 | Command | Does |
 |---|---|
-| `/pr comments [number|url]` | reads the conversation, inline review comments and reviews of a pull request (the current branch's by default), grouped by file and line; read-only, with comment text treated as data |
-| `/security-review [commit|branch|path]` | read-only child (`explore` agent, no edit tools); reports only exploitable findings with a concrete attack path and never prints secret values |
-| `/bughunter [security|perf] [scope]` | read-only child (`explore` agent), based on OpenClaude's `/bughunter`; reports a scored table (file:line, severity, confidence, trigger, fix) |
+| `/pr comments [number\|url]` | reads the conversation, inline review comments and reviews of a pull request (the current branch's by default), grouped by file and line; read-only, with comment text treated as data |
+| `/security-review [commit\|branch\|path]` | read-only child (`explore` agent, no edit tools); reports only exploitable findings with a concrete attack path and never prints secret values |
+| `/bughunter [security\|perf] [scope]` | read-only child (`explore` agent), based on OpenClaude's `/bughunter`; reports a scored table (file:line, severity, confidence, trigger, fix) |
 | `/ultraplan <task>` | read-only child that grounds the plan in code, compares options, writes ordered steps with a check each, then critiques its own plan; never implements |
 
 The bughunter runs four phases:
@@ -238,14 +301,21 @@ Neither `commands.execute` nor `commands.discover` is available to read-only pee
 
 `/tier [minimalist|balanced|full|off]` and `/tier <feature> on|off|default` control the feature tier and per-feature overrides ([tiers](tiers.md)). `--safe-mode` starts without extensions, profiles, hooks, MCP and project tools.
 
-B17 small commands:
+### Reply language
+
+Run `/language` to check the current choice. `/language auto` follows your latest message. `/language Deutsch` sets a fixed language from the next message, not the language of the terminal or your microphone.
+
+`/language next` and **Chat > Reply language** in `/customize` cycle through `auto`, `English`, `Español`, `Português` and `Français`. For another language, type its name. Start with a letter and use at most 40 characters: letters, combining marks, spaces, parentheses and hyphens.
+
+### Other quick settings
 
 | Command | Does |
 |---|---|
-| `/fast [on|off]` | [fast mode](providers.md) |
+| `/fast [on\|off\|status]` | [fast mode](providers.md) |
 | `/output-style [name]` | [styles](prompt-modes.md) |
-| `/language [auto|name|next]` | the language replies are in ([reply language](prompt-modes.md#reply-language-language)) |
-| `/experimental [flag [on|off]]` | lists boolean `experimental` flags, all off by default; toggles one while keeping the other `experimental` values |
+| `/language [auto\|name\|next]` | the language replies are in ([reply language](prompt-modes.md#reply-language-language)) |
+| `/experimental [flag [on\|off]]` | lists boolean `experimental` flags, all off by default; toggles one while keeping the other `experimental` values |
+| `/autoflow [on\|off\|small\|medium\|large\|unrestricted]` | shows or changes automatic workflow use and size |
 | `/debug-config` | config layers from defaults to environment, local only, no secret values; also `control-plane system config-layers` |
 | `/cd PATH` | moves this idle session and its children to an existing directory, relative to the session; `~` is home |
 | `/pwd` | companion to `/cd PATH` |
@@ -257,19 +327,31 @@ Moving drops the session's runtime grants. `/cd PATH` refuses while a turn, queu
 | Command | Does |
 |---|---|
 | `/mflow` | room coordination, peer/file leases and local relay setup: [Mflow](mflow.md) (B73) |
-| `/remote-control` | opt-in Telegram bridge: `on`, `off`, `pair`, `unpair [chat id]`; see [channels](channels.md) (B13) |
-| `/voice` (key `ctrl+x v`) | opt-in push-to-talk dictation: record, press again to transcribe into the prompt; `on`, `off`, `status`, `start`, `stop`, `cancel`, `language <code|auto>`; see [voice](voice.md) (B14) |
+| `/remote-control [discord]` | opt-in Telegram or Discord bridge: `on`, `off`, `pair`, `unpair [chat id]`; see [channels](channels.md) |
+| `/voice` (key `ctrl+x v`) | record, press again to transcribe into the prompt; `on`, `off`, `status`, `start`, `stop`, `cancel`, `language auto` or `language es en`; see [voice](voice.md) |
 
 B74 provides `/org`, `/console`, `/share [create|sync]`, `/unshare`, and headless `console` and `share`. See [Console and sharing](console.md).
 
 ## Arguments
 
-After a command's name and a space, the `/` menu lists its fixed words (`view/slash-arguments.ts`). Matches appear in order: exact word, words that start with what you typed, then words that only contain it.
+A command that exists is written in the theme's color as you type it, and in the message you sent. An unknown name or a path such as `/src/main.ts` is not.
+
+Enter or a click on a command usually runs it. Selecting `/attach`, `/remember`, `/goal`, `/btw`, `/label` or `/cd` writes the name and a space so you can finish the command. Tab always leaves you in the prompt.
+
+After the space, the prompt's top line names what goes there (`goal · objective`) and a muted guide says what to write; it leaves with the first character. Command files, skills, packages and MCP prompts show their `argument-hint`, and one that is a plain choice (`[staging|production]`) is offered as words. Commands that take nothing show nothing. Where the prompt has no top line, the guide starts with the name.
+
+What a built-in command expects is declared in `view/slash-fields.ts`.
+
+After a command's name and a space, the `/` menu also lists its fixed words (`view/slash-arguments.ts`), with `✓ now` on the value in force. Matches appear in order: exact word, words that start with what you typed, then words that only contain it.
 
 | Prompt | Suggestions |
 |---|---|
 | `/pr ` | `on`, `off`, `review`, `comments`, `watch`, `watch-repo`, `publish`… |
+| `/goal ` | what the goal allows now: `pause` or `resume`, `edit`, `budget`, `cancel`; nothing without a goal |
 | `/experimental ` | flags; after a flag, `on`, `off`, `toggle` |
+| `/activity ` | `transcript`, `above`, `inside`, `off` or `reset`. The check marks the current placement. |
+| `/jump ` | `right`, `center`, `left` or `off`. These move or hide the button, not the transcript. |
+| `/scrollbar ` | `auto`, `always` or `off` |
 | `/tier `, `/graph `, `/sandbox `, `/git `, `/stash ` | the command's fixed words, the same way |
 
 ### Complete fixed words
@@ -280,10 +362,11 @@ After a command's name and a space, the `/` menu lists its fixed words (`view/sl
 | Enter on a half-typed word | runs the highlighted word |
 | Enter on a word another word must follow (`publish`) | only writes it |
 | Enter on a blank word (`/experimental `) | runs the command as typed |
+| Enter after choosing a word with the arrows | runs that word |
 
 For example: `/pr pub` Tab `/pr publish ` Tab `/pr publish on `.
 
-Numbers and free text are never guessed: no row is shown. A command the tier leaves out lists no words; a word of a feature that is off (`/panel galaxy`) is left out.
+Numbers and free text are never guessed: no row is shown. A command of free text (`/goal`, `/btw`, `/review`) offers its words only while the first word could be one, and Enter sends what you typed unless you chose a word with the arrows. A command the tier leaves out lists no words; a word of a feature that is off (`/panel galaxy`) is left out.
 
 ### Complete paths
 
@@ -314,9 +397,8 @@ A built-in command has at most one other name, only for a word people bring from
 | `/context` | `/ctx` |
 | `/memory` | `/mem` |
 | `/extensions` | `/ext` |
-| `/profiles` | `/pkg` |
+| `/diagnostics` (with `--diagnostics`) | `/diag` |
 | `/workflows` | `/wf` |
-| `/autoflow [on\|off\|small\|medium\|large\|unrestricted]` | |
 | `/loops` | `/loop` |
 | `/bg` | `/background` |
 | `/permissions` | `/perm` |

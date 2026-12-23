@@ -2,7 +2,7 @@ import { footerShowsModel } from "../../view/tui-profile"
 import { noteRecent, setModelDefault, toggleFavorite, withModelDefault, writeModelPrefs, type ModelPrefs } from "../../view/model-prefs"
 import type { AgentsReport, RecipesReport } from "@mendcode/protocol"
 import type { ModelChoice, ModelRoles, ModelsReport, ReasoningReport, Settings } from "@mendcode/protocol"
-import { modelLabel, modelWithEffort } from "../../view/model-label"
+import { botChoice, modelLabel, modelWithEffort } from "../../view/model-label"
 import type { ModelPageAction, ModelPageRow } from "../../view/model-page"
 import { createModelPageState } from "../lazy-pages"
 import { createModelPickerState, createModelQuickState, modelOptions, quickChoice, stepQuickValue, variantOptions } from "../lazy-pages"
@@ -30,7 +30,7 @@ export function createModel(ctx: AppContext, actions: { loadPage(name: Parameter
       // A bot's chat runs on the bot's model (a blank one from its first message on), so the row under the prompt names that one:
       // also when the models answer above was asked before the first message gave the session its bot.
       const bot = pending ? report.agents.find((agent) => agent.name === pending.name) : report.agents.find((agent) => agent.name === report.current && agent.bot)
-      if (bot?.model) state.effectiveModel = { model: bot.model, ...(bot.effort ? { effort: bot.effort } : {}), ...(bot.variant ? { variant: bot.variant } : {}) }
+      state.effectiveModel = botChoice<ModelChoice>(bot, state.modelReport) ?? state.effectiveModel
     }
     requestFrame()
   }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { PROTOCOL_VERSION } from "@mendcode/protocol/wire"
 import { existsSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import path from "node:path"
@@ -97,6 +98,14 @@ export const setSyncTrace = (trace: typeof traceStep) => { traceStep = trace }
  * hub, and syncs memories and preference settings. One request at a time, a bounded number per round; nothing runs while the hub
  * is unreachable except a backed-off reconnect.
  */
+/** Why the hub cannot take this work, from what it said about itself; undefined when it can, or when it is too old to say. */
+export function hubRefusal({ hub, required, hello }: { hub: string; required: string; hello: Record<string, unknown> }): string | undefined {
+  // A hub from before this check says nothing about itself: it answers the command as it always did.
+  if (typeof hello.version !== "string" || !Array.isArray(hello.features)) return
+  if (hello.protocolVersion !== PROTOCOL_VERSION) return `${hub} (${hello.version}) does not support protocol ${PROTOCOL_VERSION}. Update MendCode on the hub before starting work.`
+  if (!hello.features.includes(required)) return `${hub} (${hello.version}) does not offer ${required} on this connection: it needs a token made there with \`remote token create --sync --run\``
+}
+
 export function createDevice(ports: SyncPorts, state: SyncState, config: SyncConfig) {
   const hub = config.remote
   const rows = new Map<string, SyncSessionRow>(state.sessions.list().map((row) => [row.sessionId, row]))
@@ -458,6 +467,17 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     }
   }
   /** The attachments of a prompt for a chat the hub runs: its images, PDFs and pasted text go to the hub first, so the prompt can name them there. */
+  let greeted: { client: unknown; hello: Record<string, unknown> } | undefined
+  async function preflight(type: string) {
+    const required = type === "session.create" ? "chat" : type === "user.submit" ? "prompt" : type === "notice" || type === "code" ? type : undefined
+    if (!required) return
+    // Asked once per connection: a hub that is updated or restarted comes back on a new one.
+    await connect()
+    if (greeted?.client !== client) greeted = { client, hello: await call({ op: "hello" }, false) }
+    const refusal = hubRefusal({ hub, required, hello: greeted!.hello })
+    if (refusal) throw new SyncRefusal("forbidden", refusal)
+  }
+
   async function putAttachments<T extends { type: string }>(command: T): Promise<T> {
     if (command.type !== "user.submit") return command
     const sent = []
@@ -1350,6 +1370,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
         let sent = false
         try {
           await connectSoon()
+          await preflight(bare.type)
           // The hub's own spelling of the folder (`~`, a relative path) becomes its real path first, and a folder it does not have is refused before a chat exists.
           if (hubFolder && bare.type === "session.create") {
             const listed = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send({ type: "session.dirs", path: bare.directory })
@@ -1535,6 +1556,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       try {
         await connect()
         // The prompt goes with the references the hub was sent (a smaller copy of a large picture has another hash).
+        await preflight(next.command.type)
         const toSend = await putAttachments(next.command)
         sent = true
         reply = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send(toSend)
@@ -1626,6 +1648,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   /** `take` makes this machine the writer, `release` gives it back, `handoff` gives a session made here to the hub. */
   /** Asks the hub to get a project's snapshot ready until it answers with its folder there (git may take minutes on a first clone). */
   async function codeReady(snapshot: SyncCodeSnapshot): Promise<string> {
+    await preflight("code")
     const until = ports.now() + CODE_READY_MS
     for (;;) {
       const job = await call({ op: "code", snapshot }, false) as { state: string; directory?: string }
@@ -1731,7 +1754,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     notice(sessionId: SessionId, text: string, delivery?: "queue" | "steer"): Promise<QueueId | undefined> | undefined {
       const row = rows.get(sessionId)
       if (row?.role !== "mirror" || row.state !== "ok" || isChild(sessionId)) return undefined
-      return call({ op: "notice", sessionId, text, ...(delivery ? { delivery } : {}) }, false).then((done) => ((done as { queueId?: string | null }).queueId ?? undefined) as QueueId | undefined)
+      return preflight("notice").then(() => call({ op: "notice", sessionId, text, ...(delivery ? { delivery } : {}) }, false)).then((done) => ((done as { queueId?: string | null }).queueId ?? undefined) as QueueId | undefined)
     },
     openChild,
     workflows,

@@ -140,6 +140,18 @@ describe("the moving nightly release", () => {
   /** The single GitHub release tagged `nightly`, whose binaries are named after the versioned tag of the build it holds. */
   const moving = (tag = NIGHTLY) => { const row = nightly(tag); row.json.tag_name = "nightly"; return row }
 
+  test("a moving nightly on page two is found before choosing a fallback", async () => {
+    const h = box()
+    const fake = fakePorts([])
+    const pages: string[] = []
+    const result = await runUpgrade(h.request({ check: true }), { ...fake.ports, fetchJson: async (url) => {
+      pages.push(url)
+      return url.endsWith("&page=2") ? [moving().json] : Array.from({ length: 100 }, () => ({ tag_name: "unrelated", assets: [] }))
+    } })
+    expect(result.latest).toBe(NIGHTLY)
+    expect(pages).toHaveLength(2)
+  })
+
   test("stands for the versioned tag its binaries are named after, and the newest one while an upload replaces the old files", () => {
     expect(parseReleases([moving().json]).map((row) => row.tag)).toEqual([NIGHTLY])
     const mixed = moving("v0.0.1-nightly.20261005.9").json

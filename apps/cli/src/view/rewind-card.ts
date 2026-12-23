@@ -1,5 +1,6 @@
 import type { BlobRef, ItemId, RewindReport } from "@mendcode/protocol"
 import type { ColorName, Line, Span } from "../ui/theme"
+import { buttonRow, type ButtonRegion } from "./button-row"
 import { fit, panelGrid } from "./deck"
 import { truncateEnd } from "./session-list"
 import { textWidth, wrap } from "./wrap"
@@ -12,7 +13,7 @@ import { textWidth, wrap } from "./wrap"
 export type RewindKind = "undo" | "redo"
 export type RewindCard = { kind: RewindKind; state: "done"; report: RewindReport } | { kind: RewindKind; state: "conflict"; message: string; atItemId?: ItemId; prompt?: string; images?: BlobRef[] }
 
-export type RewindCardView = { rows: Line[]; top: number; left: number }
+export type RewindCardView = { rows: Line[]; top: number; left: number; /** The screen cells of the card's buttons. */ buttons?: { row: number; regions: Array<ButtonRegion<string>> } }
 
 const CARD: ColorName = "panel"
 const PADDING = 2
@@ -74,7 +75,7 @@ function content(card: RewindCard, inner: number): { title: string; body: Array<
 }
 
 /** A card's content: a title, rows (labelled ones keep their text in a column) and the one line of keys under them. */
-export type InfoCard = { title: string; body: Array<{ text: string; fg: ColorName; label?: string; marker?: string }>; hint: string }
+export type InfoCard = { title: string; body: Array<{ text: string; fg: ColorName; label?: string; marker?: string }>; hint: string; /** A row of buttons over the hint. */ buttons?: ReadonlyArray<{ label: string; action: string; on?: boolean }> }
 
 /** The undo/redo card floating over the transcript with its bottom at `bottom`; undefined when there is no room for it. */
 export function renderRewindCard(input: { card: RewindCard; width: number; bottom: number }): RewindCardView | undefined {
@@ -95,7 +96,7 @@ export function renderRewindCard(input: { card: RewindCard; width: number; botto
 }
 
 /** Any `InfoCard` in the same frame as the undo card (`/goal` uses it for its summary and its questions). */
-export function renderInfoCard(input: { card: InfoCard; width: number; bottom: number }): RewindCardView | undefined {
+export function renderInfoCard(input: { card: InfoCard; width: number; bottom: number; plain?: boolean }): RewindCardView | undefined {
   const cardWidth = Math.min(MAX_WIDTH, input.width - 4)
   if (cardWidth < 30 || input.bottom < 6) return undefined
   const inner = cardWidth - PADDING * 2
@@ -111,6 +112,9 @@ export function renderInfoCard(input: { card: InfoCard; width: number; bottom: n
     return pieces.map((piece, index) => painted([{ text: (index === 0 ? label : "").padEnd(10), fg: "muted" }, { text: piece, fg: row.fg }]))
   })
   const head = painted([{ text: truncateEnd(title, inner - 6), fg: "accent", bold: true }, { text: " ".repeat(Math.max(1, inner - title.length - 3)) }, { text: "esc", fg: "muted" }])
-  const rows = [blank, head, blank, ...lines.slice(0, Math.max(1, input.bottom - 6)), blank, painted([{ text: hint, fg: "muted" }]), blank]
-  return { rows, top: Math.max(0, input.bottom - rows.length), left: Math.max(0, Math.floor((input.width - cardWidth) / 2)) }
+  const left = Math.max(0, Math.floor((input.width - cardWidth) / 2))
+  const bar = input.card.buttons?.length && input.bottom >= 9 ? buttonRow(input.card.buttons, left + PADDING, input.plain) : undefined
+  const rows = [blank, head, blank, ...lines.slice(0, Math.max(1, input.bottom - (bar ? 8 : 6))), blank, ...(bar ? [painted(bar.spans), blank] : []), painted([{ text: hint, fg: "muted" }]), blank]
+  const top = Math.max(0, input.bottom - rows.length)
+  return { rows, top, left, ...(bar ? { buttons: { row: top + rows.length - 4, regions: bar.regions } } : {}) }
 }

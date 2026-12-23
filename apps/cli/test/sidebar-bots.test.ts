@@ -28,6 +28,65 @@ const bots: BotListReport = {
 }
 const base: MultiInput = { sessions: sessions as never, current: "s1", directory: "/work/app", focused: false, height: 30, now: NOW, bots, sections: ["projects", "bots", "sessions"], scope: "all", icons: false, open: new Map(), glyphs: glyphSet("unicode") }
 const draw = (over: Partial<MultiInput> = {}) => renderMultiSidebar({ ...base, ...over })
+
+test("abrir y encolar conservan la posición del chat; solo el inicio del turno lo sube", () => {
+  const chatRanks = new Map<string, number>()
+  const bot = bots.bots[0]!
+  const project = bot.projects[0]!
+  const member = { ...project.sessions[0]!, orderAt: NOW - 4 * MINUTE }
+  const report = { ...bots, bots: [{ ...bot, projects: [{ ...project, sessions: [member] }] }] }
+  const order = (current: string, detail?: Record<string, unknown>) => multiStops({ ...base, bots: report, chatRanks, current, sessions: [session("s2", "Newer", "/work/app", { agent: "calm" }), ...(detail ? [session("s1", "Chrome", "/work/app", { createdAt: NOW, updatedAt: NOW, ...detail })] : [])] as never }).filter(id => id === "s1" || id === "s2")
+  expect(order("s2")).toEqual(["s2", "s1"])
+  expect(order("s1", {})).toEqual(["s2", "s1"])
+  expect(order("s1", { queued: 1, lastHumanAt: NOW })).toEqual(["s2", "s1"])
+  expect(order("s1", { state: "generating", since: NOW })).toEqual(["s1", "s2"])
+  expect(order("s2")).toEqual(["s1", "s2"])
+})
+
+const placeOf = () => {
+  const chatRanks = new Map<string, number>()
+  return (s1: Record<string, unknown>, now = NOW) => multiStops({ ...base, now, bots: undefined, chatRanks, current: "s2", sections: ["projects"], sessions: [session("s1", "Older", "/work/app", { createdAt: 1, lastHumanAt: NOW - 9 * MINUTE, ...s1 }), session("s2", "Newer", "/work/app", { createdAt: 1, lastHumanAt: NOW - 4 * MINUTE })] as never }).filter((id) => id === "s1" || id === "s2")
+}
+const up = ["s1", "s2"], kept = ["s2", "s1"]
+
+test("un turno que empezó y terminó sin conexión también sube el chat", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(kept)
+  // Se perdió la conexión con uno en cola, y al volver hay otro posterior ya contestado.
+  expect(order({ lastHumanAt: NOW + MINUTE }, NOW + MINUTE)).toEqual(up)
+})
+
+test("un mensaje retirado de la cola no sube el chat, y el siguiente sí", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1, lastHumanAt: NOW })).toEqual(kept)
+  // El servicio lo anotó un instante después que esta terminal.
+  expect(order({ lastHumanAt: NOW + 20 }, NOW + 20)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 2000 }, NOW + 3000)).toEqual(up)
+})
+
+test("un aviso de cola sin la hora del mensaje tampoco lo sube al retirarlo", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1 }, NOW)).toEqual(kept)
+  expect(order({}, NOW + 5000)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW - 30 }, NOW + 6000)).toEqual(kept)
+  // Otro más en cola, también sin su hora.
+  expect(order({ queued: 1, lastHumanAt: NOW - 30 }, NOW + MINUTE)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + MINUTE - 30 }, NOW + 2 * MINUTE)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 3 * MINUTE }, NOW + 4 * MINUTE)).toEqual(up)
+})
+
+test("la hora tardía del primer mensaje en cola no descubre al segundo", () => {
+  const order = placeOf()
+  expect(order({})).toEqual(kept)
+  expect(order({ queued: 1 }, NOW)).toEqual(kept)
+  expect(order({ queued: 2 }, NOW + 2000)).toEqual(kept)
+  expect(order({ queued: 2, lastHumanAt: NOW }, NOW + 2100)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 2000 }, NOW + 5000)).toEqual(kept)
+  expect(order({ lastHumanAt: NOW + 4000 }, NOW + 6000)).toEqual(up)
+})
 const text = (over: Partial<MultiInput> = {}) => draw(over).rows.map(plain)
 
 describe("the sidebar's size", () => {
@@ -52,9 +111,9 @@ describe("the bots section", () => {
     const rows = text()
     const calm = rows.find((row) => row.includes("calm"))!
     // Every bot's row ends in the `+` that starts a chat with it.
-    expect(calm).toMatch(/^ {3}● calm +mendcode +● working \+ │$/)
+    expect(calm).toMatch(/^ {3}▾ ● calm +● working +1 \+ │$/)
     expect(rows.find((row) => row.includes("scout"))).toMatch(/◌ idle \+ │$/)
-    expect(rows.find((row) => row.includes("hermes-1"))).toMatch(/hermes +… waiting \+ │$/)
+    expect(rows.find((row) => row.includes("hermes-1"))).toMatch(/hermes-1 +hermes +… waiting \+ │$/)
     expect(rows.find((row) => row.includes("oops"))).toMatch(/▲ oops +mendcode +! problem \+ │$/)
     for (const row of rows) expect(textWidth(row)).toBe(SIDEBAR_WIDTH)
   })
@@ -65,7 +124,7 @@ describe("the bots section", () => {
     expect(line.find((span) => span.text === "● working")?.fg ?? line.find((span) => span.text.includes("working"))?.fg).toBe("primary")
     const ascii = text({ ascii: true, glyphs: glyphSet("ascii") })
     const row = ascii.find((line) => line.includes("calm"))!
-    expect(row).toMatch(/\(\) calm +mendcode +\* working \+ │$/)
+    expect(row).toMatch(/\(\) calm +\* working +1 \+ │$/)
     expect(ascii.find((line) => line.includes("hermes-1"))).toMatch(/\[\] hermes-1/)
     for (const line of ascii.filter((line) => /calm|scout|hermes|oops/.test(line))) expect(line).toMatch(/^[\x20-\x7e│]*$/)
   })
@@ -73,7 +132,7 @@ describe("the bots section", () => {
   test("a bot without a shape or color still gets one, the same each time", () => {
     const first = text().find((row) => row.includes("scout"))!
     expect(text().find((row) => row.includes("scout"))).toBe(first)
-    expect(first).toMatch(/^ {3}[●■◆▲⬢] scout/)
+    expect(first).toMatch(/^ {5}[●■◆▲⬢] scout/)
   })
 
   test("no bots says how to make one", () => {
@@ -117,26 +176,26 @@ describe("projects", () => {
     const groups = rows.slice(rows.findIndex((row) => row.includes("▾ app")), rows.findIndex((row) => row.includes("calm")))
     expect(groups.some((row) => row.includes("Chrome"))).toBe(false)
     expect(rows.find((row) => row.includes("▾ app"))).toMatch(/▾ app +1 \+ │$/)
-    expect(rows.find((row) => row.includes("Client reconnect"))).toMatch(/ {2}Client reconnect/)
+    expect(rows.find((row) => row.includes("Client reconnect"))).toMatch(/• Client reconnect/)
     // A session whose own `agent` names a bot is left out the same way, even when the report does not list it yet.
     const named = text({ sessions: [...sessions, session("s6", "Agent named", "/work/app", { agent: "scout" })] as never, current: "s6" })
     expect(named.find((row) => row.includes("▾ app"))).toMatch(/▾ app +1 \+ │$/)
     expect(named.some((row) => row.includes("Agent named"))).toBe(true)
   })
 
-  test("a bot's chats fold under a row of their own, every folder, newest first, a preview of three and a more row", () => {
+  test("a bot's chats fold under its own row, every folder, newest first, a preview of three and a more row", () => {
     const many: BotListReport = { ...bots, bots: [{ ...bots.bots[0]!, projects: [
       { directory: "/work/app", state: "idle", sessions: [1, 2, 3].map((n) => ({ sessionId: `a${n}` as never, title: `App chat ${n}`, status: "idle", updatedAt: NOW - n * MINUTE })) },
       { directory: "/other/api", state: "idle", sessions: [4, 5].map((n) => ({ sessionId: `b${n}` as never, title: `Api chat ${n}`, status: "idle", updatedAt: NOW - n * MINUTE })) },
     ] }, ...bots.bots.slice(1)] }
     const closed = text({ bots: many, current: "s2", open: new Map([["bot:calm", false]]) })
-    expect(closed.find((row) => row.includes("chats"))).toMatch(/^ {3} {2}▸ chats +5 │$/)
+    expect(closed.find((row) => row.includes("calm"))).toMatch(/^ {3}▸ ● calm +● working +5 \+ │$/)
     expect(closed.some((row) => row.includes("App chat"))).toBe(false)
     // A MendCode bot's chats start open, whichever chat is open.
     const opened = text({ bots: many, current: "s2" })
-    const chats = opened.filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^ +· /, "").replace(/ +\d+m │$/, ""))
+    const chats = opened.filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^ +· /, "").replace(/( +(app|api))? +\d+m │$/, ""))
     expect(chats).toEqual(["App chat 1", "App chat 2", "App chat 3"])
-    expect(opened.find((row) => row.includes("▾ chats"))).toBeDefined()
+    expect(opened.find((row) => row.includes("▾ ● calm"))).toBeDefined()
     expect(opened.find((row) => row.includes("+ 2 more"))).toBeDefined()
     expect(multiStops({ ...base, bots: many, current: "s2", open: new Map([["bot:calm", true]]) })).toContain("botmore:calm")
     const whole = text({ bots: many, current: "s2", open: new Map([["bot:calm", true]]), expanded: new Set(["bot:calm"]) })
@@ -149,23 +208,46 @@ describe("projects", () => {
     const folded = text({ bots: many, current: "a1", open: new Map([["bot:calm", false]]) })
     expect(folded.some((row) => row.includes("App chat 1"))).toBe(false)
     // The folded row carries the open chat's bar instead of opening.
-    expect(folded.find((row) => row.includes("▸ chats"))).toMatch(/^ ▌ /)
+    expect(folded.find((row) => row.includes("▸ ● calm"))).toMatch(/^ ▌ /)
     // An open chat past the preview takes its last place: no row is added for it.
-    const last = text({ bots: many, current: "b5" }).filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^[ ▌]+· /, "").replace(/ +\d+m │$/, ""))
+    const last = text({ bots: many, current: "b5" }).filter((row) => /(App|Api) chat/.test(row)).map((row) => row.replace(/^[ ▌]+· /, "").replace(/( +(app|api))? +\d+m │$/, ""))
     expect(last).toEqual(["App chat 1", "App chat 2", "Api chat 5"])
   })
 
-  test("a bot's working chat that has no row of its own is counted in the chats row, folded or past the preview", () => {
-    const busy = { ...bots, bots: [{ ...bots.bots[0]!, projects: [{ directory: "/work/app", state: "working" as const, sessions: [{ sessionId: "s2" as never, title: "Client reconnect", status: "running", updatedAt: NOW }] }] }, ...bots.bots.slice(1)] }
-    expect(text({ bots: busy, current: "s5", open: new Map([["bot:calm", false]]) }).find((row) => row.includes("chats"))).toMatch(/▸ chats +1 active 1 │$/)
-    // Open, the working chat has its row and the header only counts the chats.
-    expect(text({ bots: busy, current: "s5" }).find((row) => row.includes("chats"))).toMatch(/▾ chats +1 │$/)
+  test("bots and projects share one shape: marks, titles and times in the same columns, and a chat's project only where it fits whole", () => {
+    const chats = (title: string): BotListReport => ({ ...bots, bots: [{ ...bots.bots[0]!, projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: "c1" as never, title, status: "idle", updatedAt: NOW - MINUTE }] }] }] })
+    for (const style of ["classic", "quiet"] as const) for (const width of [SIDEBAR_WIDTH, 60]) {
+      const rows = text({ bots: chats("Short"), style, width, sections: ["bots", "projects"], current: "s5" })
+      const chat = rows.find((row) => row.includes("Short"))!
+      const own = rows.find((row) => row.includes("Docs pass"))!
+      expect(chat.indexOf("Short")).toBe(own.indexOf("Docs pass"))
+      expect(rows.find((row) => row.includes("▾ ● calm"))!.indexOf("▾")).toBe(rows.find((row) => row.includes("▾ api"))!.indexOf("▾"))
+      expect(chat).toMatch(/Short +app +1m │$/)
+      expect(own).not.toContain("api")
+      for (const row of rows) expect(textWidth(row)).toBe(width)
+    }
+    const long = text({ bots: chats("A title that takes the row"), current: "s5" }).find((row) => row.includes("A title"))!
+    expect(long).toMatch(/A title that takes the (row|…|r…) +1m │$/)
+    expect(long).not.toContain("app")
+  })
+
+  test("a bot's name is never cut inside a word: the state's word goes first, then whole words", () => {
+    const named = (displayName: string) => text({ bots: { ...bots, bots: [{ ...bots.bots[0]!, identity: { ...bots.bots[0]!.identity, displayName } }] } }).find((row) => row.includes("▾ ●"))!
+    expect(named("Release helper")).toContain("Release helper")
+    expect(named("Release notes helper")).toMatch(/Release notes helper +● +1 \+ │$/)
+    expect(named("Release notes helper for everyone")).toMatch(/● Release notes( helper)?… +● +1 \+ │$/)
+  })
+
+  test("a project whose chats are all a bot's is not listed, the opened folder included", () => {
+    const only = text({ sessions: [session("s1", "Chrome", "/work/app"), session("s5", "Marketing", "/work/site")] as never, sections: ["bots", "projects"] })
+    expect(only.some((row) => row.includes("▾ app"))).toBe(false)
+    expect(only.some((row) => row.includes("▾ site"))).toBe(true)
   })
 
   test("sessions without a bot are their own section when projects is not shown", () => {
     const only = text({ sections: ["sessions"] })
     expect(only.some((row) => row.includes("Client reconnect"))).toBe(true)
-    expect(only.some((row) => row.includes("Chrome"))).toBe(false)
+    expect(only.some((row) => row.includes("Chrome"))).toBe(true)
     expect(only.some((row) => row.includes("Other project"))).toBe(false)
   })
 
@@ -239,7 +321,7 @@ describe("a project previews a few sessions", () => {
 
   test("the more row is a stop and a hit; expanding lists everything and the row becomes show less", () => {
     const input = { ...base, sessions: many(75) as never, current: "m0", height: 120, sections: ["projects"] as MultiInput["sections"] }
-    expect(multiStops(input)).toEqual(["new:", "active:", "group:/work/app", "m0", "m1", "m2", "more:/work/app"])
+    expect(multiStops(input)).toEqual(["new:", "button:active", "group:/work/app", "m0", "m1", "m2", "more:/work/app"])
     const out = renderMultiSidebar(input)
     const hit = out.hits.find((candidate) => candidate.id === "more:/work/app")!
     expect(plain(out.rows[hit.row]!)).toContain("+ 72 more")
@@ -300,7 +382,7 @@ describe("sessions nobody used stay out of the sidebar", () => {
     const out = rows([blank("e1"), blank("e2")])
     expect(out.some((row) => row.includes("Untitled session"))).toBe(false)
     expect(out.find((row) => row.includes("▾ app"))).toMatch(/1 \+ │$/)
-    expect(multiStops({ ...base, sessions: [session("t1", "Real work", "/work/app", { lastSeq: 14 }), blank("e1")] as never, current: "t1", sections: ["projects"] })).toEqual(["new:", "active:", "group:/work/app", "t1"])
+    expect(multiStops({ ...base, sessions: [session("t1", "Real work", "/work/app", { lastSeq: 14 }), blank("e1")] as never, current: "t1", sections: ["projects"] })).toEqual(["new:", "button:active", "group:/work/app", "t1"])
   })
 
   test("the current one is kept even when it is empty", () => {
@@ -346,43 +428,41 @@ describe("the icon and one space", () => {
   const picture = { capability: { images: true } as never, slot: "bot-icon", stateOf: (() => "sleeping") as never, make: (({ row, col }: { row: number; col: number }) => ({ slot: "p", key: `${row}:${col}`, image: {} as never, row, col, cols: 2, rows: 1 })) as never }
   test("a picture is its two cells and exactly one space, the text column the same on every row", () => {
     const rows = text({ faces: picture, bots: { ...bots, bots: [{ ...bots.bots[0]!, projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: "s2" as never, title: "Client reconnect", status: "idle", updatedAt: NOW }] }] }, ...bots.bots.slice(1)] }, current: "s2" })
-    expect(rows.find((row) => row.includes("calm"))).toMatch(/^ {3} {3}calm/)
-    expect(rows.find((row) => row.includes("scout"))).toMatch(/^ {3} {3}scout/)
+    expect(rows.find((row) => row.includes("calm"))).toMatch(/^ {3}▾ {4}calm/)
+    expect(rows.find((row) => row.includes("scout"))).toMatch(/^ {3} {5}scout/)
     const chat = rows.find((row) => row.includes("Client reconnect"))!
-    // lead (3 cells), the 4-space indent, the mark, then the title in the column every chat row uses
-    expect(chat).toMatch(/^ ▌ {5}[·•] Client reconnect/)
+    // lead (3 cells), the 2-space indent, the mark, then the title in the column every chat row uses
+    expect(chat).toMatch(/^ ▌ {3}[·•] Client reconnect/)
   })
   test("a glyph is its cell and one space", () => {
-    expect(text().find((row) => row.includes("calm"))).toMatch(/^ {3}● calm/)
-    expect(text({ ascii: true, glyphs: glyphSet("ascii") }).find((row) => row.includes("calm"))).toMatch(/^ {3}\(\) calm/)
+    expect(text().find((row) => row.includes("calm"))).toMatch(/^ {3}▾ ● calm/)
+    expect(text({ ascii: true, glyphs: glyphSet("ascii") }).find((row) => row.includes("calm"))).toMatch(/^ {3}. \(\) calm/)
   })
 })
 
 describe("keyboard stops and mouse hits agree with what is drawn", () => {
   test("stops run in drawing order: bots, groups and their visible sessions, never a hidden one", () => {
-    expect(multiStops(base)).toEqual(["new:", "active:", "group:/other/api", "s3", "s4", "group:/work/site", "s5", "group:/work/app", "s2", "bot:calm", "botchats:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops"])
-    expect(multiStops({ ...base, sections: ["bots", "projects"], open: new Map([["/other/api", false]]) })).toEqual(["new:", "active:", "bot:calm", "botchats:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops", "group:/other/api", "group:/work/site", "s5", "group:/work/app", "s2"])
+    expect(multiStops(base)).toEqual(["new:", "button:active", "group:/other/api", "s3", "s4", "group:/work/site", "s5", "group:/work/app", "s2", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops"])
+    expect(multiStops({ ...base, sections: ["bots", "projects"], open: new Map([["/other/api", false]]) })).toEqual(["new:", "button:active", "bot:calm", "s1", "bot:scout", "bot:hermes-1", "bot:oops", "group:/other/api", "group:/work/site", "s5", "group:/work/app", "s2"])
   })
 
-  test("the top row is the New chat button and, on its right, the Active button with the number of sessions that work or wait; no title row over it, and the key hint takes the last row while focused", () => {
+  test("the top row is the New chat and Active buttons; no title row over it, and the key hint takes the last row while focused", () => {
     const rows = text()
-    expect(rows[0]).toMatch(/^ {4}\+ New chat +● 2 {2}│$/)
+    expect(rows[0]).toMatch(/^ {4}\+ New chat +● Active 2 +│$/)
     expect(rows.filter((row) => row.includes("Sessions"))).toEqual([])
     expect(rows.at(-1)).not.toContain("focus")
     const focused = text({ focused: true, selected: "s1" })
     expect(focused[0]).toMatch(/^ {4}\+ New chat/)
     expect(focused.at(-1)).toContain("→ prompt")
-    const idle = text({ sessions: sessions.map((entry) => ({ ...entry, state: "idle" })) as never })
-    expect(idle[0]).toMatch(/^ {4}\+ New chat +● {2}│$/)
   })
 
   test("the first row starts a chat anywhere, and the rows a chat can be started from end in a `+` with its own hit zone", () => {
     const out = draw()
-    // Two buttons on one row, each with its own cells; the plain row is one setting away.
-    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +● 2 {2}│$/)
-    expect(out.hits.slice(0, 2).map((hit) => [hit.id, hit.row, hit.span !== undefined])).toEqual([["new:", out.hits[0]!.row, true], ["active:", out.hits[0]!.row, true]])
+    // A button with its own cells; the plain row is one setting away.
+    expect(plain(out.rows[out.hits[0]!.row]!)).toMatch(/^ {4}\+ New chat +● Active 2 +│$/)
+    expect(out.hits.filter((hit) => hit.span !== undefined).map((hit) => hit.id)).toEqual(["new:", "button:active"])
     const quiet = draw({ newChat: "row", working: false })
-    expect(plain(quiet.rows[quiet.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +● +│$/)
+    expect(plain(quiet.rows[quiet.hits[0]!.row]!)).toMatch(/^ {3}\+ New chat… +● Active +│$/)
     expect(out.hits[0]!.id).toBe("new:")
     const zones = out.hits.filter((hit) => hit.plus)
     expect(zones.map((hit) => hit.id)).toEqual(["group:/other/api", "group:/work/site", "group:/work/app", "bot:calm", "bot:scout", "bot:hermes-1", "bot:oops"])
@@ -402,23 +482,23 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
     const first = [made("a", NOW - 30 * MINUTE), made("b", NOW - 20 * MINUTE), made("c", NOW - 10 * MINUTE)]
     const hold = {}
     const input = (list: unknown[], over: Partial<MultiInput> = {}): MultiInput => ({ ...base, sessions: list as never, current: "none", height: 40, sections: ["projects"], hold, ...over })
-    expect(multiStops(input(first))).toEqual(["new:", "active:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input(first))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     // A person writes in a from another terminal, a new session d appears, and c works: the rows stay as they were, c's mark moves.
     const later = [made("a", NOW - 30 * MINUTE, { lastHumanAt: NOW }), first[1], made("c", NOW - 10 * MINUTE, { state: "generating" }), made("d", NOW)]
-    expect(multiStops(input(later))).toEqual(["new:", "active:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input(later))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     expect((hold as { behind?: boolean }).behind).toBe(true)
     const rows = renderMultiSidebar(input(later, { spinner: "⠋" })).rows.map(plain)
     expect(rows.find((row) => row.includes("Chat c"))).toContain("⠋")
     // What a held row shows is live: the header's count is the list's as it is now.
     expect(rows.find((row) => row.includes("▾ app"))).toMatch(/ 4 \+ │$/)
     // A held row whose session is gone keeps its place until the list is taken again.
-    expect(multiStops(input([first[1], first[2]]))).toEqual(["new:", "active:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input([first[1], first[2]]))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     // Cleared (the hold ended, `r`, or the user's own act on the list): the list as it is now, held again from there.
     ;(hold as { rows?: unknown }).rows = undefined
-    expect(multiStops(input(later))).toEqual(["new:", "active:", "group:/work/app", "a", "d", "c", "more:/work/app"])
+    expect(multiStops(input(later))).toEqual(["new:", "button:active", "group:/work/app", "a", "d", "c", "more:/work/app"])
     expect((hold as { behind?: boolean }).behind).toBe(false)
     // Without a hold nothing is kept.
-    expect(multiStops({ ...input(first), hold: undefined })).toEqual(["new:", "active:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops({ ...input(first), hold: undefined })).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
   })
 
   test("a held list still takes the heading drawn now: the stale mark appears while the rows stay held", () => {
@@ -428,7 +508,7 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
     const input = (stale: boolean): MultiInput => ({ ...base, sessions: list as never, current: "none", height: 40, sections: ["projects"], hold, ...(stale ? { stale: { projects: true } } : {}) })
     expect(renderMultiSidebar(input(false)).rows.map(plain).find((row) => row.trimStart().startsWith("Projects"))).not.toContain("stale")
     expect(renderMultiSidebar(input(true)).rows.map(plain).find((row) => row.trimStart().startsWith("Projects"))).toContain("stale")
-    expect(multiStops(input(true))).toEqual(["new:", "active:", "group:/work/app", "b", "a"])
+    expect(multiStops(input(true))).toEqual(["new:", "button:active", "group:/work/app", "b", "a"])
   })
 
   test("a held row whose session fell out of the new preview still shows that session as it is, and the header counts only what the held rows hide", () => {
@@ -436,7 +516,7 @@ describe("keyboard stops and mouse hits agree with what is drawn", () => {
     const first = [made("a", NOW - 30 * MINUTE), made("b", NOW - 20 * MINUTE), made("c", NOW - 10 * MINUTE)]
     const hold = {}
     const input = (list: unknown[]): MultiInput => ({ ...base, sessions: list as never, current: "none", height: 40, sections: ["projects"], hold, previewCount: 3, spinner: "⠋" })
-    expect(multiStops(input(first))).toEqual(["new:", "active:", "group:/work/app", "c", "b", "a"])
+    expect(multiStops(input(first))).toEqual(["new:", "button:active", "group:/work/app", "c", "b", "a"])
     // d is newer, so the preview is [d, c, b]: a still exists and now works; e (not held) works too and joins the preview of nobody held.
     const later = [made("a", NOW - 30 * MINUTE, { state: "generating" }), first[1], first[2], made("d", NOW), made("e", NOW - 5 * MINUTE, { state: "generating" })]
     const rows = renderMultiSidebar(input(later)).rows.map(plain)

@@ -42,6 +42,17 @@ describe("draft sync", () => {
     expect(sent).toEqual([{ type: "draft.set", sessionId, text: "hello" }])
   })
 
+  test("the first save of a prompt is not put off by more typing; later ones wait for the pause", () => {
+    let timers = 0
+    const drafts = createDraftSync({ send: async () => ({ ok: true, result: {} }) as never, setTimer: () => ++timers, clearTimer: () => {} })
+    const sessionId = ids("session")
+    for (const text of ["h", "he", "hel"]) drafts.changed(sessionId, { text, images: [] })
+    expect(timers).toBe(1)
+    drafts.flush()
+    for (const text of ["hell", "hello"]) drafts.changed(sessionId, { text, images: [] })
+    expect(timers).toBe(3)
+  })
+
   test("an unchanged prompt sends nothing, and typing back to the saved text cancels the save", () => {
     const { drafts, sent, fire, waiting } = sync()
     const sessionId = ids("session")

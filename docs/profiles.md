@@ -122,6 +122,10 @@ Enter checks a folder first and shows its name, version, description and what it
 
 The same steps open from the prompt: `/profiles update [name]`, `/profiles remove <name...>` (asks once), `/profiles restore [name]` and `/profiles trash`. `/profile` works like `/profiles`. The detail panel shows each profile's description and what it adds (skills, commands, themes...); `c` switches single resources on or off.
 
+To recover a particular version, open `/profiles trash` and select that copy. `/profiles restore <name>` picks the newest matching copy. Use `user:<name>` or `project:<name>` to distinguish two profiles with the same name.
+
+If one profile cannot be restored, `z` still restores the others. Resolve the conflict and press `z` again to retry the ones left in the Trash. If a restored profile stayed off, select it and press Space to enable it.
+
 ### Inspect overrides
 
 The `o` list groups overrides under Look, Home, Prompt, Sidebar & commands, Keys and Views. Each row names the setting, key or view, its previous value, and the profile's value.

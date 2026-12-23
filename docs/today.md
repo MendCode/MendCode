@@ -31,6 +31,8 @@ There is one Today chat per day. The first `/today` of the day makes it, titled 
 
 ## Talking to it
 
+Run `/today` without arguments, then type your request in the chat. If the chat opens but the brief cannot start, check the notice and ask for the brief in that same chat.
+
 | You say | What Today does |
 |---|---|
 | "accept the shop conventions", "accept this whole group" | saves the pending memories of that project and kind |

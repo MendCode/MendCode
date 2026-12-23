@@ -1,7 +1,7 @@
 import { defineTool, fail } from "@mendcode/tools"
 import { z } from "zod"
 import { DEFAULT_PEER_SESSIONS, MAX_PEER_SESSIONS } from "./peers"
-import { sessionListLines } from "./session-list-text"
+import { BOTS_ELSEWHERE, sessionListLines } from "./session-list-text"
 
 /**
  * Session-to-session tools (v1's `sessions` and `tell`). `sessions` lists descriptors of this project's sessions; `read` pages one
@@ -63,7 +63,7 @@ export const sessionsTool = defineTool({
     const output = sessions.length
       ? sessionListLines({ sessions, now: Date.now(), capped: limit !== undefined && limit > MAX_PEER_SESSIONS }).join("\n")
       : across || query !== undefined || state !== undefined ? "No sessions found." : "No other sessions in this project."
-    return { output, truncated: false, title: `Sessions (${sessions.length})`, isError: false, meta: { count: sessions.length } }
+    return { output: scope === "all" || state !== undefined ? `${output}\n${BOTS_ELSEWHERE}` : output, truncated: false, title: `Sessions (${sessions.length})`, isError: false, meta: { count: sessions.length } }
   },
 })
 

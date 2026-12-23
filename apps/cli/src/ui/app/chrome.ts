@@ -30,7 +30,7 @@ import { maskSecretMarkers } from "../../view/secret-markers"
 import { topbarAnimates, topbarContextArea } from "../../view/topbar"
 import { renderDock, DOCK_BODY_ROWS, type DockJob } from "../../view/dock"
 import { latestTodos } from "../../view/plan-row"
-import { META_MARGIN, PROMPT_MARGIN, renderStatusRow } from "../../view/prompt-chrome"
+import { fitSpans, META_MARGIN, NORMAL_AGENT, PROMPT_MARGIN, renderStatusRow } from "../../view/prompt-chrome"
 import { statusItems } from "../../view/status-items"
 import { sidebarSectionsWith, type SidebarMode, type TuiProfile } from "../../view/tui-profile"
 import type { FooterModel } from "@mendcode/extension-api/views"
@@ -219,7 +219,7 @@ export function createChrome(ctx: AppContext, actions: {
       }
     }
     // A session whose PR is merged or closed settles by itself (see `autoSettled`), unless it is the open one, pinned or busy.
-    const sessions = projectSessions(autoSettled(state.sessions, state.sessionId), input.directory ?? "", state.sessionId).map(({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, lastHumanAt, archivedAt, lifecycle, draft, parentId, tool, paused, since, pending, pendingKind, agents, compacting, named, hub }) => ({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, ...(lastHumanAt !== undefined ? { lastHumanAt } : {}), ...(since !== undefined ? { since } : {}), ...(pending ? { pending } : {}), ...(pendingKind ? { pendingKind } : {}), ...(archivedAt !== undefined ? { archivedAt } : {}), ...(lifecycle ? { lifecycle } : {}), ...(draft ? { draft } : {}), ...(parentId ? { parentId } : {}), ...(tool ? { tool } : {}), ...(paused ? { paused } : {}), ...(agents ? { agents } : {}), ...(compacting ? { compacting } : {}), ...(named ? { named } : {}), ...(hub ? { hub } : {}) }))
+    const sessions = projectSessions(autoSettled(state.sessions, state.sessionId), input.directory ?? "", state.sessionId).map(({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, lastHumanAt, archivedAt, lifecycle, draft, parentId, tool, paused, since, pending, pendingKind, agents, compacting, named, hub, later, backAt }) => ({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, ...(later ? { later } : {}), ...(backAt !== undefined ? { backAt } : {}), ...(lastHumanAt !== undefined ? { lastHumanAt } : {}), ...(since !== undefined ? { since } : {}), ...(pending ? { pending } : {}), ...(pendingKind ? { pendingKind } : {}), ...(archivedAt !== undefined ? { archivedAt } : {}), ...(lifecycle ? { lifecycle } : {}), ...(draft ? { draft } : {}), ...(parentId ? { parentId } : {}), ...(tool ? { tool } : {}), ...(paused ? { paused } : {}), ...(agents ? { agents } : {}), ...(compacting ? { compacting } : {}), ...(named ? { named } : {}), ...(hub ? { hub } : {}) }))
     const drawn = ctx.views.draw("sessions.sidebar", { sessions, current: state.sessionId, ...(state.sidebarSelected ? { selected: state.sidebarSelected } : {}), focused: state.sidebarFocus === true, unread: unreadSessions(sessions), ...sidebarMotion(), ...(state.sidebarSettledOpen ? { settledOpen: true } : {}) }, { width: SIDEBAR_WIDTH, height, extra: { header: state.tuiProfile.sidebarHeader, settledShown: state.sidebarSettledShown ?? SETTLED_FIRST, folder: sidebarFolder(), scroll: sidebarScrollNow() } })
     state.sidebarImages = undefined
     state.sidebarHits = drawn.hits.flatMap((hit) => hit.action === "toggle" ? [{ row: hit.row, sessionId: SETTLED_ROW }] : hit.action === "more" ? [{ row: hit.row, sessionId: SETTLED_MORE }] : hit.action === "open" && typeof hit.arg === "string" ? [{ row: hit.row, sessionId: hit.arg }] : [])
@@ -384,6 +384,15 @@ export function createChrome(ctx: AppContext, actions: {
     // The first call of every session is cold: its cache share would only read `cache 0%`, so the default waits for the second call.
     const shown = builtIn ? rowsWithContent({ input: rowInput, rows: rows.map((row) => state.transcript.sessionUsage.calls < 2 ? row.filter((entry) => entry !== "cache") : row) }) : rows
     return renderFooterRows({ input: rowInput, rows: shown, limit: footerRowBudget(input.screen.size.height) })
+  }
+
+  /** Plan mode or the chosen agent, by name, for the minimal view, which has no footer; empty in the normal state and in a bot's chat. */
+  function modeTag(width: number): Line {
+    const plan = state.transcript.permissionMode === "plan"
+    const name = plan ? "plan" : state.agentReport?.current ?? NORMAL_AGENT
+    const { showStatus, showAgent } = state.tuiProfile
+    if (name === NORMAL_AGENT || !showStatus || !showAgent || state.shellMode || !plan && botAccent(state, requestFrame)) return []
+    return fitSpans([{ text: name.charAt(0).toUpperCase() + name.slice(1), fg: "primary", ...agentColor(state.agentReport?.agents.find((agent) => agent.name === name)), bold: true }], width)
   }
 
   /** What the footer slot shows (docs/views.md): everything the first row is built from, as plain data. */
@@ -808,5 +817,5 @@ export function createChrome(ctx: AppContext, actions: {
   /** Whether the footer on screen is one the user made, so a pack stands aside (`/footer pack` says so). */
   const footerIsOwn = () => ownFooter(state.shellMode ? undefined : footerSlots(input.screen.size.width - META_MARGIN - PROMPT_MARGIN))
 
-  return { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts }
+  return { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, modeTag, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts }
 }

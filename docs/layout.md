@@ -165,7 +165,7 @@ The session list sits on the left by default; choose the right in `/customize`. 
 
 The declarative [right sidebar](sidebar.md) is empty and hidden by default. It takes 48 cells from 110 columns and 56 from 150. When open, it hides the left list below 150 so medium terminals keep one side column.
 
-Below 110, the right sidebar hides, or becomes a bottom sheet above the prompt with `panelNarrow: sheet`. `/btw` always uses that sheet.
+Below 110, the right sidebar hides, or becomes a bottom sheet above the prompt with `panelNarrow: sheet`. `/btw` is a card in the prompt's place at any width.
 
 ### Show or hide the session list
 
@@ -198,7 +198,7 @@ primary merged, muted closed). The symbols, most urgent first:
 | `●` | success | unread: a reply finished since this terminal last showed the session |
 | `…` | muted | queued or paused (`~` with ASCII glyphs) |
 | `·` | muted | idle (`.` with ASCII glyphs) |
-| `◇` | muted | settled |
+| `◇` | muted | tucked away |
 
 Only running and approval rows move. While the open chat works they move on its tick (8 a second); while only other sessions work they move on a slower one (2 a second), since each tick redraws the screen. A list with nothing working draws no frames by itself. The header counts what works and what waits (`Sessions ⠹2 ?1`).
 
@@ -206,17 +206,18 @@ Unread is kept in memory only. A session counts as seen when the list first draw
 
 ### Navigate the list
 
-Groups are Pinned, Today and Earlier, with dim headings and a blank row between them. One `◇ Settled · N` row folds settled sessions and shows their most urgent symbol. `▌` in the margin marks the current session.
+Groups are Pinned, Today and Earlier, with dim headings and a blank row between them. One `◇ Tucked away · N` row folds the sessions [tucked away or left for later](sidebar.md#tuck-away-and-later) and shows their most urgent symbol. `▌` in the margin marks the current session.
 
 | Key or click | Does |
 |---|---|
 | Left from an empty prompt; Right for a right list | Focus the list |
 | Up/Down | Select; the row gets selection fill, a `›` mark and one muted detail line: tool in flight, queue, draft, children, PR |
 | Enter | Switch session |
-| Enter or arrow away from the prompt on Settled | Fold or unfold settled sessions |
+| Enter or arrow away from the prompt on Tucked away | Fold or unfold those sessions |
+| `x`, `l`, `u` | Tuck the session away (or bring it back), leave it for later, undo the last one |
 | Arrow toward the prompt or Esc | Return to the prompt |
 | Click a session | Switch immediately |
-| Click Settled | Fold it |
+| Click Tucked away | Fold it |
 
 Long lists keep the selection visible and count omitted rows (`↓ 5 more`). Live `session.activity` updates the list even while chat is open. Prompts, popups, pets and toasts stay in the chat column.
 
@@ -247,7 +248,7 @@ With no comments, none of this takes a row or costs a frame. Transcript rows are
 
 Hover over the topbar's context bar to replace it in place with `used / limit`, as in v1. Clicking keeps that inline detail; `/context` opens the full page.
 
-`/context` also shows context rent: every tool schema the request carries (chars / 4, grouped by owner: built-in, `mcp:<server>`, `extension:<name>`) against calls still in history. Unused owners are flagged, with a hint when a big one was never called.
+`/context` also shows what the tool definitions cost: every tool schema the request carries (chars / 4, grouped by owner: built-in, `mcp:<server>`, `extension:<name>`) against the calls since the last compaction. Owners never called are marked, with a hint when a big one was never called.
 
 A tool a tier turned off is not offered, costs nothing and is not listed.
 The `forecast` footer segment (`~9 turns to compact`, from the context at the end of the last turns; shown after three turns of
@@ -277,17 +278,17 @@ shows it (the state in the working row, the context in the top bar, notices over
 
 | View | Row under the prompt |
 |---|---|
-| minimal | none; nothing is added (`footerRows` or an extension slot still draw their own rows) |
+| minimal | none; the blank last row says plan mode or an agent you chose, and nothing in the normal state (`footerRows` or an extension slot still draw their own rows) |
 | balanced and full, by default | the `clean` footer pack: `~/Code/app · main` then `GPT-6-Luna · high · ◔ 24%` on the right, the rest only when it matters ([customize.md](customize.md#footer-packs)); a footer you made is drawn as written instead |
-| balanced, `footerPack: off` | `Build · GPT-6-Luna · high · fast · native │ ↻ 1 loop │ ~12 turns to compact`: agent, a permission other than ask, model, reasoning effort (`showEffort`), `fast` (`fast n/a` when `/fast` never reaches the model), engine; then the goal, loops and workflows; then each placed segment (`forecast` by default) |
+| balanced, `footerPack: off` | `GPT-6-Luna · high · fast · native │ ↻ 1 loop │ ~12 turns to compact`: plan mode or an agent you chose by name (`Plan`), a permission other than ask, model, reasoning effort (`showEffort`), `fast` (`fast n/a` when `/fast` never reaches the model), engine; then the goal, loops and workflows; then each placed segment (`forecast` by default) |
 | full, `footerPack: off` | the `line` preset, while you never chose rows or a `/footer` list: one row, `~/Code/app · GPT-6-Luna · high:JEV · cache 85% · codex 7d ███████░ 92% left resets 5d9h · claude 7d ███░░░░░ 39% left resets 1d23h · GRAPH 2,594 files · indexed` (the context is the top bar's; `/footer preset rows` is the five-row layout, see below) |
 
 - Groups are split by a muted ` │ ` (` | ` in ASCII chrome); the items of a group by the separator (`statusSeparator`, ` · `). Only
   explicit right-hand content keeps the right edge: hints, `statusRight`, script and extension right slots, connection trouble.
 - When a row does not fit, a segment with a narrower form takes it first (quota windows without bars and reset, the graph's files
   alone), the lowest-ranked first; then parts give way in rank order: segments, extension and script items, profile and PR, the
-  engine, the effort, fast, the loops, the goal, the model. The agent and a permission that acts without asking never give way (at
-  worst they are cut with `…`). A compacted segment gets its whole form back when it fits again.
+  engine, the effort, fast, the loops, the goal, the model. Plan mode or the agent's name and a permission that acts without asking
+  never give way (at worst they are cut with `…`). A compacted segment gets its whole form back when it fits again.
 - Full's default is the `line` preset (`FOOTER_PRESETS.line`, one row) with its quota look (`quotaView: left`, `quotaColor: accent`,
   unless the profile already holds another value). It applies only in the full view and only while `footerRows` is empty, `/footer`
   placed no list and `footerDefaultRows` is on; `footerRows`, a `/footer` list, `/footer preset classic` (also `/footer rows 0`, and the
@@ -349,9 +350,9 @@ When width cannot hold the panels, an empty Todos panel gives way first, then Sc
 ### Todos and jobs
 
 - **Todos** wraps task text with a hanging indent under its marker, using the extra width left by hidden panels. Current tasks come first, then pending, then completed/cancelled; completed text is muted. The five body rows stay capped, with `+N more` counting items not fully shown (including an oversized first item's remaining text). Full text remains in the transcript and sidebar Todos card.
-- **Jobs** stays available through `/jobs` whether or not its dock panel is enabled. It shows the session's background shell tasks (`background.list`, asked at startup, when the dock opens, on session
+- **Jobs** shows the session's background shell tasks (`background.list`, asked at startup, when the dock opens, on session
   activity and after turns): running ones first with their elapsed time, finished ones with `exit N` or `killed`.
-  The footer counts running jobs across sessions.
+  The footer counts running jobs across sessions. Use `/ps` to inspect or stop background work even with the dock panel off.
 ### Edit the scratchpad
 
 The Scratchpad is a per-project note excluded from model history. It is persisted by `scratchpad.get/set` in the daemon's data directory: `scratchpads/<sha256 canonical project path>.txt`, at most 8,000 characters.
@@ -435,6 +436,13 @@ it, `End` and the pill return to its newest row.
 
 ### Scroll controls
 
+| To | Use |
+|---|---|
+| Follow the newest output | Click **↓ latest** or press End with an empty prompt. A count means new messages and tool calls, not lines. |
+| Move or hide the button | `/jump left`, `/jump center`, `/jump right` (default) or `/jump off`. `/jump` opens [Jump to latest](customize.md#jump-to-latest). |
+| Show a [scrollbar](customize.md#scrollbar) | `/scrollbar auto` while reading back, `/scrollbar always` whenever the transcript overflows, `/scrollbar off` by default. Drag the thumb or click the track to page. |
+| Move the working status | `/activity above`, `/activity inside`, `/activity transcript` (default) or `/activity off`. |
+
 The transcript's own scroll chrome is drawn inside the chat column, never over a sidebar. The jump-to-latest pill sits on
 the row just above the prompt's top rule whenever the view is off the bottom, on a row of its own when the transcript's last line would reach it; the optional scrollbar is a one-cell column
 at the column's right edge, reserved for as long as `scrollbar` is `auto` or `always` so showing it moves no text. With the
@@ -460,7 +468,7 @@ Success is silent when the result is already on screen:
 
 Only failures or new information are announced. `confirmNotices` (Customize > Confirmations) brings those confirmations back.
 
-A multiline toast, such as an error with detail, takes the first empty place at its right, below the top bar and pinned prompt. With none, it falls back to that row, never over text.
+For a long notice, press F4 to read the full text. To put [notices](commands.md#notices) in the top right instead, set `toastPosition` to `corner`.
 
 Mouse selection, find highlights, images and the pet use the same rows as drawn.
 
@@ -520,6 +528,10 @@ A double click selects the word under the pointer (letters, digits and `_`, plus
 and a triple click the whole wrapped line, in the transcript or the prompt; like a drag, releasing copies it (`copyOnSelect`) or keeps it for
 `ctrl+c`. Two presses count as a double click when they land on the same cell within 450 ms.
 
+The other boxes you write in select and copy the same way: the [Scratchpad](editor.md#scratchpad-editor), the side chat, the note for a
+compaction, a plan and its comments, a commit message, the pull request and publish fields, your own answer to a question, the memory
+assistant and the export's file name. `ctrl+c` copies what is selected there, with the mouse or with Shift and the arrows.
+
 ### Mouse scrolling and paste
 
 While you are scrolled up, the
@@ -542,7 +554,7 @@ on its own while `ctrl+o` has everything open.
 Tool results are display only: the model gets the whole result, and `/copy`, `/export` and the session log keep it.
 
 What a
-card shows follows the `view` setting (`/view`, or Tab on an empty prompt: minimal → balanced → full; a menu or text in the prompt keeps Tab for completion, and `view.next` rebinds it in `keybindings.json`); no view prints a whole file or listing. `minimal` is unchanged (one line for a run of
+card shows follows the `view` setting (`/view`, or Tab on an empty prompt while the session list shows no tabs: minimal → balanced → full; a menu or text in the prompt keeps Tab for completion, and `view.next` rebinds it in `keybindings.json`); no view prints a whole file or listing. `minimal` is unchanged (one line for a run of
 tools).
 
 `balanced` and `full` share one frame, drawn by `view/tool-card.ts` from `tool-frame.ts` (header, rule, grid),
@@ -635,6 +647,7 @@ The short preview is capped by kind:
 | `read` | 3 lines then `… N more lines` |
 | `grep` | 3 matching lines |
 | `shell` | Last 3 lines, 4 for a failure |
+| `shell` running only `git` | [Git cards](#git-cards) show files by state, commits, changed lines or refs. The header gives the branch and counts when available. |
 | `ls`, `glob` | 2 rows |
 | `web_search` | 3 titles |
 | Diff | 8 rows |
@@ -647,27 +660,42 @@ thought blocks, to-do lists, questions and plans are not part of it and draw as 
 Heights stay put while a session streams. A call never changes its own height when it finishes (running, its live tail; finished,
 its preview). In `calm` an earlier call folds to its row when the next call is added, and the assistant's answer arriving moves nothing above it. A click on a one-row call opens it like any card.
 
+#### Git cards
+
+In the full view, click a Git card to read the original output, including hints and transfer progress omitted from its preview. This changes only what you see, not what the command ran.
+
+| Command | What to look for in the preview |
+|---|---|
+| `git status` | Branch, counts and a status letter beside each path |
+| `git log`, `git show` | Short commit IDs, refs and subjects |
+| `git diff` | Changed files, additions and deletions |
+| `git branch`, `git push`, `git fetch` | Branches or remote refs |
+
+Long previews show the first 10 rows and a count of the rest. If just one more row would fit in place of the count, it shows that row instead.
+
+Running or failed commands keep their usual shell output. So do unrecognized results, output over 4,000 lines and commands that mix Git with other work, such as `git status && bun test`.
+
 ## Context report (UI-8)
 
-`/context` shows a ten-column, 100-cell window map and a category legend: system prompt, native tools,
-MCP schemas, custom agents, memory, skills, retained messages, free space and the autocompact buffer.
-Each category has its own glyph and theme role.
+`/context` answers three questions: how full the context is, what fills it, and what to do about it.
 
-Figures are estimates from the actual report; the
-last measured call is labeled separately. The full buffer stays marked when usage enters it, with
-a separate count of tokens inside the buffer. Unknown windows use the compact threshold and explicitly
-omit buffer estimates. The model and session id come from the report.
+The bar runs from empty to the point where the session compacts, one color per part. Below it, each part with its size and share:
+system prompt, built-in tools, MCP servers, agents, memory files, skills, messages and what is free. The parts add up to exactly what is used.
+The model's window is only mentioned when it differs from the compaction point.
 
-Wide terminals put the largest messages beside the window and resource sections. Small terminals stack the page.
+The total is the provider's count of the last call. Sizes marked `≈` are estimates (chars / 4), scaled down when they come to more than
+that count. What cannot be known is left out instead of shown as unavailable.
+
+From 110 columns the lists (memory files, MCP servers, skills, agents, extensions, tool definitions) stand beside the parts; below that they follow them.
 
 | Key | Does |
 |---|---|
-| `tab`, Shift+Tab, `1`/`2` | Sections/Largest navigation |
+| `tab`, Shift+Tab, `1`/`2`/`3` | Overview, Largest, Files |
 | `r` | Refresh |
 | Esc/`q` | Return |
-| PageUp/PageDown | Reveal resource rows or messages |
+| PageUp/PageDown | Scroll |
 
-Suggestions appear only for recorded large tool results, successful repeated file reads or actual pressure at the compact threshold.
+"Worth a look" appears only for recorded large tool results, successful repeated file reads, big tool owners never called or actual pressure at the compaction point.
 
 ### Report fields
 
@@ -761,6 +789,10 @@ custom editing, Review, scrolling, TODO cards, the dock, clearing and an opt-in 
 the app harness, with temporary data and no provider.
 
 ## Pages: one set of keys
+
+Switch chats with a page open, then return. Pages such as `/settings`, `/usage` and `/changes` reopen where you left them, including the selected tab, row or filter. Close the page before switching if you want to return to the chat instead.
+
+The terminal remembers pages for up to 16 chats. The oldest one drops out first. Pages with session data refresh on return. A revealed secret does not come back: `/secrets` reopens the list.
 
 Every page with a list behaves the same way (a test, `apps/cli/test/page-standard.test.ts`, holds each page to it):
 

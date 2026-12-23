@@ -541,7 +541,7 @@ const processMode = launchProfile
   : "daemon"
 let soloPending = startsSolo({ mode: processMode, interactive: startup?.kind === "tui", remote: remoteAttach, explicitSocket: Boolean(transportFlags.socketPath), printLogs: globalOptions.printLogs })
 /** A one-shot client that waits on a turn (`run`, `session send --wait`, `session wait`): it ends with its parent and never starts a daemon after losing its own (headless-guard.ts). */
-const headlessWait = !remoteAttach && (startup?.kind === "run" || (automation.ok === true && automation.command.kind.startsWith("session.")))
+const headlessWait = !remoteAttach && (startup?.kind === "run" || (automation.ok === true && (automation.command.kind.startsWith("session.") || automation.command.kind === "agent.bot-send")))
 /** The exit of a headless wait whose parent died: a hang-up's code, as a closed terminal gives. */
 const EXIT_ORPHANED = 129
 /** The JIT options this terminal started with, dropped from its environment: `/restart` passes them on so the new process needs no restart of its own. */
@@ -566,7 +566,7 @@ if (startup?.kind === "tui" && /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(Bun
  * after the restart above: the process that restarts and every scripted command never parse them. They load while this
  * process connects.
  */
-const loadTerminalModules = () => Promise.all([import("./ui/app"), import("./ui/screen"), import("./ui/keyboard-protocol"), import("./ui/keyboard-layout"), import("./ui/crash"), import("./ui/theme"), import("./ui/theme-files"), import("./view/transcript"), import("./view/accessible")])
+const loadTerminalModules = () => Promise.all([import("./ui/app"), import("./ui/screen"), import("./ui/resize-frames"), import("./ui/keyboard-protocol"), import("./ui/keyboard-layout"), import("./ui/crash"), import("./ui/theme"), import("./ui/theme-files"), import("./view/transcript"), import("./view/accessible")])
 const terminalModules = startup?.kind === "tui" ? loadTerminalModules() : undefined
 /** The daemon this process hosts, while it does. */
 let soloHost: import("./solo").SoloHost | undefined
@@ -1093,7 +1093,7 @@ if (startup?.kind === "run") {
 }
 
 // A `pr` command that checked out its branch continues here as a terminal without having loaded them.
-const [{ createApp }, { createScreen }, { keyboardWanted }, { currentLayout }, { createCrashGuard }, { registerThemes, setTheme }, { themesFromFiles }, { PRESENTATION_MODES, registerToolDesignFiles }, { accessibleMode }] = await (terminalModules ?? loadTerminalModules())
+const [{ createApp }, { createScreen }, { createResizeFrames }, { keyboardWanted }, { currentLayout }, { createCrashGuard }, { registerThemes, setTheme }, { themesFromFiles }, { PRESENTATION_MODES, registerToolDesignFiles }, { accessibleMode }] = await (terminalModules ?? loadTerminalModules())
 // Theme files of the profiles, the user's and the project's `themes/` join the built-ins before settings apply.
 const themeFiles = await client.send({ type: "themes.list", directory: directory! })
 if (themeFiles.ok) {
@@ -1255,6 +1255,8 @@ app = createApp({
   // The external editor (ctrl+x e) owns the terminal while it runs: we leave the alternate screen and raw mode, then take them back and repaint.
   terminal: {
     async suspendProcess() {
+      const { shellCanResume } = await import("./job-control")
+      if (!shellCanResume()) return false
       process.stdin.pause()
       screen.leave()
       process.stdin.setRawMode?.(false)
@@ -1314,10 +1316,10 @@ const uncaught = (error: unknown) => {
 }
 process.on("uncaughtException", uncaught)
 process.on("unhandledRejection", uncaught)
+const resizeFrames = createResizeFrames({ draw: () => (leaving ? undefined : crash.active ? crash.redraw() : app?.render()) })
 process.stdout.on("resize", () => {
   screen.resize(process.stdout.columns, process.stdout.rows)
-  if (crash.active) crash.redraw()
-  else app?.render()
+  resizeFrames.request()
 })
 /** An install replaced this terminal's binary: `/restart` then switches to that build. */
 let newBuildInstalled = false

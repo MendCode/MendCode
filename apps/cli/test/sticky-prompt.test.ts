@@ -56,6 +56,25 @@ describe("pinned latest prompt", () => {
     expect(mentions(h.text())).toBe(0)
   })
 
+  test("a window made taller while reading says there is more below until the very last row is on screen", async () => {
+    const h = chat()
+    h.script.exchange("pin me please", longAnswer)
+    h.app.render()
+    await h.app.onKey("\x1b[5~")
+    const atEnd = chat()
+    atEnd.script.exchange("pin me please", longAnswer)
+    let reached = 0
+    for (let height = 31; height < 60; height++) {
+      h.size.height = atEnd.size.height = height
+      h.app.render()
+      atEnd.app.render()
+      if (h.text().some((row) => row.includes("latest"))) continue
+      reached++
+      expect(h.text()).toEqual(atEnd.text())
+    }
+    expect(reached).toBeGreaterThan(0)
+  })
+
   test("a long pasted prompt is collapsed to one row of the same text each frame", async () => {
     const h = chat()
     const pasted = `pin me please\n${Array.from({ length: 400 }, (_, n) => `log line ${n} with   spaces`).join("\n")}`

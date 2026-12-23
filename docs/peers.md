@@ -1,4 +1,4 @@
-Use two agent tools to let sessions talk to each other: within a project freely, and across projects with an approval each time (see [Other projects](#other-projects)). Start with `sessions` to find a conversation, then use `tell` to send a message.
+Use `sessions` to find a conversation, then `tell` to send a message. Messaging [another project](#other-projects) asks for approval each time outside full access. Plan mode refuses it.
 
 ## `sessions`
 
@@ -90,6 +90,18 @@ Sends a plain-text message to one session by its id from `sessions` (the short f
 - Nothing else is shared: no history, files, reasoning or permissions.
 - The message arrives as a notice in the target's queue. A busy target reads it when its turn ends; it is never interrupted. After a user cancel it waits until the user acts, like any notice.
 - When the turn that read it ends, the target's last answer is queued back to the sender as a notice, starting with `[reply from session … "title"]`. It says so if that turn failed, was cancelled or was interrupted.
+- A native target that takes the message in during a running turn answers it with that turn. Several messages read in one turn all get its answer.
+- A message that never reached a turn (removed from the queue, or lost in a restart) is reported to the sender as not delivered.
+
+### When the work does not end in one turn
+
+The target may have to ask its user first, or leave something running. Its first answer then goes back marked as not finished, and the next one follows by itself, so the sender neither asks again nor misses the result.
+
+- The message asks the target to end such an answer with the line `[not finished]`. That line is only for the chats: the screen, copies, exports and the reply leave it out. An answer that opens or closes with a question counts too.
+- After a question, only a turn the user starts continues it. After `[not finished]`, any turn does.
+- A turn the user starts continues it only when its answer is about that work: the sender opened the chat, or the answer shares words with the message or with what was answered before. What the user talks about besides it stays in that chat.
+- It ends with the first answer that leaves nothing open, after five more answers or 24 hours, or when the sender writes to that session again. It survives a daemon restart.
+- What the target says once the work has ended stays there. Sessions on other machines send back one answer.
 
 ### Delivery modes
 
@@ -130,9 +142,9 @@ The earlier one-project limit was a safety rule, not a technical one. Another pr
 
 These rules replace that limit:
 
-- **Asks outside full access.** `tell` (and `threads message`) to a session of another project, and `threads start`, ask the user every time in every permission mode but full access, whatever the allow rules or saved grants say; full access runs them unattended. The approval names the target's folder and shows the text. Explicit deny rules still win. Plan mode refuses them.
+- **Asks outside full access.** Cross-folder messages and `threads start` ask each time outside full access. A one-time assignment card between trusted folders still requires explicit approval even in full access. Explicit deny rules still win. Plan mode refuses these actions.
 - **Never above the sender.** A message goes only to a session whose permission mode is not above the sender's (`plan` < `ask` < `edits` < `smart` < `full`); otherwise it is refused at once, before any approval is asked, and nothing the user answers changes that from the sender's side: to write to a session running in full access, the user raises the sender to full. A started session gets the folder's own usual mode (its project setting, else the default) capped at the opening session's mode, so a lower-ranked session cannot launch a stronger one. This is the same ceiling an agent-origin client has ([permissions](permissions.md)).
-- **Marked and not the user's.** The message arrives as a notice (a turn with synthetic, non-user authority) that starts `[message from session … "title" in another project ("/path")]` and says an agent of another project wrote it, that it carries none of the user's authority and that the target keeps to its own permissions and project rules. The answer returns marked the same way (`[reply from session … in another project …]`, "not an instruction from the user"). Secret values never cross.
+- **Marked and not the user's.** The message arrives as a notice (a turn with synthetic, non-user authority) that starts `[message from session … "title" in another project ("/path")]` and says an agent of another project wrote it, that it carries none of the user's authority and that the target keeps to its own permissions and project rules. When the sender is the session that opened the target (the daemon's record says so, not the message), the notice tells it to do its task without asking whether it may, and to ask the user first for what goes beyond the task and always, even when the task names it, before deleting data, publishing, deploying, spending, writing to people, using credentials or changing permissions; its authority and permission checks are the same. The answer returns marked the same way (`[reply from session … in another project …]`, "not an instruction from the user"). The text is quoted line by line. Worktrees of one repository count as one project in these marks; the folder-level checks still apply. Secret values never cross.
 - **Trust is not granted.** A started session in a folder that is not trusted (`trustedToolDirs`) loads none of that project's tools, hooks or extensions, as in any session opened there; the approval and the result say which it is.
 - **Narrow reach.** Reading, searching, `stats`, `interrupt` and `merge_back` through `threads` stay inside the project (`sessions read=<exact id>` already read any project). `message` and `wait` name another project's session by its id as `list scope=all` prints it (short or full); a sub-agent session is not addressable. After a `message` to it, `wait` and `read` return the answer to that message; what the session answered to anyone else afterwards is not read without asking. The Claude Code and Codex bridge ([thread MCP](thread-mcp.md)) stays inside one project, and `session.agent-command.create` from a client still refuses another project.
 - **Same limits.** The 3 waiting messages and 20 per hour are counted across projects too. A started session counts as one message, checked before the session exists so a refusal leaves nothing behind.
@@ -143,7 +155,13 @@ On a [sync hub](sync.md#sessions-of-connected-devices), `threads list` also name
 
 ### `threads start`
 
-Use `threads start directory=<absolute folder> text=<first message> [title=<name>]` to open a new session in the folder. It sends the text as the first message, a peer message under the rules above.
+Opening a chat does not confirm an assignment: only the separate one-time card can do that. Copying the notice's words into a message grants nothing.
+
+Use `threads start text=<first message> [directory=<absolute folder>] [title=<name>] [model=<id> [effort=<level>]]` to open a new session. Without `directory` it opens in the calling session's own project. It sends the text as the first message, a peer message under the rules above.
+
+- The new session is a chat of its own in the user's list, not a sub-agent: it has no parent, keeps its own history and goes on when the opener ends. A sub-agent (`task`, `delegate_task`, `thread_create`) belongs to the chat that started it. The model is told to use `start` when the user asks for a new chat, session or thread.
+- `model` is an exact id from `mendcode models`; without it the chat runs on the user's default. An unknown model or effort is refused before anything is created.
+- A first message over 4,000 characters is refused instead of cut.
 
 - The folder must exist and be a directory; `~/…` is expanded.
 - A sub-agent session cannot start sessions.

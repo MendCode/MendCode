@@ -46,13 +46,13 @@ const schemas = {
 type Name = keyof typeof schemas
 const descriptions: Record<Name, string> = {
   thread_list: "List other local threads in this project, newest first: id (use it as printed), state when busy, age, title. 10 by default, limit up to 100; query (title) and state narrow it.",
-  thread_create: "Create an idle child thread in this project with inherited permissions. Use thread_message to start it.",
+  thread_create: "Create an idle sub-agent under this chat, with inherited permissions; thread_message starts it. It is not a chat of the user's: for a new chat, session or thread they ask for, use the threads tool, action=start.",
   thread_message: "Send a self-contained message to another project thread. Normal approvals and peer rate limits apply.",
   thread_wait: "Wait until a project thread is idle and read its latest answer. Timeout does not cancel it.",
   thread_read: "Read a bounded, redacted page of another project thread (messages cut short). limit=1 reads the newest message whole (up to 24000 characters; offset reads on). Reasoning is excluded.",
   thread_search: "Search a bounded page of another project thread. Follow the before cursor for older history.",
   thread_interrupt: "Interrupt the running turn of another project thread.",
-  delegate_task: "Start a child agent on any configured engine, with its own model and effort (xhigh etc.) in this call, with fresh context and inherited permission ceiling. Default: async; background=false waits for completion. task_id continues a child you started, with its history; add model to go on with another model (after a usage limit, or a cheaper one). bare=true (task_bare, only if the user asks): no instructions, memories or skills.",
+  delegate_task: "Start a sub-agent (not a new chat) on any configured engine, with its own model and effort (xhigh etc.) in this call, with fresh context and inherited permission ceiling. Default: async; background=false waits for completion. task_id continues a child you started, with its history; add model to go on with another model (after a usage limit, or a cheaper one). bare=true (task_bare, only if the user asks): no instructions, memories or skills.",
   task_progress: "Use only when the user asks how far along a running sub-agent is (yours, or one started with delegate_task): a short summary from a cheap model of what it has done, what it is doing now and what seems left, with a labelled estimate or \"cannot estimate\". task_id is optional when one sub-agent runs; a finished or unknown one is answered plainly. Do not call it to poll.",
   orchestrator_capabilities: "Describe this process's project-scoped thread tools and limits.",
 }

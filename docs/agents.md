@@ -11,8 +11,8 @@ The other features either start sessions or sit beside them.
 
 | part | what it is | how it relates to sessions |
 |---|---|---|
-| sub-agent (`task`) | a child session that a turn starts for one job, with its own transcript and `task_id` | a foreground task returns its answer to the turn that started it; a sub-agent is not listed by `sessions` and cannot be addressed by `threads` ([sub-agents](#sub-agents), [peers](peers.md)) |
-| thread tools | `sessions`, `threads`, `tell` | let a session read or message another session of the project; other projects need your approval each time ([peers](peers.md#other-projects)) |
+| sub-agent (`task`) | a child session that a turn starts for one job, with its own transcript and `task_id` | a foreground task returns its answer to the turn that started it; the parent can also read its child's thread by id ([sub-agents](#sub-agents), [peers](peers.md)) |
+| thread tools | `sessions`, `threads`, `tell` | let a session read or message another session; messaging another project asks each time outside full access and is refused in plan mode ([peers](peers.md#other-projects)) |
 | workflow | a plan of tasks in dependency order, each agent task in its own child session, then a completion contract that decides whether the work is done | the tasks are sub-sessions; the workflow is started by you or the model (which asks first) ([workflows](workflows.md)) |
 | goal | one standing objective in one session | the daemon starts each next turn itself until the goal is complete, blocked, over budget, stopped by a usage limit or paused ([goals](goals.md)) |
 | loop | recurring work that wakes on a trigger | each run is a normal message in a fresh session (in its own worktree with `workspace: "worktree"`), so the session's queue, cancel and approvals still apply ([loops](loops.md)) |
@@ -88,6 +88,7 @@ See [advanced configuration](advanced-config.md) for daemon-owned overrides, def
 1. Open `/agent`. The list shows trusted primary agents with names, short descriptions and `(current)`.
 2. Use ↑↓ to select, then Enter to apply. Esc returns to chat.
 3. Or use `/agent <name>` directly. Success shows `agent: <name>` in a toast; an unknown name shows `unknown agent: <name>`.
+4. The footer names the agent while it is on. `/agent build` goes back to the normal one, which is not named.
 
 `/agents` remains the running-activity page.
 
@@ -142,6 +143,25 @@ agents. Files are read at each turn, so an edit applies to the next turn without
 
 Anything that could not be honoured appears as a `warning:` in the `problems` of `agents.list`, with the file.
 
+### Bot display names and chats
+
+A bot's optional `bot.displayName` is its visible name (up to 40 characters,
+without line breaks or control characters). It appears in the sidebar, bot card,
+home screen and `mendcode bot list` and `show`. Its lowercase `name` still
+identifies files, memory and commands. Existing bots without it look unchanged.
+Set or clear Display name in `/bot new` or `/bot edit <name>`.
+Creating a bot with capitals or accents derives its identifier and keeps the
+original spelling as its display name.
+
+A bot's chats list in one place, under the bot in the Bots section;
+Projects holds only chats without a bot. A chat made through an ACP agent
+you set up by hand (`acp-agents.json`) that runs `hermes -p <profile> acp`, here
+or over `ssh`, is a chat of that Hermes bot and lists under it. One over `ssh` or in a container belongs to
+the bot of your cloud account, or of the `MENDCODE_HERMES_URL` you set, and never to this computer's bot of the same name. One with another
+`HERMES_HOME` lists apart. With the Bots
+section hidden the chats list in Projects as plain ones. A bot row's `+`, or `n` while selected, opens
+[Go to](sidebar.md#go-to) on the folders for a new chat with that bot, including chat-capable external bots.
+
 ## Sub-agents
 
 The native engine delegates through the daemon. Every task owns a durable child session and transcript, with a `task_id` (the child session id), parent/root ids, depth, generation and lifecycle state.
@@ -157,7 +177,7 @@ Trusted custom subagents can replace these profiles.
 
 ### Start or resume a task
 
-`task { description, prompt, agent?, subagent_type?, task_id?, model?, variant? (or effort?), background?, isolation?, fork? }` runs in the foreground by default.
+`task { description, prompt, agent?, subagent_type?, task_id?, model?, engine?, variant? (or effort?), background?, isolation?, fork?, bare? }` runs in the foreground by default.
 
 `subagent_type` aliases `agent`.
 
@@ -220,14 +240,14 @@ Daemon admission limits come from `settings.set`:
 | `subagentDepth` | 1 | 0 disables |
 | `subagentMaxChildren` | 4 | `/settings` → Subagents → `at once` |
 | `subagentMaxDescendants` | 16 | `/settings` → Subagents → `whole tree` |
-| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a terminal or paired phone that has the session open keeps it waiting, and so does a device synced with a run token that has the hub's chat open (it tells the hub with `attend`; see [sync](sync.md)); 0 waits for ever |
+| `unattendedApprovalTimeout` | 10 | `settings.set` only; minutes an approval or question of a top-level session nobody has open (a bot, an ACP agent, an HTTP client's chat) waits before it is rejected with a reason, so the turn ends; a chat you typed in, or have open in a terminal or paired phone, keeps waiting, and so does a device synced with a run token that has the hub's chat open (it tells the hub with `attend`; see [sync](sync.md)); 0 waits for ever |
 | `subagentApprovalTimeout` | 10 | `settings.set` only; minutes a background sub-agent's approval waits before it is rejected as timed out (0 waits for ever) |
 
-The last two are also in `/settings` under Subagents; the limit error names the current number and that row.
+`/settings` offers presets for the two concurrency limits. The limit error names the current number and the row to change. With `settings.set`, choose 1 to 64 direct children, 1 to 256 descendants and depth 0 to 16. Both timeouts take 0 to 1,440 minutes.
 
 Counts include only queued, running and approval-waiting children, so a finished task frees capacity.
 
-Restart marks unfinished children interrupted; it never silently reruns a prompt.
+Restart marks unfinished children interrupted. After an orderly stop, [restart recovery](automation.md#resume-after-a-daemon-restart) can start a follow-up turn to continue the work. It does not replay the original prompt.
 
 A child works in its parent's directory unless the parent asks for isolation (below): there is no automatic worktree per sub-agent (the `worktree` tool is the main session's, and a child session cannot change worktree), and no scratch folder per session (`/scratch` is one private note per project, 8,000 characters, that never reaches a model).
 
@@ -247,7 +267,9 @@ When a generation ends, whatever it changed is committed on `mend/task-<id>` (th
 
 `task.list` carries it as `worktree { path, base, branch, commit, files, insertions, deletions, changed }`.
 
-Nothing is ever merged into the checkout and nothing is removed: merge or cherry-pick the branch yourself, then `git worktree remove <path>`.
+If Git could not commit the changes, the result says so. Inspect the worktree at the reported path before removing it. Do not assume a branch holds the edits.
+
+Nothing is merged into the checkout for you. Review and merge or cherry-pick the branch yourself, then use `git worktree remove <path>` when finished. Unused task worktrees also qualify for [automatic cleanup](worktrees.md#is-my-code-safe-when-a-worktree-is-cleaned).
 
 Resuming the child (`task_id`) keeps its worktree, and every generation adds its commit to the branch.
 
@@ -414,6 +436,8 @@ Panels use the available terminal width and stack on small terminals.
 
 ### Completion notifications
 
+Send a message in a finished child's own chat to put it back to work. It returns to the parent's list as a background task with the same id. Its new answer can wake the parent again.
+
 Background completion, failure, cancellation and interrupted recovery create one durable owner notification per task generation.
 
 Notifications are batched (up to 16) into a single notice per owner.
@@ -518,7 +542,7 @@ Commands also accept JSON templates and agent/model/subtask attributes. `/init` 
 
 `task_status { task_id?, action?, timeout_ms?, id?, tailChars? }` adds child inspection without changing shell/workflow calls:
 
-- `action: list` lists this parent's children; `get` returns one child's state and result.
+- `action: list` lists up to 40 of this parent's latest children; `get` returns one child's state and result.
 - `wait` waits once, default 30 seconds, capped at 300 seconds; it reports `wait_timed_out`.
 - `cancel` cancels the exact child. A foreground parent cancellation also cancels its child; background children continue independently.
 - `progress` answers "how far along is this sub-agent?" only when the model asks (the user asked); `task_id` may be omitted while one sub-agent runs. It reads the sub-agent's recorded thread, a MendCode child session or an engine's own sub-agent such as Claude Code's, and sends a bounded digest (its prompt, elapsed time, tool count, the last 15 steps, its todo list) to a cheap model, which answers in 3 to 5 lines: what it did, what it does now, what seems left and an estimate labelled as such (or "cannot estimate"). The model is the `summary` role's, then `small`, then the cheaper peer of the session's model; a Claude Code session with neither set uses Claude Haiku or Sonnet on the user's Claude login. The call is counted under `summary` in `/usage`. A finished or unknown sub-agent is answered from its record with no model call; with no helper model the recorded steps are shown. There is no timer and nothing is stored. Claude Code reaches it through `task_status` (`harness_tools`) or the thread bridge's `task_progress`.
@@ -665,11 +689,15 @@ Draft a bot (the form opens to confirm it; nothing is written until you choose C
 /bot memory calm add "Prefer short reviews with file:line references"
 ```
 
-Then, in the sidebar, Enter on the bot (or `n`) asks for a folder and opens a chat with it there. A model you pick in that chat stays for that chat only. From a shell, the bot list is read only:
+In the sidebar, press `n` on the bot or click its `+`, then choose a folder. Enter or a click on the name only opens or folds its chats. A model you pick in that chat stays for that chat only.
+
+See [Bot display names and chats](#bot-display-names-and-chats) for the difference between the name you see and the identifier you type. From a shell:
 
 ```sh
 mendcode bot list
 mendcode bot show calm
+mendcode bot send calm "Review the last commit"
+mendcode bot read calm
 ```
 
 A program that runs its own bot on another machine gets a bot token instead of a local bot file: see [bot tokens](remote.md#bot-tokens). A bot's chats are ordinary sessions, so [sessions](sessions.md) and [permissions](permissions.md) apply to them as they do to any session.
@@ -695,31 +723,75 @@ You review gently…
 | `/bot` or `/bot list` | the bots, their state (working, waiting for you, idle, problem) and the folders they work in |
 | `/bot new [name]` | opens the bot form with the name filled in; nothing is written until Create |
 | `/bot new <name> <description>` or `/bot new -d <description>` | the model drafts the name (when you gave none), the when-to-use text and the personality, and the words "green", "red", "square"… pick the color and shape; the draft opens in the same form to confirm, and nothing is written until Create |
-| `/bot open [name]` | opens the bot's page (its chats by folder, new chat in a folder, edit, memory, delete); without a name, the bot of the open chat. Enter or a click on a bot in the sidebar starts a new chat with it in the opened folder instead, and `o` on the bot row opens the page |
-| `/bot edit <name>` | opens the form on the bot; the name stays, a save that would break the file is refused and nothing is written |
+| `/bot open [name]` | opens the bot's page (its chats by folder, new chat in a folder, edit, memory, delete); without a name, the bot of the open chat. `o` on the bot row opens the same page |
+| `/bot edit <name>` | edits the bot, including its display name, but not its identifier. A save that would break the file is refused and nothing is written |
 | `/bot delete <name>` | asks first (lowercase `y` confirms, Enter does not; `m` also removes its memory folder, kept by default; Esc cancels), then removes the agent file. Its sessions and conversations are never deleted: they stay in `/sessions` as normal sessions |
 | `/bot duplicate <name> <new>` | copies the file under a new name (the memory is not copied) |
 | `/bot memory <name> [add\|clear] [--project] [text]` | shows, adds to or clears what the bot remembers |
 
 All of them end in the same file, so writing it by hand is the same bot.
 
-From a shell, `mendcode bot list` prints every bot (yours and an app's, such as Hermes) with its state, how many chats it has and
-in how many folders, how many are running or waiting for you, when the last one moved, its model and its schedules.
-`mendcode bot show <name>` (any case) prints one bot's chats by folder, newest first, each with its status, age, session id (for
-`mendcode attach`) and title, then its schedules. Both are read only, answer from `bot.list`, take `--json`, and fail with the
-daemon's reason while bots are off.
+### Talk to a bot from the shell
+
+`mendcode bot list` prints every bot (yours and an app's, such as Hermes), the ones at work first, with its state,
+what it is on and since when, how many chats it has and in how many folders, how many are running or waiting for you, when the last
+one moved, its model and its schedules. It waits for the apps the bots live in, so it says what is true now.
+`mendcode bot show <name>` prints one bot's chats by folder, newest first, each with its status, age, session id (for
+`mendcode attach`) and title, then the chats it has in its own app and its schedules.
+
+`mendcode bot send <name> "text"` prints the bot's answer. It continues the newest chat in the current folder that is not running, waiting or held. If none qualifies, it starts one there. A chat made through an agent you set up by hand is never continued, since it may be with a bot of that name on another machine. `<name>` is the bot's name or id first, then the name it shows; a name that several bots show is refused with their ids.
+
+| Option | Effect |
+|---|---|
+| `--new` | Always start a new chat. |
+| `--async` | Return without waiting for the answer. |
+| `--timeout <seconds>` | Stop waiting after this long. The bot keeps working. |
+
+The command does not approve actions for you. If the bot needs approval, open the session the command names.
+
+`mendcode bot read <name> [chat]` defaults to the newest chat **across folders and the bot's own app**. To read a particular answer, pass the chat id from `mendcode bot show <name>`.
+
+- A MendCode chat is a session export in Markdown or, with `--json`, JSON.
+- An app's chat returns the newest 40 messages by default. `--limit` takes 1 to 100 and applies only to these chats.
+
+Use the identifier or display name. Matching ignores case and accents. A first word works if unambiguous. All four commands take `--json` and fail with the daemon's reason while bots are off.
+
+A model in any chat can use them from its shell: once an app's bots were listed, a
+message of yours that says "bot" or names one of them carries one line telling the model how to reach them, and no other message does.
 
 ### The bot form
 
-`/bot new`, `/bot edit` and Edit (`e`) on a bot's page open one form: name (checked like an agent name; fixed when editing), color and shape (`auto` takes them from the name), face (generated, or the path of a `.png` or `.webp` checked by the avatar rules above), personality (the body of the file; with `$VISUAL` or `$EDITOR` set an "open in $EDITOR" row also edits it there), model (the catalog, or the session's own) and permission (`plan`, `ask`, `smart` by default, `edits`, `full`). A live face above the rows follows the name, shape and color: the generated picture (or the bot's own image) where the terminal draws images, else a small pixel-art face of half blocks (plain ASCII with the ASCII glyph setting). Tab or ↑↓ move between rows, ←→ change a choice, Enter on a button presses it, Esc discards. A problem shows under its row; nothing is written while one is open. The bot's page also has Delete (`d`) and the form has a Delete button; both ask first as `/bot delete` does.
+`/bot new`, `/bot edit` and Edit (`e`) on a bot's page open one form.
+
+| Field | What to enter |
+|---|---|
+| Identifier | An agent name. It stays fixed when editing. |
+| Display name | Optional, up to 40 characters. Capitals, spaces and accents are fine. |
+| Color and Shape | Pick one or leave `auto` to derive it from the name. |
+| Face | Generated or the path of a `.png` or `.webp` that meets the avatar rules above. |
+| Personality | The body of the file. With `$VISUAL` or `$EDITOR` set, use the editor row to edit it there. |
+| Model | Choose from the catalog or use the session's model. When the bot sets no effort, the chat shows the model's default if known. |
+| Permission | `plan`, `ask`, `smart` (default), `edits` or `full`. |
+
+A live face above the rows follows the name, shape and color: the generated picture (or the bot's own image) where the terminal draws images, else a small pixel-art face of half blocks (plain ASCII with the ASCII glyph setting).
+
+Tab or ↑↓ move between rows, ←→ change a choice, Enter on a button presses it, Esc discards. A problem shows under its row; nothing is written while one is open. The bot's page also has Delete (`d`) and the form has a Delete button; both ask first as `/bot delete` does.
 
 The form saves with `bot.save` (`create` makes the file and refuses a taken name; otherwise it rewrites that bot, keeping every frontmatter key the form has no row for, and refuses a result that would not parse as this bot). `bot.draft` answers what the model would write for a description without writing it. `bot.delete` removes the agent file in your own `agents/` folder (and with `memory` its `bots/<name>/` folder), refuses anything that is not a bot, and answers how many sessions it left alone. Run a bot in a folder with `/agent <name>` in a session of that folder: it is an ordinary session, so several folders at once are several sessions.
 
 ### What `bot.list` answers
 
-`bot.list` (owner only, local) answers `{ bots, external, problems }`. Each bot carries its identity, model, permission cap, file, a `state` and its sessions grouped by project directory (`projects`: `{ directory, state, sessions }`). A state comes from the sessions' own status, the same one `session.get` reports: `waiting` while any session waits on an approval or a question, else `working` while one runs, else `problem` while a session's last turn failed in the last 10 minutes and none of the bot's chats has had newer activity that did not fail, else `idle`. A failure is news, not a permanent mark: a later good turn clears it at once, and after 10 minutes the bot shows `idle` even though the failed chat keeps its own `failed` status (a chat's `updatedAt` is its last conversation event, so for a failed chat it is the failure time). The terminal applies the same rule to the bot's live updates and re-reads it with each bot list. `external` is the slot for bots that live in another app: a connector (`DaemonOptions.botConnectors`, each `{ id, list() }`) fills it, and a connector that fails is reported under `problems`. The Hermes connector is the first ([Hermes bots](#hermes-bots-experimental)); with none found the list is empty.
+`bot.list` answers `{ bots, external, problems }` at once with what is known; `refreshing` says that an app is still being asked, and `fresh: true` waits for it (`bot` with an external bot's id also reads that one's chats again). Safe mode and `experimental.bots: false` disable bot commands. Only `bot.list` can be available to a remote client; editing bots and reading `bot.activity` require a local client.
+
+Each bot carries its identity, model, permission cap, file, a `state` and its sessions grouped by project directory (`projects`: `{ directory, state, sessions }`). A state comes from the sessions' own status, the same one `session.get` reports: `waiting` while any session waits on an approval or a question, else `working` while one runs, else `problem` while a session's last turn failed in the last 10 minutes and none of the bot's chats has had newer activity that did not fail, else `idle`.
+
+A failure is news, not a permanent mark: a later good turn clears it at once, and after 10 minutes the bot shows `idle` even though the failed chat keeps its own `failed` status (a chat's `updatedAt` is its last conversation event, so for a failed chat it is the failure time). The terminal applies the same rule to the bot's live updates and re-reads it with each bot list.
+
+`external` is the slot for bots that live in another app: a connector (`DaemonOptions.botConnectors`, each `{ id, list() }`) fills it, and a connector that fails is reported under `problems`. The Hermes connector is the first ([Hermes bots](#hermes-bots)); with none found the list is empty.
 
 ### Hermes bots
+
+If a linked cloud account refuses this machine's link, check it with `hermes acp --cloud-status`. An `offline` bot has unknown activity, not an empty queue.
 
 The home screen shows the bots that are not idle under its Agent View (see Agent View in [customize](customize.md)): a row for the bots working, one for those waiting for you and one for those in trouble.
 
@@ -727,9 +799,11 @@ With a [Hermes Agent](https://github.com/NousResearch/hermes-agent) on this mach
 
 While a profile works, the sessions it has running in Hermes list under it, newest first, three at most: the title (or what started it, `telegram session`) and how long ago it last moved. When fewer than three run, the newest ones it finished there fill the rest (a dot instead of the spinner), and the bot's page (`o`) lists up to 30 of them under `In <app>` (a profile's own newest are asked for apart for the root profile, so other bots' runs never push its chats out). A title Hermes did not give reads as what the chat was asked first. These rows are read-only and are not MendCode sessions. Enter or a click on one opens a page with what is known of that session and its newest messages as Hermes gives them (what it was asked, what it answered, the tools it ran, 40 at most), read when you open it and never stored; `Esc` goes back. When Hermes does not give the messages the page keeps what the list knew and says `Messages not read` with the reason. `bot.list` carries these in each external bot's `activity` (`id`, `title`, `source`, `startedAt`, `activeAt`, 8 at most), and `bot.activity` (`origin`, `bot`, `session`, `limit` up to 100; owner only, local) reads one session's messages through the connector, secrets redacted; nothing is written to Hermes.
 
-The bots of one app (any connector, not only Hermes) list under one foldable row, `▸ hermes · 23`: folded unless a bot works or has a chat from the last day, and those show under it; Space, Enter or a click on the row opens all of them (kept in memory only). A chat is an ordinary MendCode session on the model `acp:hermes-<profile>`, run by the [ACP engine](acp-engine.md) as `hermes -p <profile> acp`, so the profile keeps its own memory, skills and history and its replies appear in the app too. `bot.list` groups the MendCode sessions on a bot's chat model under it in `projects`, with the same state rule as a MendCode bot's (a recent failure counts for ten minutes), and the sidebar and the bot's page list them like a MendCode bot's chats; the app's own server-side history is read only for the rows above. A chat started from the sidebar sits under its bot at once; the bot's chats stay folded or open as you left them. The permission mode and approvals are MendCode's, as for any ACP agent. The models appear in `/model` once the bots have been listed with the flag on, never before.
+When that Hermes is linked to a cloud account (`hermes acp --cloud-pair`), its bots live there and the list comes from there: which bots exist, who works, on what task and since when, and their newest chats. The profiles on this disk that the account does not have stay in a group of their own, so the list shows `hermes · cloud` and `hermes · local`. A chat with a cloud bot runs in the cloud, with the bot's own memory and tools. MendCode reads the link Hermes saved (`cloud-link.json` in its home) for each request, sends its token only to the address beside it, never through a redirect, and never stores, prints or logs it. The account is asked when the list first shows, when you press `r`, open a bot's page or run `mendcode bot list`, and otherwise at most every five minutes while the list is on screen; what is known draws meanwhile. When it does not answer, its bots read `offline`: what they do is not known, so none claims to be idle. With `MENDCODE_HERMES_URL` set the link is not followed.
 
-Where Hermes is, in this order: `MENDCODE_HERMES_URL` (with `MENDCODE_HERMES_TOKEN` for its session token, `MENDCODE_HERMES_COMMAND` and `MENDCODE_HERMES_HOME` for the program and home that serve a chat), else the headless `hermes serve` an app runs on this machine, found in the process list. That server keeps its token only in its own environment; MendCode reads it for each look and never stores or logs it. With no such server (the desktop app works against a Hermes elsewhere, or only the Hermes gateway runs here), the running gateway, or `MENDCODE_HERMES_HOME` alone, gives the program and the home folder: the profiles are read from `<home>/profiles` and the root profile, their names, descriptions and models from their `profile.yaml` and `config.yaml`, and their newest sessions and messages from each profile's `state.db`, opened read-only; chats run as above. If Hermes refuses the token (the app restarted) or does not answer before any bot was known, `bot.list` reports it under `problems` as `connector:hermes` with what to do. Once bots were listed, a refresh that fails or a Hermes no longer found keeps them, idle and marked `stale` (`stale: true` in `bot.list`, `stale` on the sidebar's Bots heading), and their chats keep opening until a refresh answers again. Nothing of this loads with the flag off or without a Hermes.
+The bots of one app (any connector, not only Hermes) list under one foldable row, `▸ hermes · 23`: folded unless a bot works or has a chat from the last day, and those show under it (the ones at work, then the last used, eight in all), with a count of the active ones; Space, Enter or a click on the row opens all of them (kept in memory only). A chat is an ordinary MendCode session on the model `acp:hermes-<profile>`, run by the [ACP engine](acp-engine.md) as `hermes -p <profile> acp`, so the profile keeps its own memory, skills and history and its replies appear in the app too. `bot.list` groups the MendCode sessions on a bot's chat model under it in `projects`, with the same state rule as a MendCode bot's (a recent failure counts for ten minutes), and the sidebar and the bot's page list them like a MendCode bot's chats; the app's own server-side history is read only for the rows above. A chat started from the sidebar sits under its bot at once; the bot's chats stay folded or open as you left them. The permission mode and approvals are MendCode's, as for any ACP agent. The models appear in `/model` once the bots have been listed with the flag on, never before.
+
+Where Hermes is, in this order: `MENDCODE_HERMES_URL` (with `MENDCODE_HERMES_TOKEN` for its session token, `MENDCODE_HERMES_COMMAND` and `MENDCODE_HERMES_HOME` for the program and home that serve a chat), else the headless `hermes serve` an app runs on this machine, found in the process list. That server keeps its token only in its own environment; MendCode reads it for each look and never stores or logs it. With no such server (the desktop app works against a Hermes elsewhere, or only the Hermes gateway runs here), the running gateway, or `MENDCODE_HERMES_HOME` alone, gives the program and the home folder: the profiles are read from `<home>/profiles` and the root profile, their names, descriptions and models from their `profile.yaml` and `config.yaml`, and their newest sessions and messages from each profile's `state.db`, opened read-only; chats run as above. If Hermes refuses the token (the app restarted) or does not answer before any bot was known, `bot.list` reports it under `problems` as `connector:hermes` with what to do. Once bots were listed, a refresh that fails or a Hermes no longer found keeps them, `offline` (`stale: true` with an `idle` state in `bot.list`, `stale` on the sidebar's Bots heading), and their chats keep opening until a refresh answers again. Nothing of this loads with the flag off or without a Hermes.
 
 ### Bot memory
 

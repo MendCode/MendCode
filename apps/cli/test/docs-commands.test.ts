@@ -187,7 +187,7 @@ describe("docs commands <name>", () => {
     profile(dataDir, { slashCommands: [{ name: "changes", aliases: ["d"], pinned: true }] })
     const { code, out } = await docs({ dataDir, detail: "changes", settings: { tier: "balanced" } })
     expect(code).toBe(0)
-    expect(out).toContain("/changes (alias /diff): Review changes and replay hunks · your aliases /d")
+    expect(out).toContain("/changes (alias /diff): Review changes and replay hunks · takes arguments · your aliases /d")
     expect(out).toContain("group code · listed from balanced · offered here")
     expect(out).toContain('your profile entry: {"name":"changes","aliases":["d"],"pinned":true}')
     expect(out).not.toContain("On this machine now")

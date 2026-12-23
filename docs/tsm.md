@@ -30,6 +30,8 @@ mendcode --dir DATA [control-plane] tsm create NAME --project PROJECT [--branch 
 Every operation supports `--json` and the existing CLI envelope. Failed reports
 exit 1; invalid arguments exit 64.
 
+`--data-dir` also selects daemon storage. `--format` accepts `text`, `table` or `json`. Use `--compat mendcode.cli.v1` for the v1 JSON envelope.
+
 | Result | Exit code |
 |---|---|
 | Failed report | 1 |

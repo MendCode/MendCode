@@ -40,6 +40,8 @@ export type Layout = {
   hidden: number
   /** The hub (the focus, or the most connected node of the largest component). */
   center?: string
+  /** Names of groups drawn among the nodes (`groupedLayout`): never counted, selected or moved to. An edge may start at one. */
+  groups?: PlacedNode[]
 }
 
 export type GraphGlyphs = {
@@ -81,8 +83,8 @@ export const GRAPH_GLYPHS_ASCII: GraphGlyphs = {
   arrow: { right: ">", downRight: ">", down: "v", downLeft: "<", left: "<", upLeft: "<", up: "^", upRight: ">" },
 }
 
-type Rect = { x: number; y: number; w: number; h: number }
-type Graph = {
+export type Rect = { x: number; y: number; w: number; h: number }
+export type Graph = {
   ids: string[]
   nodes: Map<string, GraphNode>
   adjacency: Map<string, string[]>
@@ -95,7 +97,7 @@ const clamp = (value: number, low: number, high: number) => Math.max(low, Math.m
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
 
-function buildGraph(nodes: GraphNode[], edges: GraphEdge[]): Graph {
+export function buildGraph(nodes: GraphNode[], edges: GraphEdge[]): Graph {
   const byId = new Map<string, GraphNode>()
   for (const node of nodes) if (!byId.has(node.id)) byId.set(node.id, node)
   const neighbors = new Map<string, Set<string>>([...byId.keys()].map((id) => [id, new Set<string>()]))
@@ -125,7 +127,7 @@ function distances(graph: Graph, start: string): Map<string, number> {
   return dist
 }
 
-class Placer {
+export class Placer {
   readonly placed: PlacedNode[] = []
   private readonly rows = new Map<number, PlacedNode[]>()
   /** `cross`: the first ring starts straight above the hub (four neighbors are a cross); the default puts them on the diagonals. */
@@ -442,15 +444,16 @@ function strip({ key: _key, ...span }: Span & { key: string }): Span {
 /**
  * Draws `layout` as exactly `height` rows, none wider than `width`: edges first (box lines, arrows on directed
  * ones, edge labels where they fit), then the nodes on top. `selected` is bold with a highlighted label; edges
- * touching it are bold too. `marked` is a second, quieter highlight.
+ * touching it are bold too. `marked` is a second, quieter highlight. With `near` (the selection's neighbors) their labels
+ * stand out and every other label and edge steps back.
  */
-export function renderGraph(input: { layout: Layout; width: number; height: number; selected?: string | undefined; marked?: string | undefined; glyphs?: Partial<GraphGlyphs> | undefined; edges?: "lines" | "braille" | undefined }): Line[] {
+export function renderGraph(input: { layout: Layout; width: number; height: number; selected?: string | undefined; marked?: string | undefined; near?: ReadonlySet<string> | undefined; glyphs?: Partial<GraphGlyphs> | undefined; edges?: "lines" | "braille" | undefined }): Line[] {
   const width = Math.max(0, Math.floor(input.width))
   const height = Math.max(0, Math.floor(input.height))
   if (height === 0) return []
   const braille = input.edges === "braille"
   const masks = new Uint8Array(width * height)
-  const paints: Array<Pick<Cell, "fg" | "bold"> | undefined> = new Array(width * height)
+  const paints: Array<Pick<Cell, "fg" | "bold" | "dim"> | undefined> = new Array(width * height)
   const glyphs: GraphGlyphs = { ...GRAPH_GLYPHS_UNICODE, ...input.glyphs, arrow: { ...GRAPH_GLYPHS_UNICODE.arrow, ...input.glyphs?.arrow } }
   const { layout, selected, marked } = input
   const canvas: Cell[][] = Array.from({ length: height }, () => Array.from({ length: width }, () => ({ t: " " })))
@@ -460,10 +463,15 @@ export function renderGraph(input: { layout: Layout; width: number; height: numb
   const cellAt = (x: number, y: number) => (x >= 0 && x < width && y >= 0 && y < height ? canvas[y]![x] : undefined)
   const blocked = new Set<number>()
   const key = (x: number, y: number) => y * (width + 1) + x
-  for (const node of layout.nodes) for (let x = node.x0; x < node.x1; x++) blocked.add(key(x, node.y))
-  const byId = new Map(layout.nodes.map((node) => [node.id, node]))
+  const groups = layout.groups ?? []
+  const placed = [...layout.nodes, ...groups]
+  for (const node of placed) for (let x = node.x0; x < node.x1; x++) blocked.add(key(x, node.y))
+  const byId = new Map(placed.map((node) => [node.id, node]))
   const anchor = (node: PlacedNode) => (node.side === "center" ? { x: Math.floor((node.x0 + node.x1 - 1) / 2), y: node.y } : { x: node.x, y: node.y })
-  const touches = (edge: PlacedEdge) => selected !== undefined && (edge.from === selected || edge.to === selected)
+  const groupIds = new Set(groups.map((group) => group.id))
+  // A spoke from a group's name holds the group together: never louder for the selection, never quieter for its neighbors.
+  const spoke = (edge: PlacedEdge) => groupIds.has(edge.from)
+  const touches = (edge: PlacedEdge) => selected !== undefined && !spoke(edge) && (edge.from === selected || edge.to === selected)
 
   const arrows: Array<{ x: number; y: number; cell: Cell }> = []
   const flushArrows = () => {
@@ -479,7 +487,7 @@ export function renderGraph(input: { layout: Layout; width: number; height: numb
     const a = anchor(from)
     const b = anchor(to)
     const points = bresenham(a.x, a.y, b.x, b.y)
-    const style = { fg: edge.tone ?? ("muted" as ColorName), ...(touches(edge) ? { bold: true } : {}) }
+    const style = { fg: edge.tone ?? ("muted" as ColorName), ...(touches(edge) ? { bold: true } : input.near && !spoke(edge) ? { dim: true } : {}) }
     let lastFree = -1
     if (braille) {
       const dots = bresenham(a.x * 2 + 1, a.y * 4 + 2, b.x * 2 + 1, b.y * 4 + 2)
@@ -554,11 +562,23 @@ export function renderGraph(input: { layout: Layout; width: number; height: numb
     }
   }
 
+  for (const group of groups) {
+    const style: Omit<Cell, "t"> = { fg: group.tone ?? "text", bold: true }
+    let x = group.x0
+    put(x++, group.y, { t: " " })
+    for (const piece of cells(group.label)) {
+      put(x, group.y, { t: piece.text, ...style })
+      if (piece.width === 2) put(x + 1, group.y, { t: "", ...style })
+      x += piece.width
+    }
+    put(x, group.y, { t: " " })
+  }
+
   for (const node of layout.nodes) {
     const isSelected = node.id === selected
     const isMarked = node.id === marked
     const dot: Cell = isSelected ? { t: glyphs.selected, fg: "primary", bold: true } : isMarked ? { t: glyphs.marked, fg: "warning", bold: true } : { t: glyphs.node, fg: node.tone ?? "text" }
-    const label: Omit<Cell, "t"> = isSelected ? { fg: "primary", bold: true, bg: "element" } : isMarked ? { fg: "warning", bold: true } : { fg: "body" }
+    const label: Omit<Cell, "t"> = isSelected ? { fg: "primary", bold: true, bg: "element" } : isMarked ? { fg: "warning", bold: true } : input.near ? { fg: input.near.has(node.id) ? "text" : "muted" } : { fg: "body" }
     let x = node.side === "left" ? node.x0 : node.side === "center" ? node.x0 + 2 : node.x + 2
     if (node.side === "center") put(node.x0, node.y, dot)
     else put(node.x, node.y, dot)

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs"
 import path from "node:path"
 import { dataDirFromEnv, defaultDataDirNow, mendEnv, sameDir, START_FAILURE_FILE } from "@mendcode/program/data-dir"
@@ -417,3 +417,6 @@ export async function runInherited({ command, env, cwd }: { command: string[]; e
   const child = spawn(executable!, args, { cwd, env, stdio: "inherit", windowsHide: true })
   return await new Promise<number>((resolve) => { child.on("error", () => resolve(1)); child.on("exit", (code, signal) => resolve(code ?? (signal ? 128 : 1))) })
 }
+
+/** One field `ps` prints of a process, or nothing when it cannot be read. */
+export const processField = (field: string, pid: string) => spawnSync("ps", ["-o", `${field}=`, "-p", pid], { encoding: "utf8" }).stdout?.trim() ?? ""

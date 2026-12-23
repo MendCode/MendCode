@@ -53,7 +53,8 @@ describe("live session panel in the app", () => {
     const before = frames.length
     app.onGlobal(activity({ sessionId: other, title: "new title", directory: "/work/beta", state: "waiting_approval", updatedAt: NOW }))
     expect(frames.length).toBeGreaterThan(before)
-    const row = text().find((line) => line.includes("new title"))!
+    // The notice about the waiting chat names it too, quoted, on the list's border.
+    const row = text().find((line) => line.includes("new title") && !line.includes('"new title"'))!
     expect(row).toContain("needs approval")
     expect(row).toContain("now")
     expect(text().some((line) => line.includes("old title"))).toBe(false)

@@ -2,9 +2,9 @@ import { opendir, stat } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 
 /**
- * The folder browsing of the "New chat in…" picker (docs/sidebar.md): what a typed path means, which subfolders it offers and how Tab,
+ * The folder browsing of the "Go to" window (docs/sidebar.md): what a typed path means, which subfolders it offers and how Tab,
  * `→`, `←` and Backspace move through them. The parsing is plain text work; the only disk reads are `readDirectories` and `isGitRepo`,
- * each asked on a key press (never while drawing), bounded and cached by the picker for as long as it stays open. Loaded with the picker.
+ * each asked on a key press (never while drawing), bounded and cached by the window for as long as it stays open. Loaded with the window.
  */
 
 /** Subfolders kept from one directory, and entries looked at to find them (a folder of files costs no more than this). */

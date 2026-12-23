@@ -19,6 +19,8 @@ export function createSessionLifecycle(input: {
   changed(id: SessionId): void
   settled(id: SessionId): void
   regenerate(id: SessionId): Promise<boolean>
+  /** Where the chat stands (session-places.ts): a rule does not settle one that waits in Later, nor again for what it was already brought back from. */
+  place?(id: SessionId): { later?: unknown; backAt?: number }
   gh: GhRun
 }) {
   const { store } = input
@@ -44,8 +46,15 @@ export function createSessionLifecycle(input: {
       return settle(id, requested)
     }
     if (!info || info.archivedAt !== null || !rules || rules.disabled || data.pinnedAt !== undefined || input.busy(id)) return
-    if (rules.prClosed && data.pr && data.pr.state !== "OPEN") settle(id, `PR #${data.pr.number} ${data.pr.state.toLowerCase()}`)
-    else if (rules.inactiveDays && input.now() - (info.updatedAt || store.sessionSummary(id)!.createdAt) >= rules.inactiveDays * 86_400_000) settle(id, `Inactive ${rules.inactiveDays} days`)
+    const { later, backAt = 0 } = input.place?.(id) ?? {}
+    if (later) return
+    if (rules.prClosed && data.pr && data.pr.state !== "OPEN" && data.pr.checkedAt > backAt) settle(id, `PR #${data.pr.number} ${data.pr.state.toLowerCase()}`)
+    else if (rules.inactiveDays && input.now() - Math.max(backAt, info.updatedAt || store.sessionSummary(id)!.createdAt) >= rules.inactiveDays * 86_400_000) settle(id, `Inactive ${rules.inactiveDays} days`)
+  }
+  /** Why the chat was tucked away; undefined forgets it. The caller announces the change. */
+  function reason(id: SessionId, text: string | undefined) {
+    const { pinnedAt: _pin, settledReason, ...data } = lifecycleOf(store, id)
+    if (settledReason !== text) store.sessionData.set(id, "lifecycle", JSON.stringify({ ...data, ...(text ? { settledReason: text } : {}) }))
   }
   async function run(id: SessionId, request: SessionMetaInput) {
     const info = store.sessionInfo(id)
@@ -116,5 +125,5 @@ export function createSessionLifecycle(input: {
     store.meta.set(`session.settle.pending:${id}`, redactSecrets(reason).text.slice(0, 400))
     return { pending: true, text: "Thread will settle when running and queued work finishes" }
   }
-  return { run, evaluate, requestSettle }
+  return { run, evaluate, requestSettle, reason }
 }

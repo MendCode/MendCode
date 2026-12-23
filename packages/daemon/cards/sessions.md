@@ -10,10 +10,11 @@ The user types these (the model cannot run slash commands: say which one):
   Find and reopen: /sessions (alias /resume): words, "a phrase", tag:x, re:pattern; ctrl+f also searches message text (newest 300 messages of at most 200 sessions, never tool output). /history browses turns; /find searches the open transcript.
   Branch: /tree is one tree of messages, forks and child agents with cost per branch: type to search, tab filters, enter jumps or opens, ^F forks, ^L bookmarks, ^Y copies, ^R recaps, ^B merges back. /timeline opens it on the messages; /fork pick; plain /fork copies the session; /label bookmarks a message; /recap summarises.
   Undo: /undo undoes the last message and its file edits, /redo restores it. Files come back only for what the edit tools changed; shell effects and services do not. [[setting:snapshot]] false turns file capture off; [[setting:snapshotScope]] worktree captures every file (git repos).
-  Export: /export [markdown|json|html] [path]; /copy; /import [claude-code|codex] [file] reads those tools' logs; {{program}} export [id] prints JSON. Secrets stay masked, long text is cut.
+  Export: /export [markdown|json|html] [path]; /copy; /import [claude-code|codex] [file] reads their logs; {{program}} export [id] prints JSON. Secrets stay masked, long text is cut.
   Prompt in flight: /queue shows the queue and sets its policy (after-response, after-tools, immediate; [[setting:queue]] { mode }); /stash and ctrl+x p / ctrl+x o keep unsent prompts; /drafts restores earlier ones (kept per session).
-  Earlier prompts: /prompt-history searches this project's prompts; /backtrack edits an earlier prompt and resends it (esc esc). Directory: /pwd shows the session's directory, /cd PATH moves an idle session and its children to an existing directory (refused while work runs, and for remote terminals). /quit (/exit) leaves; sessions are kept.
-  Tidy: /rename, /title, /pin, /settle (archives, history kept; ctrl+a in /sessions); /limit resumes a turn a usage limit paused ({{program}} docs usage).
+  Typed mid-turn: your copy answers at once (/tier quick_replies).
+  Earlier prompts: /prompt-history searches this project's prompts; /backtrack edits an earlier prompt and resends it (esc esc). Directory: /pwd shows it, /cd PATH moves an idle session and its children (not while work runs, nor from a remote terminal). /quit (/exit) leaves; sessions are kept.
+  Tidy: /rename, /title, /pin, /tuck (archives, history kept; ctrl+a in /sessions), /snooze; /limit resumes a turn a usage limit paused ({{program}} docs usage).
 
 Model tools: session_meta (own session: rename, title, link a PR, settle; tier balanced, /tier session_meta on) and session_search, session_read, session_notes, session_open (history, notes, open a found session; off until the user turns on experimental.session_recall in /experimental). Other sessions: {{program}} docs threads.
 

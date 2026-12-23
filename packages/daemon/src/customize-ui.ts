@@ -11,13 +11,32 @@ import { createTuiControl } from "./tui-control"
 import { PROGRAM_NAME } from "@mendcode/program"
 
 export type UiReloadReport = { revision: number; errors: string[]; terminalValidation: "complete" | "pending" }
-export const CustomizeUiArgs = z.discriminatedUnion("action", [
+const CustomizeUiAction = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("keys"), query: z.string().max(200).optional() }),
   z.strictObject({ action: z.literal("settings"), values: TuiProfilePatch }),
   z.strictObject({ action: z.literal("write"), file: z.string().max(128), content: z.string().max(65536) }),
   z.strictObject({ action: z.literal("edit"), file: z.string().max(128), old: z.string().min(1).max(65536), new: z.string().max(65536) }),
   z.strictObject({ action: z.literal("reload") }),
 ])
+/** What the model is shown (`listedArgs`): one flat object, since the five shapes above cost every request three times as much. */
+export const CustomizeUiListedArgs = z.object({
+  action: z.enum(["keys", "settings", "write", "edit", "reload"]),
+  query: z.string().optional(),
+  values: z.record(z.string(), z.unknown()).optional(),
+  file: z.string().optional().describe("name.ts"),
+  content: z.string().optional(),
+  old: z.string().optional(),
+  new: z.string().optional(),
+})
+/** A flat schema invites empty fields of other actions (`query: ""`): they are dropped, anything else unknown is still an error. */
+export const CustomizeUiArgs = z.preprocess((input) => {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input
+  const keep: Readonly<Record<string, readonly string[]>> = { keys: ["query"], settings: ["values"], write: ["file", "content"], edit: ["file", "old", "new"], reload: [] }
+  const args = input as Record<string, unknown>
+  const own = typeof args.action === "string" && Object.hasOwn(keep, args.action) ? keep[args.action] : undefined
+  const empty = (value: unknown) => value === "" || value === null || typeof value === "object" && !Array.isArray(value) && Object.keys(value as object).length === 0
+  return own ? Object.fromEntries(Object.entries(args).filter(([key, value]) => key === "action" || own.includes(key) || !(key in CustomizeUiListedArgs.shape) || !empty(value))) : input
+}, CustomizeUiAction)
 
 export function writeUiExtension(dir: string, file: string, content: string, edit?: { old: string; new: string }) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}\.(?:ts|js)$/.test(file)) throw new Error("Use a flat .ts or .js filename under user extensions; paths are forbidden")
@@ -296,13 +315,13 @@ export function footerExtensions(dir: string, profile: Record<string, unknown>):
 
 /**
  * What the model reads, in every balanced and full request (it is listed without a search there): what nearly every request needs (find
- * a key, set it) comes first, the extension contract is one line and the rest of it is `mendcode docs extensions`.
+ * a key, set it). The rarer rules come with the answers that need them (`keys`, `write`) and in `mendcode docs extensions`.
  */
 export const CUSTOMIZE_UI_DESCRIPTION = [
-  "Change what the user sees in this MendCode terminal (their screen, not project code): any bar, panel, sidebar, prompt box, footer, message label, start screen, logo, scroll button, thinking block, theme or color. A request about one of those means this terminal unless the user names project files: apply it yourself now; never tell the user to do it. A session's title is session_meta, not this.",
-  "keys: query is a few English words for the part (\"top bar\", \"footer\", \"prompt border\"); returns the matching keys: what each changes, values, default, current value.",
-  "settings: values {key: value}, applied live, e.g. {\"showTopbar\":false} removes the whole row above a session ({\"contextBar\":\"off\"} only its context bar; the start screen's first row is homeHeader: change only the part asked for), {\"panelHeader\":false} the panel's first row, {\"showStatus\":false} the footer, {\"promptBorder\":\"rounded\"}, {\"theme\":\"paper\"}. A bad key changes nothing and names the nearest. quotaRefresh spends real quota: only when asked.",
-  `write/edit/reload: code, only for what no key does: a module in <data dir>/extensions (write: flat name.ts|js and the whole content; edit: file, old unique literal, new), run with the user's privileges after approval. Contract: export default {name:'unique',tui(api){...}}; api.settings.set(key,value), api.messageStyle(role,{icon,label,lead}), api.renderMessage(role,fn), api.slot(name,ctx=>lines), api.view(slot,fn), api.widget, api.page; lines are arrays of spans {text,fg,bg,bold,dim}. Read ${PROGRAM_NAME} docs extensions before writing one. Result errors: fix with edit, then reload.`,
+  "Change the user's MendCode screen: any bar, panel, sidebar, prompt box, footer, label, start screen, logo, scroll button, thinking block, theme or color. Such a request means this terminal unless it names project files: do it yourself now, never tell the user to.",
+  "keys: query in English for the part (\"top bar\") returns its keys, values and what each changes.",
+  "settings: values {key: value}, live: {\"showTopbar\":false} the row above a session, {\"panelHeader\":false} the panel's first row, {\"showStatus\":false} the footer, {\"theme\":\"paper\"}. Any other part: keys first. Change only the part asked for.",
+  `write/edit: extension code, only for what no key does; read ${PROGRAM_NAME} docs extensions first.`,
 ].join("\n")
 
 /** `keys`: the keys a query names (or every key name without one), each with what it changes and its values now. */
@@ -318,6 +337,7 @@ export function createCustomizeUiTool(dir: string, reload: (directory: string) =
     permission: "write",
     description: CUSTOMIZE_UI_DESCRIPTION,
     args: CustomizeUiArgs,
+    listedArgs: CustomizeUiListedArgs,
     // Looking keys up changes nothing: it never waits for an approval.
     permissionFor: (args) => (args.action === "keys" ? "read" : "write"),
     async execute(action, ctx) {

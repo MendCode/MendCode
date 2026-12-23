@@ -17,7 +17,7 @@ mendcode migrate-v1 --from <v1 data dir> --dir <v2 data dir> [--dry-run] [--sinc
 | `--dry-run` | Reads everything and prints the full report. Opens no MendCode store, creates no file. |
 | `--since DATE` | Only sessions updated on or after `DATE` (UTC). |
 | `--no-memories` | Skip the v1 memory files. |
-| `--json` | Print the report as JSON instead of the summary. |
+| `--json`, `--format json` | Print the report as JSON instead of the summary. |
 
 Progress goes to stderr (one line per 50 sessions with the elapsed time); the summary (or the JSON) goes to stdout. The report is also saved as `<dir>/migrations/v1-<timestamp>.json` (not on a dry run).
 

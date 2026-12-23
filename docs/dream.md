@@ -1,14 +1,16 @@
 # Dream
 
+In `/memory` → Dream, the selected run shows its current stage and when it changed. A foreground pause gives active chats priority. A model retry shows the next attempt and local retry time. These are stage changes, not a percentage or a heartbeat. `mendcode memory status --json` reports the latest run for this project without the report contents. Older services may not provide progress.
+
 Dream reads recent conversations and proposes [memories](memory.md). It never edits files or runs commands.
 
-Run `/dream` to ask for a pass, or set `dreamAt` for a daily schedule.
+Run `/dream` to ask for a pass, or let it run daily: by itself at 03:00 in the full tier, at the time you set in `dreamAt` in any other.
 
-Without configured auto-consolidation, updates and archives of saved memories wait for your review. New memories follow their category's [policy](memory.md#categories-and-policies).
+Without configured auto-consolidation, updates and archives of saved memories wait for your review, except [repeats](#merge-repeats-and-connect) when memories need no approval. New memories follow their category's [policy](memory.md#categories-and-policies).
 
 ## Run Dream
 
-Dream runs when you ask (`/dream`, `dream.run`). With `dreamAt` set, it also runs once a day for every project with a session updated in the last 24 hours.
+Dream runs when you ask (`/dream`, `dream.run`). In the full tier, or with `dreamAt` set, it also runs once a day for every project with a session updated in the last 24 hours.
 
 The schedule and the recovery only run on real projects: a folder that exists, is not under the operating system's temporary directory or MendCode's own data, sits inside a git repository whose root is a full checkout (not a linked worktree such as a lane, a PR review or a replay, nor a subfolder of one), and has a session with a user turn that is not a loop, workflow or review. Never the home folder or a folder above it, a hidden folder anywhere on the path (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, a repo's `.git`), `~/Library`, a folder named like keys, secrets or credentials, or a folder under a parent tools make for clones (a name ending in `-wt`, `worktrees`). A plain folder outside git is skipped: Dream learns project facts, and it has no project. An explicit tick (`memory dream tick`, `daemon.tick`) answers `skipped` with each left-out folder and its reason; it is also the only way the schedule runs on a development daemon, which never arms its timer. `/dream` on a folder you name always runs.
 
@@ -18,7 +20,7 @@ It yields to foreground work. A project has at most one run at a time.
 
 ### Daemon service and control plane
 
-`memory dream daemon` and `memory dream service …` control the same [user daemon service](automation.md#user-daemon-service-b68) as loops. Installing it does not enable Dream; `dreamAt` remains off until configured.
+`memory dream daemon` and `memory dream service …` control the same [user daemon service](automation.md#user-daemon-service-b68) as loops. Installing it does not enable Dream; outside the full tier `dreamAt` remains off until configured.
 
 | Command | Does |
 |---|---|
@@ -65,7 +67,7 @@ Decisions record `by: model|host`; the new `kept` outcome means left pending for
 
 ## What it reads
 
-Dream does not read whole transcripts. For each of the 12 newest sessions of the project it reads a **digest**. A scheduled or recovered run reads only the sessions that changed since the project's last completed run, because that run already read the others; when none changed, the run is skipped without a model call. A run you start yourself reads all 12.
+Dream reads **digests**, not whole transcripts. A run you start reads the project's 12 newest sessions. A scheduled or recovered run reads only sessions that changed since the project's last completed run. A profile update can still trigger a call without a new conversation.
 
 - the first request and the newest exchange that fits in 3 000 characters (user prompts and final agent answers, never tool output or reasoning);
 - the sentences where you corrected the agent or stated a preference or rule, and mentions of test, typecheck or build results (at most 8 of each, 200 characters each).
@@ -76,7 +78,17 @@ A digest is cached and reused while both the session's last event number and the
 
 Dream is also shown the project's saved memories, as many as fit its share of the prompt. Saved memories that say nearly the same thing (most of their topic words in common) come first and next to each other, whatever their age, and the model merges them: it keeps the clearest, updates it when the others add something and archives the rest, with no conversation needed as evidence.
 
-When your user memories changed since the last [profile](memory.md#your-profile) was written (or there is none yet and at least 6 exist), the same call also rewrites that profile; a run with no new conversation then still makes its one call for the profile alone. The run's notes say how many rules it kept and how many memories it folded.
+### Merge repeats and connect
+
+A run may merge up to 30 repeats, apart from its limit of 5 other updates and archives. With `memoryRequireApproval` off, or the `auto-consolidate` policy, a merge is applied at once; otherwise it waits in Pending. The daemon checks each one first: the memory that stays must be saved, in the same scope and project, about the same subject, keep every number and not say the opposite. Memories you wrote or pinned always wait for you. Nothing is deleted: the repeat goes to the archive, linked to the one that stays, and can be restored.
+
+The same answer also connects memories about one topic (at most 20 links). After the run, saved memories that still have no link are tied to their closest ones; see [the graph](memory.md).
+
+### When Dream updates your profile
+
+The first [profile](memory.md#your-profile) needs at least 6 eligible saved user memories in the area. Dream considers unpinned facts, newest first, up to 16,000 characters. Later runs update the profile when one of those facts is new or changed, even without a new conversation.
+
+The same model call can write up to 16 rules, at most 240 characters each and 1,300 characters in total. The run's notes say how many rules it kept and how many memories it folded.
 
 ## Model and interruptions
 
@@ -122,7 +134,9 @@ Either way, the report has `budget.stopped` and says why; the run's notes say wh
 
 ## Schedule and missed windows
 
-Set `dreamAt` to a local time (`HH:MM`). The daemon remembers the day of the last window it handled.
+The full tier runs Dream at 03:00 with nothing to set up. Set `dreamAt` to a local time (`HH:MM`) to choose the hour or to turn it on in another tier, and to `off` to turn it off. A project with nothing new is skipped without a model call.
+
+Only an hour you set keeps the daemon running after the last terminal closes; the one full brings is caught up at the next start. The daemon remembers the day of the last window it handled.
 
 It checks at the window and at most every 15 minutes before it: a timer can be late by hours after the machine sleeps. A window newer than the last handled one runs once:
 
@@ -144,7 +158,7 @@ It checks at the window and at most every 15 minutes before it: a timer can be l
 
 | setting | meaning |
 |---|---|
-| `dreamAt` | daily time; off when unset |
+| `dreamAt` | daily time, or `off`; unset is 03:00 in full and off in the other tiers |
 | `dreamMaxTokens` | token cap per run |
 | `evolution` | `off` (default), `observe`, `suggest`, `auto-safe` — see [evolution.md](evolution.md) |
 | `memoryPendingDays` | days a pending agent proposal waits before it is archived; default 14, `0` never — see [memory.md](memory.md#pending-that-nobody-decides) |

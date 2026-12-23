@@ -121,6 +121,16 @@ describe("Claude Code turn usage from the process's running total", () => {
     expect(next).toEqual([expect.objectContaining({ model: "claude-opus-4-7[1m]", input: 1, output: 260, cacheRead: 0 })])
   })
 
+  test("a /compact that calls no model never takes the name of an older model the session used", () => {
+    const ever = { "claude-opus-5-5": { inputTokens: 900, outputTokens: 90_000, cacheReadInputTokens: 9_000_000, contextWindow: 1_000_000 }, "claude-opus-5-6": { inputTokens: 5, outputTokens: 50, cacheReadInputTokens: 500, contextWindow: 1_000_000 } }
+    const compact = result({ input_tokens: 0, output_tokens: 0 }, ever)
+    const mark: ClaudeSpendMark = {}
+    runTurn(mark, [mainCall("msg_now", { input_tokens: 5, output_tokens: 50, cache_read_input_tokens: 500 }, "claude-opus-5-6"), result({ input_tokens: 5, output_tokens: 50, cache_read_input_tokens: 500 }, ever)], { model: "opus" })
+    expect(runTurn(mark, [compact], { model: "opus" })).toMatchObject([{ model: "claude-opus-5-6", input: 0, output: 0, contextWindow: 1_000_000 }])
+    // The first turn of a resumed process: nothing says which version runs, so the alias stands.
+    expect(runTurn({}, [compact], { model: "opus" }).map((event) => event.model)).toEqual(["opus"])
+  })
+
   test("a synthetic message (an API error) leaves the context at the last real call's", () => {
     const events = runTurn({ spend: {} }, [
       mainCall("msg_1", { input_tokens: 2, output_tokens: 500, cache_read_input_tokens: 190_000, cache_creation_input_tokens: 10_000 }),

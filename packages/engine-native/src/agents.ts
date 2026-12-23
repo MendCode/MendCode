@@ -15,7 +15,8 @@ export interface AgentPort {
   primary(sessionId: SessionId, override?: string, detail?: { prompt: false }): AgentProfile | undefined
   /** The sub-agents `task` may call by name from a project root (trusted ones only). Read at the start of each turn. */
   subagents(cwd: string): AgentProfile[]
-  planExit?(sessionId: SessionId, requested?: string): { name: string; profile?: AgentProfile }
+  /** Where an approved plan takes the session. `capped`: it stays on its own agent, whose access limit is tighter than the destination's. */
+  planExit?(sessionId: SessionId, requested?: string): { name: string; profile?: AgentProfile; capped?: true }
   select?(sessionId: SessionId, name: string): void
 }
 

@@ -14,6 +14,18 @@ Use `read { path, offset?, limit? }` for text, directories, PNG/JPEG/GIF/WebP im
 | Inline images/PDFs | Sniffed by bytes; 5 MiB per file. |
 | Binary or special files | Rejected. |
 
+### Read several files at once
+
+Use `paths` instead of `path` for up to 64 files or directories. Each entry has its own line range:
+
+```json
+{ "paths": [{ "path": "src/main.ts", "offset": 20, "limit": 30 }, { "path": "README.md" }] }
+```
+
+Results come back in order, with errors under the affected paths. Once the call has returned 120,000 bytes of text or collected 80 MiB of media, it lists the paths left to read in another call.
+
+For images and PDFs, request at most **two per call**. The native engine forwards only the first two media attachments, even if `read` collected more.
+
 ### Nearby instructions
 
 Nearby `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, or legacy `CONTEXT.md` below the session directory accompany file reads as a system reminder:
@@ -25,6 +37,20 @@ Nearby `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, or legacy `CONTEXT.md` be
 This uses the system prompt's loader ([instruction files](resources-config.md#instruction-files)), so file precedence, includes, limits and the fallback and root-marker settings agree. Root/global instructions are in the system prompt.
 
 Native history remembers each loaded file and its version: path, inode, size, mtime and ctime. Re-reading does not repeat unchanged instructions; an edited file is injected again, and compaction can make them eligible again.
+
+## Take a screenshot on macOS
+
+Ask the model to capture your screen with `screenshot`. This is an `execute` tool, separate from [Computer](computer.md) and the [browser viewport](browser.md#actions). It needs Screen Recording permission, not an app control session.
+
+| Request | Captures |
+|---|---|
+| `{ "target": "screen", "display": 1 }` | Main display (the default). Display numbers start at 1. |
+| `{ "target": "window" }` | Frontmost window. **If the window cannot be identified, the tool captures the screen instead.** |
+| `{ "region": { "x": 20, "y": 40, "width": 640, "height": 480 } }` | A rectangle in screen points. Overrides `target` and `display`. |
+
+Choose a region if the rest of your desktop is private. The tool tries to shrink the long edge to 1,600 pixels and converts a PNG over 5 MiB to JPEG. If that is still too large, select a smaller region.
+
+To make a new picture or edit one instead, see [`image_gen`](tools-web.md#image_gen-permission-write).
 
 ## Attach or paste a path
 
@@ -201,6 +227,8 @@ No provider service is contacted to classify or store files. External engine fil
 `attachment.paste` has an additive `document` result carrying `BlobRef` and name. The client helper is
 `pasteAttachment(path, directory?)`. Attachment commands remain unavailable to read-only peers.
 
-`attachment.read` (`sessionId`, `sha256`, optional `offset`) returns one chunk of a blob the session's own events reference, for drawing
-images in the transcript (`layout.md`): `{ sha256, mime, bytes, offset, data (base64, at most 96 KB), done }`. A hash the session does not hold is
-`target_mismatch`, an offset past the end `invalid_command`; it takes no path, is refused for remote and peer clients (`forbidden`) and is not a read-only command.
+`attachment.read` takes `sessionId`, `sha256` and an optional byte `offset`, never a path. For [transcript images](layout.md) it returns `{ sha256, mime, bytes, offset, data, done }`. Each chunk holds up to 96 KiB before base64 encoding.
+
+- Local clients and [remote clients with a full or run token](remote.md) can read blobs referenced by a session they can access. Read-only peers get `forbidden`.
+- Before sending, a local terminal can also preview attachments it added on this connection and those in the session's saved draft.
+- An unknown hash returns `target_mismatch`. An offset past the end returns `invalid_command`.
