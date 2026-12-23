@@ -242,6 +242,16 @@ describe("the list the sidebar draws", () => {
     expect(draw("/p/other", new Set(["/work/family"])).filter(isGroupId).map(groupDirectory)).toEqual(["/work/open", "/p/other"])
   })
 
+  test("the open chat shows with a fixed number of projects, also under a chat of another folder that opened it", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const list = [row("mother", "/work/family", 10), row("child", "/p/other", 2, { launchedBy: "mother", lastHumanAt: NOW - 2 * DAY }), row("busy", "/p/newer", 1, { lastHumanAt: NOW - DAY })]
+    for (const style of ["classic", "quiet"] as const) for (const mother of ["/work/family", "/p/family"]) {
+      const input = { ...base, style, sessions: list.map((session) => session.sessionId === "mother" ? { ...session, directory: mother } : session) as never, current: "child", directory: "/p/other", projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 1 } }
+      expect(multiStops(input)).toContain("child")
+      expect(text(input).join("\n")).toContain("child chat")
+    }
+  })
+
   test("opening an older chat never adds a row to a preview set above a page", () => {
     const many = Array.from({ length: 15 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 12 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
     const shown = (current: string) => text({ sessions: [sessions[0]!, ...many] as never, previewCount: 12, current }).filter((row) => row.includes("Mine"))

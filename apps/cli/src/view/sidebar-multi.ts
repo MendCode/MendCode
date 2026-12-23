@@ -696,7 +696,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const keep = (directory: string) => directory !== input.directory
     return { ...ranked, shown: ranked.shown.filter(keep), rest: ranked.rest.filter(keep), all: ranked.all.filter(keep) }
   }
-  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, (session) => familyOf(session).some(isBusy), (session) => typedIn(session, recentWindow(input.recentDays)))))
+  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, (session) => holds(session) || familyOf(session).some(isBusy), (session) => typedIn(session, recentWindow(input.recentDays)))))
   // The button row: New chat (it opens the folder picker, the open folder first) and whatever else the profile lists.
   if (!input.icons && sections.length) {
     const words = newChatWords(input.newChatLabel)
