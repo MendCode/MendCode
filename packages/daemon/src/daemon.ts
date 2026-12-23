@@ -2606,7 +2606,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   /** Short answers to messages typed while a turn runs (feature `quick_replies`, docs/sessions.md): the module loads with the first such message. */
   /** Messages being stored now that hold a custom command's text, run by a person in their own app over HTTP. */
+  /** By chat and message: two apps may name a message alike in two chats. */
   const authored = new Map<string, "message" | "command">()
+  const authoredKey = (sessionId: SessionId, messageId: string) => `${sessionId}\0${messageId}`
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
   const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
   /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
@@ -2623,7 +2625,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (event.type === "queue.edited") return sideNotes.withdraw(event.sessionId, event.queueId)
     if (event.type !== "queue.added" || event.origin !== "tui" || event.program || event.notice || event.shell || event.compact) return
     // A custom command is no question to answer: its text was written by whoever made it.
-    const author = event.messageId ? authored.get(event.messageId) : undefined
+    const author = event.messageId ? authored.get(authoredKey(event.sessionId, event.messageId)) : undefined
     if (author === "command") return
     // Recorded without a model call: a quick answer would be one.
     if (event.turnOptions?.noReply) return
@@ -4952,9 +4954,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Hands a client's message or command to its chat, saying where it came from. */
   async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean) {
     const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
-    const messageId = command.type === "user.submit" ? command.messageId : undefined
-    if (author && messageId) authored.set(messageId, author)
-    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (author && messageId) authored.delete(messageId) }
+    const key = author && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
+    if (author && key) authored.set(key, author)
+    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key) }
   }
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
