@@ -25,14 +25,18 @@ export const KEPT_REPLIES = 64
 const ANSWER_TAIL = 32_000
 /** An answer as its notice brings it, from its pieces and without holding more than its end. */
 function asNotice(pieces: Iterable<string>) {
-  let text = "", before = 0
+  let text = "", before = 0, blank = 0
   for (const piece of pieces) {
+    // Blank space dropped below was inside the answer after all.
+    if (blank && piece.trim()) { before += blank; blank = 0 }
     text = text ? text + piece : piece.trimStart()
     if (text.length <= 2 * ANSWER_TAIL) continue
     // Blank space at the end is no part of the answer unless more text follows it.
     const said = text.trimEnd()
     before += Math.max(0, said.length - ANSWER_TAIL)
-    text = said.slice(-ANSWER_TAIL) + text.slice(said.length).slice(-ANSWER_TAIL)
+    const space = text.slice(said.length)
+    blank += Math.max(0, space.length - ANSWER_TAIL)
+    text = said.slice(-ANSWER_TAIL) + space.slice(-ANSWER_TAIL)
   }
   const own = withoutMarkers(text.trimEnd())
   return fitAnswer(own.length > 8_000 ? redactSecrets(own).text : own, before)

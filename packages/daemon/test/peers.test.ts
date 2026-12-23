@@ -303,6 +303,10 @@ describe("peers", () => {
     const cut = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: ending("ends here."), ended: "completed" })
     expect(carriesAnswer(cut, ending("ends here.").replace(/first \d+/, "first 12"))).toBe(true)
     expect(carriesAnswer(cut, ending("ends there."))).toBe(false)
+    // Another result near the start of what is kept, with the same log after it: another answer.
+    const result = (value: string) => fitAnswer(`${"a".repeat(1_500)}${value}${"b".repeat(7_496)}`)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("PASS"))).toBe(true)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("FAIL"))).toBe(false)
     state.unread = "que_answer2"
     expect(await tell("which port?")).toMatchObject({ ok: false })
   })
