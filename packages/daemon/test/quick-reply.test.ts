@@ -78,7 +78,9 @@ describe("the request", () => {
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).not.toContain("SHOWN-ONLY")
     // A file is shown by its name, before or after the request, and instructions stand between what is shown.
     const file = `File notes [1].md:\n${"line of the file\n".repeat(100)}`
-    expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toContain("Your task:\n[file notes  1 .md]\nfix the header\n\n")
+    expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nBe brief\.\nfix the header\n\n/)
+    // Its lines are all in what the agent read, in another order: still not what it was asked.
+    expect(turn("second\nfirst", "first\nsecond")).toContain("Your task:\nsecond\nfirst\n\n")
     expect(turn("Review the diff of this branch", "/review")).toContain("Your task:\nReview the diff of this branch\n\n")
     // Its record is older than the events read: named by the chat's title.
     expect(turn(undefined, "SHOWN-ONLY")).toContain("Your task:\nHomepage")
