@@ -46,6 +46,12 @@ export function answersFrom(notice: string, to: string) {
   return notice.startsWith(replyHead(to)) && !/[")] · (?:not delivered|its turn (?:failed|cancelled|interrupted))(?:\]$| · more on your message ")/.test(notice.split("\n", 1)[0]!)
 }
 
+/** Whether a notice (`peerReply`) carries exactly this answer: another one of the same session is still unread. */
+export function carriesAnswer(notice: string, answer: string) {
+  const body = notice.slice(notice.indexOf("\n") + 1).replace(/^\(An agent of another [^\n]*\)\n/, "").replace(/\n\n\(Not finished: [^\n]*\)$/, "")
+  return body === withoutUnfinished(answer).trim()
+}
+
 /** Presentation only. Folder boundaries still govern trust, approvals and permission checks. */
 export function peerProject(own: string | undefined, other: string | undefined) {
   if (!other || own === other) return undefined
@@ -97,7 +103,7 @@ export function createPeers(input: {
   clock: Clock
   waiting?(sessionId: SessionId): number
   /** The queue entry of `from` that carries an answer of `to` it has not read yet. */
-  unread?(from: SessionId, to: string): QueueId | undefined
+  unread?(from: SessionId, to: string): { queueId: QueueId; text: string } | undefined
   /** The session that opened this one, from the daemon's own record. */
   openerOf?(sessionId: SessionId): string | undefined
   /** `initial`: the message a session was opened with. */
@@ -333,9 +339,9 @@ export function createPeers(input: {
           const source = input.info(from)
           return destination !== undefined && source !== undefined && destination.directory !== source.directory ? destination.directory : undefined
         },
-        answerRead: (requested) => {
+        answerRead: (requested, answer) => {
           const target = expand(requested), unread = input.unread?.(from, target)
-          if (unread) toldOf(from, target, unread)
+          if (unread && carriesAnswer(unread.text, answer)) toldOf(from, target, unread.queueId)
         },
         refusal: (requested) => {
           const target = expand(requested)
@@ -392,7 +398,7 @@ export function createPeers(input: {
   function notNow(from: SessionId, to: string, text: string) {
     const long = tooLong(text)
     if (long) return long
-    const unread = input.unread?.(from, to)
+    const unread = input.unread?.(from, to)?.queueId
     if (!unread || told.get(`${from}>${to}`) === unread) return undefined
     toldOf(from, to, unread)
     return "that session already answered an earlier message of yours: the answer waits in your queue, and you read it when this turn ends. Nothing was sent. Do not ask for it again; if this message says something else, send it once more and it goes through"

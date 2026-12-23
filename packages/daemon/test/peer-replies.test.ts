@@ -207,6 +207,10 @@ describe("long messages and answers between chats", () => {
     expect(second.notice.text).toContain("END-TWO")
     expect((await h.ask(`${start}END-TWO`)).record.commandId).toBe(second.record.commandId)
     expect(h.store.agentCommands.get(first.record.commandId)).toBeDefined()
+    // What the record keeps, sent as a message of its own.
+    const literal = await h.ask(kept)
+    expect(literal.record.commandId).not.toBe(first.record.commandId)
+    expect((await h.ask(kept)).record.commandId).toBe(literal.record.commandId)
   })
 
   test("the words a long message's record adds are no topic: the user's talk about more characters stays in their chat", async () => {
