@@ -37,7 +37,7 @@ export function detectTerminal(env: Record<string, string | undefined>): Detecte
   const program = (env.TERM_PROGRAM ?? "").toLowerCase()
   const term = (env.TERM ?? "").toLowerCase()
   const kind: TerminalKind =
-    (env.KITTY_WINDOW_ID && !program) || term.includes("kitty") ? "kitty"
+    (env.KITTY_WINDOW_ID && !program) || program === "kitty" || term.includes("kitty") ? "kitty"
     : env.WEZTERM_EXECUTABLE || program === "wezterm" ? "wezterm"
     : env.GHOSTTY_RESOURCES_DIR || program === "ghostty" || term.includes("ghostty") ? "ghostty"
     : env.ALACRITTY_LOG || env.ALACRITTY_SOCKET || term === "alacritty" ? "alacritty"
