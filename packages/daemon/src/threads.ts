@@ -8,6 +8,7 @@ import { sessionStatsText } from "./session-stats-text"
 import { foreignRef, foreignSourceName, type ForeignLine, type ForeignThreads } from "./thread-foreign"
 import { MAX_PEER_SESSIONS } from "./peers"
 import { compactList, BOTS_ELSEWHERE, sessionListLines, shortSuffix, type ListRow } from "./session-list-text"
+import { fitAnswer } from "./peers"
 
 /** What `@thread` attaches: the newest messages, each cut, the whole capped by an estimate of 4 characters per token. */
 export const THREAD_SNAPSHOT = { messages: 6, tokens: 3_000, messageChars: 900, requestChars: 1_500, checkpointChars: 3_000 } as const
@@ -17,7 +18,9 @@ const MESSAGE_CHARS = 1_500
 /** One message read on its own (`limit=1`): whole up to this many characters, then `offset` reads on. */
 const WHOLE_CHARS = 24_000
 const TOOL_CHARS = 300
-const ANSWER_CHARS = 4_000
+/** An answer is kept as its notice brings it (`fitAnswer`), and this many of them. */
+const ANSWER_CHARS = 8_000
+const KEPT_ANSWERS = 128
 const DEFAULT_WAIT = 60
 const MAX_WAIT = 120
 const MAX_MENTIONS = 3
@@ -207,7 +210,7 @@ export function createThreads(input: ThreadsInput) {
     for (const item of store.recall.page(id, Number.MAX_SAFE_INTEGER, 12)) {
       if (item.kind !== "agent_message") continue
       const value = excerpt(store.recall.chunks(item), ANSWER_CHARS)
-      if (value?.text.trim()) return value.text
+      if (value?.text.trim()) return value.truncated ? `${value.text}\n[The rest of this answer is left out; threads read shows it.]` : value.text
     }
     return undefined
   }
@@ -278,8 +281,8 @@ export function createThreads(input: ThreadsInput) {
     noteAnswer(from: string, sessionId: string, text: string) {
       const key = deviceKey(from, sessionId)
       deviceAnswers.delete(key)
-      deviceAnswers.set(key, text.slice(0, ANSWER_CHARS))
-      while (deviceAnswers.size > MAX_GRANT_SESSIONS * 4) deviceAnswers.delete(deviceAnswers.keys().next().value!)
+      deviceAnswers.set(key, fitAnswer(text.trim()))
+      while (deviceAnswers.size > KEPT_ANSWERS) deviceAnswers.delete(deviceAnswers.keys().next().value!)
     },
     /** Follows turn starts (for `wait`) and each session's latest answer (a message turn is a notice, which history recall hides). */
     observe(event: SessionEvent) {
@@ -295,7 +298,8 @@ export function createThreads(input: ThreadsInput) {
         answerItems.delete(event.itemId)
         if (typeof event.text === "string" && event.text.trim()) {
           answers.delete(sessionId)
-          answers.set(sessionId, event.text.slice(0, ANSWER_CHARS))
+          const answer = fitAnswer(event.text.trim())
+          answers.set(sessionId, answer)
           // The last answer of the first turn that began after a message from another project is that message's reply (what the model said on the way
           // to it gives way to it); the answers of later turns are not.
           const turn = startedAt(sessionId)
@@ -303,9 +307,9 @@ export function createThreads(input: ThreadsInput) {
             const entry = map.get(sessionId)
             if (!entry || turn <= entry.at || entry.turn !== undefined && entry.turn !== turn) continue
             entry.turn = turn
-            entry.reply = event.text.slice(0, ANSWER_CHARS)
+            entry.reply = answer
           }
-          while (answers.size > MAX_GRANT_SESSIONS * 4) answers.delete(answers.keys().next().value!)
+          while (answers.size > KEPT_ANSWERS) answers.delete(answers.keys().next().value!)
         }
       }
     },
@@ -341,7 +345,7 @@ export function createThreads(input: ThreadsInput) {
         const entry = other ? wrote.get(from)?.get(other.id) : undefined
         if (!other || !entry) return undefined
         if (entry.reply === undefined) return { ok: true, output: `${head(other.id, other.title)}\n(no answer to your message yet)` }
-        input.peers(from).answerRead?.(other.id)
+        input.peers(from).answerRead?.(other.id, entry.reply)
         return { ok: true, output: `${head(other.id, other.title)}\nlast answer:\n${redactSecrets(entry.reply).text}` }
       }
       /** A session of a connected device: only what it last answered to this hub's messages is here; its history stays on that machine. */
@@ -349,7 +353,7 @@ export function createThreads(input: ThreadsInput) {
         const device = input.peers(from).remote?.(expandRef(from, ref))
         if (!device) return undefined
         const answer = deviceAnswers.get(deviceKey(from, device.sessionId))
-        if (answer) input.peers(from).answerRead?.(device.sessionId)
+        if (answer) input.peers(from).answerRead?.(device.sessionId, answer)
         return { ok: true, output: `thread ${device.sessionId} ${JSON.stringify(oneLine(device.title, 160))} on ${JSON.stringify(device.device)} state=${device.state}\n${answer ? `last answer to a message from here:\n${redactSecrets(answer).text}` : "(no answer yet)"}\nIts history stays on ${device.device}; only its answers to your messages come back.` }
       }
       return {
@@ -490,13 +494,13 @@ export function createThreads(input: ThreadsInput) {
             if (now) return now
             // The device went away while this waited: what it answered before is still here, and the message stays with it.
             const kept = deviceAnswers.get(deviceKey(from, device.sessionId))
-            if (kept) input.peers(from).answerRead?.(device.sessionId)
+            if (kept) input.peers(from).answerRead?.(device.sessionId, kept)
             return { ok: true, output: `thread ${device.sessionId} on ${JSON.stringify(device.device)} is not connected now.\n${kept ? `last answer to a message from here:\n${redactSecrets(kept).text}` : "(no answer yet)"}\nA message it has not answered yet comes back here as a notice once it is connected again.` }
           }
           const written = writtenAnswer(resolved.id)
           if (written) return written
           const answer = lastAnswer(resolved.id)
-          if (answer) input.peers(from).answerRead?.(resolved.id)
+          if (answer) input.peers(from).answerRead?.(resolved.id, answer)
           return { ok: true, output: `${head(resolved.id, resolved.title)}\n${answer ? `last answer:\n${answer}` : "(no answer text)"}` }
         },
         mergeBack: (request) => target(request.sessionId, (id, title) => {
