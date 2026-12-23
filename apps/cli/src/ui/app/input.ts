@@ -261,7 +261,7 @@ export function createInput(ctx: AppContext, actions: {
     // After a slash only a custom command, whose arguments carry attachments, or a line that is no command (a path) can be that long.
     const slashName = /^\/([a-z0-9][a-z0-9:_-]*)(?=\s|$)/i.exec(editor.text)?.[1]?.toLowerCase()
     const carries = slashName === undefined || actions.suggestionPool().some((command) => command.custom && command.name.toLowerCase() === slashName)
-    const long = carries && (state.pastes.length || editor.text.length > MAX_DRAFT_CHARS) ? await moveLongText({ send: input.send, text: editor.text, pastes: state.pastes, typed: message, labels: state.attachments.flatMap((item) => item.label ?? []) }) : undefined
+    const long = carries && (state.pastes.length || editor.text.length > MAX_DRAFT_CHARS / 2) ? await moveLongText({ send: input.send, text: editor.text, pastes: state.pastes, typed: message, labels: state.attachments.flatMap((item) => item.label ?? []) }) : undefined
     // The upload took a moment: a prompt that changed meanwhile (another session's draft, newer typing) is not this message.
     if (long && (state.sessionId !== submissionSession || input.directory !== submissionDirectory || editor.text !== typed.text)) return requestFrame()
     if (long && "error" in long) {

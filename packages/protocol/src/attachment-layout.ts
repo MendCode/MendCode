@@ -97,13 +97,14 @@ const LONG_TEXT_HEAD = 2_000
 
 /**
  * A text too long for one message, in two: its beginning, which stays readable in the chat, and the rest, which goes as a `text/plain`
- * attachment under `label` right after it. Cut at the end of a line, else at a space, and never inside a character.
+ * attachment under `label` right after it. Cut at the end of a line, else at a space, and never inside a character. `chars`: how much
+ * of the beginning stays, at most.
  */
-export function splitLongText(text: string): { head: string; label: string; rest: string } {
-  const window = text.slice(0, LONG_TEXT_HEAD)
+export function splitLongText(text: string, chars = LONG_TEXT_HEAD): { head: string; label: string; rest: string } {
+  const window = text.slice(0, chars)
   const line = window.lastIndexOf("\n") + 1
   const word = window.lastIndexOf(" ") + 1
-  let at = line > LONG_TEXT_HEAD / 4 ? line : word > LONG_TEXT_HEAD / 4 ? word : window.length
+  let at = line > chars / 4 ? line : word > chars / 4 ? word : window.length
   const last = text.charCodeAt(at - 1)
   if (last >= 0xd800 && last <= 0xdbff) at--
   const rest = text.slice(at)
